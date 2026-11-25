@@ -18,7 +18,7 @@ def test_model_sample_rides_the_heartbeat_without_process_identity(monkeypatch, 
     monkeypatch.setattr(relay, "observe_session", lambda supplied: "running" if supplied == binding else "unknown")
     monkeypatch.setattr(relay, "utc_now", lambda: "2026-11-25T18:01:00Z")
 
-    report = adapter._model_session_report("project", [listener], cadence)
+    report = adapter._model_session_report("project", [listener], lambda: cadence)
     assert report["model_session"] == {
         "state": "running",
         "bound_at": "2026-11-25T18:00:00Z",
@@ -27,7 +27,7 @@ def test_model_sample_rides_the_heartbeat_without_process_identity(monkeypatch, 
         "jitter_seconds": 7,
     }
     assert "model_session" not in listener
-    assert adapter._model_session_report("project", [{"session_id": "another"}], cadence) is None
+    assert adapter._model_session_report("project", [{"session_id": "another"}], lambda: cadence) is None
     listener["state"] = "detached"
-    report = adapter._model_session_report("project", [listener], cadence)
+    report = adapter._model_session_report("project", [listener], lambda: cadence)
     assert report["model_session"]["state"] == "detached"

@@ -2000,9 +2000,12 @@ class ProblemBoardHostRelayAdapter:
         self._heartbeat_sent_at[project_ref] = self._monotonic()
 
     def _model_session_report(
-        self, project_ref: str, sessions: Sequence[Mapping[str, Any]], cadence: int,
+        self, project_ref: str, sessions: Sequence[Mapping[str, Any]], cadence_of: Callable[[], int],
     ) -> dict[str, Any] | None:
-        """Sample only when sending a heartbeat. Keep process identity on the host."""
+        """Sample only when sending a heartbeat. Keep process identity on the host.
+
+        ``cadence_of`` is read only once a sample is taken, so a heartbeat without
+        this session's native binding needs no cadence."""
 
         native_id = getattr(self.config, "runtime_session_id", "")
         if not native_id or not any(row.get("session_id") == native_id for row in sessions):
@@ -2014,6 +2017,7 @@ class ProblemBoardHostRelayAdapter:
             return None
         if not isinstance(listener, Mapping):
             return None
+        cadence = cadence_of()
         last_sent = self._heartbeat_sent_at.get(project_ref)
         late = max(0, math.ceil(self._monotonic() - last_sent - cadence)) if last_sent is not None else 0
         sample = {
@@ -5030,7 +5034,7 @@ class ProblemBoardHostRelayAdapter:
             # only the form shrinks, and only for a Board whose last reply for
             # this project accepted it. Otherwise the full forms as before.
             model_observation = self._model_session_report(
-                project_ref, agent_sessions, self._active_poll_interval(agent_sessions),
+                project_ref, agent_sessions, lambda: self._active_poll_interval(agent_sessions),
             )
             compact_model = bool(model_observation and MODEL_SESSION_TIMES_FEATURE in reply_request.features)
             if session_delta is not None:
@@ -5742,12 +5746,11 @@ class ProblemBoardHostRelayAdapter:
         heartbeat_payload: dict[str, Any] = {}
         if sent:
             heartbeat_payload = {"availability": "available"}
-            cadence = (
+            model_observation = self._model_session_report("", sessions, lambda: (
                 self.config.idle_reconcile_ceiling_seconds
                 if self._attendance_cache.get("initialized") and not self._attendance_cache.get("items")
                 else self._active_poll_interval(sessions)
-            )
-            model_observation = self._model_session_report("", sessions, cadence)
+            ))
             if discovery_session_delta is not None or model_observation is not None:
                 rows = discovery_session_delta if discovery_session_delta is not None else [
                     _heartbeat_session_projection(row) for row in sessions

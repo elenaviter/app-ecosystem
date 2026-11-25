@@ -146,7 +146,7 @@ def test_stale_presence_a_held_wake_and_a_recovery_are_on_the_default_row():
     # W563 (Q8 compact team row): presence is a bare field on the one-line row.
     lines = _lines(_context(_team()))
     text = "\n".join(lines)
-    assert any(line.startswith("--- agent-2 (") and " · codex · host-2 · stale · " in line for line in lines)
+    assert any(line.startswith("--- agent-2 (") and " · codex · host-2 · session unknown · relay stale · " in line for line in lines)
     assert "  wake held since 2026-09-30T03:00:00Z until 2026-10-01T07:00:00Z · pending 4" in lines
     assert f"  wake recovery submitted for wake_{'3' * 32} · since 2026-09-30T02:20:54Z" in lines
     assert text.count("  wake ") == 2, "only members whose board reports a wake"

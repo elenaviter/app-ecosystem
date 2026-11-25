@@ -6862,6 +6862,10 @@ class SharedFieldStore:
             correlation_id=str(message.get("correlation_id") or ""),
             reply_to="", idempotency_key=idempotency_key,
         )
+        # Every forward is adjudicated by the board (W1033); a role address
+        # still needs its project, which the local resolution refuses early.
+        if str(recipient or "").strip().lower() in ROLE_RECIPIENTS:
+            self.resolve_mail_recipient(project_id, recipient)
         return self.enqueue_remote_mail(**common, attachments=files)
 
     def record_worker_mail_settlement(
