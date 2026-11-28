@@ -118,8 +118,13 @@ async def _verify(tokens: Any, token: str, **expected: Any) -> Any:
 
 
 async def effective_for_turn(*, effective: CardAuthority, control: CardAuthority, slices: Any, tokens: Any,
-                             turn_token: str, now: int, registry: Any = None) -> CardAuthority:
-    """The guard's entry: no token keeps the Card's authority (a call outside any conversation)."""
+                             turn_token: str, now: int, registry: Any = None,
+                             conversation_id: str = "", turn_id: str = "") -> CardAuthority:
+    """The guard's entry: no token keeps the Card's authority (a call outside any conversation).
+
+    ``conversation_id`` and ``turn_id``, when given, must be the ones the
+    token names (``turn_token_conversation_mismatch``).
+    """
 
     if not str(turn_token or "").strip():
         # A call outside any conversation gets the Card's
@@ -130,6 +135,9 @@ async def effective_for_turn(*, effective: CardAuthority, control: CardAuthority
 
     generation = card_generation_of(effective)
     claims = await _verify(tokens, turn_token, card_access_id=effective.access_id, now=now, card_generation=generation)
+    if ((conversation_id and claims.conversation_id != str(conversation_id).strip())
+            or (turn_id and claims.turn_id != str(turn_id).strip())):
+        raise SliceGuardRefused("turn_token_conversation_mismatch")
     if claims.mode == "per_call":
         # A fixed-header runtime's token lives up to the turn cap; it admits a call
         # only while that turn is alive (state row in_progress for it AND the lock held).
@@ -151,6 +159,49 @@ async def effective_for_turn(*, effective: CardAuthority, control: CardAuthority
     if conversation.card_generation != generation:
         # An older generation's slice is never reused; the next turn reseeds it.
         raise SliceGuardRefused("conversation_slice_generation_stale", retryable=True)
+    return await _narrow_by_conversation(effective, control, slices, scope, conversation)
+
+
+async def effective_for_named_turn(*, card: CardAuthority, effective: CardAuthority, control: CardAuthority,
+                                   slices: Any, registry: Any, application: str, conversation_id: str,
+                                   turn_id: str) -> CardAuthority:
+    """The Effective Card narrowed to the conversation a trusted platform caller names, without a turn token.
+
+    For the named-service relay and the in-process grant check, where there is
+    no Card bearer to pair a token with: the caller is the platform-carried
+    actor, and the Hub verifies against KDCube's registry, on every call, that
+    the conversation is the Card grantor's, of the Card's application, not
+    being deleted, and that ``turn_id`` is its live turn. A missing slice is
+    seeded exactly as at turn start, from the Agent Card ``card`` itself.
+    """
+
+    from connection_hub.delegated_credentials.slices.turn_operation import seed_selection_of
+    from connection_hub.delegated_credentials.slices.turns import (
+        card_generation_of, ensure_conversation_slice, registered_conversation,
+    )
+
+    if registry is None or slices is None:
+        raise SliceGuardRefused("conversation_registry_unavailable", retryable=True)
+    registered = await registered_conversation(registry, card=card, application=application,
+                                               conversation_id=conversation_id)
+    try:
+        alive = await registry.turn_alive(owner_subject=card.grantor_subject, conversation_id=conversation_id,
+                                          turn_id=turn_id)
+    except Exception:  # noqa: BLE001 - an unreadable registry refuses, retryably
+        raise SliceGuardRefused("conversation_registry_unavailable", retryable=True) from None
+    if not alive:
+        raise SliceGuardRefused("turn_not_alive")
+    conversation = await ensure_conversation_slice(
+        store=slices, registry=registry, card=card, application=application, conversation_id=conversation_id,
+        seed_selection=seed_selection_of(card), card_generation=card_generation_of(card),
+        conversation_epoch=int(getattr(registered, "epoch", 0) or 0), registered=registered)
+    scope = dict(grantor_subject=card.grantor_subject, card_access_id=card.access_id,
+                 conversation_id=conversation_id)
+    return await _narrow_by_conversation(effective, control, slices, scope, conversation)
+
+
+async def _narrow_by_conversation(effective: CardAuthority, control: CardAuthority, slices: Any,
+                                  scope: Mapping[str, Any], conversation: Any) -> CardAuthority:
     narrowed = narrow_by_slice(effective, control, conversation)
     # While a Card transaction is undecided, the
     # call is never refused for it; it gets the committed slice AND every
@@ -165,8 +216,8 @@ async def effective_for_turn(*, effective: CardAuthority, control: CardAuthority
     return narrowed
 
 
-__all__ = ["SliceGuardRefused", "card_default_selection", "effective_for_turn", "narrow_by_selection",
-           "narrow_by_slice"]
+__all__ = ["SliceGuardRefused", "card_default_selection", "effective_for_named_turn", "effective_for_turn",
+           "narrow_by_selection", "narrow_by_slice"]
 
 
 # -- The request path (KDCube's delegated surface guard calls this) ------------

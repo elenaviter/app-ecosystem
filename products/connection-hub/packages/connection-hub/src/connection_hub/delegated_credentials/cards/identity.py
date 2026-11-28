@@ -78,6 +78,15 @@ def resident_client_id(application: str, agent_id: str) -> str:
     return f"{RESIDENT_CLIENT_PREFIX}{app}:{agent}"
 
 
+def resident_application(client_id: str) -> str:
+    """The application of a hosted agent's ``kdcube-agent:<app>:<agent>`` client id, or ""."""
+    text = _clean(client_id)
+    if not text.startswith(RESIDENT_CLIENT_PREFIX):
+        return ""
+    application, _, agent = text[len(RESIDENT_CLIENT_PREFIX):].partition(":")
+    return application if application and agent else ""
+
+
 def stable_resident_access_id(
     grantor_subject: str,
     client_id: str,
@@ -227,6 +236,7 @@ class ResidentCallerProfile:
 
 
 __all__ = [
+    "resident_application",
     "AUTOMATION_ACCESS_ID_PREFIX",
     "CARD_KINDS",
     "CARD_KIND_AGENT",

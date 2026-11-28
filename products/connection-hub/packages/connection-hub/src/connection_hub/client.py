@@ -113,6 +113,8 @@ class ConnectionsClient:
         *,
         access_id: str = "",
         delegate_identity: str = "",
+        conversation_id: str = "",
+        turn_id: str = "",
     ) -> dict[str, Any]:
         payload = {
             "client_id": client_id,
@@ -123,6 +125,10 @@ class ConnectionsClient:
             payload["access_id"] = access_id
         if delegate_identity:
             payload["delegate_identity"] = delegate_identity
+        # A call in a conversation names the conversation and its turn.
+        for key, value in (("conversation_id", conversation_id), ("turn_id", turn_id)):
+            if value:
+                payload[key] = value
         response = await self._call(AGENT_GRANT_CHECK, **payload)
         return dict(getattr(response, "object", None) or {})
 

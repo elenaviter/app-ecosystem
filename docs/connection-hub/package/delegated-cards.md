@@ -1159,6 +1159,18 @@ retryable. The store needs no hard links.
   A call with a token is narrowed by that conversation's slice; a call
   without one (outside any conversation, such as an automation run) by the
   Agent Card's defaults.
+- **Named-service checks name the turn by id** (`agent_grant.check`, from the
+  host process or relayed from an isolated runtime). There is no Card bearer
+  on that path to pair a token with: the caller is the platform-carried actor.
+  The call names `conversation_id` and `turn_id`, and on every call Connection
+  Hub checks in KDCube's registry that the conversation is the Card grantor's,
+  of the agent's application and not being deleted, and that the named turn is
+  its live turn; it then narrows by that conversation's slice, seeding a
+  missing slice through the same path and checks as the turn start. Naming one
+  id without the other is refused (`conversation_turn_incomplete`); a call
+  that names no conversation gets the Agent Card's defaults within the
+  Control. The audit records the conversation, the turn and
+  `conversation_verified: registry`.
 - **Seeding.** A slice is created once, from the Agent Card's defaults within
   the current Control, never from a selection the runtime supplies. Before
   seeding, Connection Hub checks KDCube's conversation registry once: the
