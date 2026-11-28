@@ -1207,7 +1207,13 @@ retryable. The store needs no hard links.
   demand) leaves the grant on the Card only and the answer says
   `conversation_slice: {updated: false, reason: consent_conversation_gone}`; a
   conversation of another application refuses the whole consent
-  (`consent_conversation_mismatch`) and nothing is written. A link without an
+  (`consent_conversation_mismatch`) and nothing is written. The registry is
+  read for the Card's grantor, so another user's conversation id reads as not
+  available too (the same Card-only answer; nothing reaches that user). A
+  consent a ReAct subagent asks for names its own child conversation, so it
+  reaches the Card and the child, not the parent conversation where the user
+  works; until subagents resolve to their parent conversation, the user ticks
+  it in the parent conversation's picker. A link without an
   epoch (links built in the runtime do not know it) uses the registry's: a
   conversation created again under the same id between the request and the
   Approve receives the grant.

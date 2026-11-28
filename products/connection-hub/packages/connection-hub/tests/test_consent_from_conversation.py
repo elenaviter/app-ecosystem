@@ -141,3 +141,16 @@ def test_the_link_names_the_conversation_and_its_epoch() -> None:
     plain = parse_qs(urlsplit(connection_hub_grant_url(tenant="t", project="p", client_id="kdcube-agent:app@1-0:main",
                                                        resource="r", claims=[])).query)
     assert "conversation_id" not in plain and "conversation_epoch" not in plain
+
+
+@pytest.mark.asyncio
+async def test_the_composed_slice_store_is_used_when_none_is_bound(tmp_path) -> None:
+    """As in production: only the registry is bound; the slice store is composed beside the Card store."""
+    service, store, _decisions, resident, _, card_service, _ = await _consent_world(tmp_path)
+    # The production persistence exposes the Card store and service it writes through.
+    service._persistence.card_store, service._persistence.card_service = store, card_service
+    service.bind_conversation_registry(Registry(owner=OWNER, application=APPLICATION))
+    assert getattr(service, "_conversation_slices", None) is None
+    assert service._conversation_slice_parts()[0] is not None
+    assert (await _check(service, resident, READ, **TURN))["granted"] is True
+    assert (await _check(service, resident, POST, **TURN))["granted"] is False
