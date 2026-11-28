@@ -154,3 +154,21 @@ async def test_the_composed_slice_store_is_used_when_none_is_bound(tmp_path) -> 
     assert service._conversation_slice_parts()[0] is not None
     assert (await _check(service, resident, READ, **TURN))["granted"] is True
     assert (await _check(service, resident, POST, **TURN))["granted"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_consent_uses_the_composed_slice_store_when_none_is_bound(tmp_path) -> None:
+    """As in production: a consent from c1 reaches c1's slice with only the registry bound."""
+    from connection_hub.delegated_credentials.cards.effect_targets import compose_card_effects
+
+    service, store, _decisions, resident, _, card_service, _ = await _consent_world(tmp_path)
+    service._persistence.card_store, service._persistence.card_service = store, card_service
+    service.bind_conversation_registry(Registry(owner=OWNER, application=APPLICATION))
+    # The composition binds the slice effect with the store the service composes.
+    compose_card_effects(card_service=card_service, card_store=store, grant_store=service._store,
+                         policies=None, slices=service._conversation_slice_parts()[0])
+    assert getattr(service, "_conversation_slices", None) is None
+    assert (await _check(service, resident, POST, **TURN))["granted"] is False
+    answer = await _approve(service, resident, conversation_id="c1")
+    assert answer["ok"] and answer["conversation_slice"]["updated"] is True, answer
+    assert (await _check(service, resident, POST, **TURN))["granted"] is True
