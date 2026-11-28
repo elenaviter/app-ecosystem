@@ -113,7 +113,8 @@ class TurnTokens:
         if card_generation is not None and claims.card_generation != card_generation:
             raise TurnRefused("turn_token_card_generation_mismatch")
         if now >= claims.expires_at:
-            raise TurnRefused("turn_token_expired", retryable=True, status=401)
+            # A renewable token is renewed and retried; a per_call token ends with its turn.
+            raise TurnRefused("turn_token_expired", retryable=claims.mode != "per_call", status=401)
         return claims
 
 
@@ -160,6 +161,52 @@ def slice_epoch_differs(current: ConversationSlice, conversation_epoch: int | No
     return conversation_epoch is not None and int(conversation_epoch) != int(current.conversation_epoch)
 
 
+async def registered_conversation(registry: ConversationRegistry, *, card: Any, application: str,
+                                  conversation_id: str) -> RegisteredConversation:
+    """The conversation as KDCube registers it, owned by the Card's grantor and of this application.
+
+    A conversation being deleted is not registered for the Hub.
+    """
+    try:
+        registered = await registry.conversation(owner_subject=card.grantor_subject, conversation_id=conversation_id)
+    except Exception:
+        raise TurnRefused("conversation_registry_unavailable", retryable=True, status=503) from None
+    if registered is None or registered.owner_subject != card.grantor_subject:
+        raise TurnRefused("conversation_not_owned")
+    if registered.application != application:
+        raise TurnRefused("conversation_application_mismatch")
+    return registered
+
+
+async def ensure_conversation_slice(
+    *, store: Any, registry: ConversationRegistry, card: Any, application: str, conversation_id: str,
+    seed_selection: Mapping[str, Any], card_generation: int, conversation_epoch: int | None = None,
+    registered: RegisteredConversation | None = None,
+) -> ConversationSlice:
+    """The conversation's slice, seeded from ``seed_selection`` after the registry check when it is missing.
+
+    Reseeded when the slice belongs to another Card generation or another
+    deletion epoch of the same conversation id. The turn operation and the
+    named-service check seed only through here, with the same refusals.
+    """
+    current = await store.read(grantor_subject=card.grantor_subject, card_access_id=card.access_id,
+                               conversation_id=conversation_id)
+    if (current is not None and current.card_generation == card_generation
+            and not slice_epoch_differs(current, conversation_epoch)):
+        return current
+    if registered is None:
+        registered = await registered_conversation(registry, card=card, application=application,
+                                                   conversation_id=conversation_id)
+    seeded = ConversationSlice(grantor_subject=card.grantor_subject, card_access_id=card.access_id,
+                               conversation_id=conversation_id, card_generation=card_generation,
+                               base_card_revision=card.card_revision, selection=seed_selection,
+                               conversation_epoch=int(getattr(registered, "epoch", 0) or 0))
+    try:
+        return await seed_slice(store, seeded, current=current, conversation_epoch=conversation_epoch)
+    except SliceStoreError as exc:
+        raise TurnRefused(exc.reason, retryable=True, status=409) from None
+
+
 async def begin_turn(
     *, store: BundleStorageConversationSliceStore, registry: ConversationRegistry, tokens: TurnTokens,
     card: Any, application: str, conversation_id: str, turn_id: str, seed_selection: Mapping[str, Any],
@@ -194,28 +241,9 @@ async def begin_turn(
             raise TurnRefused("turn_not_alive")
     # An undecided Card transaction's marker does
     # not block the turn; the guard applies committed AND prepared meanwhile.
-    current = await store.read(grantor_subject=card.grantor_subject, card_access_id=card.access_id,
-                               conversation_id=conversation_id)
-    if (current is None or current.card_generation != card_generation
-            or slice_epoch_differs(current, conversation_epoch)):
-        # One registry check, when the slice is (re)seeded; never per turn.
-        try:
-            registered = await registry.conversation(owner_subject=card.grantor_subject,
-                                                     conversation_id=conversation_id)
-        except Exception:
-            raise TurnRefused("conversation_registry_unavailable", retryable=True, status=503) from None
-        if registered is None or registered.owner_subject != card.grantor_subject:
-            raise TurnRefused("conversation_not_owned")
-        if registered.application != application:
-            raise TurnRefused("conversation_application_mismatch")
-        seeded = ConversationSlice(grantor_subject=card.grantor_subject, card_access_id=card.access_id,
-                                   conversation_id=conversation_id, card_generation=card_generation,
-                                   base_card_revision=card.card_revision, selection=seed_selection,
-                                   conversation_epoch=int(getattr(registered, "epoch", 0) or 0))
-        try:
-            current = await seed_slice(store, seeded, current=current, conversation_epoch=conversation_epoch)
-        except SliceStoreError as exc:
-            raise TurnRefused(exc.reason, retryable=True, status=409) from None
+    current = await ensure_conversation_slice(
+        store=store, registry=registry, card=card, application=application, conversation_id=conversation_id,
+        seed_selection=seed_selection, card_generation=card_generation, conversation_epoch=conversation_epoch)
     token = tokens.issue(TurnClaims(card_access_id=card.access_id, conversation_id=conversation_id,
                                     turn_id=turn_id, turn_started_at=started_at,
                                     expires_at=(started_at + TURN_CAP_SECONDS if mode == "per_call"
@@ -226,6 +254,7 @@ async def begin_turn(
 
 __all__ = [
     "ConversationRegistry", "RegisteredConversation", "TOKEN_SECONDS", "TURN_CAP_SECONDS", "TurnClaims",
-    "TurnRefused", "TurnTokens", "begin_turn", "card_generation_of", "seed_slice", "slice_epoch_differs",
+    "TurnRefused", "TurnTokens", "begin_turn", "card_generation_of", "ensure_conversation_slice",
+    "registered_conversation", "seed_slice", "slice_epoch_differs",
     "turn_tokens_from_secret",
 ]
