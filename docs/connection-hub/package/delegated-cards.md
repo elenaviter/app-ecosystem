@@ -1193,7 +1193,24 @@ retryable. The store needs no hard links.
 - **Consent in a conversation** writes the Agent Card (the new default) and
   that conversation's slice in one Card transaction; the slice change is the
   transaction's `conversation_slice` effect, so both apply or neither does.
-  Other existing conversations do not get the permission.
+  Other existing conversations do not get the permission. The approval names
+  the conversation by `conversation_id` (and `conversation_epoch` when the
+  link knows it): every consent link a hosted agent's demand produces carries
+  the conversation the demand was raised in, taken from the demand's request
+  context (a resident gateway call names it in `x-connection-hub-conversation`
+  beside its turn token), never from what the UI has open. Before the
+  transaction, Connection Hub checks the conversation in KDCube's registry (the
+  Card grantor's, of the agent's application; no live turn is needed) and
+  seeds its slice if missing. The slice gains what the Card gains: the
+  operation, its bridge tools, and the claims. A conversation that no longer
+  exists (deleted, being deleted, or created again under the same id since the
+  demand) leaves the grant on the Card only and the answer says
+  `conversation_slice: {updated: false, reason: consent_conversation_gone}`; a
+  conversation of another application refuses the whole consent
+  (`consent_conversation_mismatch`) and nothing is written. A link without an
+  epoch (links built in the runtime do not know it) uses the registry's: a
+  conversation created again under the same id between the request and the
+  Approve receives the grant.
 
 A slice left behind by a deleted conversation grants nothing beyond its Card
 and Control, and a conversation created again under the id never uses it

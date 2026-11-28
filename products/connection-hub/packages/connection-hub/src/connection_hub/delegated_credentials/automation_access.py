@@ -5242,8 +5242,20 @@ class AutomationAccessService:
         _authorize_agent_card: Callable[[str, str], Awaitable[Any]] | None = None,
         _application_write: bool = False,
         turn_token: str = "",
+        conversation_id: str = "",
+        conversation_epoch: int | None = None,
     ) -> dict[str, Any]:
         """Create a delegated-access grant the current user grants to a client.
+
+        A hosted agent's consent given from a conversation names it by
+        ``conversation_id`` (and the deletion epoch the demand was raised
+        under, when known): what is granted joins that conversation's slice in
+        the same Card transaction, after the conversation is checked in
+        KDCube's registry. A conversation that no longer exists leaves the
+        grant on the Card only (the default for new conversations) and says
+        so; one of another user or application refuses the whole consent.
+        ``turn_token`` names the conversation the same way for a trusted
+        runtime caller; no caller passes it today.
 
         ``client_id`` is normally omitted — a fresh random ``automation:…`` client
         is minted per grant. When a caller passes a DETERMINISTIC client_id (a
@@ -5780,11 +5792,19 @@ class AutomationAccessService:
             # standard authority and durable capability selection are aligned
             # by update_access and committed together, with the same bearer.
             # First issuance/rotation belongs to the enlisted lifecycle.
-            # A consent given in a conversation names it by the turn
-            # token; the conversation's slice gains exactly what was granted,
-            # in the same Card decision.
+            # A consent given in a conversation names it (by id from the
+            # demand's link, or by a trusted runtime's turn token); the
+            # conversation's slice gains exactly what was granted, bridges
+            # included, in the same Card decision.
             slice_effects: list[dict[str, Any]] = []
-            if _clean(turn_token):
+            conversation_outcome: dict[str, Any] | None = None
+            if _clean(conversation_id) and not _clean(turn_token):
+                # Checked and seeded before the Card transaction takes its keys.
+                conversation_outcome = await self._consent_conversation(
+                    existing, conversation_id=_clean(conversation_id), conversation_epoch=conversation_epoch)
+                if conversation_outcome.get("refused"):
+                    return conversation_outcome["refused"]
+            if _clean(turn_token) or (conversation_outcome or {}).get("updated"):
                 from .descriptor_agent_card import DescriptorAgentCardRefused
                 try:
                     # What this consent adds to the Card, including the
@@ -5803,7 +5823,7 @@ class AutomationAccessService:
                         if bridges:
                             operations_added[resource] = sorted(bridges | set(operations_added.get(resource, ())))
                     slice_effects = [await self._consent_slice_effect(
-                        existing, turn_token=turn_token, granted={
+                        existing, turn_token=turn_token, conversation_id=_clean(conversation_id), granted={
                             "resource_grants": added(selected_resource_grants, existing.resource_grants),
                             "resource_operations": operations_added,
                             "named_service_operations": (dict(named_service_operations)
@@ -5827,7 +5847,9 @@ class AutomationAccessService:
                 return saved
             current = await self._load_record_any_state(existing.access_id, grantor_subject=grantor_subject)
             token = current[0].access_token if current is not None and current[1] == CARD_STATE_ACTIVE else ""
-            return {**saved, "access_token": token,
+            outcome = ({"conversation_slice": {key: value for key, value in conversation_outcome.items()
+                                               if key != "refused"}} if conversation_outcome else {})
+            return {**saved, **outcome, "access_token": token,
                     "authorization_header": f"Bearer {token}" if token else ""}
         if existing is not None and self._managed_direct_write_refused() is not None:
             # W727: a grant onto a managed Card (the caller's own My Card, or a bound agent Card the
@@ -11775,7 +11797,56 @@ class AutomationAccessService:
             tokens = turn_tokens_from_secret(getattr(self, "_grantor_authority_secret", ""))
         return store, tokens
 
-    async def _consent_slice_effect(self, card: Any, *, turn_token: str,
+    async def _consent_conversation(self, card: Any, *, conversation_id: str,
+                                    conversation_epoch: int | None) -> dict[str, Any]:
+        """Whether a consent from ``conversation_id`` may update that conversation's slice.
+
+        ``{"updated": True}`` after the registry check, with the slice seeded
+        if it was missing; ``{"updated": False, "reason": ...}`` when the
+        conversation no longer exists (the grant stays on the Card only);
+        ``{"refused": <answer>}`` for a conversation of another user or
+        application, which is a broken or forged link.
+        """
+        from connection_hub.delegated_credentials.cards.identity import resident_application
+        from connection_hub.delegated_credentials.slices.turn_operation import seed_selection_of
+        from connection_hub.delegated_credentials.slices.turns import (
+            TurnRefused, card_generation_of, ensure_conversation_slice, registered_conversation,
+        )
+
+        base = {"conversation_id": conversation_id}
+        application = resident_application(card.client_id)
+        if not application:
+            return {**base, "updated": False, "reason": "consent_conversation_not_an_agent"}
+        store, registry = getattr(self, "_conversation_slices", None), getattr(self, "_conversation_registry", None)
+        if store is None or registry is None:
+            return {**base, "refused": {"ok": False, "error": "conversation_slices_unavailable", "retryable": True,
+                                        "status": 503}}
+        authority = card_authority_from_record(card)
+        try:
+            registered = await registered_conversation(registry, card=authority, application=application,
+                                                       conversation_id=conversation_id)
+        except TurnRefused as exc:
+            if exc.reason == "conversation_not_owned":
+                # The registry knows no such conversation of this user: deleted, or being deleted.
+                return {**base, "updated": False, "reason": "consent_conversation_gone"}
+            if exc.reason == "conversation_application_mismatch":
+                return {**base, "refused": {"ok": False, "error": "consent_conversation_mismatch",
+                                            "retryable": False, "status": 409}}
+            return {**base, "refused": exc.to_dict()}
+        if conversation_epoch is not None and int(conversation_epoch) != int(registered.epoch or 0):
+            # Deleted and created again under the same id since the request was raised.
+            return {**base, "updated": False, "reason": "consent_conversation_gone"}
+        try:
+            await ensure_conversation_slice(
+                store=store, registry=registry, card=authority, application=application,
+                conversation_id=conversation_id, seed_selection=seed_selection_of(authority),
+                card_generation=card_generation_of(authority), conversation_epoch=int(registered.epoch or 0),
+                registered=registered)
+        except TurnRefused as exc:
+            return {**base, "refused": exc.to_dict()}
+        return {**base, "updated": True}
+
+    async def _consent_slice_effect(self, card: Any, *, turn_token: str, conversation_id: str = "",
                                     granted: Mapping[str, Any]) -> dict[str, Any]:
         from connection_hub.delegated_credentials.descriptor_agent_card import DescriptorAgentCardRefused
         from connection_hub.delegated_credentials.slices.consent import conversation_slice_effect
@@ -11783,15 +11854,16 @@ class AutomationAccessService:
         from connection_hub.delegated_credentials.slices.turns import TurnRefused
 
         store, tokens = self._conversation_slice_parts()
-        if store is None or tokens is None:
+        if store is None or (turn_token and tokens is None):
             raise DescriptorAgentCardRefused("conversation_slices_unavailable", retryable=True, status=503)
         try:
             from connection_hub.delegated_credentials.slices.turns import card_generation_of
 
-            claims = tokens.verify(turn_token, card_access_id=card.access_id, now=int(time.time()),
-                                   card_generation=card_generation_of(card))
+            if turn_token:
+                conversation_id = tokens.verify(turn_token, card_access_id=card.access_id, now=int(time.time()),
+                                                card_generation=card_generation_of(card)).conversation_id
             granted = {key: value for key, value in granted.items() if value}
-            return await conversation_slice_effect(store, card=card, conversation_id=claims.conversation_id,
+            return await conversation_slice_effect(store, card=card, conversation_id=conversation_id,
                                                    granted=granted)
         except TurnRefused as exc:
             raise DescriptorAgentCardRefused(exc.reason, retryable=exc.retryable, status=exc.status) from None
