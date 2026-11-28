@@ -181,6 +181,26 @@ Exactly two writers change it:
 A user's sync, Save or consent never writes the Control. An administrator's
 edit therefore reaches every user's next governed call at once.
 
+**The application publishes first.** Before an administrator opens the shared
+Control (`control_card_get`) or saves it (`delegated_access_update`), both with
+its `holder_subject`, the Hub asks the platform to publish the agent's current
+descriptor, through the publisher the platform binds only for requests routed
+to the Hub (`get_current_descriptor_control_publisher()` in the SDK). The agent
+comes from the stored Control's `issuer_ref`, never from the request. The call
+is made outside any Card key; under one it is refused with
+`card_lock_order_violation`. The application publishes as its own deployment
+(the application holder is the recorded actor), from its effective props, and
+only when it is ready in that process.
+
+| Answer | The read | The Save |
+| --- | --- | --- |
+| `published` (the Control changed) | shows the new Control and says "The agent's descriptor changed; review the new Control" | refused, `descriptor_control_changed` (409); nothing is written and the editor stays pinned until the Control is reloaded |
+| `unchanged`, or `recent` (the same agent was answered within 10 s; only an open is debounced) | shows the Control | saved |
+| `busy` (a deployment is publishing), `unavailable` (the app is not ready here), `not_bound` (the platform has no publisher), `failed`, `refused:<reason>` | shows the stored Control with its revision and the time it was written, and says it may be older than the descriptor | saved against the stored Control, as before |
+
+Each read reports the answer as `descriptor_publication` (`state`, `current`,
+`control_changed`, `published_revision`, `published_at`).
+
 An Agent Card write (an owner's Save, a picker selection, a consent) is checked
 against the live Control and re-pins the Card to its revision. That revision is
 reserved through the Card decision; when the Control moves between the read and

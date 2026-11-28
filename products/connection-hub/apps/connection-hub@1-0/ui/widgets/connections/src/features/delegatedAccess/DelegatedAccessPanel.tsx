@@ -144,6 +144,7 @@ import type {
   DelegatedCatalogDrift,
   DelegatedOutsideControl,
   DelegatedAgentSyncRefusal,
+  DelegatedDescriptorPublication,
   DelegatedControlCardAuthority,
   DelegatedControlCardBinding,
   DelegatedInvocationPolicy,
@@ -201,6 +202,7 @@ import {
   pinAtStart,
   withLinkedOperation,
 } from './cardFreshness';
+import { DESCRIPTOR_CONTROL_CHANGED, descriptorPublicationNotice } from './descriptorPublication';
 import {
   linkedControlOpenTarget,
   projectPersonControlCoordinates,
@@ -1117,6 +1119,22 @@ function CatalogDriftNotice({ drift }: { drift?: DelegatedCatalogDrift }) {
 
 /** W38: choices this Card keeps that its Control no longer allows, and a
  *  refused descriptor sync. Both come from the server; the panel only renders. */
+function DescriptorPublicationBanner({ publication }: { publication?: DelegatedDescriptorPublication }) {
+  const notice = descriptorPublicationNotice(publication);
+  if (!notice) return null;
+  return (
+    <div
+      className={`notice descriptor-publication-notice${notice.tone === 'warn' ? ' notice-warn' : ''}`}
+      role="status"
+      data-testid="descriptor-publication-notice"
+      style={{ marginTop: 10, marginBottom: 10 }}
+    >
+      <strong>{notice.title}</strong>
+      <div>{notice.body}</div>
+    </div>
+  );
+}
+
 function ControlNarrowingNotice({
   outside,
   refusal,
@@ -3680,7 +3698,9 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
         // No automatic re-read (operator, 14:50); "Reload this Card" reads it.
         editBaseRevision.current = pinAfterRefusal(editBaseRevision.current);
         setEditRefusedStale(true);
-        setEditActionError(STALE_EDIT_MESSAGE);
+        setEditActionError(updated?.error === DESCRIPTOR_CONTROL_CHANGED && updated?.message
+          ? `Save was not applied: ${updated.message} Reload this Control; your draft is kept until then.`
+          : STALE_EDIT_MESSAGE);
         return;
       }
       setEditActionError(isBoardRestarting(updated?.error)
@@ -5766,6 +5786,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
             </div>
           ) : null}
           <CatalogDriftNotice drift={cardCatalogDrift(record)} />
+          <DescriptorPublicationBanner publication={record.descriptor_publication} />
           <ControlNarrowingNotice
             outside={linkedControlCard(record)?.outside_control}
             refusal={record.agent_sync_refusal || linkedControlCard(record)?.agent_sync_refusal}
