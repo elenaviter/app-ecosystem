@@ -3151,6 +3151,26 @@ async def _describe_authorities(entrypoint: Any) -> Dict[str, Any]:
     return {"ok": True, "platform": platform_row, "authorities": authorities_out, "discovered": discovered}
 
 
+def _agent_conversation(request: Any, client_id: str) -> str:
+    """The conversation a resident agent's gateway call names, for its consent link; "" for other clients."""
+    from connection_hub.delegated_credentials.consent_denial import request_conversation_id
+
+    return request_conversation_id(request) if str(client_id or "").startswith("kdcube-agent:") else ""
+
+
+def _consent_conversation(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """The conversation a hosted agent's consent was raised in, as its link names it."""
+    conversation_id = str(payload.get("conversation_id") or "").strip()
+    if not conversation_id:
+        return {}
+    epoch = payload.get("conversation_epoch")
+    try:
+        epoch = int(epoch) if epoch not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ValueError("conversation_epoch must be an integer") from None
+    return {"conversation_id": conversation_id, "conversation_epoch": epoch}
+
+
 _DESCRIPTOR_PUBLICATION = DescriptorControlPublication()
 
 
@@ -5545,6 +5565,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             request_authority_revision=authority_revision,
                             request_approval_ticket=approval_ticket,
                             approval_context=admission.approval_context,
+                            conversation_id=_agent_conversation(request, view.client_id),
                         )
                     )
                 ),
@@ -5559,6 +5580,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                         outer_operation=admission.operation,
                         invocation_policy="choose",
                         invocation_change_id=change_id,
+                        conversation_id=_agent_conversation(request, view.client_id),
                     )
                 ),
                 replay_claims=replay_claims,
@@ -6107,6 +6129,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     outer_operation=decision.tool.name,
                     invocation_policy="choose",
                     invocation_change_id=invocation_id,
+                    conversation_id=_agent_conversation(request, view.client_id),
                 )
             ),
         )
@@ -8345,6 +8368,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                         merge_existing=not replace,
                         expected_card_revision=expected_card_revision,
                         _authorize_agent_card=authorize_agent_card,
+                        # The conversation the consent demand was raised in; the Hub checks it.
+                        **_consent_conversation(payload),
                     )
                 except ValueError as exc:
                     result = {"ok": False, "error": "invalid_delegated_access_request", "message": str(exc)}

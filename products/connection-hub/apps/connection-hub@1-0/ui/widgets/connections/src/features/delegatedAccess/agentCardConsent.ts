@@ -41,6 +41,11 @@ export interface AgentCardConsentRequest {
   requestCardRevision?: number;
   requestAuthorityRevision?: string;
   approvalContext?: Record<string, string>;
+  /** The conversation the demand was raised in: the approval also adds the grant
+   *  to that conversation's selection, after Connection Hub checks it. */
+  conversationId?: string;
+  /** The conversation's deletion epoch when the demand was raised, if known. */
+  conversationEpoch?: number;
 }
 
 /** A hosted KDCube agent's client id. Operator, 2026-11-07: "W1018 i am sure
@@ -86,7 +91,17 @@ export function agentCardConsentFromParams(get: (key: string) => string): AgentC
     approvalContext: optional('approval_application_id')
       ? { application_id: get('approval_application_id').trim() }
       : undefined,
+    ...conversationOf(get),
   };
+}
+
+/** The demand's conversation, present only when the link names one. */
+function conversationOf(get: (key: string) => string): Pick<AgentCardConsentRequest, 'conversationId' | 'conversationEpoch'> {
+  const conversationId = get('conversation_id').trim();
+  if (!conversationId) return {};
+  const raw = get('conversation_epoch').trim();
+  const epoch = Number.parseInt(raw, 10);
+  return raw && Number.isFinite(epoch) ? { conversationId, conversationEpoch: epoch } : { conversationId };
 }
 
 /** Props win over the URL, as for the other entrances (an embedded frame may not allow URL mutation). */
@@ -462,4 +477,10 @@ export function controlUnavailable(control: { state?: string; fail_closed?: bool
 /** Door claims the request asks for that the Card does not hold yet. */
 export function newRequestedClaims(heldClaims: readonly string[], requested: readonly string[]): string[] {
   return requested.filter((claim) => !heldClaims.includes(claim));
+}
+
+/** The approval changed the agent's Card but not the conversation that asked, which no longer exists. */
+export function conversationNotUpdated(answer: unknown): boolean {
+  const outcome = (answer as { conversation_slice?: { updated?: unknown; reason?: unknown } } | null)?.conversation_slice;
+  return Boolean(outcome && outcome.updated === false && outcome.reason === 'consent_conversation_gone');
 }

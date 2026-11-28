@@ -26,6 +26,7 @@ import {
   consentRequirements,
   controlNamedOperations,
   controlUnavailable,
+  conversationNotUpdated,
   newRequestedClaims,
   operationInControl,
   outerOperationInControl,
@@ -131,6 +132,7 @@ export function AgentCardConsentReview({
   ));
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [conversationGone, setConversationGone] = useState(false);
   const [error, setError] = useState('');
   // What the last refusal named outside the Control, and the Card revision it
   // reported, so "approve without it" starts from the Card as it is now.
@@ -242,6 +244,7 @@ export function AgentCardConsentReview({
       const answer = await postOp<Record<string, unknown>>('delegated_agent_grant_create', agentGrantWirePayload({
         ...first,
         expectedCardRevision: revision,
+        conversationId: request.conversationId, conversationEpoch: request.conversationEpoch,
         extras: rest.map((grant) => ({
           resource: grant.resource, claims: grant.claims, resourceOperations: grant.resourceOperations,
           namedServiceOperations: grant.namedServiceOperations,
@@ -260,6 +263,7 @@ export function AgentCardConsentReview({
         }
         return false;
       }
+      if (conversationNotUpdated(answer)) setConversationGone(true);
       setDone(true);
       onApproved();
       return true;
@@ -532,7 +536,11 @@ export function AgentCardConsentReview({
         </button>
       ) : null}
       {done ? (
-        <div className="notice" role="status">Approved. The agent&apos;s Card now allows this; go back and retry the request.</div>
+        <div className="notice" role="status">
+          {conversationGone
+            ? 'Approved for new conversations. The conversation that asked is not available any more, so only the agent\'s Card changed.'
+            : 'Approved. The agent\'s Card now allows this; go back and retry the request.'}
+        </div>
       ) : null}
       <div className="row pending-actions">
         <button className="btn" type="button" disabled={!canApprove} onClick={() => void approve()}>
