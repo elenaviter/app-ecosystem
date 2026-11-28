@@ -479,7 +479,7 @@ export function newRequestedClaims(heldClaims: readonly string[], requested: rea
   return requested.filter((claim) => !heldClaims.includes(claim));
 }
 
-/** The approval changed the agent's Card but not the conversation that asked, which no longer exists. */
+/** The approval changed the agent's Card but not the conversation that asked, which is not available. */
 export function conversationNotUpdated(answer: unknown): boolean {
   const outcome = (answer as { conversation_slice?: { updated?: unknown; reason?: unknown } } | null)?.conversation_slice;
   return Boolean(outcome && outcome.updated === false && outcome.reason === 'consent_conversation_gone');

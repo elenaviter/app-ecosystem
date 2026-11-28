@@ -5816,10 +5816,20 @@ class AutomationAccessService:
 
                     operations_added = added(selected_resource_operations, existing.resource_operations)
                     requested_named = named_service_operations if isinstance(named_service_operations, Mapping) else {}
-                    for resource in requested_named:
-                        # The conversation may lack a bridge the Card already holds:
-                        # the consented operation needs its resource's bridge tools.
-                        bridges = set(selected_resource_operations.get(resource, ()))
+                    from connection_hub.delegated_credentials.agent_capability_sync import (
+                        _named_service_outer_operations,
+                    )
+
+                    for resource, namespaces in requested_named.items():
+                        # The conversation may lack a bridge the Card already holds: add the
+                        # bridge tools the consented operations need, and no other tool the
+                        # Card holds on that resource (the conversation may have dropped it).
+                        configured = self._configured_resource(resource, config=catalog_config)
+                        tools = [tool.name for tool in (getattr(configured, "tools", None) or ())]
+                        inner = {str(operation) for operations in dict(namespaces or {}).values()
+                                 if isinstance(operations, (list, tuple, set, frozenset)) for operation in operations}
+                        bridges = (_named_service_outer_operations(inner, tools)
+                                   & set(selected_resource_operations.get(resource, ())))
                         if bridges:
                             operations_added[resource] = sorted(bridges | set(operations_added.get(resource, ())))
                     slice_effects = [await self._consent_slice_effect(
@@ -11758,7 +11768,7 @@ class AutomationAccessService:
                 return effective, {"turn_error": "conversation_application_mismatch", "retryable": False}
             narrowed = await effective_for_named_turn(
                 card=composition.caller_card, effective=effective, control=composition.control_card,
-                slices=getattr(self, "_conversation_slices", None),
+                slices=self._conversation_slice_parts()[0],
                 registry=getattr(self, "_conversation_registry", None), application=application,
                 conversation_id=conversation_id, turn_id=turn_id)
         except (SliceGuardRefused, TurnRefused) as exc:
@@ -11817,7 +11827,7 @@ class AutomationAccessService:
         application = resident_application(card.client_id)
         if not application:
             return {**base, "updated": False, "reason": "consent_conversation_not_an_agent"}
-        store, registry = getattr(self, "_conversation_slices", None), getattr(self, "_conversation_registry", None)
+        store, registry = self._conversation_slice_parts()[0], getattr(self, "_conversation_registry", None)
         if store is None or registry is None:
             return {**base, "refused": {"ok": False, "error": "conversation_slices_unavailable", "retryable": True,
                                         "status": 503}}
