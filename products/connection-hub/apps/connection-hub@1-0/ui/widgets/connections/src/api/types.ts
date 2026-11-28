@@ -235,6 +235,18 @@ export interface DelegatedAgentSyncRefusal {
   descriptor_revision?: string;
 }
 
+/** What the agent's application answered when asked to publish its descriptor
+ *  before an administrator opened or saved its shared descriptor Control. */
+export interface DelegatedDescriptorPublication {
+  state: 'published' | 'unchanged' | 'recent' | 'busy' | 'unavailable' | 'not_bound' | 'failed' | string;
+  /** The Control shown carries the application's current descriptor. */
+  current?: boolean;
+  /** Publishing first changed the Control. */
+  control_changed?: boolean;
+  published_revision?: number;
+  published_at?: string;
+}
+
 export interface DelegatedControlCardView {
   state: 'not_controlled' | 'active' | 'unavailable' | string;
   /** False when this viewer may not open the linked Control
@@ -347,6 +359,8 @@ export interface DelegatedAccessRecord {
   catalog_drift?: DelegatedCatalogDrift;
   /** The last refused descriptor sync of this agent, if any. */
   agent_sync_refusal?: DelegatedAgentSyncRefusal;
+  /** An application's shared descriptor Control: what its application answered when asked to publish first. */
+  descriptor_publication?: DelegatedDescriptorPublication;
   /** Invocation limits live beside card authority and are enforced immediately
    *  before the operation is admitted. An absent row means reusable. */
   invocation_policies?: DelegatedInvocationPolicy[];
