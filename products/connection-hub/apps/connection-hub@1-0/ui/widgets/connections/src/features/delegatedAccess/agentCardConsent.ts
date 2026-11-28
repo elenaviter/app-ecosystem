@@ -1,5 +1,6 @@
 import type { DelegatedControlCardAuthority } from '../../api/types';
 import { controlKeepsCallerOperation } from './controlCardPreview.ts';
+import { controlAllowsNamedOperation } from './objectActionCeiling.ts';
 import { focusedGrantArgs, type InvocationMode } from './invocationChoice.ts';
 
 /**
@@ -299,7 +300,7 @@ export function operationInControl(
 ): boolean {
   if (!namespace || !operation || controlOperations === null) return true;
   const allowed = [...(controlOperations[namespace] || []), ...(controlOperations['*'] || [])];
-  return allowed.includes('*') || allowed.includes(operation);
+  return controlAllowsNamedOperation(allowed, operation);
 }
 
 export interface AgentCardConsentGrantInput {

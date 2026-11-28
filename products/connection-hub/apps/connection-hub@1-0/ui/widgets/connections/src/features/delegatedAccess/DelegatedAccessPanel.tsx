@@ -1,5 +1,5 @@
 import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { controlNarrowingRows, controlNarrowingSource } from './controlNarrowing';
+import { controlNarrowingRows, controlNarrowingSource, outsideRowKey, outsideRowRemovable, removedOutsideControl } from './controlNarrowing';
 import { CONNECTORS_OWNER_ONLY_NOTE, connectorsOwnerOnly, isConnectorResource } from './connectorOwnership';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { PaneGroup } from '../../components/Pane';
@@ -1143,9 +1143,14 @@ function CatalogDriftNotice({ drift }: { drift?: DelegatedCatalogDrift }) {
 function ControlNarrowingNotice({
   outside,
   refusal,
+  removed,
+  onToggleRemove,
 }: {
   outside?: DelegatedOutsideControl;
   refusal?: DelegatedAgentSyncRefusal;
+  /** While editing: the outside-Control choices the owner removes with this Save. */
+  removed?: ReadonlySet<string>;
+  onToggleRemove?: (key: string) => void;
 }) {
   const rows = controlNarrowingRows(outside);
   if (!rows.length && !refusal) return null;
@@ -1172,14 +1177,33 @@ function ControlNarrowingNotice({
           <details>
             <summary>{rows.length === 1 ? '1 choice' : `${rows.length} choices`}</summary>
             <ul className="catalog-drift-list">
-              {rows.map((row) => (
-                <DriftCatalogRow
-                  key={`outside-${driftLabel(row)}`}
-                  row={row}
-                  removed
-                  caption="Inactive now; it stays on this Card when you save and applies again once the Control allows it."
-                />
-              ))}
+              {rows.map((row) => {
+                const key = outsideRowKey(row);
+                const removing = Boolean(removed?.has(key));
+                return (
+                  <li key={`outside-${driftLabel(row)}`} style={{ listStyle: 'none' }}>
+                    <ul className="catalog-drift-list" style={{ margin: 0, padding: 0 }}>
+                      <DriftCatalogRow
+                        row={row}
+                        removed
+                        caption={removing
+                          ? 'Removed from this Card when you save.'
+                          : 'Inactive now; it stays on this Card when you save and applies again once the Control allows it.'}
+                      />
+                    </ul>
+                    {onToggleRemove && outsideRowRemovable(row) ? (
+                      <button
+                        className="btn btn-small"
+                        type="button"
+                        data-testid="remove-outside-control"
+                        onClick={() => onToggleRemove(key)}
+                      >
+                        {removing ? 'Keep on card' : 'Remove from card'}
+                      </button>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           </details>
         </div>
@@ -1306,6 +1330,13 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const editBaseCatalog = useRef<string | null>(null);
   const editRequest = useRef<string | null>(null);
   const [editRefusedStale, setEditRefusedStale] = useState(false);
+  // The outside-Control choices the owner removes with this Save (outsideRowKey).
+  const [editRemovedOutside, setEditRemovedOutside] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleRemovedOutside = (key: string) => setEditRemovedOutside((current) => {
+    const next = new Set(current);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
   const [openReadError, setOpenReadError] = useState('');
   // W360: while a project person's or invitation's Control Card is edited,
   // the catalog it is offered leaves out what the service marks
@@ -2445,6 +2476,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     editBaseRevision.current = pinAtStart(item);
     editBaseCatalog.current = catalogPinAtStart(item);
     setEditRefusedStale(false);
+    setEditRemovedOutside(new Set());
     const picks: Record<string, boolean> = {};
     Object.entries(item.resource_grants || {}).forEach(([resource, grants]) => {
       grants.forEach((claim) => { picks[`${resource}:${claim}`] = true; });
@@ -3162,6 +3194,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     editBaseRevision.current = null;
     editBaseCatalog.current = null;
     setEditRefusedStale(false);
+    setEditRemovedOutside(new Set());
     setEditingAccessId(null);
     setEditPicks({});
     setEditResourceOperations({});
@@ -3648,6 +3681,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       projectAgentCard: projectAgentCard || undefined,
       projectControlCard: projectControlCard || undefined,
       invocationModes,
+      removedOutsideControl: removedOutsideControl(
+        controlNarrowingRows(linkedControlCard(item)?.outside_control), editRemovedOutside),
     };
     // W755: one Save is one request and one project transaction. A refusal changes nothing and keeps the draft.
     // Operator, 2026-10-11 21:03Z: "the card version is comapred to server. if on server newer exist this is
@@ -5783,6 +5818,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           <ControlNarrowingNotice
             outside={linkedControlCard(record)?.outside_control}
             refusal={record.agent_sync_refusal || linkedControlCard(record)?.agent_sync_refusal}
+            removed={editingAccessId === record.access_id ? editRemovedOutside : undefined}
+            onToggleRemove={editingAccessId === record.access_id ? toggleRemovedOutside : undefined}
           />
           {/* W681: the My Card's GitHub link stays in view while the Card is edited; Edit never hides it. */}
           {isMyCard(record)
