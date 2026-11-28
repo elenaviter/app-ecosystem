@@ -108,6 +108,8 @@ export const STALE_EDIT_REFUSALS: ReadonlySet<string> = new Set([
   'delegated_card_save_conflict',
   'delegated_card_revision_conflict',
   'consent_catalog_changed',
+  // The agent's application published a newer descriptor Control before this Save.
+  'descriptor_control_changed',
 ]);
 
 export function isStaleEditRefusal(result: { status?: number; error?: string } | null | undefined): boolean {

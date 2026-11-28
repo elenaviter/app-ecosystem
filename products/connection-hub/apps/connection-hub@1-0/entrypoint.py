@@ -55,6 +55,11 @@ from kdcube_ai_app.infra.redis.one_time_state import (
     is_custody_failure,
 )
 from connection_hub.delegated_credentials.controls.descriptor_control import is_application_authority_subject
+from connection_hub.delegated_credentials.controls.descriptor_publication import (
+    DescriptorControlPublication,
+    DescriptorPublication,
+    descriptor_control_changed_refusal,
+)
 from connection_hub.delegated_credentials.cards.cache import DelegatedCardRuntimeCache
 from connection_hub.delegated_credentials.cards.composition import (
     CardTransactionsUnavailable,
@@ -3127,6 +3132,59 @@ async def _describe_authorities(entrypoint: Any) -> Dict[str, Any]:
     return {"ok": True, "platform": platform_row, "authorities": authorities_out, "discovered": discovered}
 
 
+_DESCRIPTOR_PUBLICATION = DescriptorControlPublication()
+
+
+async def _publish_descriptor_control_first(
+    entrypoint: Any, service: Any, user: Mapping[str, Any], *, control_id: str, holder_subject: str,
+    debounce: bool,
+) -> Optional[DescriptorPublication]:
+    """Ask the agent's application to publish its descriptor before an administrator reads or saves it.
+
+    None when the request is not about an application's shared descriptor
+    Control. Called outside any Card key: the platform's publisher takes the
+    application's publication lock and calls this Hub back.
+    """
+
+    if not holder_subject:
+        return None
+    target = await service.descriptor_control_target(
+        user, control_id=control_id, holder_subject=holder_subject)
+    if target is None:
+        return None
+    tenant, project = _runtime_tenant_project(entrypoint)
+    if (target.tenant, target.project) != (tenant, project):
+        return DescriptorPublication("unavailable")
+    from kdcube_ai_app.apps.chat.sdk.infra.descriptor_control_publisher import (
+        get_current_descriptor_control_publisher,
+    )
+
+    return await _DESCRIPTOR_PUBLICATION.publish_first(
+        get_current_descriptor_control_publisher(), tenant=tenant, project=project,
+        application=target.application, agent=target.agent, debounce=debounce)
+
+
+async def _with_descriptor_publication(
+    service: Any, result: Any, publication: Optional[DescriptorPublication], *, control_id: str,
+    holder_subject: str,
+) -> Any:
+    """Add what the application answered, and the revision and time of the Control shown."""
+
+    if publication is None or not isinstance(result, dict) or result.get("ok") is False:
+        return result
+    access = result.get("access") if isinstance(result.get("access"), Mapping) else {}
+    view = publication.to_dict(
+        published_revision=access.get("card_revision"),
+        published_at=await service.descriptor_control_revision_time(
+            control_id=control_id, holder_subject=holder_subject),
+    )
+    result["descriptor_publication"] = view
+    for key in ("card", "control_card", "access"):
+        if isinstance(result.get(key), dict):
+            result[key]["descriptor_publication"] = view
+    return result
+
+
 def _removed_outside_control(payload: Mapping[str, Any]) -> Optional[Dict[str, Dict[str, list]]]:
     """``removed_outside_control``: resource -> namespace -> operations the owner removes from the Card."""
     raw = payload.get("removed_outside_control")
@@ -6150,11 +6208,14 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         user = _platform_user_payload(self, user_id=user_id)
         if not user:
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
-        return await (await _automation_access_service(self, request)).control_card_get(
-            user,
-            control_id=str(payload.get("control_id") or "").strip(),
-            holder_subject=str(payload.get("holder_subject") or "").strip(),
-        )
+        service = await _automation_access_service(self, request)
+        control_id = str(payload.get("control_id") or "").strip()
+        holder_subject = str(payload.get("holder_subject") or "").strip()
+        publication = await _publish_descriptor_control_first(
+            self, service, user, control_id=control_id, holder_subject=holder_subject, debounce=True)
+        result = await service.control_card_get(user, control_id=control_id, holder_subject=holder_subject)
+        return await _with_descriptor_publication(
+            service, result, publication, control_id=control_id, holder_subject=holder_subject)
 
     @api(
         method="POST",
@@ -7672,6 +7733,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     agent_cards = await self._project_agent_card_access(request)
                     return await agent_cards.authorize_write(user, access_id=access_id, project_ref=project_ref)
 
+                _publication = await _publish_descriptor_control_first(
+                    self, access_service, user, control_id=_access_id_for_log,
+                    holder_subject=str(payload.get("holder_subject") or "").strip(), debounce=False)
+                if _publication is not None and _publication.changed:
+                    # The Save would edit the older descriptor: the administrator reviews the new Control first.
+                    return descriptor_control_changed_refusal(_publication)
                 _result = await access_service.update_access(
                     user,
                     access_id=_access_id_for_log,

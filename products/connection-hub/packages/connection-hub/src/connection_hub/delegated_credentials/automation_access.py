@@ -8572,6 +8572,38 @@ class AutomationAccessService:
             return None, {"ok": False, "error": "control_card_not_found", "status": 404}
         return {"user_id": holder, "roles": list(_as_list(user.get("roles")))}, None
 
+    async def descriptor_control_target(
+        self, user: Mapping[str, Any], *, control_id: str, holder_subject: str,
+    ) -> ApplicationResource | None:
+        """The exact agent whose shared descriptor Control a platform administrator opens or saves.
+
+        None unless ``holder_subject`` names an application's descriptor Control
+        that this administrator may act on; the read and the Save then refuse
+        on their own terms. The agent comes from the stored Control's own
+        issuer_ref, never from the request.
+        """
+
+        acting, refused = await self._application_holder_user(
+            user, control_id=control_id, holder_subject=holder_subject)
+        if acting is None or refused is not None:
+            return None
+        try:
+            loaded = await self._load_record_any_state(_clean(control_id), grantor_subject=_clean(holder_subject))
+            return ApplicationResource.parse(loaded[0].issuer_ref) if loaded is not None else None
+        except (CardUnavailable, ValueError):
+            return None
+
+    async def descriptor_control_revision_time(self, *, control_id: str, holder_subject: str) -> str:
+        """When the shared descriptor Control's current revision was written, or ""."""
+
+        reader = getattr(self._cards(), "current_revision_time", None)
+        if not callable(reader):
+            return ""
+        try:
+            return await reader(_clean(control_id), subject_hash=_subject_key(_clean(holder_subject)))
+        except CardUnavailable:
+            return ""
+
     async def control_card_get(
         self,
         user: Mapping[str, Any],

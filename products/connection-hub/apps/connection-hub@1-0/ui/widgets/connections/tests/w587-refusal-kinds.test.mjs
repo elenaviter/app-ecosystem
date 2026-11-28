@@ -9,12 +9,12 @@ import { isStaleEditRefusal, STALE_EDIT_REFUSALS } from '../src/features/delegat
 
 const panel = readFileSync(new URL('../src/features/delegatedAccess/DelegatedAccessPanel.tsx', import.meta.url), 'utf8')
 
-test('the four moved-Card refusals make an edit stale', () => {
+test('the five moved-Card refusals make an edit stale', () => {
   for (const error of ['delegated_access_precondition_failed', 'delegated_card_save_conflict',
-    'delegated_card_revision_conflict', 'consent_catalog_changed']) {
+    'delegated_card_revision_conflict', 'consent_catalog_changed', 'descriptor_control_changed']) {
     assert.equal(isStaleEditRefusal({ status: 409, error }), true, error)
   }
-  assert.equal(STALE_EDIT_REFUSALS.size, 4)
+  assert.equal(STALE_EDIT_REFUSALS.size, 5)
 })
 
 test('any other refusal is shown as itself and never marks the edit stale', () => {
