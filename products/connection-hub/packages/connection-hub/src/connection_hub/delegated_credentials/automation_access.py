@@ -6690,40 +6690,77 @@ class AutomationAccessService:
         existing: AutomationAccessRecord,
         named_service_operations: Mapping[str, Any],
         resource_grants: Mapping[str, Any],
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Add back held named-service operations (and their held claims) the
-        linked Control excludes, for resources the Save keeps."""
+        *,
+        removed: Mapping[str, Any] | None = None,
+        config: Any = None,
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
+        """Add back the held named-service operations the linked Control excludes, for resources the Save keeps.
+
+        The editor shows such a choice outside the Control and does not send
+        it, so its absence is not a removal. The owner removes one explicitly:
+        ``removed`` names it (resource -> namespace -> operations), and it is
+        not added back. Of the held claims the Control lacks, only those a kept
+        outside operation needs come back. When the Control cannot be read the
+        Save is refused, retryably, rather than turning the keep into a
+        removal: the third value is that refusal.
+        """
+        from connection_hub.delegated_credentials.agent_capability_sync import _named_operation_grants
+
         named = {resource: dict(namespaces) if isinstance(namespaces, Mapping) else namespaces
                  for resource, namespaces in named_service_operations.items()}
         grants = {resource: list(_as_list(values)) for resource, values in resource_grants.items()}
         held = existing.named_service_operations
         if not held.is_exact:
-            return named, grants
+            return named, grants, None
         try:
             control, _composed = await self._compose_with_control(existing)
         except Exception:
-            return named, grants
+            control = None
+            failed = True
+        else:
+            failed = False
+        if failed:
+            return named, grants, {"ok": False, "error": "agent_capability_control_unavailable",
+                                   "retryable": True, "status": 503}
         if control is None or control.named_service_operations.is_all:
-            return named, grants
+            return named, grants, None
+        removed = removed if isinstance(removed, Mapping) else {}
         allowed = control.named_service_operations
         for resource, namespaces in held.operations.items():
             if resource not in grants or not isinstance(named.get(resource), Mapping):
                 continue
-            kept_any = False
+            dropped = removed.get(resource) if isinstance(removed.get(resource), Mapping) else {}
+            kept: dict[str, list[str]] = {}
             for namespace, operations in namespaces.items():
                 inside = set(allowed.operations.get(resource, {}).get(namespace, ()))
-                outside = [operation for operation in operations if operation not in inside]
+                gone = set(_as_list(dropped.get(namespace, [])))
+                outside = [operation for operation in operations if operation not in inside and operation not in gone]
                 if not outside:
                     continue
                 current = list(_as_list(named[resource].get(namespace, [])))
                 named[resource][namespace] = current + [op for op in outside if op not in current]
-                kept_any = True
-            if kept_any:
-                control_claims = set(control.resource_grants.get(resource, ()))
-                for claim in existing.resource_grants.get(resource, ()):
-                    if claim not in control_claims and claim not in grants[resource]:
-                        grants[resource].append(claim)
-        return named, grants
+                kept[namespace] = outside
+            if not kept:
+                continue
+            control_claims = set(control.resource_grants.get(resource, ()))
+            cfg = self._configured_resource(resource, config=config) if config is not None else None
+            policies = getattr(cfg, "named_services", None) if cfg is not None else None
+            needed: set[str] | None = set()
+            for namespace, operations in kept.items():
+                by_operation = _named_operation_grants(policies, namespace) if isinstance(policies, Mapping) else {}
+                for operation in operations:
+                    if operation not in by_operation:
+                        needed = None  # not mapped: keep every held claim the Control lacks
+                        break
+                    needed.update(by_operation[operation])
+                if needed is None:
+                    break
+            for claim in existing.resource_grants.get(resource, ()):
+                if claim in control_claims or claim in grants[resource]:
+                    continue
+                if needed is None or claim in needed:
+                    grants[resource].append(claim)
+        return named, grants, None
 
     async def update_access(
         self,
@@ -6761,6 +6798,7 @@ class AutomationAccessService:
         _person_control: bool = False,
         _authorize_agent_card: Callable[[str, str], Awaitable[Any]] | None = None,
         _through_project: bool = False,
+        removed_outside_control: Mapping[str, Any] | None = None,
         _initial_start: bool = False,
     ) -> dict[str, Any]:
         """Edit a card's authority IN PLACE, whatever family issued it.
@@ -7073,9 +7111,13 @@ class AutomationAccessService:
             # longer allows. The editor shows them outside the Control and never
             # sends them, so the Save must not read their absence as a removal;
             # they stay as provenance and apply again once the Control allows them.
-            named_service_operations, resource_grants = await self._keep_outside_control_choices(
-                existing, named_service_operations, resource_grants
+            # The owner removes one explicitly (``removed_outside_control``).
+            named_service_operations, resource_grants, refused = await self._keep_outside_control_choices(
+                existing, named_service_operations, resource_grants,
+                removed=removed_outside_control, config=catalog_config,
             )
+            if refused is not None:
+                return refused
         resolved = await self._resolve_card_authority(
             user=user,
             existing=existing,
