@@ -2889,6 +2889,23 @@ async def _describe_authorities(entrypoint: Any) -> Dict[str, Any]:
     return {"ok": True, "platform": platform_row, "authorities": authorities_out, "discovered": discovered}
 
 
+def _removed_outside_control(payload: Mapping[str, Any]) -> Optional[Dict[str, Dict[str, list]]]:
+    """``removed_outside_control``: resource -> namespace -> operations the owner removes from the Card."""
+    raw = payload.get("removed_outside_control")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("removed_outside_control must be an object")
+    out: Dict[str, Dict[str, list]] = {}
+    for resource, namespaces in raw.items():
+        if not isinstance(namespaces, Mapping):
+            raise ValueError("removed_outside_control entries must be objects")
+        out[str(resource)] = {str(namespace): [str(op) for op in (operations or []) if str(op or "").strip()]
+                              for namespace, operations in namespaces.items()
+                              if isinstance(operations, (list, tuple))}
+    return out
+
+
 def _runtime_tenant_project(entrypoint: Any) -> tuple[str, str]:
     ident = entrypoint.runtime_identity()
     tenant = str(ident.get("tenant") or "default").strip()
@@ -7354,6 +7371,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                         if "composition_mode" in payload
                         else None
                     ),
+                    # Held choices outside the Control the owner removes explicitly.
+                    removed_outside_control=_removed_outside_control(payload),
                 )
             LOGGER.info(
                 "[automation-access.update] result access_id=%s ok=%s error=%s status=%s mismatched=%s message=%s",

@@ -11,6 +11,7 @@ import {
   withApplicationOperationPolicy,
 } from './applicationOperationRoles.ts';
 import { CONNECTOR_RESOURCE_PREFIX } from './connectorOwnership.ts';
+import { controlAllowsNamedOperation } from './objectActionCeiling.ts';
 
 export type ControlCompositionMode = 'and' | 'or';
 export type CompositionRowState = 'normal' | 'added' | 'removed' | 'absent';
@@ -156,8 +157,7 @@ export function operationOutsideControl(
   operation: string,
 ): boolean {
   if (!composition || composition.mode !== 'and') return false;
-  return !(composition.controlOperations[namespace] || [])
-    .some((allowed) => allowed === '*' || allowed === operation);
+  return !controlAllowsNamedOperation(composition.controlOperations[namespace] || [], operation);
 }
 
 export function compositionRowState(

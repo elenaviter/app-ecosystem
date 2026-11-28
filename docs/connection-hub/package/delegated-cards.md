@@ -1006,12 +1006,21 @@ An administrator's Save submits one revision-checked Control Card update. The
 Card records that the administrator edited its selection; from then on a
 descriptor refresh only narrows it. **Return to descriptor** on such a Control
 is the explicit way back: one revision-checked Control update, through the same
-administrator Save, clears the edited mark and the accepted descriptor
-evidence, and the agent's next synchronization seeds the Control from the
-current descriptor as for a new Control. An administrator
+administrator Save, clears the edited mark and marks the accepted descriptor
+evidence stale (it stays well formed, so the agent Card transaction that
+validates the stored Control keeps passing), and the agent's next
+synchronization seeds the Control from the current descriptor as for a new
+Control. An administrator
 narrowing treats a user's Agent Card like a descriptor narrowing does: a saved
 choice the Control no longer allows stays on the Agent Card as provenance,
-grants nothing, and applies again once the Control allows it. The Card read
+grants nothing, and applies again once the Control allows it. The owner
+removes such a choice only explicitly: the editor's **Remove from card** on
+the row sends it in `removed_outside_control`, and the claims only that
+operation needed go with it. A Save while the Control cannot be read is
+refused, retryably (`agent_capability_control_unavailable`), rather than read
+as a removal. The editor reads `object.action` in a Control by the Hub's one
+rule (`object_action_ceiling.selection_matches`; shared test cases in the
+widget's `tests/fixtures/object-action-ceiling-cases.json`). The Card read
 names those choices (`control_card.outside_control`, with `by` naming the
 administrator's list or the descriptor), and the editor lists them under "Not
 in this agent's Control". A refused descriptor synchronization changes no Card;

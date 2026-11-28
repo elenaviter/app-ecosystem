@@ -259,6 +259,9 @@ export interface UpdateDelegatedAccessArgs {
   /** W755: the Once/Every-time policy for each operation this Save adds, {resource: {operation: mode}}. The
    *  Save sends the whole Card once; the server finds what was added and applies these with it. */
   invocationModes?: Record<string, Record<string, 'always' | 'once'>>;
+  /** Held choices outside the agent's Control the owner removes from the Card,
+   *  {resource: {namespace: [operation]}}. Every other held outside choice stays. */
+  removedOutsideControl?: Record<string, Record<string, string[]>>;
 }
 
 /** Edit a manual automation IN PLACE — the card keeps its access_id/client_id,
@@ -288,7 +291,7 @@ export const updateDelegatedAccess = createAsyncThunk<
       projectPersonControl,
       projectAgentCard,
       projectControlCard,
-      invocationModes,
+      invocationModes, removedOutsideControl,
     },
     { rejectWithValue },
   ) => {
@@ -342,6 +345,9 @@ export const updateDelegatedAccess = createAsyncThunk<
           ...(compositionMode ? { composition_mode: compositionMode } : {}),
           ...(properties !== undefined ? { properties } : {}),
           ...(invocationModes && Object.keys(invocationModes).length ? { invocation_modes: invocationModes } : {}),
+          ...(removedOutsideControl && Object.keys(removedOutsideControl).length
+            ? { removed_outside_control: removedOutsideControl }
+            : {}),
         },
       );
       if (res?.ok === false && res.error === 'card_transactions_direct_write_refused') {
