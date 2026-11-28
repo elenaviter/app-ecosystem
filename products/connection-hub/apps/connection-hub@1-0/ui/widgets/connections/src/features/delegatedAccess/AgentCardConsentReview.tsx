@@ -26,6 +26,7 @@ import {
   consentRequirements,
   controlNamedOperations,
   controlUnavailable,
+  conversationNotUpdated,
   newRequestedClaims,
   operationInControl,
   outerOperationInControl,
@@ -129,6 +130,7 @@ export function AgentCardConsentReview({
   ));
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [conversationGone, setConversationGone] = useState(false);
   const [error, setError] = useState('');
 
   const satisfied = requirements.every((requirement, index) => {
@@ -233,6 +235,7 @@ export function AgentCardConsentReview({
       for (const args of writes(chosen)) {
         const answer = await postOp<Record<string, unknown>>('delegated_agent_grant_create', agentGrantWirePayload({
           ...args, expectedCardRevision: revision,
+          conversationId: request.conversationId, conversationEpoch: request.conversationEpoch,
         }));
         if (answer?.ok === false) {
           const outside = answer.error === 'agent_capability_selection_outside_control'
@@ -243,6 +246,7 @@ export function AgentCardConsentReview({
         }
         const next = (answer?.access as { card_revision?: unknown } | undefined)?.card_revision;
         revision = typeof next === 'number' ? next : undefined;
+        if (conversationNotUpdated(answer)) setConversationGone(true);
       }
       setDone(true);
       onApproved();
@@ -489,7 +493,11 @@ export function AgentCardConsentReview({
       ) : null}
       {error ? <div className="error" role="alert">{error}</div> : null}
       {done ? (
-        <div className="notice" role="status">Approved. The agent&apos;s Card now allows this; go back and retry the request.</div>
+        <div className="notice" role="status">
+          {conversationGone
+            ? 'Approved for new conversations. The conversation that asked no longer exists, so only the agent\'s Card changed.'
+            : 'Approved. The agent\'s Card now allows this; go back and retry the request.'}
+        </div>
       ) : null}
       <div className="row pending-actions">
         <button className="btn" type="button" disabled={!canApprove} onClick={() => void approve()}>

@@ -35,6 +35,9 @@ export interface GrantAgentAccessArgs {
   /** W727: the Card revision this grant is made against. A project-managed
    *  Card is changed only by its project's transaction, which requires it. */
   expectedCardRevision?: number;
+  /** The conversation the consent was raised in, and its deletion epoch if known. */
+  conversationId?: string;
+  conversationEpoch?: number;
 }
 
 export function agentGrantWirePayload(args: GrantAgentAccessArgs): Record<string, unknown> {
@@ -42,7 +45,7 @@ export function agentGrantWirePayload(args: GrantAgentAccessArgs): Record<string
     clientId, resource, claims, accessId, invocationMode, invocationChangeId, requestBound,
     requestDigest, requestApprovalTicket, requestCardRevision, requestAuthorityRevision,
     approvalContext, label, resourceOperations, namedServiceOperations, replace, accountScope,
-    expectedCardRevision,
+    expectedCardRevision, conversationId, conversationEpoch,
   } = args;
   return {
     client_id: clientId,
@@ -65,5 +68,7 @@ export function agentGrantWirePayload(args: GrantAgentAccessArgs): Record<string
       : {}),
     ...(accountScope !== undefined ? { account_scope: accountScope } : {}),
     ...(expectedCardRevision !== undefined ? { expected_card_revision: expectedCardRevision } : {}),
+    ...(conversationId ? { conversation_id: conversationId } : {}),
+    ...(conversationId && conversationEpoch !== undefined ? { conversation_epoch: conversationEpoch } : {}),
   };
 }
