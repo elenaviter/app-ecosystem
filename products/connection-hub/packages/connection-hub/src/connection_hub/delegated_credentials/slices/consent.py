@@ -39,7 +39,7 @@ async def conversation_slice_effect(
     current = await store.read(grantor_subject=card.grantor_subject, card_access_id=card.access_id,
                                conversation_id=conversation_id)
     if current is None:
-        # A conversation's consent follows its turn token, which seeded the slice.
+        # The consent's conversation is checked and its slice seeded before the transaction.
         raise SliceStoreError("conversation_slice_missing", retryable=True)
     selection = {category: _union(current.selection.get(category), granted.get(category))
                  for category in SELECTION_CATEGORIES if category in current.selection or category in granted}

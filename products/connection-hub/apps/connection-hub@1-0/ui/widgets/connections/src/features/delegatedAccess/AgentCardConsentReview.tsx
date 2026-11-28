@@ -495,7 +495,7 @@ export function AgentCardConsentReview({
       {done ? (
         <div className="notice" role="status">
           {conversationGone
-            ? 'Approved for new conversations. The conversation that asked no longer exists, so only the agent\'s Card changed.'
+            ? 'Approved for new conversations. The conversation that asked is not available any more, so only the agent\'s Card changed.'
             : 'Approved. The agent\'s Card now allows this; go back and retry the request.'}
         </div>
       ) : null}
