@@ -1016,7 +1016,9 @@ choice the Control no longer allows stays on the Agent Card as provenance,
 grants nothing, and applies again once the Control allows it. The owner
 removes such a choice only explicitly: the editor's **Remove from card** on
 the row sends it in `removed_outside_control`, and the claims only that
-operation needed go with it. A Save while the Control cannot be read is
+operation needed go with it (when every kept operation on that resource maps
+to its claims in the catalog; if one does not, every held claim the Control
+lacks is kept for that resource, as before). A Save while the Control cannot be read is
 refused, retryably (`agent_capability_control_unavailable`), rather than read
 as a removal. The editor reads `object.action` in a Control by the Hub's one
 rule (`object_action_ceiling.selection_matches`; shared test cases in the
