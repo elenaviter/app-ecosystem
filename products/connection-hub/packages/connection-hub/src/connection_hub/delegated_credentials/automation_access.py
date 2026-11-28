@@ -10416,8 +10416,19 @@ class AutomationAccessService:
         operation: str,
         access_id: str = "",
         delegate_identity: str = "",
+        conversation_id: str = "",
+        turn_id: str = "",
     ) -> dict[str, Any]:
         """Resolve current delegated authority for one named-service call.
+
+        A call made in a conversation names its ``conversation_id`` and
+        ``turn_id``; the Card is then narrowed to that conversation's slice.
+        There is no Card bearer on this path to pair a turn token with: the
+        caller is the platform-carried actor, and the Hub checks the
+        conversation and its live turn in KDCube's registry on every call
+        (``effective_for_named_turn``). Naming one id without the other is
+        refused (``conversation_turn_incomplete``); a call outside any
+        conversation gets the Card's defaults within its Control.
 
         The ceiling is the registered catalog, not live props, so this answers
         the same question the managed guard answers for the MCP door: the
@@ -10444,6 +10455,10 @@ class AutomationAccessService:
         op = _clean(operation)
         if not ns or not op:
             return {"governed": False}
+        turn = (_clean(conversation_id), _clean(turn_id))
+        if bool(turn[0]) != bool(turn[1]):
+            return {"governed": True, "granted": False, "turn_error": "conversation_turn_incomplete",
+                    "retryable": False}
         exact_access_id = _clean(access_id)
         exact_record: AutomationAccessRecord | None = None
         if exact_access_id:
@@ -10538,7 +10553,6 @@ class AutomationAccessService:
                         effective_card=composed,
                         control_card=card_authority_from_record(control),
                     )
-                    record = record_from_card(composed)
                 except (CardUnavailable, ControlCardMismatch) as exc:
                     return {
                         "governed": True,
@@ -10546,6 +10560,16 @@ class AutomationAccessService:
                         "access_id": exact_access_id or record.access_id,
                         "card_error": getattr(exc, "reason", str(exc)),
                     }
+                narrowed, refusal = await self._narrow_for_turn(composition, client_id, *turn)
+                if refusal is not None:
+                    return {"governed": True, "granted": False, "access_id": exact_access_id or record.access_id,
+                            **refusal}
+                composition = dataclasses.replace(composition, effective_card=narrowed)
+                record = record_from_card(narrowed)
+            elif record is not None and turn[0]:
+                # No Control to narrow within: the conversation cannot be applied.
+                return {"governed": True, "granted": False, "access_id": exact_access_id or record.access_id,
+                        "turn_error": "conversation_slices_unavailable", "retryable": True}
             # The namespace survives, but the operation under it may not. A
             # capability the catalog no longer offers is refused outright —
             # consent cannot restore it.
@@ -10662,6 +10686,8 @@ class AutomationAccessService:
                 "conversation_targets": list(
                     conversation_targets(record.properties if record is not None else None)
                 ),
+                # The live turn was read from KDCube's registry for this call.
+                **({"conversation_verified": "registry"} if turn[0] and composition is not None else {}),
             }
         # Nothing in the active catalog publishes the namespace. A card that
         # still carries it is a removed capability, not an ungoverned call: the
@@ -11685,6 +11711,37 @@ class AutomationAccessService:
     def bind_conversation_slices(self, store: Any, tokens: Any) -> None:
         """The slice store and the Hub's turn-token sealer; never supplied by an API caller."""
         self._conversation_slices, self._turn_tokens = store, tokens
+
+    async def _narrow_for_turn(self, composition: ResolvedCardComposition, client_id: str, conversation_id: str,
+                               turn_id: str) -> tuple[CardAuthority, dict[str, Any] | None]:
+        """The Effective Card narrowed to the named conversation turn, or the refusal.
+
+        Without a conversation, the Card's defaults within its Control. A
+        refusal is never widened back to the Card's authority.
+        """
+        from connection_hub.delegated_credentials.cards.identity import resident_application
+        from connection_hub.delegated_credentials.slices.guard import (
+            SliceGuardRefused, effective_for_named_turn, effective_for_turn,
+        )
+        from connection_hub.delegated_credentials.slices.turns import TurnRefused
+
+        effective = composition.effective_card
+        try:
+            if not conversation_id:
+                narrowed = await effective_for_turn(effective=effective, control=composition.control_card,
+                                                    slices=None, tokens=None, turn_token="", now=0)
+                return narrowed, None
+            application = resident_application(client_id)
+            if not application:
+                return effective, {"turn_error": "conversation_application_mismatch", "retryable": False}
+            narrowed = await effective_for_named_turn(
+                card=composition.caller_card, effective=effective, control=composition.control_card,
+                slices=getattr(self, "_conversation_slices", None),
+                registry=getattr(self, "_conversation_registry", None), application=application,
+                conversation_id=conversation_id, turn_id=turn_id)
+        except (SliceGuardRefused, TurnRefused) as exc:
+            return effective, {"turn_error": exc.reason, "retryable": bool(getattr(exc, "retryable", False))}
+        return narrowed, None
 
     def bind_conversation_registry(self, registry: Any) -> None:
         """KDCube's conversation registry (owner, application, turn liveness), bound by the host."""
