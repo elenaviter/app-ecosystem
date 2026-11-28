@@ -643,3 +643,29 @@ def test_the_hub_rule_matches_the_editors_shared_cases():
     for case in json.loads(fixture.read_text())["cases"]:
         matches = selection_matches(set(case["allowed"]))
         assert any(matches(wanted, case["operation"]) for wanted in case["allowed"]) is case["allows"], case
+
+
+@pytest.mark.asyncio
+async def test_only_the_claims_a_kept_outside_operation_needs_come_back(tmp_path):
+    """A held claim no kept operation needs is not carried back by an owner's Save."""
+    import dataclasses
+
+    from test_descriptor_agent_consent import READ
+
+    service, _store, _admin, resident = await _narrowed_world(tmp_path)
+    grants = dict(resident.resource_grants)
+    grants[NAMED_RESOURCE] = (*grants[NAMED_RESOURCE], "slack:admin")
+    held = dataclasses.replace(resident, resource_grants=grants)
+    config = await service._catalog_config(await service._active_catalog(), owner_subject=OWNER)
+
+    named, kept, refused = await service._keep_outside_control_choices(
+        held, {NAMED_RESOURCE: {"slack": [READ]}}, {NAMED_RESOURCE: ["named_services:use", "slack:read"]},
+        config=config)
+    assert refused is None
+    assert POST in named[NAMED_RESOURCE]["slack"]
+    assert "slack:post" in kept[NAMED_RESOURCE]
+    assert "slack:admin" not in kept[NAMED_RESOURCE]
+    # Without the catalog mapping it falls back to keeping every held claim the Control lacks.
+    _named, fallback, _refused = await service._keep_outside_control_choices(
+        held, {NAMED_RESOURCE: {"slack": [READ]}}, {NAMED_RESOURCE: ["named_services:use", "slack:read"]})
+    assert "slack:admin" in fallback[NAMED_RESOURCE]
