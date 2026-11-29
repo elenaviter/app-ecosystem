@@ -181,6 +181,21 @@ Exactly two writers change it:
 A user's sync, Save or consent never writes the Control. An administrator's
 edit therefore reaches every user's next governed call at once.
 
+**Publications follow the catalog's rule.** The application's publications
+(at deploy and on request) run one at a time under the application's
+`descriptor-control-publish` lock on its storage root and re-read the
+effective props from the authority inside it, as the active catalog's
+publication re-reads its `connections` inside its critical section (see
+[Catalog ownership and versioning](#catalog-ownership-and-versioning)): a
+publisher that captured an earlier descriptor publishes what is current, not
+its own snapshot. The Hub does not order descriptor revisions by content;
+`descriptor_revision` is a digest and tells only "the same or not". One case
+stays open, for the Control and the catalog alike: while an old and a new
+version of the application's code run side by side during a rollout, their
+code defaults differ, and the last publisher's defaults stand until a current
+process publishes again (its next deployment or reload, or an administrator
+opening the Control).
+
 **The application publishes first.** Before an administrator opens the shared
 Control (`control_card_get`) or saves it (`delegated_access_update`), both with
 its `holder_subject`, the Hub asks the platform to publish the agent's current
