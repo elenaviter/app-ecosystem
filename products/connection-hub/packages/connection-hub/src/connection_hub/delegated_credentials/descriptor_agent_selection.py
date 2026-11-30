@@ -10,6 +10,7 @@ from urllib.parse import quote, unquote
 
 from .cards.model import NamedServiceSelection
 from .descriptor_agent_card import DescriptorAgentCardRefused
+from .object_action_ceiling import selection_matches
 
 _OBJECT_ACTION = "object.action"
 _OBJECT_ACTION_CHILD = _OBJECT_ACTION + "."
@@ -77,11 +78,11 @@ def selected_standard_maps(*, resident: Any, control: Any, authority: Any, selec
             visible = children(authority, "named_service_operations", namespace)
             if any(key.startswith(_OBJECT_ACTION_CHILD) for key in visible):
                 # A ceiling that lists its actions keeps the bare parent only as
-                # the SDK's switch for the action call (W38). Read as a pattern it
+                # the SDK's switch for the action call. Read as a pattern it
                 # would make an action the Control no longer allows "visible" and
                 # drop the owner's saved choice; an action outside the ceiling
                 # stays on the Card as provenance, as a descriptor narrowing
-                # keeps it (kdcube#270 contract item 10).
+                # keeps it.
                 visible.discard(_OBJECT_ACTION)
             if "named_service_operations" not in authority.capabilities:
                 visible = offered_ops
@@ -89,11 +90,14 @@ def selected_standard_maps(*, resident: Any, control: Any, authority: Any, selec
             allowed = (offered_ops if ceiling_named.is_all else
                        set(ceiling_named.operations.get(resource, {}).get(namespace, ())))
             wanted = children(selected, "named_service_operations", namespace)
+            # Beside a listed action the parent is only the action call.
+            matches = selection_matches(wanted)
             if "named_service_operations" not in selected.capabilities:
                 wanted = visible
+                matches = _operation_matches
             chosen = {operation for operation in visible & allowed
                       if namespace in selected.capabilities.get("named_services", ())
-                      and any(_operation_matches(want, operation) for want in wanted)}
+                      and any(matches(want, operation) for want in wanted)}
             rows[namespace] = (rows.get(namespace, set()) - visible) | chosen
             by_operation = _named_operation_grants(configured.named_services, namespace)
             for operation in visible:

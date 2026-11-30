@@ -107,6 +107,8 @@ from connection_hub.delegated_credentials.conversation_target_policy import (
 from connection_hub.delegated_credentials.object_action_ceiling import (
     bound_ceiling_to_standard_part,
     expand_object_action_ceiling,
+    expand_selected_object_action,
+    selection_matches,
 )
 from connection_hub.delegated_credentials.named_service_policy import (
     configured_named_service_operations,
@@ -553,7 +555,7 @@ def _descriptor_standard_maps(
     The descriptor's standard part always counts. An administrator's narrowing
     lives only in the stored Control Card; a descriptor payload marked
     ``standard_authority_overridden`` (sent by an SDK that still read a bundle
-    props override) no longer replaces it (W38).
+    props override) no longer replaces it.
     """
 
     request = descriptor_payload.get("standard_authority")
@@ -654,7 +656,7 @@ def _descriptor_standard_maps(
                 and (
                     selected_inner is None
                     or any(
-                        _operation_matches(wanted, operation)
+                        selection_matches(selected_inner)(wanted, operation)
                         for wanted in selected_inner
                     )
                 )
@@ -1163,13 +1165,13 @@ async def sync_agent_capability_control(
         # resource families admit them on the exact edge. Its ceiling therefore
         # reads the catalog without any person's overlay.
         control_config = await service._catalog_config(active)
-        # W38: the capability ceiling, the descriptive catalog and the defaults
+        # The capability ceiling, the descriptive catalog and the defaults
         # read object.action by the same rule as the standard part below.
         authority = expand_object_action_ceiling(authority, catalog_config)
         catalog = expand_object_action_ceiling(catalog, catalog_config)
         control_defaults = expand_object_action_ceiling(control_defaults, catalog_config)
-        # A selection that holds the parent chose every action it names.
-        requested_selection = expand_object_action_ceiling(requested_selection, catalog_config)
+        # A selection lists its actions; the parent beside them is only the call.
+        requested_selection = expand_selected_object_action(requested_selection, catalog_config)
         descriptor_properties = {
             **descriptor_properties,
             **descriptor_control_properties(
@@ -1269,7 +1271,7 @@ async def sync_agent_capability_control(
     if selected_standard is not None and selected_standard.error is not None:
         return selected_standard.error
 
-    # W38: the capability ceiling never exceeds the standard part it describes,
+    # The capability ceiling never exceeds the standard part it describes,
     # so an administrator override narrows both parts of the Control alike.
     bounded_authority = bound_ceiling_to_standard_part(authority, resolved.named_service_operations)
     if bounded_authority is not authority:
@@ -1446,7 +1448,7 @@ async def sync_agent_capability_control(
         )
         if resolved.error is not None:
             return resolved.error
-        # W38: a human Control edit narrows the capability ceiling with it.
+        # A human Control edit narrows the capability ceiling with it.
         edited_ceiling = AgentCapabilityPolicy.from_property(
             refreshed_properties[AGENT_CAPABILITY_AUTHORITY_PROPERTY]
         )
@@ -1667,7 +1669,7 @@ async def sync_agent_capability_control(
         # passive sync re-sends the descriptor's default selection and keeps the
         # Card's own; refusing it whenever the descriptor allows more than an
         # administrator-narrowed Control refused every sync of the agent, which
-        # then ran closed (W38, live 2026-11-17).
+        # then ran closed.
         if (getattr(service, "_card_coordinator", None) is not None and requested_selection is not None
                 and replace_selection):
             stored_selection = (AgentCapabilityPolicy.from_property(raw_current_selection)

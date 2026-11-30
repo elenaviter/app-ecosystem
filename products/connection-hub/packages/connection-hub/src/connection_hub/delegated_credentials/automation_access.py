@@ -1866,7 +1866,7 @@ def _descriptor_control_ceiling_after_edit(
     properties: Mapping[str, Any] | None,
     named_service_operations: Any,
 ) -> dict[str, Any]:
-    """An edit of a descriptor Control narrows its capability ceiling with it (W38).
+    """An edit of a descriptor Control narrows its capability ceiling with it.
 
     The edit is an explicit list on the standard part. The capability ceiling
     and the defaults on the same Card describe the same choice, so they are
@@ -2307,7 +2307,7 @@ class AutomationAccessService:
             return {"state": "not_controlled"}
         view = await self._effective_control_view_body(record, binding)
         if viewer is not None:
-            # kdcube#270 D2: whether this viewer may open the linked Control
+            # Whether this viewer may open the linked Control
             # itself; a descriptor Control opens only for an administrator.
             view["viewer_may_open"] = (
                 binding.issuer_kind != AGENT_DESCRIPTOR_ISSUER_KIND
@@ -2367,7 +2367,7 @@ class AutomationAccessService:
         return {
             "state": "active",
             "fail_closed": False,
-            # W38: what this Card keeps that the Control no longer allows. The
+            # What this Card keeps that the Control no longer allows. The
             # choices stay on the Card as provenance and grant nothing; the
             # owner sees why they do not apply and that they return when the
             # Control allows them again.
@@ -4998,7 +4998,7 @@ class AutomationAccessService:
             if profile is not None:
                 item["caller_profile"] = profile.to_dict()
                 item["stable_identity"] = record.access_id == profile.access_id
-                # W38: a refused descriptor sync changed nothing on this Card.
+                # A refused descriptor sync changed nothing on this Card.
                 refusal = await self._agent_sync_outcomes().read(
                     grantor_subject=record.grantor_subject,
                     application=profile.application,
@@ -6803,40 +6803,77 @@ class AutomationAccessService:
         existing: AutomationAccessRecord,
         named_service_operations: Mapping[str, Any],
         resource_grants: Mapping[str, Any],
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Add back held named-service operations (and their held claims) the
-        linked Control excludes, for resources the Save keeps (W38, item 10)."""
+        *,
+        removed: Mapping[str, Any] | None = None,
+        config: Any = None,
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
+        """Add back the held named-service operations the linked Control excludes, for resources the Save keeps.
+
+        The editor shows such a choice outside the Control and does not send
+        it, so its absence is not a removal. The owner removes one explicitly:
+        ``removed`` names it (resource -> namespace -> operations), and it is
+        not added back. Of the held claims the Control lacks, only those a kept
+        outside operation needs come back. When the Control cannot be read the
+        Save is refused, retryably, rather than turning the keep into a
+        removal: the third value is that refusal.
+        """
+        from connection_hub.delegated_credentials.agent_capability_sync import _named_operation_grants
+
         named = {resource: dict(namespaces) if isinstance(namespaces, Mapping) else namespaces
                  for resource, namespaces in named_service_operations.items()}
         grants = {resource: list(_as_list(values)) for resource, values in resource_grants.items()}
         held = existing.named_service_operations
         if not held.is_exact:
-            return named, grants
+            return named, grants, None
         try:
             control, _composed = await self._compose_with_control(existing)
         except Exception:
-            return named, grants
+            control = None
+            failed = True
+        else:
+            failed = False
+        if failed:
+            return named, grants, {"ok": False, "error": "agent_capability_control_unavailable",
+                                   "retryable": True, "status": 503}
         if control is None or control.named_service_operations.is_all:
-            return named, grants
+            return named, grants, None
+        removed = removed if isinstance(removed, Mapping) else {}
         allowed = control.named_service_operations
         for resource, namespaces in held.operations.items():
             if resource not in grants or not isinstance(named.get(resource), Mapping):
                 continue
-            kept_any = False
+            dropped = removed.get(resource) if isinstance(removed.get(resource), Mapping) else {}
+            kept: dict[str, list[str]] = {}
             for namespace, operations in namespaces.items():
                 inside = set(allowed.operations.get(resource, {}).get(namespace, ()))
-                outside = [operation for operation in operations if operation not in inside]
+                gone = set(_as_list(dropped.get(namespace, [])))
+                outside = [operation for operation in operations if operation not in inside and operation not in gone]
                 if not outside:
                     continue
                 current = list(_as_list(named[resource].get(namespace, [])))
                 named[resource][namespace] = current + [op for op in outside if op not in current]
-                kept_any = True
-            if kept_any:
-                control_claims = set(control.resource_grants.get(resource, ()))
-                for claim in existing.resource_grants.get(resource, ()):
-                    if claim not in control_claims and claim not in grants[resource]:
-                        grants[resource].append(claim)
-        return named, grants
+                kept[namespace] = outside
+            if not kept:
+                continue
+            control_claims = set(control.resource_grants.get(resource, ()))
+            cfg = self._configured_resource(resource, config=config) if config is not None else None
+            policies = getattr(cfg, "named_services", None) if cfg is not None else None
+            needed: set[str] | None = set()
+            for namespace, operations in kept.items():
+                by_operation = _named_operation_grants(policies, namespace) if isinstance(policies, Mapping) else {}
+                for operation in operations:
+                    if operation not in by_operation:
+                        needed = None  # not mapped: keep every held claim the Control lacks
+                        break
+                    needed.update(by_operation[operation])
+                if needed is None:
+                    break
+            for claim in existing.resource_grants.get(resource, ()):
+                if claim in control_claims or claim in grants[resource]:
+                    continue
+                if needed is None or claim in needed:
+                    grants[resource].append(claim)
+        return named, grants, None
 
     async def update_access(
         self,
@@ -6874,6 +6911,7 @@ class AutomationAccessService:
         _person_control: bool = False,
         _authorize_agent_card: Callable[[str, str], Awaitable[Any]] | None = None,
         _through_project: bool = False,
+        removed_outside_control: Mapping[str, Any] | None = None,
         _initial_start: bool = False,
         holder_subject: str = "",
     ) -> dict[str, Any]:
@@ -7195,13 +7233,17 @@ class AutomationAccessService:
             and isinstance(named_service_operations, Mapping)
             and isinstance(resource_grants, Mapping)
         ):
-            # kdcube#270 item 10: an owner's Save keeps the choices the Control no
+            # An owner's Save keeps the choices the Control no
             # longer allows. The editor shows them outside the Control and never
             # sends them, so the Save must not read their absence as a removal;
             # they stay as provenance and apply again once the Control allows them.
-            named_service_operations, resource_grants = await self._keep_outside_control_choices(
-                existing, named_service_operations, resource_grants
+            # The owner removes one explicitly (``removed_outside_control``).
+            named_service_operations, resource_grants, refused = await self._keep_outside_control_choices(
+                existing, named_service_operations, resource_grants,
+                removed=removed_outside_control, config=catalog_config,
             )
+            if refused is not None:
+                return refused
         resolved = await self._resolve_card_authority(
             user=user,
             existing=existing,
@@ -8337,7 +8379,7 @@ class AutomationAccessService:
             issuer_label=issuer_label,
             manage_url=manage_url,
         )
-        # W38: a refused sync changes no Card; keep it so the editor can say so.
+        # A refused sync changes no Card; keep it so the editor can say so.
         await self._agent_sync_outcomes().record(
             result,
             grantor_subject=_subject_from_user(user),
@@ -8381,7 +8423,7 @@ class AutomationAccessService:
         expected_catalog_version: str | None = None,
         holder_subject: str = "",
     ) -> dict[str, Any]:
-        """Hand a descriptor Control back to its descriptor (W38).
+        """Hand a descriptor Control back to its descriptor.
 
         An administrator's Save marks the Control edited, and from then on a
         descriptor refresh only narrows it. This is the explicit way back: one
@@ -8601,7 +8643,7 @@ class AutomationAccessService:
         record = loaded[0] if loaded is not None else None
         if record is None or not _record_is_credentialless(record):
             return {"ok": False, "error": "control_card_not_found", "status": 404}
-        # kdcube#270 D2: a descriptor Control Card is the administrator's; an
+        # A descriptor Control Card is the administrator's; an
         # ordinary user reading it directly is refused without its authority
         # payload, as editing it already is.
         if _is_descriptor_control_record(record) and not (
@@ -8633,7 +8675,7 @@ class AutomationAccessService:
         access["catalog_drift"] = dict(card.get("catalog_drift") or {})
         access["resource_offers"] = list(card.get("resource_offers") or [])
         access["invocation_policies"] = []
-        # W38: the administrator sees a refused descriptor sync on the Control too.
+        # The administrator sees a refused descriptor sync on the Control too.
         marker = descriptor_control(record.properties)
         if marker is not None:
             try:
@@ -10386,7 +10428,7 @@ class AutomationAccessService:
                     if control is None or composed is None:
                         raise ControlCardMismatch("control_card_unresolvable")
                     # Keep who refuses: an operation the Control excludes is not
-                    # something the owner's consent can add (W38).
+                    # something the owner's consent can add.
                     composition = ResolvedCardComposition(
                         caller_card=card_authority_from_record(record),
                         effective_card=composed,

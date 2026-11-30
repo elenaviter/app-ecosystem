@@ -1,4 +1,4 @@
-"""W38: one ceiling rule for named-service object.action (kdcube#270 D1, D4).
+"""One ceiling rule for named-service object.action.
 
 | descriptor for a namespace       | action ceiling                         |
 | object.action only               | every action of the namespace in the Hub catalog |
@@ -61,7 +61,7 @@ async def test_a_parent_object_action_expands_the_capability_ceiling_to_every_ca
     # The parent stays allowed: the SDK reads it as the switch for the action call itself.
     assert f"slack/{PARENT}" in _keys(control, AGENT_CAPABILITY_AUTHORITY_PROPERTY)
     assert answer["states"]["named_service_operations"].get(f"slack/{PARENT}") == CAPABILITY_ALLOWED_SELECTED
-    # D1a: the picker state of a concrete action is decided by the expanded ceiling.
+    # The picker state of a concrete action is decided by the expanded ceiling.
     assert answer["states"]["named_service_operations"].get(f"slack/{POST}") == CAPABILITY_ALLOWED_SELECTED
 
 
@@ -78,7 +78,7 @@ async def test_a_list_without_the_parent_is_exactly_the_listed_actions():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("declared", [(LIST, PARENT), (LIST, PARENT, POST)], ids=["parent-only", "parent-plus-list"])
 async def test_an_agent_card_editor_save_keeps_the_actions_of_a_parent_only_descriptor(tmp_path, declared):
-    """D1c: aligning the base after a Save intersects the Card's concrete actions with the ceiling."""
+    """Aligning the base after a Save intersects the Card's concrete actions with the ceiling."""
     from test_descriptor_agent_card_transaction import _current, _world
 
     service, persistence = _service(named_services=True)
@@ -106,7 +106,7 @@ async def test_an_agent_card_editor_save_keeps_the_actions_of_a_parent_only_desc
 
 @pytest.mark.asyncio
 async def test_a_props_override_from_an_older_sdk_does_not_narrow_the_control():
-    """Only the stored Control Card narrows. Before W757 a Control save also wrote
+    """Only the stored Control Card narrows. Earlier a Control save also wrote
     bundle props, and an SDK that still reads them marks the payload overridden and
     sends the narrower list: the descriptor's own standard part still counts."""
     service, persistence = _service(named_services=True)
@@ -187,7 +187,7 @@ HOST_FILE = "object.host_file"
 @pytest.mark.asyncio
 @pytest.mark.parametrize("declared", [(LIST, PARENT, HOST_FILE), (LIST, PARENT, POST, HOST_FILE)], ids=["parent-only", "parent-plus-list"])
 async def test_an_operation_outside_the_hub_catalog_stays_in_the_ceiling(declared):
-    """Live W38 regression: the descriptor also allows an SDK-side operation the Hub
+    """Regression: the descriptor also allows an SDK-side operation the Hub
     catalog does not list (object.host_file). Bounding the ceiling to the standard part
     narrows only object.action keys, so the operation stays and the selection the SDK
     sends is not refused as agent_capability_selection_outside_control."""
@@ -208,7 +208,7 @@ async def test_an_operation_outside_the_hub_catalog_stays_in_the_ceiling(declare
     (LIST, "object.action.add_reaction"),
 ], ids=["administrator-narrowing-keeps-the-parent", "descriptor-list-only"])
 async def test_a_narrowed_action_stays_on_the_agent_card_as_provenance(ceiling):
-    """kdcube#270 contract item 10, whichever way the Control narrows.
+    """A saved choice outside the Control is kept, whichever way the Control narrows.
 
     The sync's standard-part step keeps a saved choice the ceiling no longer
     governs. An administrator narrowing keeps the bare object.action parent
@@ -265,7 +265,7 @@ async def _administrator_keeps_only_list(service, created):
 
 @pytest.mark.asyncio
 async def test_the_agent_card_view_names_what_the_control_no_longer_allows():
-    """W38 visibility: the choice stays on the Card as provenance, and the
+    """The choice stays on the Card as provenance, and the
     owner sees which choices the Control excludes and who narrowed it."""
     service, persistence = _service(named_services=True)
     created = await _sync(service, LIST, POST)
@@ -284,7 +284,7 @@ async def test_the_agent_card_view_names_what_the_control_no_longer_allows():
 
 @pytest.mark.asyncio
 async def test_a_refused_sync_is_recorded_for_the_owner_and_cleared_by_the_next_success():
-    """W38 visibility: a refused sync changes no Card, so it is recorded."""
+    """A refused sync changes no Card, so it is recorded."""
     service, _persistence = _service(named_services=True)
     service._redis = _FakeRedis()
     created = await _sync(service, LIST, POST)
@@ -308,7 +308,7 @@ async def test_a_refused_sync_is_recorded_for_the_owner_and_cleared_by_the_next_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("control_keeps_post", [False, True], ids=["control-excludes-the-claim", "only-the-card-lacks-it"])
 async def test_a_claim_the_control_excludes_is_not_asked_of_the_user(control_keeps_post):
-    """W38: the credential carries only effective claims, but the guard keeps the
+    """The credential carries only effective claims, but the guard keeps the
     live composition for the request. A missing claim the Control excludes gets
     the Control-blocked denial; a claim only the Agent Card lacks still asks."""
     import dataclasses
@@ -358,7 +358,7 @@ async def test_a_claim_the_control_excludes_is_not_asked_of_the_user(control_kee
 
 @pytest.mark.asyncio
 async def test_return_to_descriptor_hands_the_control_back_to_the_descriptor():
-    """W38: an administrator's Save only ever narrows on later descriptor
+    """An administrator's Save only ever narrows on later descriptor
     refreshes; the explicit way back clears the edited mark, and the next sync
     seeds the Control from the descriptor again."""
     from connection_hub.delegated_credentials.agent_capability_control import (
@@ -446,7 +446,7 @@ async def test_a_passive_sync_under_a_narrowed_control_is_not_refused(tmp_path):
 
 @pytest.mark.asyncio
 async def test_an_owner_save_keeps_the_choices_the_control_no_longer_allows(tmp_path):
-    """kdcube#270 item 10, editor Save: the editor shows a held action outside the
+    """Editor Save: the editor shows a held action outside the
     Control and does not send it; the Save must not read that as a removal, or the
     choice is lost for good (a passive sync never re-adds it)."""
     from test_descriptor_agent_card_transaction import _current
@@ -549,3 +549,128 @@ async def test_return_to_descriptor_passes_the_agent_card_transaction(tmp_path, 
     assert set(control.named_service_operations.operations[NAMED_RESOURCE]["slack"]) == {READ, POST}
     again = await service.sync_agent_capability_control({"user_id": OWNER}, **_sync_arguments())
     assert again["ok"], again
+
+
+@pytest.mark.asyncio
+async def test_a_selection_that_lists_actions_never_gets_an_unticked_action_back_through_the_parent():
+    """Beside a listed action the parent is only the action call; post_message stays off."""
+    other = "object.action.archive_channel"
+    service, persistence = _service(named_services=True)
+    answer = await _sync(service, LIST, PARENT, POST, selected=_policy_with_named_operations(LIST, PARENT, other))
+    assert answer["ok"], answer
+    resident = persistence.records[answer["card"]["access_id"]][0]
+    assert POST not in resident.named_service_operations.operations.get(NAMED_RESOURCE, {}).get("slack", ())
+    assert f"slack/{POST}" not in _keys(resident, AGENT_CAPABILITY_SELECTION_PROPERTY)
+
+
+@pytest.mark.asyncio
+async def test_a_selection_with_only_the_parent_still_takes_every_action():
+    service, persistence = _service(named_services=True)
+    answer = await _sync(service, LIST, PARENT, selected=_policy_with_named_operations(LIST, PARENT))
+    assert answer["ok"], answer
+    resident = persistence.records[answer["card"]["access_id"]][0]
+    assert POST in resident.named_service_operations.operations[NAMED_RESOURCE]["slack"]
+
+
+async def _narrowed_world(tmp_path):
+    """The owner consented to POST; then the administrator narrowed the Control to READ."""
+    from test_descriptor_agent_card_transaction import _current
+    from test_descriptor_agent_consent import READ, _consent, _consent_world, _sync_arguments
+
+    service, store, _decisions, resident, control, _, _ = await _consent_world(tmp_path)
+    assert (await _consent(service, resident))["ok"]
+    admin = {"user_id": OWNER, "roles": ["kdcube:role:super-admin"]}
+    narrowed = await service.update_access(
+        admin, access_id=control.access_id,
+        resource_grants={NAMED_RESOURCE: ["named_services:use", "slack:read"]},
+        resource_operations={NAMED_RESOURCE: ["named_services_call"]},
+        named_service_operations={NAMED_RESOURCE: {"slack": [READ]}}, account_scope={},
+        expected_card_revision=control.card_revision, expected_catalog_version=control.catalog_version,
+        composition_mode="and", properties=control.properties, request_id="admin-narrows")
+    assert narrowed["ok"], narrowed
+    assert (await service.sync_agent_capability_control({"user_id": OWNER}, **_sync_arguments()))["ok"]
+    return service, store, admin, await _current(store, resident)
+
+
+async def _owner_save(service, admin, resident, **extra):
+    from test_descriptor_agent_consent import READ
+
+    return await service.update_access(
+        admin, access_id=resident.access_id,
+        resource_grants={NAMED_RESOURCE: ["named_services:use", "slack:read"]},
+        resource_operations={NAMED_RESOURCE: ["named_services_call"]},
+        named_service_operations={NAMED_RESOURCE: {"slack": [READ]}},
+        expected_card_revision=resident.card_revision, expected_catalog_version=resident.catalog_version,
+        invocation_modes={}, _screen_save=True, request_id=f"owner-save-{resident.card_revision}", **extra)
+
+
+@pytest.mark.asyncio
+async def test_an_owner_removes_a_held_choice_outside_the_control_explicitly(tmp_path):
+    from test_descriptor_agent_card_transaction import _current
+    from test_descriptor_agent_consent import READ
+
+    service, store, admin, resident = await _narrowed_world(tmp_path)
+    saved = await _owner_save(service, admin, resident,
+                              removed_outside_control={NAMED_RESOURCE: {"slack": [POST]}})
+    assert saved["ok"], saved
+    after = await _current(store, resident)
+    assert set(after.named_service_operations.operations[NAMED_RESOURCE]["slack"]) == {READ}
+    # The claim only the removed operation needed goes with it.
+    assert "slack:post" not in after.resource_grants[NAMED_RESOURCE]
+
+
+@pytest.mark.asyncio
+async def test_a_save_is_refused_retryably_when_the_control_cannot_be_read(tmp_path, monkeypatch):
+    from test_descriptor_agent_card_transaction import _current
+    from test_descriptor_agent_consent import READ
+
+    service, store, admin, resident = await _narrowed_world(tmp_path)
+
+    async def unreadable(record):
+        raise RuntimeError("control store down")
+
+    monkeypatch.setattr(service, "_compose_with_control", unreadable)
+    saved = await _owner_save(service, admin, resident)
+    assert saved == {"ok": False, "error": "agent_capability_control_unavailable", "retryable": True, "status": 503}
+    after = await _current(store, resident)
+    assert after.card_revision == resident.card_revision
+    assert set(after.named_service_operations.operations[NAMED_RESOURCE]["slack"]) == {READ, POST}
+
+
+def test_the_hub_rule_matches_the_editors_shared_cases():
+    import json
+    from pathlib import Path
+
+    from connection_hub.delegated_credentials.object_action_ceiling import selection_matches
+
+    fixture = (Path(__file__).resolve().parents[3] / "apps" / "connection-hub@1-0" / "ui" / "widgets"
+               / "connections" / "tests" / "fixtures" / "object-action-ceiling-cases.json")
+    for case in json.loads(fixture.read_text())["cases"]:
+        matches = selection_matches(set(case["allowed"]))
+        assert any(matches(wanted, case["operation"]) for wanted in case["allowed"]) is case["allows"], case
+
+
+@pytest.mark.asyncio
+async def test_only_the_claims_a_kept_outside_operation_needs_come_back(tmp_path):
+    """A held claim no kept operation needs is not carried back by an owner's Save."""
+    import dataclasses
+
+    from test_descriptor_agent_consent import READ
+
+    service, _store, _admin, resident = await _narrowed_world(tmp_path)
+    grants = dict(resident.resource_grants)
+    grants[NAMED_RESOURCE] = (*grants[NAMED_RESOURCE], "slack:admin")
+    held = dataclasses.replace(resident, resource_grants=grants)
+    config = await service._catalog_config(await service._active_catalog(), owner_subject=OWNER)
+
+    named, kept, refused = await service._keep_outside_control_choices(
+        held, {NAMED_RESOURCE: {"slack": [READ]}}, {NAMED_RESOURCE: ["named_services:use", "slack:read"]},
+        config=config)
+    assert refused is None
+    assert POST in named[NAMED_RESOURCE]["slack"]
+    assert "slack:post" in kept[NAMED_RESOURCE]
+    assert "slack:admin" not in kept[NAMED_RESOURCE]
+    # Without the catalog mapping it falls back to keeping every held claim the Control lacks.
+    _named, fallback, _refused = await service._keep_outside_control_choices(
+        held, {NAMED_RESOURCE: {"slack": [READ]}}, {NAMED_RESOURCE: ["named_services:use", "slack:read"]})
+    assert "slack:admin" in fallback[NAMED_RESOURCE]
