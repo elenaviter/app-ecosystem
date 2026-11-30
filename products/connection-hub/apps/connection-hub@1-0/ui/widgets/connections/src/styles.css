@@ -4494,7 +4494,7 @@ fieldset.resource-edit-section__body { border: 0; margin: 0; min-width: 0; }
   margin: 4px 0 0;
 }
 
-/* W34: the optional extras of the Agent Card consent review. Every group is a
+/* The optional extras of the Agent Card consent review. Every group is a
    disclosure that reads as one (a chevron, a framed head that reacts to the
    pointer); selectable rows are full strength, a picked row is marked, and only
    entries the owner cannot change (already allowed, outside the Control) are
@@ -4621,7 +4621,7 @@ label:has(> .agent-card-consent-fixed) {
   font-weight: 600;
 }
 
-/* W34: All / None of a group act on its addable entries only. */
+/* All / None of a group act on its addable entries only. */
 .agent-card-consent-group__bulk {
   display: inline-flex;
   flex: 0 0 auto;

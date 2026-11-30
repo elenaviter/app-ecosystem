@@ -163,7 +163,7 @@ test('W1018 A: the agent Card consent review', async (t) => {
       await page.close()
     })
 
-    await t.test('an operation outside the Control is never reported as already allowed (W38 live finding)', async () => {
+    await t.test('an operation outside the Control is never reported as already allowed', async () => {
       // The account permission is already bound, so the request adds nothing: because nothing
       // here can grant the operation, not because the Card already allows it.
       const { page, errors } = await open(browser, origin, 'outside-bound')

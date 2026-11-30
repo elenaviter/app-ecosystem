@@ -1,6 +1,6 @@
 // The Agent Card consent review offers more access within the agent's Control and only adds;
 // a provider permission nobody holds is requested at its provider after saving the selection.
-// Mounted: the real DelegatedAccessPanel and store in Chromium, the Hub the recording bridge of the W1018 fixture
+// Mounted: the real DelegatedAccessPanel and store in Chromium, the Hub the recording bridge of the agent Card consent fixture
 // (tests/fixtures/w1018-agent-card-consent.tsx). The Card holds slides object.list; its Control also allows
 // slides provider.about and object.upsert, sheets values.update, memories:read and the records_export tool.
 import assert from 'node:assert/strict'
@@ -39,10 +39,10 @@ async function expand(page) {
     .forEach((node) => { node.open = true }))
 }
 
-test('W34: more access on the agent Card consent review', async (t) => {
+test('more access on the agent Card consent review', async (t) => {
   const browser = await launchBrowser()
   if (!browser) {
-    t.skip('no Chromium available; set PLAYWRIGHT_CHROMIUM_EXECUTABLE to run the mounted W34 check')
+    t.skip('no Chromium available; set PLAYWRIGHT_CHROMIUM_EXECUTABLE to run the mounted consent extras check')
     return
   }
   const server = await startFixtureServer()
@@ -232,7 +232,7 @@ test('W34: more access on the agent Card consent review', async (t) => {
       assert.deepEqual(errors, [])
       await page.close()
     })
-    await t.test('a held operation outside the Control shows only "not in this agent\'s Control" (W38 live)', async () => {
+    await t.test('a held operation outside the Control shows only "not in this agent\'s Control"', async () => {
       const { page, errors } = await open(browser, origin, 'held-outside')
       await expand(page)
       const row = extras(page).getByTestId('agent-card-consent-extra-operation').filter({ hasText: 'provider.capabilities' })
