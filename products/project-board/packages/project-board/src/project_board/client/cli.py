@@ -1507,7 +1507,7 @@ def build_parser() -> argparse.ArgumentParser:
     _host_config(command)
     _agent_identity(command)
     command.add_argument("--project-ref", required=True, help="The project whose voice jobs to drain.")
-    command.add_argument("--lease-seconds", type=int, default=None, help="Lease per claimed job (board default 600, at most 3600).")
+    command.add_argument("--lease-seconds", type=int, default=None, help="Lease per claimed job, at most 3600; it must exceed --command-timeout by at least 120 s. Default: --command-timeout plus 120 s.")
     command.add_argument("--max-jobs", type=int, default=20, help="Stop after this many jobs in one run (default 20).")
     command.add_argument("--command-timeout", type=float, default=900.0, help="Seconds one transcriber run may take (default 900).")
 
@@ -3040,9 +3040,12 @@ def _worker_transcribe_job(args: Any) -> dict[str, Any]:
             status=409,
         )
     project_ref = str(args.project_ref or "")
-    claim_payload: dict[str, Any] = {}
-    if getattr(args, "lease_seconds", None):
-        claim_payload["lease_seconds"] = int(args.lease_seconds)
+    command_timeout = float(getattr(args, "command_timeout", 900.0) or 900.0)
+    # The claim's lease must outlive the command, or a slow run loses the job to
+    # another transcriber and its attach is refused (W1048 review).
+    claim_payload: dict[str, Any] = {
+        "lease_seconds": transcribe_job.claim_lease_seconds(command_timeout, getattr(args, "lease_seconds", None)),
+    }
 
     def claim() -> dict[str, Any]:
         return _coordinate_invoke(args, action="voice.job.claim", object_ref=project_ref, payload=dict(claim_payload))
@@ -3056,7 +3059,7 @@ def _worker_transcribe_job(args: Any) -> dict[str, Any]:
     return transcribe_job.drain(
         command=command, claim=claim, attach=attach,
         max_jobs=int(getattr(args, "max_jobs", 20) or 20),
-        command_timeout=float(getattr(args, "command_timeout", 900.0) or 900.0),
+        command_timeout=command_timeout,
     )
 
 

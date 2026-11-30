@@ -27,12 +27,18 @@ import re
 import subprocess
 from typing import Any, Callable, Mapping
 
+from ..contract.errors import DomainError
+
 JOB_SCHEMA = "speech.job.v1"
 OUTCOME_SCHEMA = "speech.job-outcome.v1"
 DEFAULT_MAX_JOBS = 20
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 900
 MAX_OUTCOME_BYTES = 4 * 1024 * 1024
 MAX_ERROR_CHARS = 400
+MAX_LEASE_SECONDS = 3600  # the board's ceiling for voice.job.claim
+LEASE_MARGIN_SECONDS = 120  # time to attach after the command's timeout
+# Attach refusals that concern one job only: the run goes on with the next job.
+JOB_LOCAL_ATTACH_REFUSALS = frozenset({"work_voice_lease_mismatch", "work_voice_transcript_conflict"})
 
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+")
 
@@ -48,6 +54,34 @@ def redact(text: str) -> str:
 
     cleaned = _URL.sub(short, str(text or "")).strip()
     return cleaned[:MAX_ERROR_CHARS]
+
+
+def claim_lease_seconds(command_timeout: float, lease_seconds: int | None = None) -> int:
+    """The lease to ask for: it must outlive the command plus the attach margin.
+
+    A lease shorter than the command lets the board hand the job to another
+    transcriber mid-run, and this run's attach is then refused.
+    """
+
+    needed = int(-(-float(command_timeout) // 1)) + LEASE_MARGIN_SECONDS
+    if needed > MAX_LEASE_SECONDS:
+        raise DomainError(
+            "transcribe_job_timeout_too_long",
+            f"--command-timeout must be at most {MAX_LEASE_SECONDS - LEASE_MARGIN_SECONDS} s, so the job's "
+            f"lease (at most {MAX_LEASE_SECONDS} s) outlives the command.",
+            status=400,
+        )
+    if lease_seconds is None:
+        return needed
+    lease = int(lease_seconds)
+    if lease < needed or lease > MAX_LEASE_SECONDS:
+        raise DomainError(
+            "transcribe_job_lease_invalid",
+            f"--lease-seconds must be between {needed} (the command timeout plus {LEASE_MARGIN_SECONDS} s) "
+            f"and {MAX_LEASE_SECONDS}.",
+            status=400,
+        )
+    return lease
 
 
 def _claim_answer(response: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -129,7 +163,20 @@ def drain(
             stopped = "malformed_claim"
             break
         outcome = run_command(command, job, timeout=command_timeout)
-        receipt = attach(job_id, lease_id, outcome)
+        try:
+            receipt = attach(job_id, lease_id, outcome)
+        except DomainError as exc:
+            done.append({"job_id": job_id, "state": outcome.get("state"), "attempt": answer.get("attempt"),
+                         "attached": False, "error_code": exc.code})
+            if exc.code in JOB_LOCAL_ATTACH_REFUSALS:
+                continue  # this job only; the board has it elsewhere or already done
+            stopped = "attach_failed"
+            break
+        except Exception as exc:  # a relay outage: stop, the lease returns the job to the pool
+            done.append({"job_id": job_id, "state": outcome.get("state"), "attempt": answer.get("attempt"),
+                         "attached": False, "error_code": type(exc).__name__})
+            stopped = "attach_failed"
+            break
         done.append({
             "job_id": job_id,
             "state": outcome.get("state"),

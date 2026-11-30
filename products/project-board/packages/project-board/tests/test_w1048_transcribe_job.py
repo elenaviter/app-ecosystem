@@ -163,3 +163,57 @@ def test_transcribe_job_refuses_on_a_host_without_a_transcriber(monkeypatch):
     with pytest.raises(DomainError) as refused:
         cli._worker_transcribe_job(args)
     assert refused.value.code == "transcriber_command_unset"
+
+
+def test_the_claim_lease_outlives_the_command(monkeypatch, tmp_path):
+    assert transcribe_job.claim_lease_seconds(900) == 1020
+    assert transcribe_job.claim_lease_seconds(0.5) == 121
+    assert transcribe_job.claim_lease_seconds(900, 1500) == 1500
+    for timeout, lease, code in ((3481, None, "transcribe_job_timeout_too_long"),
+                                 (900, 600, "transcribe_job_lease_invalid"),
+                                 (900, 4000, "transcribe_job_lease_invalid")):
+        with pytest.raises(DomainError) as refused:
+            transcribe_job.claim_lease_seconds(timeout, lease)
+        assert refused.value.code == code
+
+    # The CLI sends the derived lease with every claim, even without --lease-seconds.
+    program = _transcriber(tmp_path, "pass")
+    monkeypatch.setattr(cli, "resolve_host_config_path", lambda _config=None: Path("/nonexistent/relay.json"))
+    monkeypatch.setattr(cli.HostRelayConfig, "load", classmethod(lambda cls, _path: SimpleNamespace(transcriber_command=program)))
+    sent: list[dict] = []
+    monkeypatch.setattr(cli, "_coordinate_invoke", lambda _args, *, action, object_ref, payload: sent.append(payload) or {"claimed": False})
+    args = cli.build_parser().parse_args(
+        ["worker", "transcribe-job", "--project-ref", "work:project:p", "--command-timeout", "900",
+         "--runtime-kind", "claude-code", "--runtime-session-id", "s"]
+    )
+    assert cli._worker_transcribe_job(args)["stopped"] == "no_more_jobs"
+    assert sent == [{"lease_seconds": 1020}]
+
+
+def test_an_attach_refusal_is_recorded_and_the_run_goes_on_or_stops(tmp_path):
+    command = _transcriber(tmp_path, (
+        "print(json.dumps({'schema': 'speech.job-outcome.v1', 'job_id': job['id'], 'state': 'transcribed'}))"
+    ))
+
+    class Refusing(Board):
+        def __init__(self, jobs, refusals):
+            super().__init__(jobs)
+            self.refusals = list(refusals)
+
+        def attach(self, job_id, lease_id, outcome):
+            refusal = self.refusals.pop(0)
+            if refusal is not None:
+                raise refusal
+            return super().attach(job_id, lease_id, outcome)
+
+    board = Refusing([_job("a"), _job("b")], [DomainError("work_voice_lease_mismatch", "x", status=409), None])
+    summary = transcribe_job.drain(command=command, claim=board.claim, attach=board.attach)
+    assert summary["stopped"] == "no_more_jobs"
+    assert summary["jobs"][0] == {"job_id": "a", "state": "transcribed", "attempt": 1, "attached": False,
+                                  "error_code": "work_voice_lease_mismatch"}
+    assert summary["jobs"][1]["attached"] is True
+
+    board = Refusing([_job("a"), _job("b")], [ConnectionError("relay down")])
+    summary = transcribe_job.drain(command=command, claim=board.claim, attach=board.attach)
+    assert summary["stopped"] == "attach_failed" and summary["count"] == 1
+    assert summary["jobs"][0]["error_code"] == "ConnectionError" and board.jobs == [_job("b")]
