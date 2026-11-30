@@ -181,6 +181,45 @@ Exactly two writers change it:
 A user's sync, Save or consent never writes the Control. An administrator's
 edit therefore reaches every user's next governed call at once.
 
+**Publications follow the catalog's rule.** The deployment and an on-demand
+request publish one at a time under the application's
+`descriptor-control-publish` lock on its storage root and re-read the
+effective props from the authority inside it, as the active catalog's
+publication re-reads its `connections` inside its critical section (see
+[Catalog ownership and versioning](#catalog-ownership-and-versioning)): a
+publisher that captured an earlier descriptor publishes what is current, not
+its own snapshot. A user's sync may also publish when the Hub has no current
+descriptor, outside the lock, and only when its descriptor equals the
+authority's before and after; if a newer publication lands in between, the
+older one stands until a current runtime's next sync, which the Hub refuses as
+not current and which publishes again. The Hub does not order descriptor revisions by content;
+`descriptor_revision` is a digest and tells only "the same or not". One case
+stays open, for the Control and the catalog alike: while an old and a new
+version of the application's code run side by side during a rollout, their
+code defaults differ, and the last publisher's defaults stand until a current
+process publishes again (its next deployment or reload, or an administrator
+opening the Control).
+
+**The application publishes first.** Before an administrator opens the shared
+Control (`control_card_get`) or saves it (`delegated_access_update`), both with
+its `holder_subject`, the Hub asks the platform to publish the agent's current
+descriptor, through the publisher the platform binds only for requests routed
+to the Hub (`get_current_descriptor_control_publisher()` in the SDK). The agent
+comes from the stored Control's `issuer_ref`, never from the request. The call
+is made outside any Card key; under one it is refused with
+`card_lock_order_violation`. The application publishes as its own deployment
+(the application holder is the recorded actor), from its effective props, and
+only when it is ready in that process.
+
+| Answer | The read | The Save |
+| --- | --- | --- |
+| `published` (the Control changed) | shows the new Control and says "The agent's descriptor changed; review the new Control" | refused, `descriptor_control_changed` (409); nothing is written and the editor stays pinned until the Control is reloaded |
+| `unchanged`, or `recent` (the same agent was answered within 10 s; only an open is debounced) | shows the Control | saved |
+| `busy` (a deployment is publishing), `unavailable` (the app is not ready here), `not_bound` (the platform has no publisher), `failed`, `refused:<reason>` | shows the stored Control with its revision and the time it was written, and says it may be older than the descriptor | saved against the stored Control, as before |
+
+Each read reports the answer as `descriptor_publication` (`state`, `current`,
+`control_changed`, `published_revision`, `published_at`).
+
 An Agent Card write (an owner's Save, a picker selection, a consent) is checked
 against the live Control and re-pins the Card to its revision. That revision is
 reserved through the Card decision; when the Control moves between the read and
@@ -997,8 +1036,10 @@ the Agent Card's own `account_scope`. The descriptor Control Card is
 credentialless and has no account binding, so its ceiling is resolved from door
 grants only. The two are separate entry points
 (`resolve_descriptor_control_ceiling`, `resolve_agent_card_standard_authority`)
-over one shared check, and the agent entry point always takes the Card's
-binding, `{}` when it binds no account.
+over one shared check. The agent entry point takes the Card's binding, `{}`
+when it binds no account. The agent's requested selection is resolved before
+any Card is loaded, so it uses `{}`; the Card's own binding is applied when the
+Card is projected and aligned in the same sync.
 
 #### Named-service actions on a descriptor Control
 
@@ -1165,13 +1206,23 @@ An administrator's Save submits one revision-checked Control Card update. The
 Card records that the administrator edited its selection; from then on a
 descriptor refresh only narrows it. **Return to descriptor** on such a Control
 is the explicit way back: one revision-checked Control update, through the same
-administrator Save, clears the edited mark and the accepted descriptor
-evidence, and the next publication of the agent's descriptor (its deployment,
-or a user's sync that finds the Control not current) seeds the Control from the
-current descriptor as for a new Control. An administrator
+administrator Save, clears the edited mark and marks the accepted descriptor
+evidence stale (it stays well formed, so the agent Card transaction that
+validates the stored Control keeps passing), and the next publication of the
+agent's descriptor (its deployment, or a user's sync that finds the Control not
+current) seeds the Control from the current descriptor as for a new Control. An administrator
 narrowing treats a user's Agent Card like a descriptor narrowing does: a saved
 choice the Control no longer allows stays on the Agent Card as provenance,
-grants nothing, and applies again once the Control allows it. The Card read
+grants nothing, and applies again once the Control allows it. The owner
+removes such a choice only explicitly: the editor's **Remove from card** on
+the row sends it in `removed_outside_control`, and the claims only that
+operation needed go with it (when every kept operation on that resource maps
+to its claims in the catalog; if one does not, every held claim the Control
+lacks is kept for that resource, as before). A Save while the Control cannot be read is
+refused, retryably (`agent_capability_control_unavailable`), rather than read
+as a removal. The editor reads `object.action` in a Control by the Hub's one
+rule (`object_action_ceiling.selection_matches`; shared test cases in the
+widget's `tests/fixtures/object-action-ceiling-cases.json`). The Card read
 names those choices (`control_card.outside_control`, with `by` naming the
 administrator's list or the descriptor), and the editor lists them under "Not
 in this agent's Control". A refused descriptor synchronization changes no Card;

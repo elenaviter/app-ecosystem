@@ -7,7 +7,7 @@ export interface ControlNarrowingRow {
   operation?: string;
 }
 
-/** W38: flatten the server's outside-Control block into rows the drift list
+/** Flatten the server's outside-Control block into rows the drift list
  *  renders: named-service operations, tools, then permissions. */
 export function controlNarrowingRows(outside?: DelegatedOutsideControl): ControlNarrowingRow[] {
   const rows: ControlNarrowingRow[] = [];
@@ -30,4 +30,24 @@ export function controlNarrowingSource(outside?: DelegatedOutsideControl): strin
   return outside?.by === 'administrator'
     ? "The administrator's list on this agent's Control"
     : "This agent's descriptor";
+}
+
+/** The removal list a Save sends for the outside-Control named-service rows the owner removed. */
+export function removedOutsideControl(rows: ControlNarrowingRow[], removed: ReadonlySet<string>): Record<string, Record<string, string[]>> {
+  const out: Record<string, Record<string, string[]>> = {};
+  rows.forEach((row) => {
+    if (!row.namespace || !row.operation || !removed.has(outsideRowKey(row))) return;
+    const namespaces = out[row.resource] || (out[row.resource] = {});
+    (namespaces[row.namespace] || (namespaces[row.namespace] = [])).push(row.operation);
+  });
+  return out;
+}
+
+/** Only a held named-service operation outside the Control can be removed this way. */
+export function outsideRowRemovable(row: ControlNarrowingRow): boolean {
+  return Boolean(row.namespace && row.operation);
+}
+
+export function outsideRowKey(row: ControlNarrowingRow): string {
+  return `${row.resource}\n${row.namespace || ''}\n${row.operation || ''}`;
 }

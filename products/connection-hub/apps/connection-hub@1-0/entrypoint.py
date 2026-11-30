@@ -50,6 +50,11 @@ from kdcube_ai_app.apps.chat.sdk.solutions.named_services_providers import (
 from kdcube_ai_app.infra.plugin.bundle_loader import api, bundle_entrypoint, bundle_id, cron, mcp, ui_widget
 from kdcube_ai_app.infra.secrets import ephemeral_secret_store
 from connection_hub.delegated_credentials.controls.descriptor_control import is_application_authority_subject
+from connection_hub.delegated_credentials.controls.descriptor_publication import (
+    DescriptorControlPublication,
+    DescriptorPublication,
+    descriptor_control_changed_refusal,
+)
 from connection_hub.delegated_credentials.cards.cache import DelegatedCardRuntimeCache
 from connection_hub.delegated_credentials.cards.composition import (
     CardTransactionsUnavailable,
@@ -213,11 +218,11 @@ from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_to_kdcube
     RedisOAuthStateStore,
     DelegatedToKdcubeStore,
     operations_for_user,
-    peek_state_payload,
     delegated_to_kdcube_config,
     state_digest,
 )
 import connection_hub.delegated_to_kdcube.providers  # noqa: F401
+from connection_hub.delegated_to_kdcube.oauth import consume_oauth_state
 from connection_hub.delegated_to_kdcube.refresh_lock import RedisRefreshLock
 from connection_hub.delegated_credentials.credential_view import DelegatedCredentialView
 from connection_hub.project_github_key import AgentGitHubTokenIssuer, ProjectGitHubKey
@@ -586,6 +591,50 @@ def _named_service_operations_for_resource(value: Any, resource: str) -> Any:
         return {}
     per_resource = value.get(resource)
     return dict(per_resource) if isinstance(per_resource, Mapping) else {}
+
+
+def _merge_consent_extras(payload: Mapping[str, Any], *, resource: str, claims: list[str],
+                          resource_operations: Any, named_service_operations: Any) -> tuple[dict, Any, Any]:
+    """Merge the review's extras into the request's own grant, for one Card write.
+
+    ``extras`` lists further per-resource grants chosen in the same consent
+    review: ``{resource, claims, resource_operations?, named_service_operations?}``.
+    They join the agent's own request in one Card transaction, so either all of
+    them commit or none does. Returns ``(resource_grants, resource_operations,
+    named_service_operations)`` shaped as Card maps.
+    """
+    raw = payload.get("extras")
+    grants: dict[str, list[str]] = {resource: list(claims)}
+    if raw is None:
+        return grants, resource_operations, named_service_operations
+    if not isinstance(raw, list) or isinstance(named_service_operations, str):
+        raise ValueError("extras must be a list of per-resource grants")
+    operations = dict(resource_operations) if isinstance(resource_operations, Mapping) else (
+        {} if resource_operations is None else None)
+    named = dict(named_service_operations) if isinstance(named_service_operations, Mapping) else {}
+    for extra in raw:
+        if not isinstance(extra, Mapping):
+            raise ValueError("an extra must be an object")
+        extra_resource = str(extra.get("resource") or "").strip()
+        if not extra_resource:
+            raise ValueError("an extra names its resource")
+        extra_claims = _safe_list(extra.get("claims"))
+        grants[extra_resource] = list(dict.fromkeys([*grants.get(extra_resource, []), *extra_claims]))
+        extra_operations = _resource_operations_for(extra, extra_resource)
+        if isinstance(extra_operations, Mapping):
+            if operations is None:
+                raise ValueError("extras cannot widen an unbounded operation selection")
+            for key, values in extra_operations.items():
+                operations[key] = list(dict.fromkeys([*operations.get(key, []), *values]))
+        extra_named = _named_service_operations_for(extra, extra_resource)
+        if isinstance(extra_named, str):
+            raise ValueError("an extra names exact named-service operations")
+        for key, namespaces in (extra_named or {}).items():
+            merged = dict(named.get(key) or {})
+            for namespace, values in dict(namespaces).items():
+                merged[namespace] = list(dict.fromkeys([*_safe_list(merged.get(namespace)), *_safe_list(values)]))
+            named[key] = merged
+    return grants, (operations if operations else resource_operations), (named or named_service_operations)
 
 
 def _resource_operations_for(payload: Mapping[str, Any], resource: str) -> Any:
@@ -2932,6 +2981,76 @@ def _consent_conversation(payload: Mapping[str, Any]) -> Dict[str, Any]:
     except (TypeError, ValueError):
         raise ValueError("conversation_epoch must be an integer") from None
     return {"conversation_id": conversation_id, "conversation_epoch": epoch}
+
+
+_DESCRIPTOR_PUBLICATION = DescriptorControlPublication()
+
+
+async def _publish_descriptor_control_first(
+    entrypoint: Any, service: Any, user: Mapping[str, Any], *, control_id: str, holder_subject: str,
+    debounce: bool,
+) -> Optional[DescriptorPublication]:
+    """Ask the agent's application to publish its descriptor before an administrator reads or saves it.
+
+    None when the request is not about an application's shared descriptor
+    Control. Called outside any Card key: the platform's publisher takes the
+    application's publication lock and calls this Hub back.
+    """
+
+    if not holder_subject:
+        return None
+    target = await service.descriptor_control_target(
+        user, control_id=control_id, holder_subject=holder_subject)
+    if target is None:
+        return None
+    tenant, project = _runtime_tenant_project(entrypoint)
+    if (target.tenant, target.project) != (tenant, project):
+        return DescriptorPublication("unavailable")
+    from kdcube_ai_app.apps.chat.sdk.infra.descriptor_control_publisher import (
+        get_current_descriptor_control_publisher,
+    )
+
+    return await _DESCRIPTOR_PUBLICATION.publish_first(
+        get_current_descriptor_control_publisher(), tenant=tenant, project=project,
+        application=target.application, agent=target.agent, debounce=debounce)
+
+
+async def _with_descriptor_publication(
+    service: Any, result: Any, publication: Optional[DescriptorPublication], *, control_id: str,
+    holder_subject: str,
+) -> Any:
+    """Add what the application answered, and the revision and time of the Control shown."""
+
+    if publication is None or not isinstance(result, dict) or result.get("ok") is False:
+        return result
+    access = result.get("access") if isinstance(result.get("access"), Mapping) else {}
+    view = publication.to_dict(
+        published_revision=access.get("card_revision"),
+        published_at=await service.descriptor_control_revision_time(
+            control_id=control_id, holder_subject=holder_subject),
+    )
+    result["descriptor_publication"] = view
+    for key in ("card", "control_card", "access"):
+        if isinstance(result.get(key), dict):
+            result[key]["descriptor_publication"] = view
+    return result
+
+
+def _removed_outside_control(payload: Mapping[str, Any]) -> Optional[Dict[str, Dict[str, list]]]:
+    """``removed_outside_control``: resource -> namespace -> operations the owner removes from the Card."""
+    raw = payload.get("removed_outside_control")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("removed_outside_control must be an object")
+    out: Dict[str, Dict[str, list]] = {}
+    for resource, namespaces in raw.items():
+        if not isinstance(namespaces, Mapping):
+            raise ValueError("removed_outside_control entries must be objects")
+        out[str(resource)] = {str(namespace): [str(op) for op in (operations or []) if str(op or "").strip()]
+                              for namespace, operations in namespaces.items()
+                              if isinstance(operations, (list, tuple))}
+    return out
 
 
 def _runtime_tenant_project(entrypoint: Any) -> tuple[str, str]:
@@ -5873,11 +5992,14 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         user = _platform_user_payload(self, user_id=user_id)
         if not user:
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
-        return await (await _automation_access_service(self, request)).control_card_get(
-            user,
-            control_id=str(payload.get("control_id") or "").strip(),
-            holder_subject=str(payload.get("holder_subject") or "").strip(),
-        )
+        service = await _automation_access_service(self, request)
+        control_id = str(payload.get("control_id") or "").strip()
+        holder_subject = str(payload.get("holder_subject") or "").strip()
+        publication = await _publish_descriptor_control_first(
+            self, service, user, control_id=control_id, holder_subject=holder_subject, debounce=True)
+        result = await service.control_card_get(user, control_id=control_id, holder_subject=holder_subject)
+        return await _with_descriptor_publication(
+            service, result, publication, control_id=control_id, holder_subject=holder_subject)
 
     @api(
         method="POST",
@@ -7354,7 +7476,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         try:
             access_service = await _automation_access_service(self, request)
             if "return_to_descriptor" in payload:
-                # W38: the administrator hands a descriptor Control back to its descriptor.
+                # The administrator hands a descriptor Control back to its descriptor.
                 if payload.get("return_to_descriptor") is not True:
                     raise ValueError("return_to_descriptor must be true")
                 _result = await access_service.return_control_to_descriptor(
@@ -7398,6 +7520,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     agent_cards = await self._project_agent_card_access(request)
                     return await agent_cards.authorize_write(user, access_id=access_id, project_ref=project_ref)
 
+                _publication = await _publish_descriptor_control_first(
+                    self, access_service, user, control_id=_access_id_for_log,
+                    holder_subject=str(payload.get("holder_subject") or "").strip(), debounce=False)
+                if _publication is not None and _publication.changed:
+                    # The Save would edit the older descriptor: the administrator reviews the new Control first.
+                    return descriptor_control_changed_refusal(_publication)
                 _result = await access_service.update_access(
                     user,
                     access_id=_access_id_for_log,
@@ -7457,6 +7585,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                         if "composition_mode" in payload
                         else None
                     ),
+                    # Held choices outside the Control the owner removes explicitly.
+                    removed_outside_control=_removed_outside_control(payload),
                 )
             LOGGER.info(
                 "[automation-access.update] result access_id=%s ok=%s error=%s status=%s mismatched=%s message=%s",
@@ -7930,12 +8060,20 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 # an edit — the UI calls delegated_access_revoke for that.
                 replace = bool(payload.get("replace"))
                 try:
+                    if payload.get("extras") is not None and replace:
+                        # An invocation policy stays keyed to the request's own
+                        # operation, so extras may join a once/always grant; a
+                        # replacing edit has no review to join.
+                        raise ValueError("extras join only a merging grant")
+                    grants, merged_operations, merged_named = _merge_consent_extras(
+                        payload, resource=resource, claims=claims, resource_operations=resource_operations,
+                        named_service_operations=named_service_operations)
                     result = await access_service.create_access(
                         user,
                         label=str(payload.get("label") or "").strip() or client_id,
-                        resource_grants={resource: claims},
-                        resource_operations=resource_operations,
-                        named_service_operations=named_service_operations,
+                        resource_grants=grants,
+                        resource_operations=merged_operations,
+                        named_service_operations=merged_named,
                         account_scope=account_scope,
                         ttl_seconds=payload.get("ttl_seconds") or AGENT_GRANT_DEFAULT_TTL_SECONDS,
                         client_id=client_id,
@@ -8432,7 +8570,15 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 body="The OAuth callback is missing code or state.",
             )
         try:
-            preview = peek_state_payload(state)
+            # The state names nothing: the callback consumes it from the state
+            # store (one use) to learn whose store to open, and hands what it
+            # consumed to the completion, which must not consume it again.
+            consumed_state = await consume_oauth_state(
+                _delegated_to_kdcube_oauth_state_store(self),
+                state=state,
+                secret=await _delegated_to_kdcube_oauth_state_secret(self),
+            )
+            preview = consumed_state
             platform_user_id = str(preview.get("user_id") or "").strip()
             if not platform_user_id:
                 raise ValueError("OAuth state is missing user_id")
@@ -8460,6 +8606,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 state_store=_delegated_to_kdcube_oauth_state_store(self),
                 state_secret=await _delegated_to_kdcube_oauth_state_secret(self),
                 client_secret_resolver=_client_secret_resolver,
+                consumed_state=consumed_state,
             )
             account = result.get("account") or {}
             LOGGER.info(
