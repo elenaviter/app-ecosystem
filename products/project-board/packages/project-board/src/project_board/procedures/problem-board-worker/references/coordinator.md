@@ -59,7 +59,7 @@ This reference is split into modules (W563): read the module whose act you are d
 | [Stay reachable through every window](coordinator/stay-reachable-through-every-window.md) | The coordinator's own notification path is armed at all times: Why: on 2026-09-24 the coordinator's watch expired during a window and was not re-armed after the relay returned. |
 | [Recover a stalled Codex delivery](coordinator/recover-a-stalled-codex-delivery.md) | A running relay and an active Card prove transport, not that a model received its mail. |
 | [Write the recovery handoff](coordinator/write-the-recovery-handoff.md) | A recovery summary (the one a runtime writes at a compaction, or one you write for a successor session) carries the state still open, in at most 1,500 words, and refs to everything else (operator, 2026-10-05, W563 Q6). |
-| [Hand the coordinator role over, and take it back](coordinator/hand-the-coordinator-role-over-and-take-it-back.md) | The role is held by one agent at a time, the holder. |
+| [Hand the coordinator role over](coordinator/hand-the-coordinator-role-over-and-take-it-back.md) | The role is held by one agent at a time, the holder. |
 | [Route](coordinator/route.md) | 0. Read the candidates' info lines before routing: the `info_text` of each member in `pb worker context`, the first line on each card. |
 | [Put what a worker must read where that worker can read it](coordinator/put-what-a-worker-must-read-where-that-worker-can-read-it.md) | A route that points at something the assigned worker cannot open is not a route. |
 | [Reload, refresh, restart](coordinator/reload-refresh-restart.md) | Every activation is addressed to a commit: a runtime action releases the commit its ref names, and a client switch is `pb source use-code --expect`. |
