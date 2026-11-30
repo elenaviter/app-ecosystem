@@ -296,6 +296,35 @@ the reader never acts on, and says so where it does.
   `sha256` there is the sender's. Do not split a file into a run of inline
   messages, and do not point a reader at a path on your own machine.
 
+## Voice messages: quiet until the transcript (W1047, W1048)
+
+A person's voice message (a web inbox recording, or a Telegram voice note or
+audio file) is ordinary mail with an audio attachment. The board marks a
+person's control that carries audio with `expected_reaction:
+await_transcript`, set before the control's hash so a sender cannot set or
+remove it. The client counts such mail as **quiet**: it stays pending and
+counted, and is received with the next batch, but it starts no turn, operator
+mail included. Where materialization put the marker does not matter (top level,
+the admitted control under `payload.command`, routed mail under
+`payload.payload`).
+
+Transcription is a pull. The board keeps a job per voice message; a worker on a
+host whose operator configured a transcriber (`pb host configure
+--transcriber-command <path>`; the worker then publishes the `transcriber`
+capability) is woken with `voice_job_available`, runs `pb worker transcribe-job`,
+and for each job calls `voice.job.claim`, runs the command (`<command>
+transcribe-job -`: a `speech.job.v1` job on stdin, a `speech.job-outcome.v1`
+outcome on stdout) and `voice.transcript.attach`. A failed, timed-out or
+off-contract run is attached as `failed`, so the board retries the job
+elsewhere; an expired lease returns it to the pool. The job's signed audio link
+reaches only the command's stdin.
+
+The board then sends the voice message's recipient a `voice_transcript`
+notice, which carries no marker and wakes as usual: `transcribed`, `failed`
+(after 3 attempts) or `no_transcriber` (no transcriber claimed the job within
+the bound, 10 minutes until the operator sets a figure). So a quiet voice
+message is never left without a waking follow-up.
+
 ## What the board does not do
 
 The board keeps a durable route to a coding-agent session that is already
