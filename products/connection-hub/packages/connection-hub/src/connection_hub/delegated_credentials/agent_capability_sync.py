@@ -1990,13 +1990,11 @@ async def sync_agent_capability_control(
                                                   for namespace in set(stored.get(resource, {}))
                                                   | set(named_union.get(resource, {}))}
                                        for resource in set(stored) | set(named_union)}
-                kept = await resolve_agent_card_standard_authority(service, active=active,
-                    owner_subject=grantor_subject,
-                    resource_grants=union(existing_resident.resource_grants, aligned.resource_grants),
-                    resource_operations=union(existing_resident.resource_operations, aligned.resource_operations),
-                    named_service_operations=named_union, properties=resident.properties,
+                kept = await _keep_resolvable_union(
+                    service, active=active, owner_subject=grantor_subject, aligned=aligned,
+                    existing=existing_resident, named_union=named_union, properties=resident.properties,
                     account_scope=resident.account_scope)
-                if kept.error is None:
+                if kept is not None:
                     aligned = kept
             if replace_selection or existing_resident is None:
                 # Written by a defaults save or a creation only; a passive sync
@@ -2540,6 +2538,68 @@ def _with_default_standard(properties: Mapping[str, Any], default_standard: Any)
     if default_standard is not None:
         out[AGENT_CAPABILITY_DEFAULT_STANDARD_PROPERTY] = default_standard
     return out
+
+
+async def _keep_resolvable_union(
+    service: Any,
+    *,
+    active: Any,
+    owner_subject: str,
+    aligned: Any,
+    existing: Any,
+    named_union: Mapping[str, Any] | str | None,
+    properties: Mapping[str, Any],
+    account_scope: Mapping[str, Any],
+) -> Any | None:
+    """The Card's kept choices united with the aligned ones, minus what no longer resolves.
+
+    A sync never narrows what was consented, so the Card keeps the union. When
+    one kept resource no longer resolves (gone from the catalog, or its grants
+    no longer back it), only that resource is dropped and the rest of the union
+    stays; each dropped resource is logged for this Card. None when even the
+    aligned choices alone cannot be united, which leaves the caller's aligned
+    authority as it is.
+    """
+
+    def resolve(resources: set[str] | None) -> Any:
+        def keep(values: Mapping[str, Any]) -> dict[str, Any]:
+            return {key: value for key, value in dict(values or {}).items()
+                    if resources is None or key in resources or key in aligned_keys}
+
+        named = named_union
+        if isinstance(named_union, Mapping):
+            named = keep(named_union)
+        return resolve_agent_card_standard_authority(
+            service, active=active, owner_subject=owner_subject,
+            resource_grants=_ordered_union(keep(existing.resource_grants), aligned.resource_grants),
+            resource_operations=_ordered_union(keep(existing.resource_operations), aligned.resource_operations),
+            named_service_operations=named, properties=properties, account_scope=account_scope)
+
+    aligned_keys = set(aligned.resource_grants) | set(aligned.resource_operations)
+    if isinstance(aligned.named_service_operations.to_stored(), Mapping):
+        aligned_keys |= set(aligned.named_service_operations.to_stored())
+    whole = await resolve(None)
+    if whole.error is None:
+        return whole
+    kept_named = named_union if isinstance(named_union, Mapping) else {}
+    candidates = (set(existing.resource_grants) | set(existing.resource_operations) | set(kept_named)) - aligned_keys
+    resolvable: set[str] = set()
+    for resource in sorted(candidates):
+        single = await resolve({resource})
+        if single.error is None:
+            resolvable.add(resource)
+        else:
+            _LOGGER.warning(
+                "[agent_capability_sync] passive sync drops a kept resource that no longer resolves "
+                "access_id=%s resource=%s error=%s", getattr(existing, "access_id", ""), resource,
+                dict(single.error).get("error", ""))
+    kept = await resolve(resolvable)
+    if kept.error is not None:
+        _LOGGER.warning(
+            "[agent_capability_sync] passive sync keeps only the aligned choices access_id=%s error=%s",
+            getattr(existing, "access_id", ""), dict(kept.error).get("error", ""))
+        return None
+    return kept
 
 
 def _ordered_values(kept: Any, added: Any) -> list[str]:
