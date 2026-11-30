@@ -81,6 +81,20 @@ the answer to its own question, in its next inbox check, and handles it like
 any other mail. A message typed directly in a channel of a project with no
 coordinator is refused.
 
+A photo, a document, a **voice note** or an **audio file** rides the reply
+or message as its attachment, checked like a board upload. Other kinds
+(video, stickers) are refused, with the reason. For a voice note or audio
+file:
+
+- The bot answers "Delivered to … Transcribing…".
+- The agent receives the voice message without being woken
+  (`expected_reaction: await_transcript`).
+- When a transcriber agent attaches the transcript (`voice.job.claim`, then
+  `voice.transcript.attach`), the agent receives it as a separate waking
+  message, and the bot posts it in the same channel.
+- If no transcriber claims the job within ten minutes, the agent is woken
+  with a `no_transcriber` notice instead.
+
 ## Reply in the originating channel
 
 An admitted human message carries `operator_origin` through control delivery
