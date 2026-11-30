@@ -1,6 +1,6 @@
 import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { controlNarrowingRows, controlNarrowingSource, outsideRowKey, outsideRowRemovable, removedOutsideControl } from './controlNarrowing';
-import { bridgeToAdd } from './bridgeTools';
+import { bridgeToAdd, bridgeToRemove } from './bridgeTools';
 import { CONNECTORS_OWNER_ONLY_NOTE, connectorsOwnerOnly, isConnectorResource } from './connectorOwnership';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { PaneGroup } from '../../components/Pane';
@@ -1417,9 +1417,12 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
   const [editOpenPermissions, setEditOpenPermissions] = useState<Record<string, boolean>>({});
   const [editOpenTools, setEditOpenTools] = useState<Record<string, boolean>>({});
   // Namespace narrowing being edited: {resource: {namespace: [operation]}}.
-  // W34 C: bridge tools ticked for the operations that need them, keyed
+  // Bridge tools ticked for the operations that need them, keyed
   // "<resource>\n<bridge>", so the editor can say what each one is for.
   const [addedBridges, setAddedBridges] = useState<Record<string, string[]>>({});
+  // The linked Control could not be read when an operation was ticked, so no
+  // bridge tool was offered beside it.
+  const [bridgeControlUnavailable, setBridgeControlUnavailable] = useState(false);
   const [editNamedServiceOperations, setEditNamedServiceOperations] =
     useState<DelegatedAccessNamedServiceOperations>({});
   // Card resource -> catalog row, for the record being edited.
@@ -3172,7 +3175,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
         ...current,
         ...Object.fromEntries(required.map((grant) => [`${resource}:${grant}`, true])),
       }));
-      // W34 C: the agent calls this operation through an MCP bridge tool; tick
+      // The agent calls this operation through an MCP bridge tool; tick
       // it too when the draft lacks it and the Control allows it. Its Once or
       // Every time choice stays the owner's, as for any added permission.
       const editing = items.find((item) => item.access_id === editingAccessId)
@@ -3181,10 +3184,13 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
       const controlAllowed = control?.state === 'active'
         ? (control.control_authority?.resource_operations || {})[resource] || []
         : undefined;
+      const controlUnavailable = Boolean(control) && control?.state !== 'active';
+      if (controlUnavailable) setBridgeControlUnavailable(true);
       const bridge = bridgeToAdd(operation, {
         offered: (resourceOption?.operations || []).map((item) => item.name),
         selected: editResourceOperations[resource] || [],
         controlAllowed,
+        controlUnavailable,
       });
       if (bridge) {
         setEditResourceOperations((current) => withLinkedOperation(current, resource, bridge));
@@ -3192,6 +3198,24 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
           ...current,
           [`${resource}\n${bridge}`]: Array.from(new Set([...(current[`${resource}\n${bridge}`] || []), operation])),
         }));
+      }
+    }
+    if (!checked) {
+      // The bridge this operation was called through goes with the last
+      // ticked operation that needs it.
+      const offered = (catalogRowFor(resources, resource, editRowFor)?.operations || []).map((item) => item.name);
+      const stillTicked = Object.entries(editNamedServiceOperations[resource] || {}).flatMap(
+        ([name, operations]) => (operations || []).filter((item) => !(name === namespace && item === operation)));
+      const bridge = bridgeToRemove(operation, { offered, selected: editResourceOperations[resource] || [], stillTicked });
+      if (bridge) {
+        setEditResourceOperations((current) => ({
+          ...current, [resource]: (current[resource] || []).filter((item) => item !== bridge),
+        }));
+        setAddedBridges((current) => {
+          const next = { ...current };
+          delete next[`${resource}\n${bridge}`];
+          return next;
+        });
       }
     }
     setEditNamedServiceOperations((current) => {
@@ -3217,6 +3241,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
     setEditPicks({});
     setEditResourceOperations({});
     setAddedBridges({});
+    setBridgeControlUnavailable(false);
     setEditApplicationRolePolicy({ defaultRole: '', operationRoles: {} });
     setEditOpenResources({});
     setEditOpenPermissions({});
@@ -5828,6 +5853,12 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
             removed={editingAccessId === record.access_id ? editRemovedOutside : undefined}
             onToggleRemove={editingAccessId === record.access_id ? toggleRemovedOutside : undefined}
           />
+          {bridgeControlUnavailable ? (
+            <div className="notice" role="status" data-testid="bridge-control-unavailable">
+              This agent&apos;s Control cannot be read right now, so no bridge tool was added for the operations you ticked.
+              Reload the Card once its Control is available.
+            </div>
+          ) : null}
           {Object.keys(addedBridges).length ? (
             <div className="notice added-bridges-notice" role="status" data-testid="added-bridges-notice">
               <strong>Bridge tools added for the operations you ticked</strong>
