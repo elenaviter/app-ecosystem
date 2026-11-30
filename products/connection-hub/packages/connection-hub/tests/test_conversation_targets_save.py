@@ -1,11 +1,8 @@
 """An owner's own Card that no Control governs may change its conversation applications.
 
-Since W755 the whole-Card Save refused every property change except on a
-person's My Card, so "Conversation applications" on an OAuth or automation Card
-could no longer be saved (live 2026-11-18, managed_card_edit_fields_unsupported
-with the project's wording). The operator's rule for that Save: "any change in
-the card simply must work". Only kdcube.conversation_targets may change; every
-other property stays as stored, and a managed or Control-bound Card is unchanged.
+The whole-Card Save must not refuse it with managed_card_edit_fields_unsupported:
+only kdcube.conversation_targets may change; every other property stays as
+stored, and a managed or Control-bound Card is unchanged.
 """
 
 from types import SimpleNamespace

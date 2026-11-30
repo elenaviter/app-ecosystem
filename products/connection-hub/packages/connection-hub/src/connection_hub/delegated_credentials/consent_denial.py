@@ -257,8 +257,8 @@ def _control_blocked_claim_denial(
     The credential carries only the effective claims (Agent Card AND Control),
     but the guard keeps the live composition for this request. When the
     attribution names the Control as a blocker of a missing claim, no user
-    consent can supply it, so the denial names the Control and asks for none
-    (W38). Without a request-local composition nothing changes.
+    consent can supply it, so the denial names the Control and asks for none.
+    Without a request-local composition nothing changes.
     """
     from connection_hub.delegated_credentials.catalog.authorization import (
         CAPABILITY_RESOURCE_CLAIM,

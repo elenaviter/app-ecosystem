@@ -26,17 +26,17 @@ function control(operations, provenance = {}) {
   }
 }
 
-test('W38: a descriptor Control names the services whose descriptor allows every action', () => {
+test('a descriptor Control names the services whose descriptor allows every action', () => {
   const open = descriptorOpenActions(control(['docs/object.action', 'docs/object.action.copy', 'slides/object.action.add_slide', 'sheets/object.list']))
   assert.deepEqual(open, { namespaces: ['docs'], overridden: false })
 })
 
-test('W38: an administrator edit of the Control is reported as an explicit list in force', () => {
+test('an administrator edit of the Control is reported as an explicit list in force', () => {
   const open = descriptorOpenActions(control(['docs/object.action', 'docs/object.action.copy'], { agent_descriptor_card_edited: true }))
   assert.deepEqual(open, { namespaces: ['docs'], overridden: true })
 })
 
-test('W38: no notice for a list-only descriptor, a caller Card or a non-descriptor Control', () => {
+test('no notice for a list-only descriptor, a caller Card or a non-descriptor Control', () => {
   assert.equal(descriptorOpenActions(control(['work/object.action.project.register'])), null)
   assert.equal(descriptorOpenActions({ ...control(['docs/object.action']), source: 'agent' }), null)
   assert.equal(descriptorOpenActions({ source: 'control', properties: {} }), null)

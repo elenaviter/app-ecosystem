@@ -4481,7 +4481,7 @@ fieldset.resource-edit-section__body { border: 0; margin: 0; min-width: 0; }
 /* the composer under Details shows no second pair of actions: Approve and Cancel above are the page's only ones */
 .oauth-machine-join__details .form-actions { display: none; }
 
-/* W38: a descriptor Control whose descriptor allows every action of a service. */
+/* A descriptor Control whose descriptor allows every action of a service. */
 .resource-boundaries-open-actions {
   margin: 8px 0;
   padding: 10px 12px;
