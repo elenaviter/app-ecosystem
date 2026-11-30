@@ -489,8 +489,8 @@ async def test_return_to_descriptor_passes_the_agent_card_transaction(tmp_path, 
     """Live 2026-11-17: Return to descriptor removed the Control's descriptor
     evidence, and the agent Card transaction (which validates the stored Control)
     refused every later sync with agent_capability_control_evidence_invalid.
-    The return keeps well-formed but stale evidence, so the next sync seeds the
-    Control from the descriptor; it also repairs a Control that lost it."""
+    The return keeps well-formed but stale evidence, so the next publication seeds
+    the Control from the descriptor; it also repairs a Control that lost it."""
     import dataclasses
 
     from connection_hub.delegated_credentials.agent_capability_control import (

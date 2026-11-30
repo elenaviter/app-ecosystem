@@ -8436,10 +8436,14 @@ class AutomationAccessService:
         An administrator's Save marks the Control edited, and from then on a
         descriptor refresh only narrows it. This is the explicit way back: one
         revision-checked Control update, through the ordinary administrator
-        Save, that clears the edited mark and the accepted descriptor evidence.
-        The Control keeps its current choices until the agent's next
-        synchronization, which then seeds it from the current descriptor, as
-        for a new Control; the agents' Cards follow from that sync.
+        Save, that clears the edited mark and marks the accepted descriptor
+        evidence stale. The Control keeps its current choices until the
+        application publishes it again: at its next deployment or reload, when
+        an administrator opens it (the Hub asks the application to publish
+        first), or on a user's turn, whose sync the Hub refuses as not current
+        and whose runtime then publishes. That publication seeds it from the
+        current descriptor, as for a new Control, and every Agent Card bound to
+        it follows at once.
         """
         administrator_subject = _subject_from_user(user)
         acting, refused = await self._application_holder_user(
