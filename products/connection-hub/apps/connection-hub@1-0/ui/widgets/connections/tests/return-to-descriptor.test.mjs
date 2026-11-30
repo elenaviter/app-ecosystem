@@ -4,7 +4,7 @@ import test from 'node:test'
 
 const read = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
 
-test('W38: Return to descriptor is one update request carrying only the return flag and the pins', () => {
+test('Return to descriptor is one update request carrying only the return flag and the pins', () => {
   const slice = read('features/delegatedAccess/delegatedAccessSlice.ts')
   const thunk = slice.slice(slice.indexOf('export const returnControlToDescriptor'), slice.indexOf('export const PERSON_REMOVAL_GUIDANCE'))
   assert.match(thunk, /postOp<DelegatedAccessCreateResult>\('delegated_access_update'/)
@@ -13,7 +13,7 @@ test('W38: Return to descriptor is one update request carrying only the return f
   assert.doesNotMatch(thunk, /resource_grants|named_service_operations|selected_capabilities/)
 })
 
-test('W38: the button is offered only on a descriptor Control an administrator edited, behind a confirmation', () => {
+test('the button is offered only on a descriptor Control an administrator edited, behind a confirmation', () => {
   const panel = read('features/delegatedAccess/DelegatedAccessPanel.tsx')
   assert.match(panel, /record\.provenance\?\.agent_descriptor_card_edited === true/)
   assert.match(panel, /item\?\.kind === 'kdcube_agent_descriptor'/)
