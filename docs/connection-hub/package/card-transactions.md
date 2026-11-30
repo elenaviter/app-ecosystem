@@ -175,8 +175,8 @@ A descriptor-issued hosted Agent Card's owner edit is decided in the Hub.
 The Hub verifies the resident id and client, grantor partition, deployment,
 application and agent against the canonical stored descriptor Control. The
 Control must be active, credentialless, carry descriptor evidence and an exact
-snapshot. The Control is one per agent, held by its application (W41,
-[delegated-cards](delegated-cards.md#one-descriptor-control-per-agent)), so it
+snapshot. The Control is one per agent, held by its application
+([delegated-cards](delegated-cards.md#one-descriptor-control-per-agent)), so it
 changes for every user: the edit is checked against the live Control and re-pins
 the resident binding to its revision. The local participant reserves that
 Control revision and the active catalog's version plus content hash until the
@@ -240,7 +240,7 @@ after an actual ABORT. The bounded cleanup page acknowledges completed work
 in the existing plan row, leaving its immutable plan and real decision intact.
 
 A user's sync no longer changes the Control, so the case below, kept for the
-issuance plan's own members, does not arise from a sync since W41. A changed
+issuance plan's own members, no longer arises from a sync. A changed
 Control can still commit with the existing resident when issuance
 fails, if the plan never began or its actual ABORT has finished. An uncertain
 or committed issuance stays fenced. This fallback advances the binding while
