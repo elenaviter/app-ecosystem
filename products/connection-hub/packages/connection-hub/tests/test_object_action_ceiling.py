@@ -581,7 +581,7 @@ async def _narrowed_world(tmp_path):
     assert (await _consent(service, resident))["ok"]
     admin = {"user_id": OWNER, "roles": ["kdcube:role:super-admin"]}
     narrowed = await service.update_access(
-        admin, access_id=control.access_id,
+        admin, access_id=control.access_id, holder_subject=HOLDER,
         resource_grants={NAMED_RESOURCE: ["named_services:use", "slack:read"]},
         resource_operations={NAMED_RESOURCE: ["named_services_call"]},
         named_service_operations={NAMED_RESOURCE: {"slack": [READ]}}, account_scope={},
