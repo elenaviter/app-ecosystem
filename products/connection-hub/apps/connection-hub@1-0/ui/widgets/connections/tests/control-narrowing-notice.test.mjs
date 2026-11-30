@@ -6,7 +6,7 @@ import { controlNarrowingRows, controlNarrowingSource } from '../src/features/de
 
 const NAMED = 'https://hub/mcp/named-services'
 
-test('W38: the notice lists each choice the Control no longer allows, operations before permissions', () => {
+test('the notice lists each choice the Control no longer allows, operations before permissions', () => {
   const rows = controlNarrowingRows({
     by: 'administrator',
     named_service_operations: { [NAMED]: { docs: ['object.action.insert_page_break', 'object.action.export'] } },
@@ -21,19 +21,19 @@ test('W38: the notice lists each choice the Control no longer allows, operations
   ])
 })
 
-test('W38: the notice says who narrowed the Control', () => {
+test('the notice says who narrowed the Control', () => {
   assert.match(controlNarrowingSource({ by: 'administrator' }), /administrator/)
   assert.match(controlNarrowingSource({ by: 'descriptor' }), /descriptor/)
   assert.deepEqual(controlNarrowingRows(undefined), [])
 })
 
-test('W38: the editor and the listing render the notice beside the catalog drift, from server data only', () => {
+test('the editor and the listing render the notice beside the catalog drift, from server data only', () => {
   const panel = readFileSync(new URL('../src/features/delegatedAccess/DelegatedAccessPanel.tsx', import.meta.url), 'utf8')
   assert.equal((panel.match(/<ControlNarrowingNotice/g) || []).length, 2)
   assert.match(panel, /outside=\{linkedControlCard\(record\)\?\.outside_control\}/)
   assert.match(panel, /outside=\{linkedControlCard\(item\)\?\.outside_control\}/)
   assert.match(panel, /The last update from this agent's descriptor was refused/)
   // An outside-Control row never says a Save removes it.
-  const notice = panel.slice(panel.indexOf('function ControlNarrowingNotice'), panel.indexOf('// W587'))
+  const notice = panel.slice(panel.indexOf('function ControlNarrowingNotice'), panel.indexOf('const STALE_EDIT_MESSAGE'))
   assert.match(notice, /stays on this Card when you save/)
 })
