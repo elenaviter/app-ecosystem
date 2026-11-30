@@ -61,6 +61,9 @@ BACKLOG_MARK_HISTORY = 20
 BACKLOG_UNRESOLVED_KINDS = frozenset({"request", "decision", "question"})
 # Message refs a wake-ack defers at most; older ones simply wake again.
 WAKE_DEFERRED_MAXIMUM = 1000
+# A person's voice message, marked by the board, is delivered without a wake;
+# the transcript notice that follows it wakes (W1048).
+AWAIT_TRANSCRIPT = "await_transcript"
 
 # A local plan is a shard until a complete server generation is mirrored
 # here. These name the two states so no reader has to guess which it has.
@@ -5973,6 +5976,7 @@ class SharedFieldStore:
                     "work_ref": str(row.get("work_ref") or ""),
                     "operator": operator,
                     "expected_reaction": str(payload.get("expected_reaction") or ""),
+                    "awaits_transcript": self._awaits_transcript(row),
                     "backlog": path.stem in backlog and not operator,
                 })
         return headers
@@ -6284,10 +6288,17 @@ class SharedFieldStore:
     def quiet_mail_refs(self, worker_name: str, refs: Sequence[str] | None = None) -> set[str]:
         """Pending mail that wakes no session (W563, Q2): quiet notices and backlog.
 
-        Only mail its producer marked `expected_reaction: acknowledge_only`
+        Mail its producer marked `expected_reaction: acknowledge_only`
         (a Done or Cancelled assignment notice, terminal assignee information)
         and that is not operator mail. It stays pending, counted and received
         with the next receive; nothing is deleted or settled here.
+
+        Also a person's voice message, operator mail or not, which the board
+        marks `expected_reaction: await_transcript` (W1048, operator
+        2026-11-30: "No problem to do client release. We do not sacrifice the
+        quality"). The voice message arrives quietly; the board's
+        `voice_transcript` notice that follows it (transcribed, failed, or
+        no_transcriber after a bound) carries no marker and wakes as usual.
 
         With ``refs``, only those messages' files are read (an inbox file is
         named by its message id): a caller that remembers what it classified
@@ -6301,6 +6312,7 @@ class SharedFieldStore:
                 header["message_ref"]
                 for header in self.pending_mail_headers(worker_name)
                 if header.get("backlog")
+                or header.get("awaits_transcript")
                 or (not header.get("operator") and (
                     header.get("expected_reaction") == "acknowledge_only" or header["message_ref"] in deferred
                 ))
@@ -6329,10 +6341,12 @@ class SharedFieldStore:
                 if not row:
                     continue
                 payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
-                if not self._is_admitted_operator_mail(row) and (
-                    message_id in backlog
-                    or ref in deferred
-                    or payload.get("expected_reaction") == "acknowledge_only"
+                if self._awaits_transcript(row) or (
+                    not self._is_admitted_operator_mail(row) and (
+                        message_id in backlog
+                        or ref in deferred
+                        or payload.get("expected_reaction") == "acknowledge_only"
+                    )
                 ):
                     quiet.add(ref)
                 break
@@ -8169,6 +8183,23 @@ class SharedFieldStore:
                     row.pop("lease", None)
                     atomic_write_json(path, row)
                     os.replace(path, root / "inbox" / path.name)
+
+    @staticmethod
+    def _awaits_transcript(row: Mapping[str, Any]) -> bool:
+        """Whether the board marked this mail a voice message awaiting its transcript (W1048).
+
+        The marker is the board's `expected_reaction: await_transcript`. Where it
+        sits depends on how the mail was materialized: top level for board
+        notices, under `command` for a person's admitted control (the hash-
+        verified control payload), under `payload` for routed mail.
+        """
+
+        payload = row.get("payload")
+        payload = payload if isinstance(payload, Mapping) else {}
+        for source in (payload, payload.get("command"), payload.get("payload")):
+            if isinstance(source, Mapping) and source.get("expected_reaction") == AWAIT_TRANSCRIPT:
+                return True
+        return False
 
     @staticmethod
     def _is_admitted_operator_mail(row: Mapping[str, Any]) -> bool:
