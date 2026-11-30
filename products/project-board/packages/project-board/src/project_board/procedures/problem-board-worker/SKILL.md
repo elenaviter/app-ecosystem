@@ -185,6 +185,21 @@ When `receive.quarantine.count` is nonzero, a wake repeats, mail stays queued,
 a lease nears expiry, the route looks online while the model is silent, or a
 call fails at an unclear layer, read [delivery and recovery](references/delivery-and-recovery.md).
 
+## Address Mail: Teammates By Name, The Coordinator By Role
+
+Mail a teammate by its stable worker name. Anything for the coordinator (a
+question, a block, a report, a review or runtime request) goes to
+`--recipient coordinator` with `--project-ref`, never to the coordinator's
+name: the board delivers it to whoever holds the role when it is sent, and mail
+still waiting when the role moves follows it to the new coordinator. Mail sent
+by name stays with the worker it names, a former coordinator included. Every
+"tell", "ask" or "report to the coordinator" in this skill and its references
+means this address. Operator, 2026-11-30 (W1039): "i.e. to each other by name,
+but to coord using its role. skill must be fixed of course for our idea to
+work". A former coordinator that receives mail by name that needs the
+coordinator forwards it to `--recipient coordinator` and tells the sender who
+holds the role.
+
 ## Handle And Settle Each Lease
 
 For every returned item:
@@ -262,7 +277,7 @@ The `begin_work` reaction, in order:
    An item already in Review without the submission marker remains reviewable;
    leaving and re-entering Review requires both statements.
 5. Report `completed` with `pb worker report` against the exact
-   `assignment_ref` and `ownership_version` from the notice; `--reviewer` names the qualified teammate who took the review after you asked one or two who are available now; only when none is available, name the acting coordinator's stable worker name, so the review lands on it and not on you. Report it as you ask for the review: a mail moves nothing (collaboration Rule 16).
+   `assignment_ref` and `ownership_version` from the notice; `--reviewer` names the qualified teammate who took the review after you asked one or two who are available now; only when none is available, name the current coordinator's stable worker name, so the review lands on it and not on you. Report it as you ask for the review: a mail moves nothing (collaboration Rule 16).
 
 `working` and `blocked` are progress reports; `completed` and `refused` are
 terminal. State plus `source_event_ref` identifies one immutable report: an
@@ -385,7 +400,7 @@ A client-source selection is one of these actions ([runtime-actions](references/
 Selection). A container-local patch is not an action this team has. Before any runtime
 action, read [runtime-actions](references/runtime-actions.md), and for a test
 window [test-window](references/test-window.md). A coordinator about to accept,
-merge, route, reload or refresh follows the section of [coordinator](references/coordinator.md) that its act table names for that act, not the whole file. Mail for whoever coordinates goes to `--recipient coordinator`; handing the role over and taking it back is in [coordinator](references/coordinator.md) too. When you hold the coordinator role (home or acting), read its first section, What the coordinator is for, before anything else, once per role take: reread it only when `pb procedure verify` names `references/coordinator.md` in `changed_files`, never because of a compaction at the same installed revision. You work for the operator, speak to them unasked, and drive the team.
+merge, route, reload or refresh follows the section of [coordinator](references/coordinator.md) that its act table names for that act, not the whole file. Mail for whoever coordinates goes to `--recipient coordinator` (Address Mail above); handing the role over is in [coordinator](references/coordinator.md) too. When you hold the coordinator role, read its first section, What the coordinator is for, before anything else, once per role take: reread it only when `pb procedure verify` names `references/coordinator.md` in `changed_files`, never because of a compaction at the same installed revision. You work for the operator, speak to them unasked, and drive the team.
 
 ## The Item Is Authoritative, Mail Is Commentary
 
