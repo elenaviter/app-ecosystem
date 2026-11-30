@@ -89,3 +89,45 @@ async def test_apply_rebinds_the_card_revokes_the_copy_and_is_idempotent(tmp_pat
 
     again = await migrate_descriptor_controls(service, store, apply=True)
     assert again["per_user_copies"] == 0 and again["counts"] == {}
+
+
+@pytest.mark.asyncio
+async def test_the_report_names_a_card_it_could_not_rebind_and_keeps_the_copy(tmp_path):
+    from connection_hub.delegated_credentials.descriptor_agent_card import DescriptorAgentCardRefused
+
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+
+    async def refuse(*args, **kwargs):
+        raise DescriptorAgentCardRefused("agent_capability_control_revision_conflict", retryable=True)
+
+    service._persist_descriptor_agent_edit = refuse
+    revoked = []
+
+    async def revoke(user, *, control_id):
+        revoked.append(control_id)
+        return {"ok": True}
+
+    service.control_card_revoke = revoke
+
+    report = await migrate_descriptor_controls(service, store, apply=True)
+    [row] = report["copies"]
+    assert row["rebind_failed"] == [{"access_id": card.access_id, "owner": OWNER,
+                                     "error": "agent_capability_control_revision_conflict"}]
+    assert "revoke_failed" not in row and revoked == []
+    assert report["counts"]["copies_kept_still_bound"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_report_names_a_copy_it_could_not_revoke(tmp_path):
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+
+    async def refused(user, *, control_id):
+        return {"ok": False, "error": "control_card_unavailable", "status": 503}
+
+    service.control_card_revoke = refused
+
+    report = await migrate_descriptor_controls(service, store, apply=True)
+    [row] = report["copies"]
+    assert row["rebind_failed"] == []
+    assert row["revoke_failed"] == "control_card_unavailable"
+    assert report["counts"]["revoke_refused"] == 1

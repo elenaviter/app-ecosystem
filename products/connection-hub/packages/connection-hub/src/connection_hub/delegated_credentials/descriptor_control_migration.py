@@ -18,7 +18,9 @@ the shared Control; this migration then
 A dry run (``apply=False``) reads only and returns the report. The apply is
 idempotent: a second run finds nothing to rebind or revoke. A Card the run
 misses is rebound by its owner's next sync anyway. The report carries ids,
-counts and field names only, never a credential.
+counts and field names only, never a credential; a copy whose Agent Card
+could not be rebound, or which could not be revoked, names that Card or the
+error code in its report row.
 """
 
 from __future__ import annotations
@@ -117,6 +119,9 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool) -> 
             counts["skipped_shared_not_canonical"] += 1
             continue
         remaining = 0
+        # Which Card failed, and why, so the administrator can follow it up.
+        failed: list[dict[str, str]] = []
+        row["rebind_failed"] = failed
         for card in bound.get(copy.access_id, ()):
             try:
                 # The stored record, with its credential handles: the edit keeps them.
@@ -136,6 +141,8 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool) -> 
                 counts["agent_cards_rebound"] += 1
             except Exception as exc:  # noqa: BLE001 - counted; the owner's next sync rebinds it
                 counts["rebind_error_" + type(exc).__name__] += 1
+                failed.append({"access_id": card.access_id, "owner": card.grantor_subject,
+                               "error": str(getattr(exc, "reason", "") or type(exc).__name__)})
                 remaining += 1
         if remaining:
             counts["copies_kept_still_bound"] += 1
@@ -144,8 +151,12 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool) -> 
             answer = await host.control_card_revoke({"user_id": copy.grantor_subject}, control_id=copy.access_id)
         except Exception as exc:  # noqa: BLE001
             counts["revoke_error_" + type(exc).__name__] += 1
+            row["revoke_failed"] = str(getattr(exc, "reason", "") or type(exc).__name__)
             continue
-        counts["copies_revoked" if answer.get("ok") is True else "revoke_refused"] += 1
+        revoked = answer.get("ok") is True
+        counts["copies_revoked" if revoked else "revoke_refused"] += 1
+        if not revoked:
+            row["revoke_failed"] = str(answer.get("error") or "revoke_refused")
 
     return {
         "ok": True,
