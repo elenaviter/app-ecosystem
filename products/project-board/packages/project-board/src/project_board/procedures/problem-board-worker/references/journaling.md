@@ -104,11 +104,14 @@ makes it trustworthy and findable:
   was rejected, saying for each failure whether it **does not work at all** or
   **did not work then, because of stated conditions** (data, version, scale, a
   missing piece), and when a retry would be worth it;
-- **the operator's exact words**, quoted in full with who said them and when,
-  when a ruling decided it. The journal stands on its own: board records can be
-  disposed, so a record never depends on an item note or a mail to be
-  understood (operator, 2026-12-01: "these jounrals must be the "thing on its
-  own". board records can be disposed");
+- **the ruling, when one decided it**: what was decided, by whom, when, and
+  only the decisive words quoted, not whole messages. The journal stands on its
+  own: board records can be disposed, so a record never depends on an item note
+  or a mail to be understood (operator, 2026-12-01: "these jounrals must be the
+  "thing on its own". board records can be disposed"). Every line costs the next
+  reader's tokens: keep only what makes the record a research protocol
+  (operator, 2026-12-01: "including them will consume tokens. teh whole point is
+  to make jounrals enough research-way-of-solving-problems-protocol stuff");
 - **selective evidence**: the failure text, measurement or probe that proves
   the point, not every gate that ran;
 - **the limits and open gaps**, and where the rule or feature now lives (the
@@ -136,9 +139,7 @@ Records go into the feature's **running entry for the month**:
 - **The same entry is updated many times over the month:** a milestone adds
   records; a correction rewrites a record that turned out wrong, in place; a
   summary shortens a part written too long. It is neither append-only nor
-  always rewritten; git keeps the earlier text. A summary keeps every rejected
-  alternative with its reason and its conditions in the entry itself, because
-  a later agent reads the entry, not the history (operator, 2026-12-01: "we
+  always rewritten; git keeps the earlier text. A summary keeps each rejected alternative as one line, its reason and its conditions, in the entry itself, because a later agent reads the entry, not the history (operator, 2026-12-01: "we
   must be able to allow the tea, to rewrite the entries or their parts"; "to
   summarize some of the parts that were written too long"; "otherwise no one
   will be able to read it if we only will append. i do not say that we will

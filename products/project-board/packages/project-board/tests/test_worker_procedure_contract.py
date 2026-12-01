@@ -2447,7 +2447,8 @@ def test_the_journal_keeps_what_the_project_learned_not_a_release_ledger() -> No
     assert "You write the journal **at milestones only**" in journaling
     assert "`<journal root>/<year>/<month>/<feature path>.md`" in journaling
     assert "It is neither append-only nor always rewritten" in journaling
-    assert "A summary keeps every rejected alternative with its reason and its conditions" in journaling
+    assert "A summary keeps each rejected alternative as one line, its reason and its conditions" in journaling
+    assert "Every line costs the next reader's tokens" in journaling
     assert "A recorded failure under the same conditions is not repeated" in journaling
     assert "**does not work at all** or **did not work then, because of stated conditions**" in skill
     assert "| Progress, heads, approvals, gates, merges, installs: where the work stands | The work item's notes and reports |" in journaling
