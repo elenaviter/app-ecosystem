@@ -296,7 +296,7 @@ the reader never acts on, and says so where it does.
   `sha256` there is the sender's. Do not split a file into a run of inline
   messages, and do not point a reader at a path on your own machine.
 
-## Transcription jobs: audio never enters a conversation (W1046, W1048)
+## Transcription: audio never enters a conversation (W1046, W1047, W1048, W1051)
 
 A recording (a web inbox recording, a Telegram voice note) is never conversation
 input and never reaches an agent. The board transcribes it and returns the
@@ -305,16 +305,64 @@ or does not. Operator, 2026-12-01: "we do not promote audio to conversation. i
 mean if audio is sent that is alwaus should result in the transcript response
 to a client from whre it came".
 
-Transcription is a pull. A worker on a host whose operator configured a
-transcriber (`pb host configure --transcriber-command <path>`; the worker then
-publishes the `transcriber` capability) is woken with `voice_job_available`,
-runs `pb worker transcribe-job`, and for each job calls `voice.job.claim`
-(with a lease that outlives the command), runs the command (`<command>
-transcribe-job -`: a `speech.job.v1` job on stdin, a `speech.job-outcome.v1`
-outcome on stdout) and `voice.transcript.attach`. A failed, timed-out or
-off-contract run is attached as `failed`, so the board retries the job
-elsewhere; an expired lease returns it to the pool. The job's signed audio link
-reaches only the command's stdin.
+**Who transcribes.** A project marks agents with the **Transcriber** role in
+Team > Roles. Several agents may hold it, one per machine the team wants on
+call, and the same agent may also be a worker, the coordinator or the
+knowledge keeper. The role grants no permission: claiming and attaching come
+from the agent's Card (`voice.job.claim`, `voice.transcript.attach`, on the
+default worker profile; the project Control Card must include them). A
+recording goes to **any online Transcriber holder in the project**: a machine
+that is on, with its relay running and an agent on it holding the role.
+"Online" is the board's live presence of that agent's relay.
+
+**What the person sees, at once.** The answer to a recording names the machine
+that transcribes ("Transcribing on agent (machine)…"). With no holder online,
+it names the holders' machines to switch on; with no holder at all, it says a
+project admin adds one in Team > Roles. The Telegram bot replies with the same
+line, then edits that reply into the text (monospace, plus a Copy button up to
+256 characters). The web composer waits on the board's live event
+`problem_board.voice.changed` (job and state only, never the text) and reads
+its own job once; nothing polls.
+
+```
+ PERSON                        BOARD (KDCube)                              A TRANSCRIBER HOLDER'S MACHINE
+ web inbox / Telegram                                                      (pb installed: relay + speech +
+                                                                            whisper.cpp + model)
+   │ 1 record / voice note
+   ▼
+ ┌─────────────────────────────────────┐
+ │ 2 audio stored once (S3/files);     │
+ │   job row, owner = the person       │
+ │ 3 any online Transcriber holder     │
+ │   in this project?                  │
+ │    none: tell the person now        │
+ │    ("switch on the machine of A/B") │
+ │ 4 notice voice_job_available ───────┼───────────────────► RELAY (no agent session, no model usage)
+ └─────────────────────────────────────┘                        │ 5 voice.job.claim under the agent's Card
+             ▲  ▲                                               │ 6 download the audio with the signed link
+             │  │                                               │ 7 speech: ffmpeg → whisper, one job at a
+             │  │                                               │   time per machine
+             │  └────────────── 8 voice.transcript.attach ──────┘
+ ┌─────────────────────────────────────┐
+ │ 9 job transcribed; publishes        │
+ │   problem_board.voice.changed       │
+ │   (no text)                         │
+ └─────────────────────────────────────┘
+   │ 10a web: the composer hears its job's event and reads its own text once (edit, send)
+   │ 10b Telegram: the bot edits its first reply into the text (+ Copy up to 256)
+```
+
+Steps 1 to 4 and 8 to 10 are the board, live with applications W1047 and
+W1051. Steps 5 to 7 are done by the holder's relay, under the agent's
+identity, with speech and whisper.cpp installed with pb (the W1051 client
+release). Until a host has that release, an agent there can transcribe
+manually: `pb host configure --transcriber-command <path>` and `pb worker
+transcribe-job` claim, run and attach the same way. The wake notice is marked
+`acknowledge_only`, so a relay without the release files it quietly and never
+wakes its agent. A failed, timed-out or off-contract run is attached as
+`failed`, and the board retries the job (three attempts); an expired lease
+returns it to the pool. The job's signed audio link reaches only the
+transcriber's stdin.
 
 ## What the board does not do
 

@@ -89,9 +89,11 @@ A **voice note** or an **audio file** never reaches an agent. Operator,
 audio is sent that is alwaus should result in the transcript response to a
 client from whre it came".
 
-- The bot replies to the voice note with "Transcribing…".
-- A transcriber agent claims the job (`voice.job.claim`) and attaches its text
-  (`voice.transcript.attach`). The bot then edits its reply into the text, in
+- The bot replies to the voice note naming the machine that transcribes. With
+  no Transcriber holder online, it names the holders' machines to switch on;
+  with none at all, it says a project admin adds one in Team > Roles.
+- The relay of an online Transcriber holder claims the job (`voice.job.claim`)
+  and attaches its text (`voice.transcript.attach`). The bot then edits its reply into the text, in
   monospace so a tap copies it. A text of at most 256 characters also gets a
   **Copy** button.
 - The person sends the text as an ordinary message if they want an agent to
