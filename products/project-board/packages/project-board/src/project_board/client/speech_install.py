@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from ..contract.errors import DomainError
-from .transcribe_job import redact
+from .url_redaction import redact
 
 PACKAGE = "kdcube_speech"
 DEFAULT_MODEL = "large-v3-turbo"
