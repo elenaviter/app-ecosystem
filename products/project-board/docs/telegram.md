@@ -81,19 +81,23 @@ the answer to its own question, in its next inbox check, and handles it like
 any other mail. A message typed directly in a channel of a project with no
 coordinator is refused.
 
-A photo, a document, a **voice note** or an **audio file** rides the reply
-or message as its attachment, checked like a board upload. Other kinds
-(video, stickers) are refused, with the reason. For a voice note or audio
-file:
+A photo or a document rides the reply or message as its attachment, checked
+like a board upload. Other kinds (video, stickers) are refused, with the reason.
 
-- The bot answers "Delivered to … Transcribing…".
-- The agent receives the voice message without being woken
-  (`expected_reaction: await_transcript`).
-- When a transcriber agent attaches the transcript (`voice.job.claim`, then
-  `voice.transcript.attach`), the agent receives it as a separate waking
-  message, and the bot posts it in the same channel.
-- If no transcriber claims the job within ten minutes, the agent is woken
-  with a `no_transcriber` notice instead.
+A **voice note** or an **audio file** never reaches an agent. Operator,
+2026-12-01, verbatim: "we do not promote audio to conversation. i mean if
+audio is sent that is alwaus should result in the transcript response to a
+client from whre it came".
+
+- The bot replies to the voice note with "Transcribing…".
+- A transcriber agent claims the job (`voice.job.claim`) and attaches its text
+  (`voice.transcript.attach`). The bot then edits its reply into the text, in
+  monospace so a tap copies it. A text of at most 256 characters also gets a
+  **Copy** button.
+- The person sends the text as an ordinary message if they want an agent to
+  read it.
+- If no transcriber claims the job within ten minutes, the reply says so. The
+  text still replaces it if a transcriber takes the job later.
 
 ## Reply in the originating channel
 
