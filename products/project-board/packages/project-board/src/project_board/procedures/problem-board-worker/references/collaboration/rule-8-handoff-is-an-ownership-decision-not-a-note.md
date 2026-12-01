@@ -37,7 +37,7 @@ operator (`review.assign`, Rule 6) changes who acts next on the item, not who
 owns the implementation, and leaves the author's assignment and its
 ownership version as they are. Only the coordinator reissues that
 assignment. The coordinator role itself moves by
-[coordinator](../coordinator.md), Hand the coordinator role over, and take it back.
+[coordinator](../coordinator.md), Hand the coordinator role over.
 
 Why: two members proposed this independently on 2026-09-23 (an atomic
 ownership handoff, and a handoff as a decision with an owner), and all four

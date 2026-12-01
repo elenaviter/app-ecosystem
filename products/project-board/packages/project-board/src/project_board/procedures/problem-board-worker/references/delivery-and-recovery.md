@@ -475,7 +475,7 @@ actions, perform these steps:
    For a PB episode, use its exact project and correlation:
 
    ```bash
-   pb worker send --project-ref <project-ref> --recipient <current-coordinator> \
+   pb worker send --project-ref <project-ref> --recipient coordinator \
      --kind request --correlation-id return-reconciliation:<episode-id> \
      --subject <subject> --body-file <inventory-file> --idempotency-key <stable-key> --format brief
    ```
