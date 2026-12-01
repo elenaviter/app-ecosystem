@@ -236,7 +236,7 @@ still on its owner's copy and revokes the copy. A runtime upgraded in place can
 hold copies without a shared Control because a deployment skips its resource
 step for an application whose source and props did not change. An agent whose
 application cannot publish (`unavailable`, `busy`, a refusal) keeps its copy;
-its report row says why. Copies are listed, never carried over. A Card the
+its report row says why, and a later apply publishes and rebinds it. Copies are listed, never carried over. A Card the
 migration misses moves on its owner's next sync.
 
 ### Credential delivery and resource reach

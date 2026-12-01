@@ -31,6 +31,7 @@ error code in its report row.
 from __future__ import annotations
 
 import dataclasses
+import logging
 from collections import Counter
 from typing import Any, Awaitable, Callable, Optional
 
@@ -43,6 +44,8 @@ from connection_hub.delegated_credentials.controls.descriptor_control import (
     is_application_authority_subject,
 )
 from connection_hub.delegated_credentials.legacy_binding_repair import _active_cards
+
+LOGGER = logging.getLogger(__name__)
 
 _COMPARED = ("resource_grants", "resource_operations", "named_service_operations", "properties")
 
@@ -104,11 +107,16 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
             try:
                 outcome = str(await publish_shared(issuer_ref) or "failed")
             except Exception as exc:  # noqa: BLE001 - the agent's copies are skipped and reported
+                LOGGER.warning("Descriptor Control migration: publishing the shared Control failed: agent=%s error=%s",
+                               issuer_ref, type(exc).__name__)
                 outcome = "failed:" + type(exc).__name__
             publications[issuer_ref] = outcome
             counts["shared_publication_" + outcome.split(":", 1)[0]] += 1
         # Re-read: a publication wrote the shared Control this run rebinds to.
-        cards = await _active_cards(store, Counter())
+        reread: Counter = Counter()
+        cards = await _active_cards(store, reread)
+        for key, value in reread.items():
+            counts[key.replace("read_error_", "read_error_after_publication_", 1)] += value
         shared, copies = _split(cards)
     bound: dict[str, list[Any]] = {}
     for card in cards:
