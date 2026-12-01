@@ -177,6 +177,11 @@ In words:
      changes Y.
    - The board commits: the worker's identity and binding move to X together
      with the durable Card decision, or not at all.
+   - The same transaction ends Y (W1055): its second step releases Y from the
+     project's Control Card and revokes it. A Y that Connection Hub already
+     ended is a replay. The operator, 1 December 2026, chose this so that an
+     agent whose machine lost its login gets a new Card with nothing to do in
+     Connection Hub.
    - Connection Hub finishes: it publishes X's attachment and clears the fences.
      Only when that publish has completed does the worker activate: its
      channel, already open when it called `worker.publish`, stays open
@@ -185,9 +190,8 @@ In words:
    a project admin presses Team, the agent, **Fit to role**.
 
 What stays and what does not: the agent keeps its attendance, role and
-assignments; they belong to the same worker. A revoked Y stays revoked and
-keeps its binding record. Even a Y that is still active no longer gives any
-attendance once the worker has moved to X. When the move is refused,
+assignments; they belong to the same worker. Y is revoked by the move and
+keeps its binding record, so it can never give attendance again. When the move is refused,
 `pb status` names Connection Hub's cause, and it does not suggest
 `authorize` again when the agent's current profile is in place and the refusal
 is not about its credential. That is the pb side of W1013 (App Ecosystem
