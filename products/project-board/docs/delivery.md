@@ -305,16 +305,24 @@ or does not. Operator, 2026-12-01: "we do not promote audio to conversation. i
 mean if audio is sent that is alwaus should result in the transcript response
 to a client from whre it came".
 
-Transcription is a pull. A worker on a host whose operator configured a
-transcriber (`pb host configure --transcriber-command <path>`; the worker then
-publishes the `transcriber` capability) is woken with `voice_job_available`,
-runs `pb worker transcribe-job`, and for each job calls `voice.job.claim`
-(with a lease that outlives the command), runs the command (`<command>
-transcribe-job -`: a `speech.job.v1` job on stdin, a `speech.job-outcome.v1`
-outcome on stdout) and `voice.transcript.attach`. A failed, timed-out or
-off-contract run is attached as `failed`, so the board retries the job
-elsewhere; an expired lease returns it to the pool. The job's signed audio link
-reaches only the command's stdin.
+Transcription runs in the relay, never in an agent session. The pb install
+brings the transcription programs (the `kdcube-speech` package). When an agent
+on the machine holds the project's Transcriber role, the relay downloads the
+model once, checking it by SHA-256, and publishes the worker's `transcriber`
+capability (`transcriber-preparing` while the model downloads). For a recording,
+the board sends that worker a quiet `transcription_job_available` notice. The
+relay settles it itself, with no inbox file and no wake. It then claims the job
+(`transcriber.job.claim`), runs `speech` with a time limit from the lease's
+remaining seconds, and returns the outcome (`transcriber.job.result`). On every
+connect and reconnect, the relay drains each project where the agent holds the
+role, so a notice missed while offline is covered without polling. One job runs
+at a time per machine. The recording's short-lived link reaches only `speech`,
+on its stdin. A job that ended elsewhere (`work_transcriber_dispatch_mismatch`)
+is dropped, with no retry. The notice never reaches an inbox. While the machine
+cannot transcribe (an unsupported platform, a missing program, or a failed
+download), the relay settles it with the reason and runs nothing. The board's
+dispatch then ends at its deadline in the service, and Try again re-admits the
+recording.
 
 ## What the board does not do
 

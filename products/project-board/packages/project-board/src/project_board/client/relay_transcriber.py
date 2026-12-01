@@ -51,6 +51,8 @@ from .url_redaction import redact
 LOGGER = logging.getLogger("project_board.relay.transcriber")
 
 NOTICE_KEY = "transcription_job_available"
+ROLE = "transcriber"
+ROLE_ACTION = "project.role.get"
 CLAIM_ACTION = "transcriber.job.claim"
 RESULT_ACTION = "transcriber.job.result"
 CAPABILITY_READY = "transcriber"
@@ -106,6 +108,41 @@ def claim_dispatch(answer: Mapping[str, Any] | None) -> dict[str, Any] | None:
             status=502,
         )
     return dict(dispatch)
+
+
+def notice_project(control: Mapping[str, Any], default_project_ref: str = "") -> str:
+    """The project a ``transcription_job_available`` notice is for, or "" when the control is not one.
+
+    The board sends it as routed mail (``mail.kind`` update, from the board)
+    whose mail payload is ``{"transcription_job_available": {"project_ref"}}``,
+    with no job data and no ``expected_reaction``: the key alone identifies it.
+    The project comes from the notice, else the control.
+    """
+
+    if str(control.get("kind") or "") != "mail":
+        return ""
+    payload = control.get("payload")
+    mail = payload.get("mail") if isinstance(payload, Mapping) else None
+    mail_payload = mail.get("payload") if isinstance(mail, Mapping) else None
+    if not isinstance(mail_payload, Mapping) or NOTICE_KEY not in mail_payload:
+        return ""
+    notice = mail_payload.get(NOTICE_KEY)
+    project_ref = str(notice.get("project_ref") or "") if isinstance(notice, Mapping) else ""
+    return project_ref or str(control.get("project_ref") or "") or default_project_ref
+
+
+def holds_role(answer: Mapping[str, Any] | None, worker_name: str) -> bool:
+    """Whether ``project.role.get`` names this worker among the Transcriber holders."""
+
+    if not isinstance(answer, Mapping) or not worker_name:
+        return False
+    holders = answer.get("holders")
+    if not isinstance(holders, list):
+        return False
+    return any(
+        isinstance(holder, Mapping) and worker_name in {str(holder.get("worker_name") or ""), str(holder.get("worker_id") or "")}
+        for holder in holders
+    )
 
 
 def speech_job(dispatch: Mapping[str, Any]) -> dict[str, Any]:
@@ -205,6 +242,7 @@ class TranscriberRunner:
         self._pending: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._wake: asyncio.Event | None = None
         self._loop_task: asyncio.Task[None] | None = None
+        self._connect_tasks: set[asyncio.Task[None]] = set()
         self._closed = False
 
     # --- readiness -------------------------------------------------------
@@ -295,9 +333,63 @@ class TranscriberRunner:
                         worker_name, project_ref, redact(getattr(exc, "code", "") or type(exc).__name__),
                     )
 
+    # --- the relay's two triggers ------------------------------------------
+
+    def notice(self, worker_name: str, project_ref: str) -> str:
+        """A ``transcription_job_available`` notice arrived; the relay settles it, never the agent.
+
+        It carries no job data and the board marks no reaction on it, so it is
+        never written to an inbox (that would wake an agent for nothing it can
+        do). Ready: the drain is queued. Not ready: nothing runs; the board's
+        dispatch then ends at its deadline in the service, and Try again
+        re-admits the recording. Returns the settle summary.
+        """
+
+        if self._closed or self.state != STATE_READY or not project_ref:
+            reason = "closed" if self._closed else (self.reason if project_ref else "no_project")
+            self._log.info(
+                "Problem Board transcriber notice not handled worker=%s project=%s reason=%s",
+                worker_name, project_ref, reason,
+            )
+            return f"not handled by the relay: transcriber {reason}"
+        self.request_drain(worker_name, project_ref)
+        return "handled by the relay"
+
+    def connected(self, worker_name: str, project_refs: list[str], client: ActionClient) -> None:
+        """A worker's channel (re)connected: for each project where it holds the role, prepare and drain.
+
+        Runs in its own task, so the channel's turn never waits on the role
+        checks, a model download or a drain.
+        """
+
+        if self._closed or not project_refs:
+            return
+        task = asyncio.ensure_future(self._on_connect(worker_name, list(project_refs), client))
+        self._connect_tasks.add(task)
+        task.add_done_callback(self._connect_tasks.discard)
+
+    async def _on_connect(self, worker_name: str, project_refs: list[str], client: ActionClient) -> None:
+        held: list[str] = []
+        for project_ref in project_refs:
+            try:
+                answer = await client.action(object_ref=project_ref, action=ROLE_ACTION, payload={"role": ROLE})
+            except DomainError as exc:
+                self._log.info(
+                    "Problem Board transcriber role check failed worker=%s project=%s error=%s",
+                    worker_name, project_ref, exc.code,
+                )
+                continue
+            if holds_role(answer, worker_name):
+                held.append(project_ref)
+        if not held:
+            return
+        await self.prepare()
+        for project_ref in held:
+            self.request_drain(worker_name, project_ref)
+
     async def close(self) -> None:
         self._closed = True
-        for task in (self._loop_task, self._prepare_task):
+        for task in (self._loop_task, self._prepare_task, *self._connect_tasks):
             if task is not None and not task.done():
                 task.cancel()
                 try:
