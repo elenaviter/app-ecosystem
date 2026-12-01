@@ -316,7 +316,7 @@ that is on, with its relay running and an agent on it holding the role.
 "Online" is the board's live presence of that agent's relay.
 
 **What the person sees, at once.** The answer to a recording names the machine
-that transcribes ("Transcribing on agent (machine)…"). With no holder online,
+that transcribes ("Transcribing on a machine that is on: agent (machine), …"). With no holder online,
 it names the holders' machines to switch on; with no holder at all, it says a
 project admin adds one in Team > Roles. The Telegram bot replies with the same
 line, then edits that reply into the text (monospace, plus a Copy button up to
@@ -352,17 +352,18 @@ its own job once; nothing polls.
    │ 10b Telegram: the bot edits its first reply into the text (+ Copy up to 256)
 ```
 
-Steps 1 to 4 and 8 to 10 are the board, live with applications W1047 and
-W1051. Steps 5 to 7 are done by the holder's relay, under the agent's
-identity, with speech and whisper.cpp installed with pb (the W1051 client
-release). Until a host has that release, an agent there can transcribe
-manually: `pb host configure --transcriber-command <path>` and `pb worker
-transcribe-job` claim, run and attach the same way. The wake notice is marked
-`acknowledge_only`, so a relay without the release files it quietly and never
-wakes its agent. A failed, timed-out or off-contract run is attached as
-`failed`, and the board retries the job (three attempts); an expired lease
-returns it to the pool. The job's signed audio link reaches only the
-transcriber's stdin.
+Steps 1 to 4 and 8 to 10 are the board; steps 5 to 7 are done by the holder's
+relay, under the agent's identity, with speech and whisper.cpp installed with
+pb. The two parts ship together (W1051): the board's Transcriber role and the
+pb client release with relay transcription are deployed in one window, because
+the board sends the wake notice only to role holders' relays, marked
+`acknowledge_only` so a relay without the release files it quietly and never
+wakes its agent. The operator decided, verbatim, "remove it": once relay
+transcription is live, `pb worker transcribe-job` and `pb host configure
+--transcriber-command` are removed. A failed, timed-out or off-contract run is
+attached as `failed`, and the board retries the job (three attempts); an
+expired lease returns it to the pool. The job's signed audio link reaches only
+the transcriber's stdin.
 
 ## What the board does not do
 
