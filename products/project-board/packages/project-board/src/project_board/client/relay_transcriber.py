@@ -10,13 +10,17 @@ contract (its slice 2, W1051):
    of state is published again at once.
 2. For a job, the board sends a quiet ``transcription_job_available`` notice
    in a project where the agent holds the role. The relay drains that project:
-   ``transcriber.job.claim`` answers one dispatch or none.
+   ``transcriber.job.claim`` answers ``{"state", "dispatch": {...}}`` with a
+   ``pb.transcriber.dispatch.v1`` dispatch, or ``{"dispatch": null}``. Any
+   other shape is an error, never "no dispatch", so contract drift is loud.
 3. A dispatch carries ``recording_url``, a short-lived download guarded by a
    one-time token. It goes to ``speech`` only, as the job's ``audio.url`` on
    stdin: speech fetches it, follows no redirect and reduces every URL in its
    messages. This module never logs, returns or stores it.
 4. ``speech`` runs off the event loop, one job at a time per machine, with a
-   timeout taken from the dispatch's ``lease_expires_at``.
+   timeout from the dispatch's ``lease_seconds_remaining``, counted from when
+   the answer arrived on this machine's monotonic clock. The machine's wall
+   clock is never compared with the board's (``lease_expires_at`` is for logs).
 5. ``transcriber.job.result`` hands the outcome back. A
    ``work_transcriber_dispatch_mismatch`` refusal means the job ended elsewhere
    (its lease expired, or the service gave up): the result is dropped, with no
@@ -38,7 +42,6 @@ import subprocess
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 from typing import Any, Awaitable, Callable, Mapping, Protocol
 
 from ..contract.errors import DomainError
@@ -52,6 +55,7 @@ CLAIM_ACTION = "transcriber.job.claim"
 RESULT_ACTION = "transcriber.job.result"
 CAPABILITY_READY = "transcriber"
 CAPABILITY_PREPARING = "transcriber-preparing"
+DISPATCH_SCHEMA = "pb.transcriber.dispatch.v1"
 JOB_SCHEMA = "speech.job.v1"
 OUTCOME_SCHEMA = "speech.job-outcome.v1"
 # The result call needs time after speech stops, before the lease ends.
@@ -74,18 +78,29 @@ class ActionClient(Protocol):
 
 
 def claim_dispatch(answer: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """The claimed dispatch, whether bare or under ``result``/``data``/``dispatch``; None when there is none."""
+    """The claimed dispatch, or None for ``{"dispatch": null}``; any other shape is refused."""
 
-    if not isinstance(answer, Mapping):
+    if not isinstance(answer, Mapping) or "dispatch" not in answer:
+        raise DomainError(
+            "transcriber_claim_answer_invalid", "transcriber.job.claim answered without a dispatch field.", status=502
+        )
+    dispatch = answer["dispatch"]
+    if dispatch is None:
         return None
-    for candidate in (answer, answer.get("dispatch"), answer.get("result"), answer.get("data")):
-        if isinstance(candidate, Mapping):
-            if candidate.get("dispatch_id"):
-                return dict(candidate)
-            inner = candidate.get("dispatch")
-            if isinstance(inner, Mapping) and inner.get("dispatch_id"):
-                return dict(inner)
-    return None
+    if (
+        not isinstance(dispatch, Mapping)
+        or dispatch.get("schema") != DISPATCH_SCHEMA
+        or not dispatch.get("dispatch_id")
+        or not dispatch.get("lease_id")
+        or not dispatch.get("job_id")
+        or not isinstance(dispatch.get("lease_seconds_remaining"), int)
+    ):
+        raise DomainError(
+            "transcriber_claim_answer_invalid",
+            f"transcriber.job.claim answered a dispatch that is not a {DISPATCH_SCHEMA}.",
+            status=502,
+        )
+    return dict(dispatch)
 
 
 def speech_job(dispatch: Mapping[str, Any]) -> dict[str, Any]:
@@ -105,23 +120,10 @@ def speech_job(dispatch: Mapping[str, Any]) -> dict[str, Any]:
     return job
 
 
-def _epoch(value: Any) -> float | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
+def run_seconds(lease_seconds_remaining: int, elapsed: float) -> float:
+    """How long speech may run: the lease left when the answer arrived, less the time since and the result margin."""
 
-
-def run_seconds(lease_expires_at: Any, now: float) -> float | None:
-    """How long speech may run: until the lease ends, minus the result margin. None when unknown."""
-
-    expires = _epoch(lease_expires_at)
-    if expires is None:
-        return None
-    return expires - now - RESULT_MARGIN_SECONDS
+    return float(lease_seconds_remaining) - float(elapsed) - RESULT_MARGIN_SECONDS
 
 
 def _failed(job_id: str, error: str) -> dict[str, Any]:
@@ -175,7 +177,7 @@ class TranscriberRunner:
         model_ready: Callable[[speech_install.SpeechInstall], bool] = speech_install.model_ready,
         ensure_model: Callable[[speech_install.SpeechInstall], None] = speech_install.ensure_model,
         run: Callable[..., Any] = subprocess.run,
-        clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] = time.monotonic,
         on_capabilities_changed: Callable[[], Awaitable[None]] | None = None,
         logger: logging.Logger = LOGGER,
     ) -> None:
@@ -312,13 +314,15 @@ class TranscriberRunner:
             return summary
         loop = asyncio.get_running_loop()
         for _ in range(MAX_JOBS_PER_DRAIN):
-            dispatch = claim_dispatch(await client.action(object_ref=project_ref, action=CLAIM_ACTION, payload={}))
+            answer = await client.action(object_ref=project_ref, action=CLAIM_ACTION, payload={})
+            received = self._clock()
+            dispatch = claim_dispatch(answer)
             if dispatch is None:
                 break
             dispatch_id = str(dispatch.get("dispatch_id") or "")
             job = speech_job(dispatch)
-            limit = run_seconds(dispatch.get("lease_expires_at"), self._clock())
-            if limit is None or limit < MIN_RUN_SECONDS:
+            limit = run_seconds(dispatch["lease_seconds_remaining"], self._clock() - received)
+            if limit < MIN_RUN_SECONDS:
                 outcome = _failed(job["id"], "the lease left too little time to transcribe")
             else:
                 outcome = await loop.run_in_executor(

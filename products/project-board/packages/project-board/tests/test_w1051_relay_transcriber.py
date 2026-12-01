@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import subprocess
-from datetime import datetime, timezone
 
 import pytest
 
@@ -16,18 +15,29 @@ from project_board.contract.errors import DomainError
 
 PROJECT = "work:project:demo"
 SECRET_URL = "https://service.example/recording?token=one-time-secret"
-NOW = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc).timestamp()
+NOW = 1000.0  # a monotonic reading
+
+# The board's two answers, as claude-e-app gave them for slice 2 (1 Dec 2026).
+WITH_DISPATCH = {
+    "state": "applied",
+    "dispatch": {
+        "schema": "pb.transcriber.dispatch.v1",
+        "dispatch_id": "dsp_1", "lease_id": "lse_1",
+        "lease_expires_at": "2026-12-01T18:20:00Z", "lease_seconds_remaining": 1170,
+        "job_id": "tr_1", "filename": "recording.webm", "content_type": "audio/webm",
+        "language": "", "context": "…", "recording_url": "https://service.example/r?token=t",
+    },
+}
+WITHOUT_DISPATCH = {"state": "unchanged", "dispatch": None}
 
 
-def _iso(offset: float) -> str:
-    return datetime.fromtimestamp(NOW + offset, tz=timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _dispatch(n: int, *, lease: float = 300.0, **extra):
+def _dispatch(n: int, *, lease: int = 300, **extra):
     return {
+        "schema": "pb.transcriber.dispatch.v1",
         "dispatch_id": f"d{n}",
         "lease_id": f"l{n}",
-        "lease_expires_at": _iso(lease),
+        "lease_expires_at": "2026-12-01T18:20:00Z",
+        "lease_seconds_remaining": lease,
         "job_id": f"j{n}",
         "filename": "voice.webm",
         "content_type": "audio/webm",
@@ -52,7 +62,9 @@ class FakeClient:
     async def action(self, *, object_ref, action, payload=None):
         self.calls.append((object_ref, action, payload))
         if action == rt.CLAIM_ACTION:
-            return {"result": self.dispatches.pop(0)} if self.dispatches else {"result": {"dispatch": None}}
+            if self.dispatches:
+                return {"state": "applied", "dispatch": self.dispatches.pop(0)}
+            return dict(WITHOUT_DISPATCH)
         if action == rt.RESULT_ACTION:
             code = self.refuse.get(payload["dispatch_id"])
             if code:
@@ -93,13 +105,29 @@ def _runner(*, ready=True, run=None, changes=None, resolve=None, ensure=None):
     return runner
 
 
-def test_claim_answers_in_every_shape():
-    assert rt.claim_dispatch({"dispatch_id": "d1"}) == {"dispatch_id": "d1"}
-    assert rt.claim_dispatch({"result": {"dispatch_id": "d2"}}) == {"dispatch_id": "d2"}
-    assert rt.claim_dispatch({"result": {"dispatch": {"dispatch_id": "d3"}}}) == {"dispatch_id": "d3"}
-    assert rt.claim_dispatch({"dispatch": {"dispatch_id": "d4"}}) == {"dispatch_id": "d4"}
-    for none in ({}, {"result": {"dispatch": None}}, {"claimed": False}, None):
-        assert rt.claim_dispatch(none) is None
+def test_the_board_answers_parse_exactly():
+    assert rt.claim_dispatch(WITH_DISPATCH) == WITH_DISPATCH["dispatch"]
+    assert rt.claim_dispatch(WITHOUT_DISPATCH) is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        {},
+        {"state": "unchanged"},  # no dispatch field
+        {"result": {"dispatch": None}},  # a wrapper the board does not send
+        {"dispatch": {"dispatch_id": "d1"}},  # no schema
+        {"dispatch": {**WITH_DISPATCH["dispatch"], "schema": "pb.transcriber.dispatch.v2"}},
+        {"dispatch": {k: v for k, v in WITH_DISPATCH["dispatch"].items() if k != "lease_seconds_remaining"}},
+        {"dispatch": {**WITH_DISPATCH["dispatch"], "lease_seconds_remaining": "1170"}},
+        {"dispatch": {**WITH_DISPATCH["dispatch"], "lease_id": ""}},
+    ],
+)
+def test_any_other_claim_answer_is_an_error_not_no_dispatch(answer):
+    with pytest.raises(DomainError) as caught:
+        rt.claim_dispatch(answer)
+    assert caught.value.code == "transcriber_claim_answer_invalid"
 
 
 def test_the_job_carries_the_recording_only_as_its_audio_url():
@@ -114,10 +142,9 @@ def test_the_job_carries_the_recording_only_as_its_audio_url():
     assert "prompt" not in rt.speech_job(_dispatch(1, context=" "))
 
 
-def test_the_run_time_follows_the_lease():
-    assert rt.run_seconds(_iso(200), NOW) == pytest.approx(170)
-    assert rt.run_seconds("not a time", NOW) is None
-    assert rt.run_seconds("", NOW) is None
+def test_the_run_time_counts_from_the_answer_not_the_wall_clock():
+    assert rt.run_seconds(200, 0.0) == pytest.approx(170)
+    assert rt.run_seconds(200, 5.0) == pytest.approx(165)
 
 
 @pytest.mark.parametrize(
@@ -204,6 +231,20 @@ def test_a_lease_too_short_fails_the_job_without_running_speech():
     assert speech.runs == []
     outcome = [p for _, a, p in client.calls if a == rt.RESULT_ACTION][0]["outcome"]
     assert (outcome["job_id"], outcome["state"]) == ("j1", "failed")
+
+
+def test_a_malformed_claim_answer_stops_the_drain():
+    class Drifted(FakeClient):
+        async def action(self, *, object_ref, action, payload=None):
+            self.calls.append((object_ref, action, payload))
+            return {"state": "applied", "dispatch": {"dispatch_id": "d1"}}
+
+    client = Drifted([])
+    speech = FakeSpeech()
+    runner = _prepared(run=speech)
+    with pytest.raises(DomainError):
+        asyncio.run(runner.drain(PROJECT, client))
+    assert speech.runs == [] and [a for _, a, _ in client.calls] == [rt.CLAIM_ACTION]
 
 
 def test_a_dispatch_ended_elsewhere_is_dropped_and_the_drain_goes_on():
