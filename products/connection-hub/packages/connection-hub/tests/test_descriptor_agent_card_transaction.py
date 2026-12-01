@@ -58,7 +58,7 @@ class StoredPersistence:
         return await self.persist(*args, **kwargs)
 
 
-async def _world(tmp_path, *, pair=None):
+async def _world(tmp_path, *, pair=None, control_published=True):
     service, resident, control = pair if pair is not None else await _descriptor_pair()
     handles = {key: value[1] for key, value in service._persistence.records.items()}
     host, store, decisions, _, _ = await _host(tmp_path / "cards")
@@ -74,7 +74,7 @@ async def _world(tmp_path, *, pair=None):
     decisions.begin = begin_distinct
     coordinator, intents, _, ttl = host._card_coordinator
     card_service = coordinator.participants[PARTICIPANT]._service
-    for card in (control, resident):
+    for card in ((control, resident) if control_published else (resident,)):
         await card_service.commit(card, subject_hash=subject_hash_for(card.grantor_subject),
                                   expected_revision=0, now=int(time.time()))
     catalog_store = BundleStorageDelegatedCatalogStore(tmp_path / "catalog")
