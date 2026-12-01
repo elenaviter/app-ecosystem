@@ -133,10 +133,21 @@ Records go into the feature's **running entry for the month**:
   2026-12-01: "feature is already a path. we are talking about in scope of some
   project"). The file is named by the feature, never by the day, and the name
   is stable so links hold.
-- **A new month starts the feature's entry for that month.** The earlier
-  months sit at the same feature path under their own month folders; nothing
-  is copied forward (operator, 2026-12-01, declining a carried-over summary:
-  "why? that infomration can be foud from prev month.").
+- **First look for this month's entry.** Before writing, check whether the
+  feature's path already exists in the current month's folder. If it does, add
+  your records to it: one entry holds many records over the month. If not, the
+  first record of the month starts it. The earlier months sit at the same
+  feature path under their own month folders; nothing is copied forward by
+  rule (operator, 2026-12-01, declining a carried-over status: "why? that
+  infomration can be foud from prev month.").
+- **Summarize the past instead of making readers reread it.** When a feature's
+  records span several earlier months, write a summary of them (the rejected
+  alternatives with their conditions, the decisions that set the shape, the
+  lessons) so the next reader does not have to read the whole history; the
+  earlier entries stay as they are (operator, 2026-12-01: "we actually can have
+  multiple recors per nmobth if needed and maybe soon that will bring a subject
+  for splitting the node. actually i think we can summarize the prev multiple
+  records we had in past months to not require reread all the history").
 - **The same entry is updated many times over the month:** a milestone adds
   records; a correction rewrites a record that turned out wrong, in place; a
   summary shortens a part written too long. It is neither append-only nor
@@ -147,7 +158,8 @@ Records go into the feature's **running entry for the month**:
   need to always rewrite but i also do not say that we only append. moreover
   same entry might be updated many times").
 - **Readable in one go:** as a guide, a few hundred lines. Beyond that,
-  summarize, or split the feature into deeper feature paths.
+  summarize, or split the feature into deeper feature paths: a feature that
+  keeps growing is a sign its node should split.
 
 ## Where knowledge goes
 
