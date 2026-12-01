@@ -7,7 +7,7 @@ It never writes a Card or treats a PLAN answer as a business decision.
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from service_foundation.coordination.durable_decision_log import DecisionRefused
 
@@ -15,26 +15,30 @@ from .agent_capability_control import preserve_descriptor_acceptance
 from .caller_writer_gate import candidate_shape_refusal
 from .cards.card_group import group_member
 from .cards.identity import CARD_KIND_AGENT, CARD_KIND_AUTOMATION
-from .cards.model import CARD_STATE_ACTIVE, CardAuthority, ControlCardBinding
+from .cards.model import CARD_STATE_ACTIVE, CARD_STATE_REVOKED, CardAuthority, ControlCardBinding
 from .cards.store import subject_hash_for
 from .catalog.descriptors import next_resource_acceptance
 from .controls.model import control_card_id_for_issuer
 from .oauth.consent import requested_card_selection
 from .project_authorization import (
     PROJECT_AGENT_CARD_APPLY_PROFILE, PROJECT_AGENT_CARD_ATTACH,
-    PROJECT_AGENT_CARD_DETACH, ProjectAuthorizationDecision,
+    PROJECT_AGENT_CARD_DETACH, PROJECT_AGENT_CARD_REVOKE_REPLACED, ProjectAuthorizationDecision,
 )
 
 ATTACH_AGENT = "attach_agent"
 DETACH_AGENT = "detach_agent"
 APPLY_AGENT_PROFILE = "apply_agent_profile"
+# W1055: an agent moved to a new Card X ends its replaced Card Y in the same plan.
+REVOKE_REPLACED_AGENT = "revoke_replaced_agent"
 AGENT_ATTACH_OPERATION = PROJECT_AGENT_CARD_ATTACH
 AGENT_DETACH_OPERATION = PROJECT_AGENT_CARD_DETACH
 AGENT_PROFILE_OPERATION = PROJECT_AGENT_CARD_APPLY_PROFILE
+AGENT_REVOKE_REPLACED_OPERATION = PROJECT_AGENT_CARD_REVOKE_REPLACED
 AGENT_UPDATE_STEPS = {
     ATTACH_AGENT: AGENT_ATTACH_OPERATION,
     DETACH_AGENT: AGENT_DETACH_OPERATION,
     APPLY_AGENT_PROFILE: AGENT_PROFILE_OPERATION,
+    REVOKE_REPLACED_AGENT: AGENT_REVOKE_REPLACED_OPERATION,
 }
 AUDIT_KEY = "project_agent_lifecycle_plan_audit"
 AUDIT_SCHEMA = "connection_hub.project_agent_lifecycle_plan_audit.v1"
@@ -44,6 +48,7 @@ _FIELDS = {
     ATTACH_AGENT: _COMMON | {"parent"},
     DETACH_AGENT: _COMMON,
     APPLY_AGENT_PROFILE: _COMMON | {"profile", "resource"},
+    REVOKE_REPLACED_AGENT: _COMMON,
 }
 
 
@@ -81,6 +86,42 @@ def _existing_binding(original: CardAuthority, *, project_ref: str,
             or locator.holder_subject != (binding.holder_subject or original.grantor_subject)):
         raise _refuse("agent_plan_project_control_invalid")
     return binding
+
+
+def _replacement_attach(plan_updates: Sequence[Mapping[str, Any]], *, replaced: CardAuthority,
+                        decision: ProjectAuthorizationDecision) -> Mapping[str, Any]:
+    """W1055: the same plan's ``attach_agent`` of the Card that replaces ``replaced``, or refuse.
+
+    It must name a different Card of the same owner under this project's Control P (the
+    decision's locator) as a live parent. Read from the plan's own updates, never a caller id.
+    """
+    locator = decision.project_control
+    owner = subject_hash_for(replaced.grantor_subject)
+    found = [raw for raw in plan_updates if isinstance(raw, Mapping) and raw.get("kind") == ATTACH_AGENT
+             and raw.get("access_id") != replaced.access_id and raw.get("subject_hash") == owner
+             and locator is not None and raw.get("parent") == {"access_id": locator.control_id,
+                                                               "holder_subject": locator.holder_subject}]
+    if len(found) != 1:
+        raise _refuse("agent_plan_replacement_invalid")
+    return found[0]
+
+
+def _replayed_replacement_attach(original: CardAuthority, plan_updates: Sequence[Mapping[str, Any]], *,
+                                 parent: CardAuthority | None, project_ref: str,
+                                 decision: ProjectAuthorizationDecision) -> bool:
+    """W1055: a replacement's retry after its commit. X is already bound under exactly this P, and the
+    same plan ends a different Card of the same owner: the attach already holds, so nothing is written.
+    Outside a replacement plan an already-bound Card still refuses ``agent_plan_already_bound``."""
+    owner = subject_hash_for(original.grantor_subject)
+    if not any(isinstance(raw, Mapping) and raw.get("kind") == REVOKE_REPLACED_AGENT
+               and raw.get("access_id") != original.access_id and raw.get("subject_hash") == owner
+               for raw in plan_updates):
+        return False
+    expected = _project_parent(parent, project_ref=project_ref, decision=decision)
+    binding = original.control_card
+    return (binding.control_id == expected.control_id and binding.issuer_kind == expected.issuer_kind
+            and binding.issuer_ref == expected.issuer_ref
+            and (binding.holder_subject or original.grantor_subject) == expected.holder_subject)
 
 
 def _stamp(original: CardAuthority, candidate: CardAuthority, *, kind: str,
@@ -155,11 +196,16 @@ async def _profile_candidate(host: Any, *, original: CardAuthority, active: Any,
 async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
         update: Mapping[str, Any], active: Any, decision: ProjectAuthorizationDecision,
         project_ref: str, actor_subject: str, request_id: str, now: int,
-        parent: CardAuthority | None = None) -> dict[str, Any]:
+        parent: CardAuthority | None = None,
+        plan_updates: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any] | None:
     """Construct one exact existing-agent group member for PLAN dispatch.
 
     ``parent`` is the live project Control P resolved by the generic planner
     for attach. Its revision must also be held as a read by that planner.
+    ``plan_updates`` is the whole plan's update list: ``revoke_replaced_agent``
+    requires its replacement's ``attach_agent`` there. Returns ``None`` only
+    for a replacement step that already holds (a replay): a replaced Card that
+    has already ended, or, in the same plan, its replacement already bound under P.
     """
     kind = update.get("kind") if isinstance(update, Mapping) else None
     if (kind not in _FIELDS or set(update) != _FIELDS[kind]
@@ -175,7 +221,9 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
         raise _refuse("agent_plan_authorization_invalid")
     # W776: Problem Board names an agent by its Card, card:<access id> (its worker
     # registry principal); the Card's own delegate subject stays accepted.
-    if (original.state != CARD_STATE_ACTIVE or original.card_kind not in {CARD_KIND_AGENT, CARD_KIND_AUTOMATION}
+    # W1055: a replaced Card that already ended is checked as this agent's own, then replayed below.
+    if (original.state != CARD_STATE_ACTIVE and kind != REVOKE_REPLACED_AGENT
+            or original.card_kind not in {CARD_KIND_AGENT, CARD_KIND_AUTOMATION}
             or not original.delegate_subject.startswith("integration:")
             or original.delegate_subject == original.grantor_subject
             or original.source not in {"oauth", "agent"}
@@ -187,6 +235,9 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
         raise _refuse("agent_plan_target_invalid")
     if kind == ATTACH_AGENT:
         if original.control_card is not None:
+            if _replayed_replacement_attach(original, plan_updates, parent=parent, project_ref=project_ref,
+                                            decision=decision):
+                return None
             raise _refuse("agent_plan_already_bound")
         binding = _project_parent(parent, project_ref=project_ref, decision=decision)
         candidate = dataclasses.replace(original, card_revision=original.card_revision + 1,
@@ -197,6 +248,16 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
         candidate = dataclasses.replace(original, card_revision=original.card_revision + 1,
                                         control_card=None)
         action = "detach"
+    elif kind == REVOKE_REPLACED_AGENT:
+        # W1055 (operator: the move itself ends Y): Y leaves P and ends in one candidate, and only in
+        # the plan that attaches its replacement X, a different Card of the same owner, under the same P.
+        _replacement_attach(plan_updates, replaced=original, decision=decision)
+        if original.state != CARD_STATE_ACTIVE:
+            return None  # already ended (an earlier commit of this move, or the old procedure): a replay
+        _existing_binding(original, project_ref=project_ref, decision=decision)
+        candidate = dataclasses.replace(original, card_revision=original.card_revision + 1,
+                                        control_card=None, state=CARD_STATE_REVOKED)
+        action = "revoke"
     else:
         _existing_binding(original, project_ref=project_ref, decision=decision)
         candidate = await _profile_candidate(host, original=original, active=active, decision=decision,
@@ -212,5 +273,5 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
 
 
 __all__ = ["AGENT_ATTACH_OPERATION", "AGENT_DETACH_OPERATION", "AGENT_PROFILE_OPERATION",
-    "AGENT_UPDATE_STEPS", "APPLY_AGENT_PROFILE", "ATTACH_AGENT", "DETACH_AGENT",
-    "build_agent_lifecycle_update"]
+    "AGENT_REVOKE_REPLACED_OPERATION", "AGENT_UPDATE_STEPS", "APPLY_AGENT_PROFILE", "ATTACH_AGENT",
+    "DETACH_AGENT", "REVOKE_REPLACED_AGENT", "build_agent_lifecycle_update"]

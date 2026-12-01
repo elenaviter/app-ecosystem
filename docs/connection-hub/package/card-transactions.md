@@ -651,6 +651,22 @@ catalog and builds each candidate under only its own step's grants, platform
 flag and P locator. The caller binds the signed proposal to its transaction.
 A successful plan is input to prepare, not permission to commit.
 
+**Moving an agent to a new Card (W1055).** When an agent moves from its Card
+Y to a new Card X, the project host sends one plan with two updates:
+`attach_agent` X under the project Control P, and `revoke_replaced_agent` Y
+(the common agent fields, `original_revision: 0` to plan against Y's current
+revision, authorized as `project.agent_card.revoke_replaced`). Y's member is
+one `revoke` candidate that both clears Y's Control binding and ends it. The
+planner accepts it only when Y is an agent or automation Card bound under this
+project's P and the same plan attaches a different Card of the same owner
+under that P; otherwise it refuses `agent_plan_replacement_invalid` (or the
+agent step's usual target and Control refusals). A Y that has already ended
+is checked as this agent's Card and then planned as nothing: a retry of the
+committed move (X already bound under P, Y ended) answers
+`card_plan_already_applied`. Y's credentials end with its Card: the refresh
+grant and the bearer guard both read the live Card, and a revoked Card serves
+neither.
+
 ## Editing a managed Card from the Hub
 
 The Hub participant's durable single/group intents store only exact Card

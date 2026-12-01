@@ -21,6 +21,7 @@ CARD_SAVE_CODES = frozenset({
     "agent_plan_profile_not_declared",
     "agent_plan_profile_resource_missing",
     "agent_plan_project_control_invalid",
+    "agent_plan_replacement_invalid",  # W1055: a replaced agent Card ends only in the plan that attaches its replacement
     "agent_plan_target_invalid",
     "agent_plan_update_invalid",
     "card_custom_mcp_owner_only",  # W918: only the Card's owner adds or changes their MCP connectors
