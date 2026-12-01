@@ -10,8 +10,9 @@ loops:
    (the board answers ``{claimed: false}`` when none is left);
 2. the job, a ``speech.job.v1`` document, goes on stdin to the configured
    command, which writes a ``speech.job-outcome.v1`` document on stdout;
-3. ``voice.transcript.attach`` hands the outcome to the board, which mails
-   the voice message's recipient the transcript (W1047).
+3. ``voice.transcript.attach`` hands the outcome to the board, which returns
+   the text to the client the recording came from. A recording never enters a
+   conversation (operator, 2026-12-01, W1046).
 
 The job carries a short-lived signed link to the audio. It is passed to the
 command on stdin only: never printed, logged, returned or written to disk
