@@ -65,6 +65,11 @@ MIN_RUN_SECONDS = 10.0
 MAX_JOBS_PER_DRAIN = 20
 MAX_OUTCOME_BYTES = 4 * 1024 * 1024
 DISPATCH_GONE = frozenset({"work_transcriber_dispatch_mismatch"})
+# The recording's read token is one-time: a download that failed (404 for a
+# missing, used or expired token, or a break half way) is never retried. The
+# job fails with this code; Try again re-admits it with a fresh token.
+RECORDING_UNAVAILABLE = "recording_unavailable"
+_SPEECH_FETCH_FAILURE = "fetch audio from "
 
 STATE_UNAVAILABLE = "unavailable"
 STATE_PREPARING = "preparing"
@@ -155,7 +160,10 @@ def run_speech(
     if outcome.get("state") not in {"transcribed", "failed"}:
         return _failed(job_id, f"speech returned an unknown state {outcome.get('state')!r}")
     if outcome.get("state") == "failed":
-        outcome = {**outcome, "error": redact(str(outcome.get("error") or "transcription failed"))}
+        error = redact(str(outcome.get("error") or "transcription failed"))
+        if _SPEECH_FETCH_FAILURE in error and not error.startswith(RECORDING_UNAVAILABLE):
+            error = f"{RECORDING_UNAVAILABLE}: {error}"
+        outcome = {**outcome, "error": error}
     return outcome
 
 

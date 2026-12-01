@@ -223,6 +223,26 @@ def test_a_failed_transcription_is_returned_with_its_url_reduced():
     assert "one-time-secret" not in outcome["error"] and "https://service.example/" in outcome["error"]
 
 
+def test_a_recording_that_cannot_be_downloaded_fails_as_recording_unavailable_without_a_retry():
+    class Gone(FakeSpeech):
+        def __call__(self, argv, *, input, capture_output, timeout, check):
+            job = json.loads(input)
+            self.runs.append(job["id"])
+            outcome = {"schema": rt.OUTCOME_SCHEMA, "job_id": job["id"], "state": "failed",
+                       "error": f"fetch audio from {SECRET_URL}: HTTP 404"}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(outcome).encode(), b"")
+
+    speech = Gone()
+    client = FakeClient([_dispatch(1)])
+    runner = _prepared(run=speech)
+    asyncio.run(runner.drain(PROJECT, client))
+    assert speech.runs == ["j1"]  # run once, never retried
+    outcome = [p for _, a, p in client.calls if a == rt.RESULT_ACTION][0]["outcome"]
+    assert outcome["state"] == "failed"
+    assert outcome["error"].startswith("recording_unavailable: fetch audio from https://service.example/")
+    assert "one-time-secret" not in outcome["error"]
+
+
 def test_a_lease_too_short_fails_the_job_without_running_speech():
     speech = FakeSpeech()
     client = FakeClient([_dispatch(1, lease=35)])
