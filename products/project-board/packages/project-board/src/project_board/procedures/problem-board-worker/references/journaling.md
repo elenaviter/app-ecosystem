@@ -142,8 +142,9 @@ Records go into the feature's **running entry for the month**:
   infomration can be foud from prev month.").
 - **A picture of the past is a record like any other.** When the person and
   the worker form the current picture of a feature from several earlier
-  records, they may record that picture at the milestone, saying what it is
-  based on (which entries, which discussions), so the next reader can start
+  records, they may record that picture at the milestone, as a record in the
+  current month's entry, saying what it is based on (which entries, which
+  discussions), so the next reader can start
   from it instead of rereading all the history. It is not a duty; the earlier
   entries stay as they are (operator, 2026-12-01: "actually i think we can
   summarize the prev multiple records we had in past months to not require
