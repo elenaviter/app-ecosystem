@@ -86,7 +86,7 @@ def test_the_notice_shape_is_recognised_and_nothing_else_is():
 def test_a_handled_notice_is_settled_by_the_relay_without_an_inbox_file():
     seen = []
     client = Client([_notice()])
-    adapter = _adapter(client, lambda worker, project: seen.append((worker, project)) or "handled by the relay")
+    adapter = _adapter(client, lambda worker, project: seen.append((worker, project)) or (True, "handled by the relay", ""))
     asyncio.run(adapter._pull_controls())
     assert seen == [(WORKER, PROJECT)]
     [settle] = [call for call in client.calls if call["action"] == "control.acknowledge"]
@@ -94,12 +94,17 @@ def test_a_handled_notice_is_settled_by_the_relay_without_an_inbox_file():
     assert settle["payload"]["result_summary"] == "handled by the relay"
 
 
-def test_a_notice_the_machine_cannot_handle_is_still_settled_without_waking_anyone():
+def test_a_notice_the_machine_cannot_handle_is_refused_so_the_board_ends_the_dispatch():
     client = Client([_notice()])
-    adapter = _adapter(client, lambda worker, project: "not handled by the relay: transcriber speech_package_missing")
+    adapter = _adapter(
+        client,
+        lambda worker, project: (False, "this machine cannot transcribe now: speech_package_missing", "speech_package_missing"),
+    )
     asyncio.run(adapter._pull_controls())  # no field store: an inbox write would raise
-    [settle] = [call for call in client.calls if call["action"] == "control.acknowledge"]
-    assert settle["payload"]["result_summary"].endswith("speech_package_missing")
+    settles = [call for call in client.calls if call["action"] in {"control.acknowledge", "control.refuse"}]
+    assert [call["action"] for call in settles] == ["control.refuse"]
+    assert settles[0]["payload"]["result"] == {"transcriber": {"declined": "speech_package_missing"}}
+    assert settles[0]["payload"]["result_summary"].endswith("speech_package_missing")
     # No materialize: the adapter has no field store here, so reaching the inbox write would raise.
 
 
@@ -107,7 +112,7 @@ def test_a_refused_control_never_reaches_the_transcriber():
     seen = []
     item = {**_notice(), "sender": "claude-code-not-a-peer"}
     client = Client([item])
-    adapter = _adapter(client, lambda worker, project: seen.append(project) or "handled by the relay")
+    adapter = _adapter(client, lambda worker, project: seen.append(project) or (True, "handled by the relay", ""))
     asyncio.run(adapter._pull_controls())
     assert seen == []
     assert [call["action"] for call in client.calls if call["action"].startswith("control.")][-1] == "control.refuse"
@@ -133,7 +138,7 @@ class RecordingTranscriber:
         return ()
 
     def notice(self, worker_name, project_ref):
-        return "not handled by the relay: transcriber test"
+        return False, "this machine cannot transcribe now: test", "test"
 
 
 def _session(client, projects=(PROJECT,), closing=False):
@@ -233,9 +238,9 @@ def test_a_notice_while_not_ready_queues_nothing_and_says_why():
     runner = rt.TranscriberRunner()
     queued = []
     runner.request_drain = lambda worker, project: queued.append((worker, project))
-    assert runner.notice(WORKER, PROJECT) == "not handled by the relay: transcriber not_prepared"
+    assert runner.notice(WORKER, PROJECT) == (False, "this machine cannot transcribe now: not_prepared", "not_prepared")
     assert queued == []
     runner.state = rt.STATE_READY
-    assert runner.notice(WORKER, PROJECT) == "handled by the relay"
+    assert runner.notice(WORKER, PROJECT) == (True, "handled by the relay", "")
     assert queued == [(WORKER, PROJECT)]
     asyncio.run(runner.close())

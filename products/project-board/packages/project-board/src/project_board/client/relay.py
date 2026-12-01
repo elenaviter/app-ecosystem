@@ -1429,7 +1429,7 @@ class ProblemBoardHostRelayAdapter:
         store_executor: Executor | None = None,
         team_snapshots: TeamSnapshots | None = None,
         reply_snapshots: ReplySnapshots | None = None,
-        transcription_notice: Callable[[str, str], str] | None = None,
+        transcription_notice: Callable[[str, str], tuple[bool, str, str]] | None = None,
         extra_capabilities: Callable[[], Iterable[str]] | None = None,
     ) -> None:
         self.config = config
@@ -2915,17 +2915,23 @@ class ProblemBoardHostRelayAdapter:
             )
             if transcription_project:
                 # W1051: the machine's transcriber takes it; no inbox file, no wake.
-                summary = self._transcription_notice(self.config.worker_name, transcription_project)
+                # Acknowledged: a claim follows. Refused: this machine cannot
+                # transcribe now, and the board ends the dispatch at once.
+                handled, summary, reason = self._transcription_notice(self.config.worker_name, transcription_project)
+                settle: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if handled:
+                    settle["result_ref"] = ""
+                else:
+                    settle["result"] = {"transcriber": {"declined": reason}}
                 await self._settle_leased_control(
                     command_ref,
-                    action="control.acknowledge",
+                    action="control.acknowledge" if handled else "control.refuse",
                     kind=kind,
-                    payload={
-                        "lease_id": lease_id,
-                        "lease_owner": self.config.relay_id,
-                        "result_summary": summary,
-                        "result_ref": "",
-                    },
+                    payload=settle,
                 )
                 continue
             if kind == FILE_EDIT_KIND:

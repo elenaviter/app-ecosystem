@@ -320,9 +320,10 @@ at a time per machine. The recording's short-lived link reaches only `speech`,
 on its stdin. A job that ended elsewhere (`work_transcriber_dispatch_mismatch`)
 is dropped, with no retry. The notice never reaches an inbox. While the machine
 cannot transcribe (an unsupported platform, a missing program, or a failed
-download), the relay settles it with the reason and runs nothing. The board's
-dispatch then ends at its deadline in the service, and Try again re-admits the
-recording.
+download), the relay refuses the notice with the reason and runs nothing. The
+board ends that dispatch at once, and the service re-admits the recording over
+its other providers. A notice no machine claims within the board's claim window
+ends the same way.
 
 ## What the board does not do
 

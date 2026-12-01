@@ -335,25 +335,29 @@ class TranscriberRunner:
 
     # --- the relay's two triggers ------------------------------------------
 
-    def notice(self, worker_name: str, project_ref: str) -> str:
+    def notice(self, worker_name: str, project_ref: str) -> tuple[bool, str, str]:
         """A ``transcription_job_available`` notice arrived; the relay settles it, never the agent.
 
         It carries no job data and the board marks no reaction on it, so it is
         never written to an inbox (that would wake an agent for nothing it can
-        do). Ready: the drain is queued. Not ready: nothing runs; the board's
-        dispatch then ends at its deadline in the service, and Try again
-        re-admits the recording. Returns the settle summary.
+        do). Returns (handled, summary, reason):
+
+        - ready: the drain is queued; the relay acknowledges the notice and a
+          claim follows;
+        - not ready: nothing runs; the relay refuses the notice, which ends the
+          board's dispatch at once (``machine_declined``), and the service
+          re-admits the recording over its other providers.
         """
 
         if self._closed or self.state != STATE_READY or not project_ref:
             reason = "closed" if self._closed else (self.reason if project_ref else "no_project")
             self._log.info(
-                "Problem Board transcriber notice not handled worker=%s project=%s reason=%s",
+                "Problem Board transcriber notice declined worker=%s project=%s reason=%s",
                 worker_name, project_ref, reason,
             )
-            return f"not handled by the relay: transcriber {reason}"
+            return False, f"this machine cannot transcribe now: {reason}", reason
         self.request_drain(worker_name, project_ref)
-        return "handled by the relay"
+        return True, "handled by the relay", ""
 
     def connected(self, worker_name: str, project_refs: list[str], client: ActionClient) -> None:
         """A worker's channel (re)connected: for each project where it holds the role, prepare and drain.
