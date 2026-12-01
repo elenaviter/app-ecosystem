@@ -2007,7 +2007,8 @@ def test_the_knowledge_keeper_role_is_generic_and_owns_its_hand_over() -> None:
     assert "a role like the coordinator's, optional per project" in keeper
     assert "The journal and the knowledge base are different things" in keeper
     assert "never in this procedure" in keeper
-    assert "**After the merge.**" in keeper
+    assert "**At the milestone, before or after the merge.**" in keeper
+    assert "the insights themselves (failures and their conditions, corrected moves, lessons) go into the journal, which you write" in keeper
     assert "**When unsure, send it,** marked \"keeper decides\"" in keeper
     assert "separate agent, with no maintenance context, ask one retrieval question per changed concept" in keeper
     assert "confirms the wrong answer is gone" in keeper
@@ -2440,7 +2441,15 @@ def test_the_journal_keeps_what_the_project_learned_not_a_release_ledger() -> No
     assert "A status, a head, a merge, an install or an approval is not a reason for an entry" in journaling
     assert "progress and the release ledger live on the work item" in journaling
     assert "**the lesson**, first" in journaling
-    assert "**the alternatives**: what was tried or considered, and why each was rejected" in journaling
+    assert "**the alternatives**: what was tried or considered, the result, and why each was rejected" in journaling
+    # W1032 (operator, 2026-11-25 and 2026-12-01): the research protocol, at milestones, one running entry per feature per month.
+    assert "**does not work at all** or **did not work then, because of stated conditions**" in journaling
+    assert "You write the journal **at milestones only**" in journaling
+    assert "`<journal root>/<year>/<month>/<feature path>.md`" in journaling
+    assert "It is neither append-only nor always rewritten" in journaling
+    assert "A summary keeps every rejected alternative with its reason and its conditions" in journaling
+    assert "A recorded failure under the same conditions is not repeated" in journaling
+    assert "**does not work at all** or **did not work then, because of stated conditions**" in skill
     assert "| Progress, heads, approvals, gates, merges, installs: where the work stands | The work item's notes and reports |" in journaling
     assert "it becomes a procedure or documentation change so that every agent follows it" in journaling
     assert "Journal every completed move" not in skill

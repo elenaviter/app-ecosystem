@@ -213,8 +213,8 @@ For every returned item:
 3. When `operator_response` is present, send a visible correlated reply before
    settlement; [delivery and recovery](references/delivery-and-recovery.md) explains channel origin and delivery outcomes. A settlement summary is evidence, not a conversation turn.
 4. Apply the return-reconciliation gate above before queued execution. Handle
-   a confirmed current request within repository and operator authority, keeping the
-   journal current while decisions and failures are fresh.
+   a confirmed current request within repository and operator authority; at the
+   milestone, distil what it taught into the journal while it is fresh.
 5. When the sender needs an answer, reply with the stable `sender`, the
    original `message_ref` as `--reply-to`, the original correlation ID, and a
    stable idempotency key.
@@ -367,7 +367,7 @@ move status ([ownership](references/identity-and-authorization.md)).
   content or an invented source event is a different report, not recovery.
 - Before an item with repository work moves to Done, whoever moves it (you, for your own item, included) confirms its merge commit is an ancestor of a freshly fetched `main`, and of the live head when live is claimed, and records that on the item: [source and review](references/source-and-review.md), "Before Done" (W685, a soft rule).
 - A `project.report` request reaches only the coordinator: before answering one, read [project-report](references/project-report.md).
-- Journal what the work taught the project (why this and not that, failures and their mechanism, wrong assumptions, limits) only when the project declares role `journal`; where the work stands goes on the item, not in the journal; no role means no journal work. The role is repository agnostic and every change is item-scoped. Before you write, index or search an entry, read [journaling](references/journaling.md): it owns when an entry is worth writing, its front matter and `entry_ref`, and `pb worker journal-index`, its resume and its status. Each signal of this skill and the test that pins it: [signals](references/signals.md).
+- **Journal: the project's research protocol** (only when the project declares role `journal`; no role means no journal work). It holds actionable records from which the chain of thought behind a complex feature or decision can be reconstructed, so no one starts from scratch and no one tries again what did not work; no small decisions, no routine steps; where the work stands goes on the item, not in the journal. Each failure says whether it **does not work at all** or **did not work then, because of stated conditions**. You write it at milestones, in the feature's running entry for the month (`<journal root>/<year>/<month>/<feature path>.md`), and you search the journal before trying something. The knowledge base (how a part works now) is the keeper's, from your hand-over. Before you write, index or search an entry, read [journaling](references/journaling.md): it owns the milestone, the record, the running entry, its front matter and `entry_ref`, and `pb worker journal-index`, its resume and its status. Each signal of this skill and the test that pins it: [signals](references/signals.md).
 - Your estimate is visible state. After planning, `pb worker busy-until <UTC> --note <one line>`
   says until when you expect to finish and what you are on. Set it again with the reason when it
   slips. Clear it with `pb worker busy-until --clear` when the work is done. The board shows it and
