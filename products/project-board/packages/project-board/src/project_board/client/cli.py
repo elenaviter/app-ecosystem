@@ -59,6 +59,7 @@ from .journals import (
     parse_source_repositories,
     worker_journal_root,
 )
+from .journal_history import journal_entry_history
 from .journal_operations import JournalIndexWorkflow
 from .plan_authority import require_plan_item
 from .prose_arguments import (
@@ -505,6 +506,16 @@ def build_parser() -> argparse.ArgumentParser:
             "Absolute LOCAL folder, outside every Git tree, holding runtime-window database "
             "backups: one private folder per project with its manifest (pb worker backup). "
             "An empty value clears it. The operator's choice per host."
+        ),
+    )
+    command.add_argument(
+        "--transcriber-command",
+        default=None,
+        help=(
+            "Absolute path of the program this host runs for a board voice transcription job: it is "
+            "called as '<command> transcribe-job -', reads a speech.job.v1 job on stdin and writes a "
+            "speech.job-outcome.v1 outcome on stdout. Set, this host offers the 'transcriber' "
+            "capability (pb worker transcribe-job). An empty value clears it. The operator's choice."
         ),
     )
     timing = command.add_mutually_exclusive_group()
@@ -1486,6 +1497,22 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--apply", action="store_true", help="With --prune: delete the older backups the manifest lists.")
 
     command = worker_commands.add_parser(
+        "transcribe-job",
+        help=(
+            "On a transcriber host: claim this project's pending voice transcription jobs one at a time "
+            "(voice.job.claim), run the host's transcriber command on each, and attach its outcome "
+            "(voice.transcript.attach), until none is left. Run it for a voice_job_available notice. "
+            "The job's audio link is never printed."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True, help="The project whose voice jobs to drain.")
+    command.add_argument("--lease-seconds", type=int, default=None, help="Lease per claimed job, at most 3600; it must exceed --command-timeout by at least 120 s. Default: --command-timeout plus 120 s.")
+    command.add_argument("--max-jobs", type=int, default=20, help="Stop after this many jobs in one run (default 20).")
+    command.add_argument("--command-timeout", type=float, default=900.0, help="Seconds one transcriber run may take (default 900).")
+
+    command = worker_commands.add_parser(
         "idle",
         help=(
             "Report that this session has run out of work, naming why. Silence "
@@ -1772,7 +1799,28 @@ def build_parser() -> argparse.ArgumentParser:
     _host_config(command)
     _agent_identity(command)
     command.add_argument("--project-ref", required=True)
-    command.add_argument("--repository-journal-ref", required=True)
+    command.add_argument(
+        "--repository-journal-ref",
+        default="",
+        help="repo:<alias>/<path to the entry>, for example repo:applications/<journal home>/journal/<file>.md.",
+    )
+    command.add_argument(
+        "--update",
+        action="store_true",
+        help="Deliberately index an amended entry under the same entry_ref; "
+        "without it a changed entry is refused as before.",
+    )
+
+    command = worker_commands.add_parser(
+        "journal-history",
+        help="Page the published content versions of one journal entry, read from Git.",
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--repository-journal-ref", default="")
+    command.add_argument("--cursor", default="", help="The next_cursor of the previous page.")
+    command.add_argument("--limit", type=int, default=100)
 
     command = worker_commands.add_parser(
         "journal-index-resume",
@@ -2043,7 +2091,8 @@ def build_parser() -> argparse.ArgumentParser:
     _project(command)
     _worker(command)
     _journal_workspace(command)
-    command.add_argument("--repository-journal-ref", required=True)
+    command.add_argument("--repository-journal-ref", default="")
+    command.add_argument("--update", action="store_true")
 
     command = sub.add_parser(
         "journal-index-resume",
@@ -2412,6 +2461,7 @@ def _host_view(config: HostRelayConfig) -> dict[str, Any]:
             "protected_paths": list(config.workspace_sweep_protected),
         },
         "backups": {"root": config.backup_root},
+        "transcriber": {"command": config.transcriber_command},
         "workers": [worker.to_mapping() for worker in config.workers],
     }
 
@@ -2566,6 +2616,7 @@ def _host_command(args: Any) -> dict[str, Any]:
             workspace_sweep_auto_apply=getattr(args, "workspace_sweep_auto_apply", None),
             workspace_sweep_protected=getattr(args, "workspace_sweep_protect", None),
             backup_root=getattr(args, "backup_root", None),
+            transcriber_command=getattr(args, "transcriber_command", None),
             message_timing_until=getattr(args, "message_timing_until", None),
             message_timing_off=bool(getattr(args, "message_timing_off", False)),
             remove_disabled_channels=bool(getattr(args, "remove_disabled_channels", False)),
@@ -2994,7 +3045,50 @@ def _coordinate_command(args: Any) -> dict[str, Any]:
     refuse_unreadable_board_text(
         action, payload, argument="--payload-file" if getattr(args, "payload_file", "") else "--payload-json",
     )
-    object_ref = str(args.object_ref or "")
+    return _coordinate_invoke(args, action=action, object_ref=str(args.object_ref or ""), payload=payload)
+
+
+def _worker_transcribe_job(args: Any) -> dict[str, Any]:
+    """Drain this project's voice transcription jobs with the host's transcriber command (W1048)."""
+
+    from . import transcribe_job
+
+    config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
+    command = str(getattr(config, "transcriber_command", "") or "")
+    if not command:
+        raise DomainError(
+            "transcriber_command_unset",
+            "This host has no transcriber command; the operator sets one with "
+            "pb host configure --transcriber-command <path>.",
+            status=409,
+        )
+    project_ref = str(args.project_ref or "")
+    command_timeout = float(getattr(args, "command_timeout", 900.0) or 900.0)
+    # The claim's lease must outlive the command, or a slow run loses the job to
+    # another transcriber and its attach is refused (W1048 review).
+    claim_payload: dict[str, Any] = {
+        "lease_seconds": transcribe_job.claim_lease_seconds(command_timeout, getattr(args, "lease_seconds", None)),
+    }
+
+    def claim() -> dict[str, Any]:
+        return _coordinate_invoke(args, action="voice.job.claim", object_ref=project_ref, payload=dict(claim_payload))
+
+    def attach(job_id: str, lease_id: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
+        return _coordinate_invoke(
+            args, action="voice.transcript.attach", object_ref=project_ref,
+            payload={"job_id": job_id, "lease_id": lease_id, "outcome": dict(outcome)},
+        )
+
+    return transcribe_job.drain(
+        command=command, claim=claim, attach=attach,
+        max_jobs=int(getattr(args, "max_jobs", 20) or 20),
+        command_timeout=command_timeout,
+    )
+
+
+def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """The relay call behind ``pb coordinate``, for commands that build their own payload (W1048)."""
+
     # The catalog shows a misplaced or missing field before any relay is used.
     require_coordinate_shape(action, object_ref, payload)
     identity = _identity(args)
@@ -6492,6 +6586,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
         }
     if args.worker_command == "backup":
         return _worker_backup(field, identity, args)
+    if args.worker_command == "transcribe-job":
+        return _worker_transcribe_job(args)
     if args.worker_command == "scratch":
         return _worker_scratch(identity, args)
     if args.worker_command == "workspace":
@@ -7138,10 +7234,26 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "field_project_ref_required",
                 "Indexing a project journal entry requires a project ref.",
             )
+        _require_repository_journal_ref(workspace, args)
         return workflow.start(
             project_id=project_id,
             worker_name=identity.worker_name,
             repository_journal_ref=args.repository_journal_ref,
+            update=bool(getattr(args, "update", False)),
+        )
+    if args.worker_command == "journal-history":
+        if parsed_project is None:
+            raise DomainError(
+                "field_project_ref_required",
+                "Journal history requires a project ref.",
+            )
+        workspace = _worker_journals(config, args)
+        _require_repository_journal_ref(workspace, args)
+        return journal_entry_history(
+            workspace,
+            repository_journal_ref=args.repository_journal_ref,
+            cursor=args.cursor,
+            limit=args.limit,
         )
     if args.worker_command == "journal-index-resume":
         return workflow.resume(
@@ -7165,6 +7277,28 @@ def _worker_command(args: Any) -> dict[str, Any]:
             repository_journal_ref=args.repository_journal_ref,
         )
     raise ValueError(f"unsupported worker command: {args.worker_command}")
+
+
+def _require_repository_journal_ref(workspace: Any, args: Any) -> None:
+    """W1031 line 6: a missing --repository-journal-ref explains its form, with the bound directory."""
+
+    if str(getattr(args, "repository_journal_ref", "") or "").strip():
+        return
+    example = "repo:<alias>/<path to the entry>"
+    try:
+        context = workspace.context(str(getattr(args, "project_ref", "") or ""))
+        directory = str(dict(context.get("journal_authoring") or {}).get("directory_ref") or "")
+        if directory:
+            example = f"{directory}/<entry file>.md"
+    except (DomainError, OSError, AttributeError, TypeError):
+        pass
+    raise DomainError(
+        "journal_repository_ref_required",
+        "--repository-journal-ref is required: repo:<alias>/<path to the entry>, "
+        f"for example {example}.",
+        status=400,
+        details={"form": "repo:<alias>/<path to the entry>", "example": example},
+    )
 
 
 def _end_replaced_watch(signum: int, frame: Any) -> None:

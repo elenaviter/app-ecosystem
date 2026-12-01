@@ -147,7 +147,7 @@ def test_an_unrecorded_revision_skips_on_an_author_head_and_fails_for_the_merger
 def test_package_manifest_ships_every_reference_the_skill_opens() -> None:
     package = json.loads(_read("package.json"))
     skill = _read("SKILL.md")
-    assert package["revision"] == "2026.11.08.1"
+    assert package["revision"] == "2026.12.01.2"
     assert package["entrypoint"] == "SKILL.md"
     references = set(package["references"])
     # W563: coordinator.md and collaboration.md are indexes over one module
@@ -1384,7 +1384,7 @@ def test_the_coordinator_role_is_handed_over_with_its_note_and_addressed_as_a_ro
     # W313 step 6: when to hand over, what the note contains, what the
     # successor does first, and the role address.
     coordinator = _words(_read("references/coordinator.md"))
-    assert "## Hand the coordinator role over, and take it back" in _read("references/coordinator.md")
+    assert "## Hand the coordinator role over" in _read("references/coordinator.md")
     assert "`--recipient coordinator` with `--project-ref`" in coordinator
     assert "pb coordinate project.coordinator.note.write" in coordinator
     for section in (
@@ -1396,14 +1396,28 @@ def test_the_coordinator_role_is_handed_over_with_its_note_and_addressed_as_a_ro
     assert "press **Make coordinator** on the successor" in coordinator
     assert "The note then says `not_supplied`" in coordinator
     assert "pb coordinate project.coordinator.get --object-ref <project-ref>" in coordinator
-    assert "marked `redirected_from`" in coordinator
-    assert "presses **Make worker** on you" in coordinator
+    # W1039 (operator, 2026-11-30): the new coordinator is the coordinator; the role moves any time; a
+    # handover question is only recommended; a former coordinator forwards mail that needs the role.
+    assert "marked `redirected_from`" not in coordinator
+    assert "nothing requires the previous coordinator to hand over first" in coordinator
+    assert "This is a recommendation, never a condition" in coordinator
+    assert "forward it to `--recipient coordinator` and tell the sender who holds the role" in coordinator
+
     assert "A successor that must run a runtime window has to be able to deploy: an agent on the host that runs the runtime" in coordinator
     collaboration = _words(_read("references/collaboration.md"))
     assert "Rule 8 covers work items. The fence is on the implementation assignment" in collaboration
     assert "Only the coordinator reissues that assignment. The coordinator role itself moves by" in collaboration
     skill = _words(_read("SKILL.md"))
     assert "Mail for whoever coordinates goes to `--recipient coordinator`" in skill
+
+
+def test_workers_mail_each_other_by_name_and_the_coordinator_by_its_role() -> None:
+    # W1039 (operator, 2026-11-30): "i.e. to each other by name, but to coord using its role."
+    skill = _words(_read("SKILL.md"))
+    assert "## Address Mail: Teammates By Name, The Coordinator By Role" in _read("SKILL.md")
+    assert "goes to `--recipient coordinator` with `--project-ref`, never to the coordinator's name" in skill
+    assert "mail still waiting when the role moves follows it to the new coordinator" in skill
+    assert "--recipient <current-coordinator>" not in _read("references/delivery-and-recovery.md")
 
 
 def test_a_routed_item_carries_its_dependencies_from_the_filing_call() -> None:
@@ -1457,7 +1471,7 @@ def test_the_coordinator_reference_opens_with_what_the_coordinator_is_for() -> N
     # And the skill sends a role holder there first.
     skill = _words(_read("SKILL.md"))
     assert (
-        "When you hold the coordinator role (home or acting), read its first "
+        "When you hold the coordinator role, read its first "
         "section, What the coordinator is for, before anything else"
     ) in skill
 
@@ -2391,8 +2405,8 @@ def test_the_coordinator_procedure_carries_the_w449_poll_result() -> None:
     assert "you never schedule your own acceptance" in collaboration
     # Review return at 0e28848f (claude-app@e-home): without a specific reviewer the
     # completion names the acting coordinator, so it never stays on its author.
-    assert "Only when no qualified teammate is available, or the review stays blocked, name the acting coordinator's stable worker name in `--reviewer`" in collaboration
-    assert "only when none is available, name the acting coordinator's stable worker name, so the review lands on it and not on you" in skill
+    assert "Only when no qualified teammate is available, or the review stays blocked, name the current coordinator's stable worker name in `--reviewer`" in collaboration
+    assert "only when none is available, name the current coordinator's stable worker name, so the review lands on it and not on you" in skill
     assert "else the coordinator does (collaboration Rule 6)" not in skill
     # A14: reconcile assignments and ask when one is unclear.
     assert "**Reconcile your assignments, act on each, and ask when one is unclear.**" in collaboration

@@ -100,7 +100,7 @@ it, what you touched (Rule 3), and what you are waiting on.
   available teammate and route the review to it (`review.assign`), with a
   note on the item; no coordinator acknowledgement is needed. Only when no
   qualified teammate is available, or the review stays blocked, name the
-  acting coordinator's stable worker name in `--reviewer`: the item then
+  current coordinator's stable worker name in `--reviewer`: the item then
   lands on the coordinator, who reviews it or routes it on. Sending work for
   review must never leave it on you: route it as you ask (Rule 16),
   and you never schedule your own acceptance. When an item you completed is still
