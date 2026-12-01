@@ -101,6 +101,14 @@ def binding_change_refusal(action: str, before: Mapping[str, Any] | None, candid
 def candidate_shape_refusal(action: str, before: Mapping[str, Any] | None, candidate: Mapping[str, Any]) -> str | None:
     """What this action may change, checked before the policy is asked; None when the shape holds."""
 
+    # W1060: a further project's agent Card is stamped with its scope once, by the
+    # attach that links it; afterwards the scope never changes or clears.
+    before_scope = str((before or {}).get("scope_ref") or "")
+    after_scope = str(candidate.get("scope_ref") or "")
+    if before_scope != after_scope and not (
+        action == "attach" and before is not None and not before_scope
+    ):
+        return "caller_writer_scope_ref_changed"
     binding = binding_change_refusal(action, before, candidate)
     if binding is not None:
         return binding
