@@ -104,9 +104,11 @@ makes it trustworthy and findable:
   was rejected, saying for each failure whether it **does not work at all** or
   **did not work then, because of stated conditions** (data, version, scale, a
   missing piece), and when a retry would be worth it;
-- **the operator's exact words**, quoted with the time and the board record
-  that holds them (an item note or a mail ref), when a ruling decided it; a
-  quotation with no board source is not a record;
+- **the operator's exact words**, quoted in full with who said them and when,
+  when a ruling decided it. The journal stands on its own: board records can be
+  disposed, so a record never depends on an item note or a mail to be
+  understood (operator, 2026-12-01: "these jounrals must be the "thing on its
+  own". board records can be disposed");
 - **selective evidence**: the failure text, measurement or probe that proves
   the point, not every gate that ran;
 - **the limits and open gaps**, and where the rule or feature now lives (the
