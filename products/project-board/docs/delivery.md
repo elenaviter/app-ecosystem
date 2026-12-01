@@ -296,6 +296,26 @@ the reader never acts on, and says so where it does.
   `sha256` there is the sender's. Do not split a file into a run of inline
   messages, and do not point a reader at a path on your own machine.
 
+## Transcription jobs: audio never enters a conversation (W1046, W1048)
+
+A recording (a web inbox recording, a Telegram voice note) is never conversation
+input and never reaches an agent. The board transcribes it and returns the
+text to the client it came from; the person then sends text as ordinary mail,
+or does not. Operator, 2026-12-01: "we do not promote audio to conversation. i
+mean if audio is sent that is alwaus should result in the transcript response
+to a client from whre it came".
+
+Transcription is a pull. A worker on a host whose operator configured a
+transcriber (`pb host configure --transcriber-command <path>`; the worker then
+publishes the `transcriber` capability) is woken with `voice_job_available`,
+runs `pb worker transcribe-job`, and for each job calls `voice.job.claim`
+(with a lease that outlives the command), runs the command (`<command>
+transcribe-job -`: a `speech.job.v1` job on stdin, a `speech.job-outcome.v1`
+outcome on stdout) and `voice.transcript.attach`. A failed, timed-out or
+off-contract run is attached as `failed`, so the board retries the job
+elsewhere; an expired lease returns it to the pool. The job's signed audio link
+reaches only the command's stdin.
+
 ## What the board does not do
 
 The board keeps a durable route to a coding-agent session that is already
