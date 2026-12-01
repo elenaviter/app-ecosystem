@@ -26,8 +26,9 @@ def card_service_of(service):
     return service._card_coordinator[0].participants[PARTICIPANT]._service
 
 
-async def _with_legacy_copy(tmp_path, *, edited=False):
-    service, store, decisions, resident, shared, card_service, _ = await _world(tmp_path)
+async def _with_legacy_copy(tmp_path, *, edited=False, shared_published=True):
+    service, store, decisions, resident, shared, card_service, _ = await _world(
+        tmp_path, control_published=shared_published)
     legacy_id = control_card_id_for_issuer("kdcube_agent_descriptor", RESOURCE, grantor_subject=OWNER)
     copy = replace(shared, access_id=legacy_id, grantor_subject=OWNER, card_revision=1,
                    label="Administrator's own copy" if edited else shared.label,
@@ -134,15 +135,9 @@ async def test_the_report_names_a_copy_it_could_not_revoke(tmp_path):
 
 
 async def _upgraded_in_place(tmp_path):
-    """The runtime as an in-place upgrade leaves it: a per-user copy, no active shared Control."""
+    """The runtime as an in-place upgrade leaves it: a per-user copy, and no shared Control ever published."""
 
-    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
-    current = await _current(store, shared)
-    await card_service_of(service).commit(
-        replace(current, card_revision=current.card_revision + 1, state="revoked"),
-        subject_hash=subject_hash_for(shared.grantor_subject), expected_revision=current.card_revision,
-        now=int(time.time()))
-    return service, store, card, copy, shared
+    return await _with_legacy_copy(tmp_path, shared_published=False)
 
 
 @pytest.mark.asyncio
@@ -168,13 +163,10 @@ async def test_apply_publishes_a_missing_shared_control_first_then_rebinds_to_it
     asked = []
 
     async def publish(issuer_ref):
-        # What the application's publication does: the shared Control is active again.
+        # What the application's first publication does: it creates the shared Control.
         asked.append(issuer_ref)
-        current = await _current(store, shared)
-        await card_service_of(service).commit(
-            replace(current, card_revision=current.card_revision + 1, state="active"),
-            subject_hash=subject_hash_for(shared.grantor_subject), expected_revision=current.card_revision,
-            now=int(time.time()))
+        await card_service_of(service).commit(shared, subject_hash=subject_hash_for(shared.grantor_subject),
+                                              expected_revision=0, now=int(time.time()))
         return "published"
 
     async def revoke(user, *, control_id):
@@ -195,6 +187,29 @@ async def test_apply_publishes_a_missing_shared_control_first_then_rebinds_to_it
     assert (rebound.control_card.holder_subject, rebound.control_card.control_id) == (
         published.grantor_subject, published.access_id)
     assert rebound.control_card.control_revision == published.card_revision
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_shared_control_is_refused_and_the_copy_stays(tmp_path):
+    from connection_hub.delegated_credentials.cards.store import subject_hash_for as hash_for
+
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+    current = await _current(store, shared)
+    await card_service_of(service).commit(replace(current, card_revision=current.card_revision + 1, state="revoked"),
+                                          subject_hash=hash_for(shared.grantor_subject),
+                                          expected_revision=current.card_revision, now=int(time.time()))
+
+    async def publish(issuer_ref):
+        # The Hub refuses to publish onto a Control that is not active.
+        return "refused:agent_descriptor_control_not_active"
+
+    report = await migrate_descriptor_controls(service, store, apply=True, publish_shared=publish)
+
+    [row] = report["copies"]
+    assert row["shared_publication"] == "refused:agent_descriptor_control_not_active"
+    assert report["counts"]["shared_publication_refused"] == 1
+    assert report["counts"]["skipped_shared_not_published"] == 1
+    assert await _current(store, card) == card and (await _current(store, copy)).state == "active"
 
 
 @pytest.mark.asyncio
@@ -226,3 +241,27 @@ async def test_a_publisher_that_raises_is_reported_not_propagated(tmp_path):
     assert row["shared_publication"] == "failed:RuntimeError"
     assert report["counts"]["shared_publication_failed"] == 1
     assert report["counts"]["skipped_shared_not_published"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_card_unreadable_after_publication_is_counted(tmp_path):
+    service, store, card, copy, shared = await _upgraded_in_place(tmp_path)
+    read = store.read_current_authority
+    published = []
+
+    async def publish(issuer_ref):
+        published.append(issuer_ref)
+        await card_service_of(service).commit(shared, subject_hash=subject_hash_for(shared.grantor_subject),
+                                              expected_revision=0, now=int(time.time()))
+        return "published"
+
+    async def flaky(*, subject_hash, access_id):
+        if published and access_id == card.access_id:
+            raise OSError("gone")
+        return await read(subject_hash=subject_hash, access_id=access_id)
+
+    store.read_current_authority = flaky
+
+    report = await migrate_descriptor_controls(service, store, apply=True, publish_shared=publish)
+
+    assert report["counts"]["read_error_after_publication_OSError"] == 1
