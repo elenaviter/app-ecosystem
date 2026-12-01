@@ -140,23 +140,16 @@ Records go into the feature's **running entry for the month**:
   feature path under their own month folders; nothing is copied forward by
   rule (operator, 2026-12-01, declining a carried-over status: "why? that
   infomration can be foud from prev month.").
-- **Summarize the past instead of making readers reread it.** When a feature's
-  records span several earlier months, write a summary of them (the rejected
-  alternatives with their conditions, the decisions that set the shape, the
-  lessons) so the next reader does not have to read the whole history; the
-  earlier entries stay as they are (operator, 2026-12-01: "we actually can have
-  multiple recors per nmobth if needed and maybe soon that will bring a subject
-  for splitting the node. actually i think we can summarize the prev multiple
-  records we had in past months to not require reread all the history").
-- **The same entry is updated many times over the month:** a milestone adds
-  records; a correction rewrites a record that turned out wrong, in place; a
-  summary shortens a part written too long. It is neither append-only nor
-  always rewritten; git keeps the earlier text. A summary keeps each rejected alternative as one line, its reason and its conditions, in the entry itself, because a later agent reads the entry, not the history. Write them at the milestone, while the understanding is hot, sharp, not vague (operator, 2026-12-01: "yes it keeps, and it is the whole point to write that when the undrstanding is hot and the text is sharp not vague") (operator, 2026-12-01: "we
-  must be able to allow the tea, to rewrite the entries or their parts"; "to
-  summarize some of the parts that were written too long"; "otherwise no one
-  will be able to read it if we only will append. i do not say that we will
-  need to always rewrite but i also do not say that we only append. moreover
-  same entry might be updated many times").
+- **A picture of the past is a record like any other.** When the person and
+  the worker form the current picture of a feature from several earlier
+  records, they may record that picture at the milestone, saying what it is
+  based on (which entries, which discussions), so the next reader can start
+  from it instead of rereading all the history. It is not a duty; the earlier
+  entries stay as they are (operator, 2026-12-01: "actually i think we can
+  summarize the prev multiple records we had in past months to not require
+  reread all the history"; then "buyt this is not a duty. its simply how one
+  see the picture they work with now. what they read for that? entires a,b,c
+  and also our discussions now").
 - **Readable in one go:** as a guide, a few hundred lines. Beyond that,
   summarize, or split the feature into deeper feature paths: a feature that
   keeps growing is a sign its node should split.
