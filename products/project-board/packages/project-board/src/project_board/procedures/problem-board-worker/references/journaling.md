@@ -133,9 +133,10 @@ Records go into the feature's **running entry for the month**:
   2026-12-01: "feature is already a path. we are talking about in scope of some
   project"). The file is named by the feature, never by the day, and the name
   is stable so links hold.
-- **A new month starts the feature's entry for that month,** opening with a
-  short "where this feature stands" carried from the previous month's entry
-  and a link to it, so the newest entry alone is a place to start.
+- **A new month starts the feature's entry for that month.** The earlier
+  months sit at the same feature path under their own month folders; nothing
+  is copied forward (operator, 2026-12-01, declining a carried-over summary:
+  "why? that infomration can be foud from prev month.").
 - **The same entry is updated many times over the month:** a milestone adds
   records; a correction rewrites a record that turned out wrong, in place; a
   summary shortens a part written too long. It is neither append-only nor
