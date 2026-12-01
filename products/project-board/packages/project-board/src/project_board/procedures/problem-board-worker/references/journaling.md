@@ -131,8 +131,9 @@ Records go into the feature's **running entry for the month**:
   when the project has a knowledge package it follows the tree where that
   feature's knowledge lives, otherwise the project's own folders (operator,
   2026-12-01: "feature is already a path. we are talking about in scope of some
-  project"). The file is named by the feature, never by the day, and the name
-  is stable so links hold.
+  project"). The path names the feature; the file name may also carry a date
+  (operator, 2026-12-01: "file name can contain date. no problem. i do nto
+  care").
 - **First look for this month's entry.** Before writing, check whether the
   feature's path already exists in the current month's folder. If it does, add
   your records to it: one entry holds many records over the month. If not, the
