@@ -139,7 +139,7 @@ Records go into the feature's **running entry for the month**:
 - **The same entry is updated many times over the month:** a milestone adds
   records; a correction rewrites a record that turned out wrong, in place; a
   summary shortens a part written too long. It is neither append-only nor
-  always rewritten; git keeps the earlier text. A summary keeps each rejected alternative as one line, its reason and its conditions, in the entry itself, because a later agent reads the entry, not the history (operator, 2026-12-01: "we
+  always rewritten; git keeps the earlier text. A summary keeps each rejected alternative as one line, its reason and its conditions, in the entry itself, because a later agent reads the entry, not the history. Write them at the milestone, while the understanding is hot, sharp, not vague (operator, 2026-12-01: "yes it keeps, and it is the whole point to write that when the undrstanding is hot and the text is sharp not vague") (operator, 2026-12-01: "we
   must be able to allow the tea, to rewrite the entries or their parts"; "to
   summarize some of the parts that were written too long"; "otherwise no one
   will be able to read it if we only will append. i do not say that we will
