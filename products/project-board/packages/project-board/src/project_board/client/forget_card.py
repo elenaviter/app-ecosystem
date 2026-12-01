@@ -1,4 +1,11 @@
-"""`pb worker forget-card`: forget a revoked Card's local record (W1012 point 6).
+"""`pb worker forget-card`: forget a lost Card's local record (W1012 point 6; W1055).
+
+W1055 (operator, 2026-12-01, option 2: "it also ends the old one"): a Card linked
+to a project cannot be revoked from Connection Hub (W729), and the agent keeps
+its place, so the order is reversed for it: forget the record, approve a new
+Card, and the project's move to the new Card revokes the old one in the same
+Card transaction. The access_id is then the person's statement that the Card's
+login is lost, not that it was revoked.
 
 The operator, 7 Nov 2026 ~02:17Z, verbatim: "Point 6. B": a pb host command
 does the whole stale-record step that Connect a machine and add-a-worker-host
@@ -197,8 +204,10 @@ async def forget_card(
             "state": "read_only",
             "changed": False,
             "next": (
-                f"Revoke access_id {record.access_id} in Connection Hub (Access cards, that agent's card), "
-                f"then run: {following}"
+                f"If this agent attends a project, its project ends Card {record.access_id} when the agent "
+                f"moves to its new Card (W1055): run {following} now, then pb worker authorize "
+                f"{channel.profile} --device. Otherwise revoke access_id {record.access_id} in Connection Hub "
+                f"(Access cards, that agent's card), then run: {following}"
             ),
             "next_command": following,
         }

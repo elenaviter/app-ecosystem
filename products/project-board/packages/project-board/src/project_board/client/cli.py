@@ -929,8 +929,9 @@ def build_parser() -> argparse.ArgumentParser:
     command = worker_commands.add_parser(
         "forget-card",
         help=(
-            "Forget a revoked Card's local record after a password store reset. "
-            "Without --access-id it only reads and names the access_id to revoke in Connection Hub."
+            "Forget a lost Card's local record after a password store reset: revoked in Connection Hub, "
+            "or, for an agent that attends a project, ended by the project when the agent moves to its new Card. "
+            "Without --access-id it only reads and names the access_id."
         ),
     )
     _host_config(command)
