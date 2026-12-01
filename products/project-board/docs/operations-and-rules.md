@@ -183,6 +183,7 @@ canonical Card permission rather than a second permission named after the page c
 | `voice.transcribe.retry` | Membership (`project_membership`) | W1051: the requesting person routes their own failed or waiting recording again (Try again); the stored recording is reused, never uploaded twice (work_voice_job_not_retryable). |
 | `voice.transcribe.cancel` | Membership (`project_membership`) | W1051: the requesting person drops their own unfinished recording (Discard); no transcriber takes it afterwards (work_voice_job_not_cancellable). |
 | `voice.transcribe.get` | Membership (`project_membership`) | W1047: the requesting person's own transcription state and text. |
+| `voice.transcribe.open` | Membership (`project_membership`) | W1051: the requesting person's own open recordings for a reloaded composer (waiting, failed, expired, and transcripts not yet received); a transcript returned counts as received. |
 | `work.attachment.add` | Role AND current effective Card hierarchy | plan.item.update through the current effective Card hierarchy, before promoting the staged upload; revision-fenced. |
 | `work.notes.list` | Membership (`project_membership`) | An alias of work.notes.request with the same scope and view ownership. |
 | `worker.share` | Identity rule `worker_pool_is_its_grantors` | The agent's owner shares its Card through Connection Hub at view or edit level; this is a global workpool boundary. |

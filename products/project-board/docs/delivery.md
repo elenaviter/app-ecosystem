@@ -365,6 +365,29 @@ attached as `failed`, and the board retries the job (three attempts); an
 expired lease returns it to the pool. The job's signed audio link reaches only
 the transcriber's stdin.
 
+**Nothing waits forever, and nothing is lost on a reload.**
+
+- A relay claims until the queue is empty every time it connects or
+  reconnects, not only on a wake, so recordings made while every holder was
+  off are taken when one comes back.
+- A claim whose holder stays offline for 50 seconds goes back to the pool and
+  the other online holders are woken. When the recording's length is known,
+  the claim's lease is 120 seconds plus four times that length, at most an
+  hour.
+- A recording no transcriber has taken within a day expires; its chip says
+  "Expired. Please record again." The 24 hours are proposed and not yet
+  confirmed by the operator.
+- After a page reload, the composer gets back the person's open recording
+  (`voice.transcribe.open`), and any text that arrived meanwhile goes into the
+  message box once.
+
+**Cleanup.** Finished voice jobs (transcribed, failed, discarded or expired)
+join the board's 14-day archive of mail as its `voice` stream. They are
+written, verified and deleted like mail, and stay findable through the
+archive's date-range read. The recording itself stays in storage. The
+operator, verbatim: "recordings stay if course. the reyention of it has
+nothing to do to opearional tables like one we discuss".
+
 ## What the board does not do
 
 The board keeps a durable route to a coding-agent session that is already
