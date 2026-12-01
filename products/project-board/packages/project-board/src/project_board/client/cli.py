@@ -1807,13 +1807,13 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--update",
         action="store_true",
-        help="Deliberately index an amended entry under the same entry_ref (W1031); "
+        help="Deliberately index an amended entry under the same entry_ref; "
         "without it a changed entry is refused as before.",
     )
 
     command = worker_commands.add_parser(
         "journal-history",
-        help="Page the published content versions of one journal entry, read from Git (W1031).",
+        help="Page the published content versions of one journal entry, read from Git.",
     )
     _host_config(command)
     _agent_identity(command)
