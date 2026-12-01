@@ -298,10 +298,10 @@ the reader never acts on, and says so where it does.
 
 ## Transcription: audio never enters a conversation (W1046, W1047, W1048, W1051)
 
-A recording (a web inbox recording, a Telegram voice note) is never conversation
-input and never reaches an agent. The board transcribes it and returns the
-text to the client it came from; the person then sends text as ordinary mail,
-or does not. Operator, 2026-12-01: "we do not promote audio to conversation. i
+A recording in the web inbox is never conversation input and never reaches an
+agent. The board transcribes it and returns the text to the person's composer;
+the person then sends text as ordinary mail, or does not. Telegram voice notes
+are not handled (the bot says so; Telegram's own dictation covers it). Operator, 2026-12-01: "we do not promote audio to conversation. i
 mean if audio is sent that is alwaus should result in the transcript response
 to a client from whre it came".
 
@@ -318,17 +318,18 @@ that is on, with its relay running and an agent on it holding the role.
 **What the person sees, at once.** The answer to a recording names the machine
 that transcribes ("Transcribing on a machine that is on: agent (machine), …"). With no holder online,
 it names the holders' machines to switch on; with no holder at all, it says a
-project admin adds one in Team > Roles. The Telegram bot replies with the same
-line, then edits that reply into the text (monospace, plus a Copy button up to
-256 characters). The web composer waits on the board's live event
+project admin adds one in Team > Roles. The recording sits above the message
+box as a chip, playable, with its state; a failed one offers Try again (the
+stored recording, no re-upload) and Discard, and one recording is processed at
+a time. The web composer waits on the board's live event
 `problem_board.voice.changed` (job and state only, never the text) and reads
 its own job once; nothing polls.
 
 ```
  PERSON                        BOARD (KDCube)                              A TRANSCRIBER HOLDER'S MACHINE
- web inbox / Telegram                                                      (pb installed: relay + speech +
+ web inbox                                                                 (pb installed: relay + speech +
                                                                             whisper.cpp + model)
-   │ 1 record / voice note
+   │ 1 record
    ▼
  ┌─────────────────────────────────────┐
  │ 2 audio stored once (S3/files);     │
@@ -348,11 +349,10 @@ its own job once; nothing polls.
  │   problem_board.voice.changed       │
  │   (no text)                         │
  └─────────────────────────────────────┘
-   │ 10a web: the composer hears its job's event and reads its own text once (edit, send)
-   │ 10b Telegram: the bot edits its first reply into the text (+ Copy up to 256)
+   │ 10 the composer hears its job's event and reads its own text once (edit, send)
 ```
 
-Steps 1 to 4 and 8 to 10 are the board; steps 5 to 7 are done by the holder's
+Steps 1 to 4, 8, 9 and 10 are the board; steps 5 to 7 are done by the holder's
 relay, under the agent's identity, with speech and whisper.cpp installed with
 pb. The two parts ship together (W1051): the board's Transcriber role and the
 pb client release with relay transcription are deployed in one window, because
