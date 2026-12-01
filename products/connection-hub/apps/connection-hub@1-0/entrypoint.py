@@ -3164,6 +3164,35 @@ async def _publish_descriptor_control_first(
         application=target.application, agent=target.agent, debounce=debounce)
 
 
+def _shared_control_publisher(entrypoint: Any) -> Callable[[str], Awaitable[str]]:
+    """Ask an agent's application, in this runtime, to publish its shared descriptor Control.
+
+    The migration calls it before taking any Card key. An agent of another
+    tenant or project, or an issuer_ref that names no single agent, is
+    ``unavailable``; the platform's answer is returned as is.
+    """
+
+    async def publish(issuer_ref: str) -> str:
+        from connection_hub.delegated_credentials.application_resources import ApplicationResource
+        from kdcube_ai_app.apps.chat.sdk.infra.descriptor_control_publisher import (
+            get_current_descriptor_control_publisher,
+        )
+
+        try:
+            target = ApplicationResource.parse(issuer_ref)
+        except ValueError:
+            return "unavailable"
+        tenant, project = _runtime_tenant_project(entrypoint)
+        if (target.tenant, target.project) != (tenant, project) or "*" in (target.application, target.agent):
+            return "unavailable"
+        publication = await _DESCRIPTOR_PUBLICATION.publish_first(
+            get_current_descriptor_control_publisher(), tenant=tenant, project=project,
+            application=target.application, agent=target.agent, debounce=False)
+        return publication.state
+
+    return publish
+
+
 async def _with_descriptor_publication(
     service: Any, result: Any, publication: Optional[DescriptorPublication], *, control_id: str,
     holder_subject: str,
@@ -6325,7 +6354,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return {"ok": False, "error": "card_store_unavailable", "status": 503}
         store = _guarded_card_store(storage_root, entrypoint=self, lifecycle_lock_scope=_lifecycle_lock_scope(self))
         host = await _automation_access_service(self, request)
-        return await migrate_descriptor_controls(host, store, apply=apply)
+        return await migrate_descriptor_controls(host, store, apply=apply,
+                                                 publish_shared=_shared_control_publisher(self))
 
     async def _project_control_card_access(self, request: Any) -> ProjectControlCardAccess:
         """The project path to a project's Control Card (W260): the project host authorizes."""

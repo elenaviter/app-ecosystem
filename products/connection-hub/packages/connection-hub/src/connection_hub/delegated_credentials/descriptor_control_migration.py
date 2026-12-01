@@ -3,9 +3,13 @@
 
 """Migration: from per-user descriptor Control copies to the one shared Control.
 
-Design (applications journal, 2026-11-20, section 6): the deployment publishes
-the shared Control; this migration then
+Design (applications journal, 2026-11-20, section 6). The migration
 
+0. asks each agent's application to publish its shared Control when an agent
+   with per-user copies has none yet. A deployment publishes it too, but a
+   runtime upgraded in place may skip that step for an unchanged application,
+   and only such runtimes hold per-user copies. The publication runs before
+   any Card key is taken, as when an administrator opens the Control;
 1. lists every per-user copy and how it differs from the shared Control (in
    practice an administrator's own copy). Copies are listed, never carried
    over: an ordinary user's copy equals the descriptor ceiling, and carrying an
@@ -15,7 +19,8 @@ the shared Control; this migration then
    one transaction per Card);
 3. revokes each copy no Card is bound to any more.
 
-A dry run (``apply=False``) reads only and returns the report. The apply is
+A dry run (``apply=False``) reads only and returns the report, naming the
+agents whose shared Control the apply would publish first. The apply is
 idempotent: a second run finds nothing to rebind or revoke. A Card the run
 misses is rebound by its owner's next sync anyway. The report carries ids,
 counts and field names only, never a credential; a copy whose Agent Card
@@ -27,7 +32,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections import Counter
-from typing import Any
+from typing import Any, Awaitable, Callable, Optional
 
 from connection_hub.delegated_credentials.agent_capability_control import (
     AGENT_DESCRIPTOR_CARD_EDIT_PROVENANCE_KEY,
@@ -71,17 +76,40 @@ def _differs(copy: Any, shared: Any | None) -> list[str]:
     return [name for name in _COMPARED if getattr(copy, name) != getattr(shared, name)]
 
 
-async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool) -> dict[str, Any]:
-    """Report (and with ``apply`` rebind and revoke) the per-user descriptor Control copies."""
+PublishShared = Callable[[str], Awaitable[str]]
+"""Ask the agent named by an issuer_ref to publish its shared Control; answers the outcome."""
+
+
+def _split(cards: list[Any]) -> tuple[dict[str, Any], list[Any]]:
+    shared = {card.issuer_ref: card for card in cards
+              if _is_descriptor_control(card) and is_application_authority_subject(card.grantor_subject)}
+    copies = [card for card in cards
+              if _is_descriptor_control(card) and not is_application_authority_subject(card.grantor_subject)]
+    return shared, copies
+
+
+async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
+                                      publish_shared: Optional[PublishShared] = None) -> dict[str, Any]:
+    """Report (and with ``apply`` publish, rebind and revoke) the per-user descriptor Control copies."""
 
     from connection_hub.delegated_credentials.automation_access import record_from_card
 
     counts: Counter = Counter()
     cards = await _active_cards(store, counts)
-    shared = {card.issuer_ref: card for card in cards
-              if _is_descriptor_control(card) and is_application_authority_subject(card.grantor_subject)}
-    copies = [card for card in cards
-              if _is_descriptor_control(card) and not is_application_authority_subject(card.grantor_subject)]
+    shared, copies = _split(cards)
+    unpublished = sorted({copy.issuer_ref for copy in copies if copy.issuer_ref not in shared})
+    publications: dict[str, str] = {}
+    if apply and unpublished and publish_shared is not None:
+        for issuer_ref in unpublished:
+            try:
+                outcome = str(await publish_shared(issuer_ref) or "failed")
+            except Exception as exc:  # noqa: BLE001 - the agent's copies are skipped and reported
+                outcome = "failed:" + type(exc).__name__
+            publications[issuer_ref] = outcome
+            counts["shared_publication_" + outcome.split(":", 1)[0]] += 1
+        # Re-read: a publication wrote the shared Control this run rebinds to.
+        cards = await _active_cards(store, Counter())
+        shared, copies = _split(cards)
     bound: dict[str, list[Any]] = {}
     for card in cards:
         binding = card.control_card
@@ -104,6 +132,8 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool) -> 
             # families; with none declared they are no longer admitted.
             "own_connectors_lost": _connectors_lost(copy, target),
         }
+        if copy.issuer_ref in publications:
+            row["shared_publication"] = publications[copy.issuer_ref]
         report.append(row)
         if not apply:
             continue
@@ -163,6 +193,8 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool) -> 
         "applied": bool(apply),
         "shared_controls": len(shared),
         "per_user_copies": len(copies),
+        # On a dry run, the agents whose shared Control the apply publishes first.
+        "shared_to_publish": [] if apply else unpublished,
         "administrator_edited_copies": sum(1 for row in report if row["administrator_edited"]),
         "copies": report,
         "counts": dict(sorted(counts.items())),

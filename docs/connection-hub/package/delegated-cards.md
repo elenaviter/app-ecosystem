@@ -228,10 +228,16 @@ Control. A write an issuer or caller gate decided is not retried.
 
 `descriptor_controls_migrate` (platform administrator) moves a deployment from
 the earlier per-user copies: a dry run lists each copy, its owner, whether an
-administrator edited it and how it differs from the shared Control;
-`{"apply": true}` rebinds every Agent Card still on its owner's copy and
-revokes the copy. Copies are listed, never carried over. A Card the migration
-misses moves on its owner's next sync.
+administrator edited it and how it differs from the shared Control, and names
+in `shared_to_publish` the agents that have copies but no shared Control yet;
+`{"apply": true}` first asks each of those agents' applications to publish its
+shared Control (as opening the Control does), then rebinds every Agent Card
+still on its owner's copy and revokes the copy. A runtime upgraded in place can
+hold copies without a shared Control because a deployment skips its resource
+step for an application whose source and props did not change. An agent whose
+application cannot publish (`unavailable`, `busy`, a refusal) keeps its copy;
+its report row says why. Copies are listed, never carried over. A Card the
+migration misses moves on its owner's next sync.
 
 ### Credential delivery and resource reach
 

@@ -43,7 +43,8 @@ def _migrate_call(module, monkeypatch, roles, payload):
 
     calls = []
 
-    async def migrate(host, store, *, apply):
+    async def migrate(host, store, *, apply, publish_shared=None):
+        assert callable(publish_shared)
         calls.append(apply)
         return {"ok": True, "applied": apply}
 
@@ -81,3 +82,28 @@ def test_the_migration_is_for_a_platform_administrator_and_dry_runs_by_default(m
 
     applied, calls = _migrate_call(module, monkeypatch, ["kdcube:role:super-admin"], {"apply": True})
     assert applied == {"ok": True, "applied": True} and calls == [True]
+
+
+def test_the_migration_asks_only_this_runtimes_application_to_publish_its_shared_control(monkeypatch) -> None:
+    import asyncio
+
+    module = _entrypoint_module()
+    asked = []
+
+    class Publication:
+        state = "published"
+
+    async def publish_first(publisher, *, tenant, project, application, agent, debounce):
+        asked.append((tenant, project, application, agent, debounce))
+        return Publication()
+
+    monkeypatch.setattr(module._DESCRIPTOR_PUBLICATION, "publish_first", publish_first)
+    entry = type("Entry", (), {"runtime_identity": lambda self: {"tenant": "t1", "project": "p1"}})()
+    publish = module._shared_control_publisher(entry)
+
+    assert asyncio.run(publish("urn:kdcube:app:t1:p1:workspace@1:main")) == "published"
+    assert asked == [("t1", "p1", "workspace@1", "main", False)]
+    assert asyncio.run(publish("urn:kdcube:app:t2:p1:workspace@1:main")) == "unavailable"
+    assert asyncio.run(publish("urn:kdcube:app:t1:p1:workspace@1:*")) == "unavailable"
+    assert asyncio.run(publish("not-an-application")) == "unavailable"
+    assert len(asked) == 1

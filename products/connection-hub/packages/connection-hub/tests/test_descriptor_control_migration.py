@@ -131,3 +131,98 @@ async def test_the_report_names_a_copy_it_could_not_revoke(tmp_path):
     assert row["rebind_failed"] == []
     assert row["revoke_failed"] == "control_card_unavailable"
     assert report["counts"]["revoke_refused"] == 1
+
+
+async def _upgraded_in_place(tmp_path):
+    """The runtime as an in-place upgrade leaves it: a per-user copy, no active shared Control."""
+
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+    current = await _current(store, shared)
+    await card_service_of(service).commit(
+        replace(current, card_revision=current.card_revision + 1, state="revoked"),
+        subject_hash=subject_hash_for(shared.grantor_subject), expected_revision=current.card_revision,
+        now=int(time.time()))
+    return service, store, card, copy, shared
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_names_the_agents_whose_shared_control_the_apply_publishes(tmp_path):
+    service, store, card, copy, shared = await _upgraded_in_place(tmp_path)
+    asked = []
+
+    async def publish(issuer_ref):
+        asked.append(issuer_ref)
+        return "published"
+
+    report = await migrate_descriptor_controls(service, store, apply=False, publish_shared=publish)
+
+    assert asked == [] and report["shared_controls"] == 0
+    assert report["shared_to_publish"] == [RESOURCE]
+    [row] = report["copies"]
+    assert row["differs_from_shared"] == ["shared_control_not_published"] and "shared_publication" not in row
+
+
+@pytest.mark.asyncio
+async def test_apply_publishes_a_missing_shared_control_first_then_rebinds_to_it(tmp_path):
+    service, store, card, copy, shared = await _upgraded_in_place(tmp_path)
+    asked = []
+
+    async def publish(issuer_ref):
+        # What the application's publication does: the shared Control is active again.
+        asked.append(issuer_ref)
+        current = await _current(store, shared)
+        await card_service_of(service).commit(
+            replace(current, card_revision=current.card_revision + 1, state="active"),
+            subject_hash=subject_hash_for(shared.grantor_subject), expected_revision=current.card_revision,
+            now=int(time.time()))
+        return "published"
+
+    async def revoke(user, *, control_id):
+        return {"ok": True}
+
+    service.control_card_revoke = revoke
+
+    report = await migrate_descriptor_controls(service, store, apply=True, publish_shared=publish)
+
+    assert asked == [RESOURCE]
+    assert report["shared_controls"] == 1 and report["shared_to_publish"] == []
+    [row] = report["copies"]
+    assert row["shared_publication"] == "published" and row["differs_from_shared"] != ["shared_control_not_published"]
+    assert report["counts"]["shared_publication_published"] == 1
+    assert report["counts"]["agent_cards_rebound"] == 1
+    published = await _current(store, shared)
+    rebound = await _current(store, card)
+    assert (rebound.control_card.holder_subject, rebound.control_card.control_id) == (
+        published.grantor_subject, published.access_id)
+    assert rebound.control_card.control_revision == published.card_revision
+
+
+@pytest.mark.asyncio
+async def test_an_agent_whose_application_cannot_publish_keeps_its_copy_and_says_why(tmp_path):
+    service, store, card, copy, shared = await _upgraded_in_place(tmp_path)
+
+    async def publish(issuer_ref):
+        return "unavailable"
+
+    report = await migrate_descriptor_controls(service, store, apply=True, publish_shared=publish)
+
+    [row] = report["copies"]
+    assert row["shared_publication"] == "unavailable"
+    assert report["counts"]["shared_publication_unavailable"] == 1
+    assert report["counts"]["skipped_shared_not_published"] == 1
+    assert await _current(store, card) == card and (await _current(store, copy)).state == "active"
+
+
+@pytest.mark.asyncio
+async def test_a_publisher_that_raises_is_reported_not_propagated(tmp_path):
+    service, store, card, copy, shared = await _upgraded_in_place(tmp_path)
+
+    async def publish(issuer_ref):
+        raise RuntimeError("boom")
+
+    report = await migrate_descriptor_controls(service, store, apply=True, publish_shared=publish)
+
+    [row] = report["copies"]
+    assert row["shared_publication"] == "failed:RuntimeError"
+    assert report["counts"]["shared_publication_failed"] == 1
+    assert report["counts"]["skipped_shared_not_published"] == 1
