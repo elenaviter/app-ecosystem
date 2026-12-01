@@ -459,6 +459,12 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
     'voice.transcript.attach': {   'description': "The transcriber holding the job's lease attaches its outcome; the board returns the text to the client the recording came from (the person's web composer, or the Telegram bot's reply), never to an agent. A failure returns the job to the pool until its third attempt. The same outcome again replays; a different one is refused (work_voice_transcript_conflict); an expired or foreign lease is refused (work_voice_lease_mismatch).",
                    'object_ref': 'work:project:<project_id>',
                    'payload': {'job_id': "the job's id from voice.job.claim", 'lease_id': 'the lease_id voice.job.claim returned', 'outcome': 'speech.job-outcome.v1 {schema, job_id, state transcribed|failed, transcript {text, language?, duration?, engine?, model?, audio_sha256?} | error}'}},
+    'transcriber.job.claim': {   'description': "A transcriber agent takes the transcription job the board offered to its machine. Answers {state: applied, dispatch: {schema: pb.transcriber.dispatch.v1, dispatch_id, lease_id, lease_expires_at, lease_seconds_remaining, job_id, filename, content_type, language, context, recording_url}} or {state: unchanged, dispatch: null}. recording_url is a short-lived download: never print or log it.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {}},
+    'transcriber.job.result': {   'description': "The transcriber holding the dispatch's lease returns its speech.job-outcome.v1; the board hands it to the service that asked, never to an agent. An expired or foreign lease is refused (work_transcriber_dispatch_mismatch): drop the result, do not retry.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {'dispatch_id': 'the dispatch_id transcriber.job.claim returned', 'lease_id': 'the lease_id transcriber.job.claim returned', 'outcome': 'speech.job-outcome.v1 {schema, job_id, state transcribed|failed, transcript {text, language?, duration?} | error}'}},
     'project.coordinator.get': {   'description': 'Read who holds the coordinator role now, the '
                                                   'home coordinator, and whether the home '
                                                   'coordinator is available.',
@@ -1064,6 +1070,7 @@ PROBLEM_BOARD_OPERATION_REQUIRED: dict[str, tuple[str, ...]] = {
     "project.role.manage": ("role", "expected_revision"),
     "project.role.handover.decide": ("handover_ref", "decision", "expected_revision"),
     "voice.transcript.attach": ("job_id", "lease_id", "outcome"),
+    "transcriber.job.result": ("dispatch_id", "lease_id", "outcome"),
     "work.attachment.link": ("file_ref",),
     "assignment.assign": ("idempotency_key",),
     "assignment.return": ("idempotency_key",),
