@@ -453,6 +453,12 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
     'project.role.handover.decide': {   'description': 'The agent holding an optional role records a hand-over as incorporated (with result_ref), declined or needs_evidence (with reason).',
                    'object_ref': 'work:project:<project_id>',
                    'payload': {'handover_ref': "the hand-over's ref from project.role.get", 'decision': 'incorporated, declined or needs_evidence', 'reason': 'why (declined or needs_evidence)', 'result_ref': 'the published result (incorporated)', 'expected_revision': 'the hand-over revision you read'}},
+    'transcriber.job.claim': {   'description': "A transcriber agent takes the transcription job the board offered to its machine. Answers {state: applied, dispatch: {schema: pb.transcriber.dispatch.v1, dispatch_id, lease_id, lease_expires_at, lease_seconds_remaining, job_id, filename, content_type, language, context, recording_url}} or {state: unchanged, dispatch: null}. recording_url is a short-lived download: never print or log it.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {}},
+    'transcriber.job.result': {   'description': "The transcriber holding the dispatch's lease returns its speech.job-outcome.v1; the board hands it to the service that asked, never to an agent. An expired or foreign lease is refused (work_transcriber_dispatch_mismatch): drop the result, do not retry.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {'dispatch_id': 'the dispatch_id transcriber.job.claim returned', 'lease_id': 'the lease_id transcriber.job.claim returned', 'outcome': 'speech.job-outcome.v1 {schema, job_id, state transcribed|failed, transcript {text, language?, duration?} | error}'}},
     'project.coordinator.get': {   'description': 'Read who holds the coordinator role now, the '
                                                   'home coordinator, and whether the home '
                                                   'coordinator is available.',
@@ -1057,6 +1063,7 @@ PROBLEM_BOARD_OPERATION_REQUIRED: dict[str, tuple[str, ...]] = {
     "project.role.get": ("role",),
     "project.role.manage": ("role", "expected_revision"),
     "project.role.handover.decide": ("handover_ref", "decision", "expected_revision"),
+    "transcriber.job.result": ("dispatch_id", "lease_id", "outcome"),
     "work.attachment.link": ("file_ref",),
     "assignment.assign": ("idempotency_key",),
     "assignment.return": ("idempotency_key",),
