@@ -1034,7 +1034,11 @@ class RelayConfig:
             runtime_kind=channel.runtime_kind,
             runtime_session_id=channel.runtime_session_id,
             working_directory=channel.working_directory,
-            capabilities=channel.capabilities,
+            # W1048: a host with a configured transcriber command offers the
+            # "transcriber" capability; the board wakes such workers for voice jobs.
+            capabilities=tuple(channel.capabilities) + (
+                ("transcriber",) if getattr(host, "transcriber_command", "") else ()
+            ),
             host_id=host.host_id,
             host_label=host.host_label,
             host_kind=host.host_kind,

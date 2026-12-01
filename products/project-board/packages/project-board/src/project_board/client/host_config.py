@@ -316,6 +316,11 @@ class HostRelayConfig:
     # folder per project with its manifest (``pb host configure
     # --backup-root``). Unset, nothing is created: the operator chooses it.
     backup_root: str = ""
+    # W1048: the absolute path of the program this host runs for a board voice
+    # transcription job (``pb host configure --transcriber-command``). It reads
+    # a speech.job.v1 job on stdin and writes a speech.job-outcome.v1 outcome on
+    # stdout. Unset, this host is not a transcriber. The operator's choice.
+    transcriber_command: str = ""
     message_timing: MessageTimingConfig = MessageTimingConfig()
     # W943 F2-A: relay.json ``mailbox_reconcile_interval_seconds``.
     mailbox_reconcile_interval_seconds: int = DEFAULT_MAILBOX_RECONCILE_INTERVAL_SECONDS
@@ -510,6 +515,7 @@ class HostRelayConfig:
                 if str(item).strip()
             ),
             backup_root=str((value.get("backups") or {}).get("root") or ""),
+            transcriber_command=str((value.get("transcriber") or {}).get("command") or ""),
             message_timing=_message_timing_config(relay.get("message_timing")),
         )
         approved_roots = [Path(root) for root in result.allowed_roots]
@@ -877,6 +883,7 @@ def update_host_config(
     workspace_sweep_auto_apply: bool | None = None,
     workspace_sweep_protected: Sequence[str] | None = None,
     backup_root: str | Path | None = None,
+    transcriber_command: str | Path | None = None,
     message_timing_until: str | None = None,
     message_timing_off: bool = False,
     remove_disabled_channels: bool = False,
@@ -1015,6 +1022,19 @@ def update_host_config(
                 value["backups"] = {**dict(value.get("backups") or {}), "root": str(chosen)}
             else:
                 value.pop("backups", None)
+        if transcriber_command is not None:
+            if str(transcriber_command).strip():
+                chosen = _absolute(str(transcriber_command), "transcriber.command")
+                if not chosen.is_file() or not os.access(chosen, os.X_OK):
+                    raise DomainError(
+                        "transcriber_command_invalid",
+                        f"The transcriber command {chosen} is not an executable file on this host.",
+                        status=400,
+                        details={"transcriber_command": str(chosen)},
+                    )
+                value["transcriber"] = {"command": str(chosen)}
+            else:
+                value.pop("transcriber", None)
         if message_timing_until is not None or message_timing_off:
             value["relay"]["message_timing"] = {
                 "enabled": not message_timing_off,

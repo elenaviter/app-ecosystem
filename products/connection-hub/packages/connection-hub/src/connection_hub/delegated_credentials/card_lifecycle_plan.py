@@ -1012,8 +1012,9 @@ async def plan_card_lifecycle(
             # loads now; the member carries it and PREPARE fences exactly that.
             # W661: a role_selection likewise applies PB's policy delta to the Card's current version.
             # W661 P4: a person's removal likewise ends the C and My the Hub reads now (PB reads no Card).
+            # W1055: an agent's replaced Card likewise ends at the revision the Hub reads now.
             read_current = (raw.get("kind") in {"attach_agent", "detach_agent", "apply_agent_profile",
-                                                "role_selection", "remove_person"}
+                                                "revoke_replaced_agent", "role_selection", "remove_person"}
                             and original_revision == 0)
             if type(original_revision) is not int or (original_revision < 1 and not read_current):
                 raise CardLifecyclePlanRefused("card_plan_revision_invalid", 400)
@@ -1204,7 +1205,7 @@ async def plan_card_lifecycle(
             if ("display_digest" in raw or "control" in raw
                     or ("profile" in raw or "resource" in raw) and raw["kind"] != "apply_agent_profile"):
                 raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
-            if raw["kind"] in {"attach_agent", "detach_agent", "apply_agent_profile"}:
+            if raw["kind"] in {"attach_agent", "detach_agent", "apply_agent_profile", "revoke_replaced_agent"}:
                 if ("parent" in raw) != (raw["kind"] == "attach_agent"):
                     raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
                 from connection_hub.delegated_credentials.agent_lifecycle_plan import (
@@ -1215,7 +1216,11 @@ async def plan_card_lifecycle(
                     host, original=original,
                     update={**raw, "original_revision": original.card_revision} if read_current else raw, active=active, decision=decision,
                     project_ref=scope, actor_subject=actor, request_id=request_id, now=now,
-                    parent=parent)
+                    parent=parent, plan_updates=updates)
+                if built is None:
+                    # W1055: a replacement already applied (its replaced Card ended, its new Card bound).
+                    already_applied += 1
+                    continue
                 members.append(built["member"])
                 originals[(subject_hash, access_id)] = original.to_dict()
                 continue

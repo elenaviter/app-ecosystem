@@ -20,12 +20,20 @@ keeper reads nothing more here.
 
 ## The journal and the knowledge base are different things
 
-The **journal** is the history of the work: what was decided and why, what was
-rejected, what failed, what was learned. Those who do the work write it, and it
-is never rewritten ([journaling](journaling.md)). The **knowledge base** says
-how things work now, for a reader who never saw the work; the keeper maintains
-it and corrects it in place. A hand-over carries what is now true from finished
-work to the keeper; it changes no journal entry.
+The **journal** is the project's research protocol: what was tried, what did
+not work and under which conditions, the corrected moves, the decisions that
+set the shape, the lessons. The worker who did the work writes it, at
+milestones, in the feature's running entry ([journaling](journaling.md)); the
+keeper does not. The **knowledge base** is what stands now: each part, software
+or semantic, on its node of the concept tree, what it is and how it behaves,
+clear, with diagrams; an insight only where it is needed to understand the part
+now; no history, no "we tried", nothing shaped by one ticket or one local
+decision. The keeper maintains it and corrects it in place. A hand-over carries
+what is now true from the work to the keeper; it changes no journal entry.
+Operator, 2026-11-25: "its the agent which is keeper. otehrs handoff in teh form
+which is enough for keepr to keep. keepr can ask for more why not"; "remember
+that the wiki should not have "overfit" because of soem ticket or some very
+local decision. wiki is what stands now".
 
 ## What the project's own files say
 
@@ -55,14 +63,22 @@ When an item you completed changes something the project's knowledge covers
 (product behaviour, terminology, flows, interfaces, data models, a supported
 workflow, an operational fact), and the project has a keeper, hand it over:
 
-- **After the merge.** The keeper records what is true on the integration ref,
-  never intent: the hand-over names the item and the merge commit you fetched.
-  A reusable operational finding, a consequential decision or a correction can
+- **At the milestone, before or after the merge.** Hand over at the milestone
+  where you write the journal (operator, 2026-11-25, on a hand-over before the
+  merge: "yes can"). Before the merge, its claims are source-only and name the
+  head and the item; after the merge, it names the merge commit you fetched, and
+  the keeper records what is true on the integration ref, never intent. A
+  reusable operational finding, a consequential decision or a correction can
   owe a hand-over with no code merge; it names its own evidence.
+- **What goes to the keeper, and what does not.** What changed and how the part
+  behaves now, enough for the keeper to update its node. An insight goes with it
+  only when it is needed to understand the part as it stands now; the insights
+  themselves (failures and their conditions, corrected moves, lessons) go into
+  the journal, which you write.
 - **Docs first.** When the change has an owning document, it is merged with the
   change (collaboration, Rule 13); the hand-over points to it rather than
   replacing it.
-- **What it carries:** the item, the merge commit, what is now true, what it
+- **What it carries:** the item, the merge commit (or the head, before the merge), what is now true, what it
   supersedes or corrects, the sources to link, and each claim's evidence level:
   source-only, merged, installed, or observed. A claim about deployed behaviour
   needs installed or observed evidence. The project's files give the detailed
