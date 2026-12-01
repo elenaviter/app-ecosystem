@@ -150,6 +150,20 @@ Records go into the feature's **running entry for the month**:
   reread all the history"; then "buyt this is not a duty. its simply how one
   see the picture they work with now. what they read for that? entires a,b,c
   and also our discussions now").
+- **The same entry is updated many times over the month:** a milestone adds
+  records; a correction rewrites a record that turned out wrong, in place; a
+  summary shortens a part written too long. It is neither append-only nor
+  always rewritten; git keeps the earlier text. A summary keeps each rejected
+  alternative as one line, its reason and its conditions, in the entry itself,
+  because a later agent reads the entry, not the history. Write them at the
+  milestone, while the understanding is hot, sharp, not vague (operator,
+  2026-12-01: "yes it keeps, and it is the whole point to write that when the
+  undrstanding is hot and the text is sharp not vague"; "we must be able to
+  allow the tea, to rewrite the entries or their parts"; "to summarize some of
+  the parts that were written too long"; "otherwise no one will be able to read
+  it if we only will append. i do not say that we will need to always rewrite
+  but i also do not say that we only append. moreover same entry might be
+  updated many times").
 - **Readable in one go:** as a guide, a few hundred lines. Beyond that,
   summarize, or split the feature into deeper feature paths: a feature that
   keeps growing is a sign its node should split.
