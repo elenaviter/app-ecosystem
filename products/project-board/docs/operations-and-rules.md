@@ -180,6 +180,8 @@ canonical Card permission rather than a second permission named after the page c
 | `project.file.edit.get` | Membership (`project_membership`) | The requesting person's own edit result. |
 | `project.role.holders.update` | Role AND current effective Card hierarchy | W1051: a project owner or admin with project.role.manage adds or removes one holder of a several-holder role such as Transcriber, under the role's revision (work_role_holder_revision_conflict); the holder is an attending, active agent. The role grants no permission. |
 | `voice.transcribe.request` | Membership (`project_membership`) | W1047: a person on the project asks for a transcript of their own recording; the text comes back to them only and never reaches an agent (operator, 2026-12-01: "we do not promote audio to conversation"). |
+| `voice.transcribe.retry` | Membership (`project_membership`) | W1051: the requesting person routes their own failed or waiting recording again (Try again); the stored recording is reused, never uploaded twice (work_voice_job_not_retryable). |
+| `voice.transcribe.cancel` | Membership (`project_membership`) | W1051: the requesting person drops their own unfinished recording (Discard); no transcriber takes it afterwards (work_voice_job_not_cancellable). |
 | `voice.transcribe.get` | Membership (`project_membership`) | W1047: the requesting person's own transcription state and text. |
 | `work.attachment.add` | Role AND current effective Card hierarchy | plan.item.update through the current effective Card hierarchy, before promoting the staged upload; revision-fenced. |
 | `work.notes.list` | Membership (`project_membership`) | An alias of work.notes.request with the same scope and view ownership. |
