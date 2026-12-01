@@ -236,6 +236,21 @@ Do not settle an item that did not arrive with a complete body and lease. Do
 not repeat a side effect because a wake repeats: check prior handling and the
 correlated conversation first. Old input is answered with the current state ([delivery and recovery](references/delivery-and-recovery.md), "Old input").
 
+## Transcription Jobs
+
+A person's recording never reaches you: the board transcribes it and returns the
+text to the person's own client, and only text they send arrives as mail
+(operator, 2026-12-01, W1046: "we do not promote audio to conversation").
+
+On a transcriber host (the operator set `pb host configure
+--transcriber-command <path>`, so your worker offers the `transcriber`
+capability), a `voice_job_available` notice means: run `pb worker
+transcribe-job --project-ref <project-ref>`, which claims, transcribes and
+attaches jobs until none is left, then settle the notice. A job's audio link is
+a short-lived signed URL: never print, log or paste it. Without that host
+setting the command refuses with `transcriber_command_unset`; the setting is the
+operator's, never yours.
+
 ## Receive Assigned Work
 
 Assignments arrive as one notice from `control-plane`: kind `assign` when an item
