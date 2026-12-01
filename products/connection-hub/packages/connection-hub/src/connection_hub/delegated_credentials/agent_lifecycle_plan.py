@@ -106,24 +106,6 @@ def _replacement_attach(plan_updates: Sequence[Mapping[str, Any]], *, replaced: 
     return found[0]
 
 
-def _replayed_replacement_attach(original: CardAuthority, plan_updates: Sequence[Mapping[str, Any]], *,
-                                 parent: CardAuthority | None, project_ref: str,
-                                 decision: ProjectAuthorizationDecision) -> bool:
-    """W1055: a replacement's retry after its commit. X is already bound under exactly this P, and the
-    same plan ends a different Card of the same owner: the attach already holds, so nothing is written.
-    Outside a replacement plan an already-bound Card still refuses ``agent_plan_already_bound``."""
-    owner = subject_hash_for(original.grantor_subject)
-    if not any(isinstance(raw, Mapping) and raw.get("kind") == REVOKE_REPLACED_AGENT
-               and raw.get("access_id") != original.access_id and raw.get("subject_hash") == owner
-               for raw in plan_updates):
-        return False
-    expected = _project_parent(parent, project_ref=project_ref, decision=decision)
-    binding = original.control_card
-    return (binding.control_id == expected.control_id and binding.issuer_kind == expected.issuer_kind
-            and binding.issuer_ref == expected.issuer_ref
-            and (binding.holder_subject or original.grantor_subject) == expected.holder_subject)
-
-
 def _stamp(original: CardAuthority, candidate: CardAuthority, *, kind: str,
            actor_subject: str, project_ref: str, request_id: str, now: int,
            profile: str = "", resource: str = "") -> CardAuthority:
@@ -235,9 +217,6 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
         raise _refuse("agent_plan_target_invalid")
     if kind == ATTACH_AGENT:
         if original.control_card is not None:
-            if _replayed_replacement_attach(original, plan_updates, parent=parent, project_ref=project_ref,
-                                            decision=decision):
-                return None
             raise _refuse("agent_plan_already_bound")
         binding = _project_parent(parent, project_ref=project_ref, decision=decision)
         candidate = dataclasses.replace(original, card_revision=original.card_revision + 1,

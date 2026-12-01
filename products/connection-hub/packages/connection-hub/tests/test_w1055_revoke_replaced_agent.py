@@ -253,17 +253,12 @@ async def test_an_already_revoked_y_is_still_checked_as_this_agents_card():
 
 
 @pytest.mark.asyncio
-async def test_a_retry_of_the_whole_move_after_its_commit_is_already_applied():
-    p, y, x = _old_and_new()
-    host = _Host(p, replace_state(dataclasses.replace(y, control_card=None), CARD_STATE_REVOKED), _bound(x, p))
-    result = await _plan(host, [_attach(x, p), _revoke(y)], p)
-    assert result == {"ok": False, "error": "card_plan_already_applied", "status": 409}, result
-
-
-@pytest.mark.asyncio
-async def test_outside_a_replacement_an_already_bound_card_still_refuses():
+async def test_an_already_bound_card_refuses_inside_or_outside_a_replacement():
     p, _y, x = _old_and_new()
     result = await _plan(_Host(p, _bound(x, p)), [_attach(x, p)], p)
+    assert result == {"ok": False, "error": "agent_plan_already_bound", "status": 409}, result
+    # Nor inside a replacement: a retry after the commit replays the board's own decision, never a new PLAN.
+    result = await _plan(_Host(p, _y, _bound(x, p)), [_attach(x, p), _revoke(_y)], p)
     assert result == {"ok": False, "error": "agent_plan_already_bound", "status": 409}, result
     # X bound under another Control is not this move's attach, even in a replacement plan.
     other = _other_project_parent()
