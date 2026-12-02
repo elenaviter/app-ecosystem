@@ -390,6 +390,9 @@ async def authorize_worker_profile(
     coordinator: bool = False,
     project_ref: str = "",
     forget: bool = False,
+    device_presenter: Any = None,
+    card_link_id: str = "",
+    before_card_ready: Any = None,
 ) -> dict[str, Any]:
     """Authorize one enrolled channel from the user's interactive desktop.
 
@@ -435,14 +438,21 @@ async def authorize_worker_profile(
             status=409,
             details={"projects": sorted(channel.project_profiles)},
         )
+    # W1083 (review P1): a board-driven link always takes a fresh consent, so a Card left by an earlier link
+    # (cancelled, expired or closed, confirmed or not) is never reused without the owner's approval. The board
+    # opens a card link only for a project the agent does not attend, so no attached Card is replaced.
+    fresh = bool(card_link_id)
     result = await _authorize_worker_profile(
         path, profile_name=project_profile, wait_seconds=wait_seconds, no_open=no_open,
-        callback_port=callback_port, device=device, replace_card=replace_card,
-        channel=channel, project_ref=project)
+        callback_port=callback_port, device=device, replace_card=replace_card or fresh,
+        channel=channel, project_ref=project, device_presenter=device_presenter)
+    if before_card_ready is not None:
+        # W1083 (review P1): the board accepts card_ready only once it holds this link's prompt.
+        await before_card_ready()
     # W1060 R3: the relay opens a project's connection only for a recorded profile, so
     # the profile is recorded once the board confirmed the Card. A refusal keeps the
     # consent in Connection Hub: the same command retries without asking the owner again.
-    confirmed = await _confirm_project_card(config, channel, project, project_profile)
+    confirmed = await _confirm_project_card(config, channel, project, project_profile, card_link_id=card_link_id)
     set_worker_project_profile(path, identity=identity, project_ref=project, profile=project_profile)
     return {**result, "project_ref": project, "project_profile": project_profile, "project_card": confirmed}
 
@@ -480,8 +490,56 @@ def _refused(answer: Any, step: str) -> DomainError | None:
     return None
 
 
+async def discard_project_card(config_path: str | Path, *, profile_name: str, project_ref: str,
+                               access_id: str = "") -> dict[str, Any]:
+    """W1083 (review P1): end the Card a board-driven link took for ``project_ref`` when the link ends unattached.
+
+    Fenced on the link's own Card:
+    - ``access_id`` given (a confirmed link the board then cancelled or let lapse): only while the project's
+      Connection Hub profile still holds exactly that Card is its channel record removed and the profile
+      disconnected (which revokes the Card). A replacement link's newer Card, or an attached one, is kept.
+    - no ``access_id`` (a link that ended before card_confirm): its consent never reached the channel record, so
+      the profile is disconnected only when the channel records nothing for the project; a recorded profile
+      belongs to another link or to a manual authorization and is kept.
+    The agent's own profile and every other project's are untouched. Returns what was done.
+    """
+
+    path = Path(config_path).expanduser().resolve()
+    config = HostRelayConfig.load(path)
+    channel = _matching_channel(config, profile_name)
+    identity = WorkerSessionIdentity.create(channel.runtime_kind, channel.runtime_session_id)
+    project = str(project_ref or "").strip()
+    project_profile = channel.project_profiles.get(project) or project_profile_name(
+        identity, config.profile_scope, project)
+    if project_profile == channel.profile:
+        raise DomainError("work_relay_project_profile_invalid", "A project profile is never the agent's own.",
+                          status=409)
+    from connection_hub.caller.paths import StatePaths
+    from connection_hub.caller.services import build_caller_services
+
+    paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
+             else StatePaths.default())
+    services = build_caller_services(paths=paths)
+    existing = services.profiles.get(project_profile)
+    held = str(getattr(existing, "access_id", "") or "") if existing is not None else ""
+    recorded = project in channel.project_profiles
+    if access_id:
+        ours = existing is not None and held == str(access_id)
+    else:
+        ours = existing is not None and not recorded
+    forgotten = disconnected = False
+    if ours:
+        if recorded:
+            _updated, removed = remove_worker_project_profile(path, identity=identity, project_ref=project)
+            forgotten = bool(removed)
+        await services.profile_service.disconnect(project_profile)
+        disconnected = True
+    return {"project_ref": project, "profile": project_profile, "forgotten": forgotten,
+            "disconnected": disconnected}
+
+
 async def _confirm_project_card(
-    config: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str, project_profile: str,
+    config: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str, project_profile: str, *, card_link_id: str = "",
 ) -> dict[str, Any]:
     """Tell the board about this session's new Card for ``project_ref``, and prove the session holds both."""
 
@@ -490,7 +548,9 @@ async def _confirm_project_card(
     ready = await _coordinate_direct(
         config=config, channel=replace(channel, profile=project_profile), action=CARD_READY_ACTION,
         object_ref=project_ref,
-        payload={"runtime_kind": channel.runtime_kind, "runtime_session_id": channel.runtime_session_id})
+        payload={"runtime_kind": channel.runtime_kind, "runtime_session_id": channel.runtime_session_id,
+                 # W1083: the board then accepts this Card only for that open link and moves exactly it.
+                 **({"link_id": card_link_id} if card_link_id else {})})
     refused = _refused(ready, CARD_READY_ACTION)
     if refused is not None:
         raise refused
@@ -522,6 +582,7 @@ async def _authorize_worker_profile(
     coordinator: bool = False,
     channel: WorkerChannelConfig | None = None,
     project_ref: str = "",
+    device_presenter: Any = None,
 ) -> dict[str, Any]:
 
     path = Path(config_path).expanduser().resolve()
@@ -634,7 +695,7 @@ async def _authorize_worker_profile(
                 options: dict[str, Any] = {}
                 if device:
                     options["device"] = True
-                    options["device_presenter"] = _device_authorization_presenter
+                    options["device_presenter"] = device_presenter or _device_authorization_presenter
                 elif no_open:
                     options["browser_opener"] = _manual_browser_opener
                 if callback_port is not None and not device:
@@ -724,7 +785,8 @@ async def _authorize_worker_profile(
     options: dict[str, Any] = {}
     if device:
         options["device"] = True
-        options["device_presenter"] = _device_authorization_presenter
+        # W1083: the relay passes a presenter that reports the public prompt to the board; the CLI prints it.
+        options["device_presenter"] = device_presenter or _device_authorization_presenter
     elif no_open:
         options["browser_opener"] = _manual_browser_opener
     if callback_port is not None and not device:

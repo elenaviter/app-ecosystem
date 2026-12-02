@@ -93,6 +93,32 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    # W1083: the owner starts, reads and cancels a board-driven card link from the page;
+    # only the owner, at least a member of the project (the existing link rules apply).
+    "project.worker.card_link.request": {
+        "description": (
+            "Ask an agent the caller owns to take a Card for this project, with the role "
+            "to link it as; the agent's relay starts the device authorization."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "project.worker.card_link.get": {
+        "description": "Read one card link, its public device prompt included (the owner only).",
+        "grants": ("work:observe",),
+    },
+    "project.worker.card_link.cancel": {
+        "description": "Cancel an open card link; the agent forgets the pending Card (the owner only).",
+        "grants": ("work:coordinate",),
+    },
+    # W1083: the agent's relay reports a board-driven card link's device prompt
+    # (public fields only) or its end, with the agent's own Card.
+    "project.worker.card_link.report": {
+        "description": (
+            "The agent's relay reports a card link the owner started from the board: "
+            "the public device prompt, or that it was refused or expired."
+        ),
+        "grants": ("work:coordinate",),
+    },
     "project.worker.card_confirm": {
         "description": (
             "The agent's own Card confirms a further project's consent Card with "
@@ -665,6 +691,7 @@ READ_OPERATIONS = frozenset(
         "plan.notes.list",
         "project.control.get",
         "project.coordinator.get",
+        "project.worker.card_link.get",
         "project.plan.embedding_status",
         "project.plan.history",
         "project.plan.index",
@@ -702,6 +729,10 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.set_files",
         "project.worker.card_ready",
         "project.worker.card_confirm",
+        "project.worker.card_link.request",
+        "project.worker.card_link.get",
+        "project.worker.card_link.cancel",
+        "project.worker.card_link.report",
         "project.knowledge.set",
         "project.files.edit",
         "project.github.use",

@@ -42,7 +42,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
-from . import relay_transcriber
+from . import card_link, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .worktree_files import (
     MAX_OBSERVED_PATHS as MAX_OBSERVED_PATHS_DEFAULT,
@@ -1445,6 +1445,7 @@ class ProblemBoardHostRelayAdapter:
         project_clients: Mapping[str, ControlClient] | None = None,
         project_attendance: Callable[[Sequence[str]], list[str]] | None = None,
         transcription_notice: Callable[[str, str], tuple[bool, str, str]] | None = None,
+        card_link_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
         extra_capabilities: Callable[[], Iterable[str]] | None = None,
     ) -> None:
         self.config = config
@@ -1459,6 +1460,8 @@ class ProblemBoardHostRelayAdapter:
         # never written to the inbox; its readiness is published among this
         # worker's capabilities.
         self._transcription_notice = transcription_notice
+        # W1083: a card link the owner started from the board; the supervisor runs it on this machine.
+        self._card_link_notice = card_link_notice
         self._extra_capabilities = extra_capabilities
         # Children share one process-memory pair owner across attendance cycles.
         self._team_snapshots = team_snapshots if team_snapshots is not None else TeamSnapshots()
@@ -2977,6 +2980,35 @@ class ProblemBoardHostRelayAdapter:
                     },
                 )
                 counts["controls_refused"] += 1
+                continue
+            # W1083: a card link the owner started from the board is run here, never written to the inbox.
+            try:
+                link = card_link.notice(item)
+                link_refusal = ""
+            except DomainError as exc:
+                link, link_refusal = None, exc.code
+            link_handler = getattr(self, "_card_link_notice", None)
+            if link is not None or link_refusal:
+                if link is not None and link_handler is not None:
+                    handled, summary, link_refusal = link_handler(self.config.worker_name, link)
+                else:
+                    handled, summary = False, "card link refused"
+                    link_refusal = link_refusal or "work_relay_card_link_unavailable"
+                settle_link: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if handled:
+                    settle_link["result_ref"] = ""
+                else:
+                    settle_link["result"] = {"card_link": {"refused": link_refusal}}
+                await self._settle_leased_control(
+                    command_ref,
+                    action="control.acknowledge" if handled else "control.refuse",
+                    kind=kind,
+                    payload=settle_link,
+                )
                 continue
             transcription_project = (
                 relay_transcriber.notice_project(item, f"work:project:{self.config.project_id}")
@@ -5893,6 +5925,7 @@ class ProblemBoardHostRelayAdapter:
             team_snapshots=self._heartbeat_teams(),
             reply_snapshots=self._heartbeat_replies(),
             transcription_notice=self._transcription_notice,
+            card_link_notice=getattr(self, "_card_link_notice", None),
             extra_capabilities=self._extra_capabilities,
         )
 
@@ -6413,6 +6446,10 @@ class ProblemBoardRelaySupervisor:
             on_capabilities_changed=self._transcriber_capabilities_changed,
         )
         self._transcriber_connections: dict[str, tuple[int, int]] = {}
+        # W1083: each channel's card links (one task per link) and the channels already swept after a start.
+        self._card_links: dict[str, card_link.CardLinks] = {}
+        self._card_links_swept: set[str] = set()
+        self._card_link_sweeps: set[asyncio.Task] = set()
         # Each channel's turn (open or reopen, reconnect grace, drain,
         # attendance, then its own finishing) runs as its own task, keyed by
         # worker name. The cycle starts turns and waits only a short grace for
@@ -7747,6 +7784,7 @@ class ProblemBoardRelaySupervisor:
                     else None
                 ),
                 transcription_notice=self._transcriber.notice,
+                card_link_notice=self._card_link_notice,
                 extra_capabilities=self._transcriber.capabilities,
             )
         except BaseException as exc:
@@ -7820,7 +7858,83 @@ class ProblemBoardRelaySupervisor:
         # open (W274: three minutes seven seconds after a relay restart on
         # 2026-09-22, while the first cycle came round).
         self._pacing.record_success(channel.worker_name)
+        self._sweep_card_links_once(host, channel)
         return session
+
+    def _card_links_for(self, host: HostRelayConfig, worker_name: str) -> card_link.CardLinks:
+        links = self._card_links.get(worker_name)
+        if links is None:
+            links = card_link.CardLinks(Path(host.field_root) / "card-links" / f"{worker_name}.json")
+            self._card_links[worker_name] = links
+        return links
+
+    def _card_link_report(self, host: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str):
+        """The report callable for one link: the agent's own Card, object the project being linked."""
+
+        async def report(payload: Mapping[str, Any]) -> Any:
+            from .cli import _coordinate_direct  # lazy: cli imports this module
+
+            # One transport identity per link and state: a resend after a lost outcome replays the stored answer.
+            identity = f"card-link-{payload.get('link_id')}-{payload.get('state')}"
+            return await _coordinate_direct(config=host, channel=channel, action=card_link.REPORT_ACTION,
+                                            object_ref=project_ref, payload=dict(payload),
+                                            transport_request_id=identity)
+
+        return report
+
+    def _card_link_discard(self, channel: WorkerChannelConfig):
+        """End the pending project Card a link took (review P1): its channel record and its Connection Hub profile."""
+
+        async def discard(project_ref: str, access_id: str = "") -> Any:
+            from .authorization import discard_project_card
+
+            return await discard_project_card(self.config_path, profile_name=channel.profile, project_ref=project_ref,
+                                              access_id=access_id)
+
+        return discard
+
+    def _card_link_notice(self, worker_name: str, link: Any) -> tuple[bool, str, str]:
+        """W1083: run (or cancel) a card link the owner started from the board, on this machine."""
+
+        host = HostRelayConfig.load(self.config_path)
+        channel = next((item for item in host.workers if item.worker_name == worker_name), None)
+        if channel is None:
+            return False, "card link refused: no channel for this worker here", "work_relay_worker_not_enrolled"
+        async def authorize(*, project_ref: str, device_presenter: Any, card_link_id: str = "",
+                            before_card_ready: Any = None) -> Any:
+            from .authorization import authorize_worker_profile
+
+            return await authorize_worker_profile(
+                self.config_path, profile_name=channel.profile, device=True, project_ref=project_ref,
+                device_presenter=device_presenter, card_link_id=card_link_id, before_card_ready=before_card_ready)
+
+        state = self._card_links_for(host, worker_name).start(
+            link, authorize=authorize, report=self._card_link_report(host, channel, link.project_ref),
+            discard=self._card_link_discard(channel))
+        logger.info("Problem Board card link worker=%s link=%s action=%s state=%s",
+                    worker_name, link.link_id, link.action, state)
+        return True, f"card link {link.action}: {state}", ""
+
+    def _sweep_card_links_once(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> None:
+        """After the first open of a channel, report the links a previous relay left waiting as expired, and resume
+        the Card cleanups it left pending (review: a cleanup-only record must be resumed too)."""
+
+        if channel.worker_name in self._card_links_swept:
+            return
+        self._card_links_swept.add(channel.worker_name)
+        links = self._card_links_for(host, channel.worker_name)
+        taken = links._taken()
+        if not taken and not links._pending_cleanups():
+            return
+
+        async def report_any(payload: Mapping[str, Any]) -> Any:
+            project_ref = taken.get(str(payload.get("link_id") or ""), "")
+            return await self._card_link_report(host, channel, project_ref)(payload)
+
+        task = asyncio.get_running_loop().create_task(
+            links.sweep_after_restart(report_any, self._card_link_discard(channel)))
+        self._card_link_sweeps.add(task)
+        task.add_done_callback(self._card_link_sweeps.discard)
 
     async def _drop_session(self, worker_name: str) -> None:
         session = self._sessions.get(worker_name)
