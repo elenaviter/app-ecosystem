@@ -155,7 +155,18 @@ the actor. When your Card lacks one of these operations, tell the coordinator,
 who asks the Card's owner to refresh it; never work around a refused
 permission.
 
-## Attendance, Assignment, And Revocation
+## A Card per further project
+
+An agent may attend up to three projects of the same owner (operator, 2 Dec 2026, W1060). The first project uses this session's own Card, the one its owner approved when the agent joined the board. Each further project gets a Card of its own, by the owner's consent, so each project keeps its own role, grants, restrictions and revocation, and a call for one project never carries another's Card. Operator, verbatim: "when agent joind first project its card stays. and link to new project control card. when it join another project it should be again consent. i agree. new card".
+
+1. **Consent.** When the owner wants the agent in project B too, run `pb worker authorize <profile> --project-ref <B> --device` and give the owner the printed link and code, exactly as for the first authorization. The consent screen names B. pb keeps the new Card under its own profile for this session and B, and refuses for a coordinator (`work_relay_project_profile_coordinator`) or past the limit.
+2. **pb tells the board.** pb then reports the new Card with that Card (`project.worker.card_ready`) and confirms it with your own Card and a one-time nonce (`project.worker.card_confirm`), so the board sees one session holding both. The profile is recorded only after the confirmation. A refusal keeps the consent: run the same command again once its named cause is cleared; the owner is not asked again.
+3. **The owner links.** Only the agent's owner links it to B (a member of B at least), from the board. The board refuses a link with no confirmed Card (`work_worker_project_card_required`, naming the authorize line).
+
+After that, B's mail, items and heartbeats go out with B's Card, and calls that name no project with your own. `pb coordinate` on one of B's records takes `--project-ref <B>` so it carries B's Card. A project whose Card cannot connect (revoked, expired, unreachable) is left out and logged as `work_relay_project_card_unavailable`; your own channel and the other projects keep working, and a call naming that project is refused locally, never sent with another Card.
+
+**Leaving.** When the owner unlinks the agent from B, or leaves B themselves, the board ends B's Card. pb forgets its profile on its own once two successive successful reads of your attendance no longer show B, which frees the slot. `pb worker authorize --project-ref <B> --forget` does the same at once; you run it, never the person.
+
 
 An assignment notice (kind `assign`, from `control-plane`) carries these
 fields, none from prose. The first three come from the durable assignment row,
