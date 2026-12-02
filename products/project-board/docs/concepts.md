@@ -513,6 +513,16 @@ any other folder. Only committed content is shown, never uncommitted edits,
 and a folder that is unmapped, missing or not a git repository is named as
 such on the view.
 
+**Project files in the knowledge package.** A project with a `git:` knowledge
+package can move its project files into the package's project area
+(`pb worker knowledge-migrate`, [Knowledge](knowledge.md#project-files-from-the-knowledge-package)).
+Once the card lists no files and such a package is set, the card's Project
+files section names the package and its project area in place of the editor,
+and every agent's block comes from the package. While the card still lists
+files beside a `git:` package, the card says so: the card's copy is the one
+edited until the move merges and the card lets go of its files. A project with
+a `host:` package keeps its files on the card.
+
 How this differs from a journal: project files are the current truth (what
 applies now), and every project has them. A journal is history (what happened
 and why), and it stays optional.
