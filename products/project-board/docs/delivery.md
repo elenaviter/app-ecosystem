@@ -277,6 +277,33 @@ missing log line alone.
   assignment at the same ownership version, or the same mail under the same
   idempotency key from the same sender, is the same item.
 
+**A send is queued once, even across a crash.** Queuing remote mail writes a
+receipt and an outbox row. The receipt is written first, as "admitting", and
+holds the row. If the process stops before both are written, a retry under the
+same idempotency key finishes the same send instead of starting a second one:
+- the same row and the same source ref;
+- the row is published again only when the relay has not already taken it,
+  so a row it leased or sent is never put back;
+- then everything an ordinary send records: for a reply to the operator, the
+  record that lets the operator's message be settled, and the project event
+  (once, under an id of its own), and last the final receipt.
+
+Until it is finished, the send does not count as sent. A refusal still lets
+the same key send again. A relay that refuses the row releases the key while
+holding the outbox lock, and the send keeps that lock from publishing the row
+to writing its final receipt, so the receipt can never bring a released key
+back. Every retry first checks the row its key names. If it is refused or
+ignored (settlement may have stopped before releasing the key), the retry
+releases the key and sends anew, and that row is never published again.
+Otherwise different content is refused as a conflict before anything is
+published. The row's settled record decides even while a stale in-flight copy
+of it remains (a stop inside settlement), and releasing a key removes a receipt
+only when that receipt names the row being settled, so an old row settled late
+never releases a newer delivery under the same key. The outbox never puts a
+row with a settled record back on the wire: lease recovery, claiming, releasing
+a claim and retrying all look for the row's settled record first and remove a
+stale in-flight copy instead (W1087), so a sent row is never sent again.
+
 **A send names exactly one recipient.** `pb worker send --recipient` takes
 one value. Giving it twice with different values is refused before anything is
 sent, so mail is never addressed silently to the last name only (W974). To
