@@ -134,6 +134,17 @@ def _find_publication(outbox: Any, outbox_id: str, *, project_ref: str, owner: s
     if found is not None:
         row = read_json(found[0], required=False)
         if row:
+            # W1087: a copy left in flight by a stop inside settlement is not work. The settled record, found under
+            # the row's own publisher before any adoption could move it to another reporter, decides, and the
+            # stale copy goes.
+            settled = outbox.find_settled(outbox_id, worker_name=str(row.get('worker_name') or owner),
+                                          project_ref=project_ref, row=row)
+            if settled is not None:
+                found[0].unlink(missing_ok=True)
+                logger.info('Problem Board outbox stale publication copy removed outbox_id=%s settled=%s',
+                            outbox_id, settled[1])
+                record = read_json(settled[0], required=False)
+                return dict(record) if record else None
             if found[1] == 'pending' and reporter:
                 return _adopt_orphaned(field, outbox, found[0], dict(row), reporter=reporter)
             return dict(row)

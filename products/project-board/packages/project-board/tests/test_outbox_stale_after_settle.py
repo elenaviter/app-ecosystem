@@ -104,3 +104,45 @@ def test_an_unsettled_expired_lease_is_still_recovered_and_sent(store):
     path.write_text(json.dumps(leased))
     [again] = store.pull_outbox(relay_id="relay-02", kinds={"mail.route"})
     assert again["outbox_id"] == row["outbox_id"]
+
+
+def _settled_file_without_index(store: SharedFieldStore, outcome: str) -> dict:
+    """Settlement stopped after writing the settled file and before appending its day index: the in-flight copy
+    stays, and an index lookup cannot see the settled record (review of W1087, P1)."""
+
+    from project_board.client.local_store import slug_component
+    from project_board.client.outbox_store import _created
+
+    row = _claim(store)
+    path, _ = store._outbox.find_in_flight(row["outbox_id"], relay_id="relay-01")
+    stale = json.loads(path.read_text())
+    settled = {**stale, "state": outcome}
+    target = store._outbox.partitioned(stale["project_ref"]).record_path(
+        stale["worker_name"], _created(stale), stale["outbox_id"], slug=f"{outcome}-{slug_component(stale['kind'])}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(settled))
+    stale["lease"]["expires_at"] = "2026-01-01T00:00:00Z"
+    path.write_text(json.dumps(stale))
+    return row
+
+
+@pytest.mark.parametrize("outcome", ["sent", "refused"])
+def test_a_settled_file_without_its_index_entry_still_stops_the_stale_copy(store, outcome):
+    _queue(store, "once-6")
+    row = _settled_file_without_index(store, outcome)
+    assert store._outbox.find_settled(row["outbox_id"], worker_name=WORKER) is None  # the index cannot see it
+    assert store.pull_outbox(relay_id="relay-02", kinds={"mail.route"}) == []
+    assert _in_flight(store) == []
+
+
+def test_the_receipt_resolver_sees_a_refusal_whose_index_entry_is_missing(store):
+    """The paired #1020 resolver uses the same lookup: a final receipt whose row was refused at this earlier
+    boundary still permits a new same-key delivery."""
+
+    _queue(store, "once-7")
+    first = store.mail_admission(PROJECT, sender=WORKER, idempotency_key="once-7")
+    _settled_file_without_index(store, "refused")
+    assert store.mail_admission(PROJECT, sender=WORKER, idempotency_key="once-7") is None
+    again = store.enqueue_remote_mail(PROJECT, sender=WORKER, recipient="claude-code-ops", kind="update",
+                                      subject="Note", body="Once.", idempotency_key="once-7")
+    assert again.get("replayed") is not True and again["message_ref"] != first["message_ref"]

@@ -367,3 +367,32 @@ def test_a_stale_binding_after_an_adoption_resends_the_identical_publication(tmp
     field._outbox.write_pending(row)
     settled = _publish(field, 'codex-reporter-c', message)
     assert settled['delivery_status'] == 'queued' and settled['receipt_ref'] == coverage['receipt_ref']
+
+
+
+def test_a_settled_publication_left_in_flight_is_never_adopted_or_sent_again(tmp_path):
+    """W1087 (review P2): a due stale copy whose row was already settled under its publisher. The settled record,
+    found under that publisher, decides before adoption could move the copy to another reporter."""
+
+    field = _field(tmp_path)
+    message, first, before = _overdue_row(field, 'codex-reporter-a', mail_delivery.ADOPT_AFTER_SECONDS + 1)
+    _bind(message, first)
+    path = next(path for path in field._outbox.in_flight('pending') if path.stem == first['outbox_id'])
+    stale = path.read_bytes()
+    field._outbox.settle(path, {**before, 'state': 'sent'})  # settled under its publisher, A
+    path.write_bytes(stale)  # the stop left the in-flight copy
+
+    result = _publish(field, 'codex-reporter-b', message)
+    assert result['outbox_id'] == first['outbox_id']
+    assert _in_flight(field) == [], "neither re-pended nor adopted"
+    found = field._outbox.find(first['outbox_id'], worker_name='codex-reporter-a', project_ref=PROJECT)
+    assert found is not None and found[1] == 'sent'
+    assert field._outbox.find(first['outbox_id'], worker_name='codex-reporter-b', project_ref=PROJECT) is None
+
+
+def test_an_unsettled_overdue_publication_is_still_adopted(tmp_path):
+    field = _field(tmp_path)
+    message, first, _ = _overdue_row(field, 'codex-reporter-a', mail_delivery.ADOPT_AFTER_SECONDS + 1)
+    _bind(message, first)
+    assert _publish(field, 'codex-reporter-b', message)['publication_worker_name'] == 'codex-reporter-b'
+    assert _in_flight(field) == [('pending', 'codex-reporter-b', first['outbox_id'])]

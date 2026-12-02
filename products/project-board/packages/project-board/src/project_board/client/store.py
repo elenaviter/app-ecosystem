@@ -7182,8 +7182,11 @@ class SharedFieldStore:
         if not outbox_id:
             return row, ""
         # The settled record first: a stop inside settlement leaves it beside a stale in-flight copy, and the
-        # durable outcome decides, not the copy.
-        found = self._outbox.find_settled(outbox_id, worker_name=sender, project_ref=project_ref)
+        # durable outcome decides, not the copy. Its exact path is tried before the day index (W1087): the saved row,
+        # or, for a final receipt, the row's creation time, worker and kind (remote mail is always mail.route).
+        shape = row or {"outbox_id": outbox_id, "created_at": str(receipt.get("created_at") or ""),
+                        "worker_name": sender, "project_ref": project_ref, "kind": "mail.route"}
+        found = self._outbox.find_settled(outbox_id, worker_name=sender, project_ref=project_ref, row=shape)
         if found is None:
             found = self._outbox.find(outbox_id, worker_name=sender, project_ref=project_ref)
         return row, (found[1] if found is not None else "")
@@ -13827,7 +13830,8 @@ class SharedFieldStore:
         if not outbox_id:
             return False
         settled = self._outbox.find_settled(
-            outbox_id, worker_name=str(row.get("worker_name") or ""), project_ref=str(row.get("project_ref") or "")
+            outbox_id, worker_name=str(row.get("worker_name") or ""), project_ref=str(row.get("project_ref") or ""),
+            row=row,
         )
         if settled is None:
             return False
