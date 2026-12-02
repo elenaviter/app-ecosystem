@@ -179,8 +179,6 @@ canonical Card permission rather than a second permission named after the page c
 | `project.file.edit.request` | Role AND current effective Card hierarchy | A signed-in person needs project.files.edit and control.enqueue; edits only a file listed on this project. |
 | `project.file.edit.get` | Membership (`project_membership`) | The requesting person's own edit result. |
 | `project.role.holders.update` | Role AND current effective Card hierarchy | W1051: a project owner or admin with project.role.manage adds or removes one holder of a several-holder role such as Transcriber, under the role's revision (work_role_holder_revision_conflict); the holder is an attending, active agent. The role grants no permission. |
-| `voice.transcribe.request` | Membership (`project_membership`) | W1047: a person on the project asks for a transcript of their own recording; the text comes back to them only and never reaches an agent (operator, 2026-12-01: "we do not promote audio to conversation"). |
-| `voice.transcribe.get` | Membership (`project_membership`) | W1047: the requesting person's own transcription state and text. |
 | `work.attachment.add` | Role AND current effective Card hierarchy | plan.item.update through the current effective Card hierarchy, before promoting the staged upload; revision-fenced. |
 | `work.notes.list` | Membership (`project_membership`) | An alias of work.notes.request with the same scope and view ownership. |
 | `worker.share` | Identity rule `worker_pool_is_its_grantors` | The agent's owner shares its Card through Connection Hub at view or edit level; this is a global workpool boundary. |
