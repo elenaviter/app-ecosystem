@@ -21,7 +21,7 @@ import pytest
 pytest.importorskip("kdcube_ai_app", reason="the paired SDK source must be installed on the test worker")
 
 from connection_hub.delegated_credentials.application_resources import application_resource
-from connection_hub.delegated_credentials.automation_access import record_from_card
+from connection_hub.delegated_credentials.automation_access import card_authority_from_record, record_from_card
 from connection_hub.delegated_credentials.cards import transaction_store as tx
 from connection_hub.delegated_credentials.cards.card_participant import PARTICIPANT
 from connection_hub.delegated_credentials.cards.effect_targets import compose_card_effects
@@ -448,3 +448,35 @@ async def test_pg_card_expiry_after_committed_custody_cut_finishes_without_insta
         assert replay.state == "committed" and replay.per_slot["access"].outcome == "superseded"
         assert await counts(w.sessions) == before
         assert (await w.metadata.read_current(plan.access_id)) is None
+
+
+@pytest.mark.asyncio
+async def test_an_expired_card_on_a_revoked_legacy_copy_is_renewed_onto_the_shared_control(tmp_path):
+    # What the migration leaves for an owner who stopped using the agent: their
+    # expired Agent Card still names their own per-user copy, and the copy is
+    # revoked. The owner's next sync renews the Card onto the shared Control.
+    from connection_hub.delegated_credentials.controls.model import control_card_id_for_issuer
+
+    async with _paired(tmp_path) as w:
+        old = await issue_descriptor_resident(w.service, USER, **_request(w, lease_seconds=EXPIRY_TEST_LEASE_SECONDS))
+        shared = card_authority_from_record(w.control)
+        legacy_id = control_card_id_for_issuer("kdcube_agent_descriptor", shared.issuer_ref, grantor_subject=OWNER)
+        copy = replace(shared, access_id=legacy_id, grantor_subject=OWNER, card_revision=1)
+        await w.cards.commit(copy, subject_hash=w.subject_hash, expected_revision=0, now=int(time.time()))
+        await w.cards.commit(replace(copy, card_revision=2, state="revoked"), subject_hash=w.subject_hash,
+                             expected_revision=1, now=int(time.time()))
+        _, stored = await w.store.read_current_authority(subject_hash=w.subject_hash, access_id=old.access_id)
+        on_copy = replace(stored, card_revision=stored.card_revision + 1, control_card=replace(
+            stored.control_card, control_id=legacy_id, holder_subject="", control_revision=1))
+        await w.cards.commit(on_copy, subject_hash=w.subject_hash, expected_revision=stored.card_revision,
+                             now=int(time.time()))
+        await _past_expiry(w, old.expires_at)
+
+        answer = await w.service.sync_agent_capability_control(USER, **w.arguments)
+
+        assert answer["ok"], answer
+        resident = (await w.service._load_record_any_state(old.access_id, grantor_subject=OWNER))[0]
+        assert (resident.control_card.holder_subject, resident.control_card.control_id) == (
+            shared.grantor_subject, shared.access_id)
+        assert resident.expires_at > int(time.time()) and await _usable(w, resident.access_token) is not None
+        assert (await w.service._load_record_any_state(legacy_id, grantor_subject=OWNER))[1] == "revoked"

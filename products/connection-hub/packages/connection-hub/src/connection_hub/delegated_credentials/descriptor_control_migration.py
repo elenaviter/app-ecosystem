@@ -16,13 +16,18 @@ Design (applications journal, 2026-11-20, section 6). The migration
    administrator's override over would newly narrow every user;
 2. rebinds every Agent Card still bound to its owner's copy to the shared
    Control, through the owner's own descriptor Card edit (validated, re-pinned,
-   one transaction per Card);
-3. revokes each copy no Card is bound to any more.
+   one transaction per Card). An expired Card is left as it is: a Card
+   transaction never writes an expired Card, and renewing it here would give
+   an owner who stopped using the agent a fresh lease. It grants nothing while
+   expired, and its owner's next sync renews it onto the shared Control even
+   when the copy it names is revoked;
+3. revokes each copy no unexpired Card is bound to any more.
 
 A dry run (``apply=False``) reads only and returns the report, naming the
 agents whose shared Control the apply would publish first. The apply is
 idempotent: a second run finds nothing to rebind or revoke. A Card the run
-misses is rebound by its owner's next sync anyway. The report carries ids,
+misses is rebound by its owner's next sync anyway. Each report row counts the
+copy's bound Agent Cards and, of those, the expired ones. The report carries ids,
 counts and field names only, never a credential; a copy whose Agent Card
 could not be rebound, or which could not be revoked, names that Card or the
 error code in its report row.
@@ -43,6 +48,7 @@ from connection_hub.delegated_credentials.controls.descriptor_control import (
     descriptor_control_coordinates,
     is_application_authority_subject,
 )
+from connection_hub.delegated_credentials.cards.store import subject_hash_for
 from connection_hub.delegated_credentials.legacy_binding_repair import _active_cards
 
 LOGGER = logging.getLogger(__name__)
@@ -77,6 +83,12 @@ def _differs(copy: Any, shared: Any | None) -> list[str]:
     if shared is None:
         return ["shared_control_not_published"]
     return [name for name in _COMPARED if getattr(copy, name) != getattr(shared, name)]
+
+
+async def _expired(host: Any, card: Any) -> bool:
+    """Whether a Card transaction would find no live Card: the Card store's own answer."""
+
+    return await host._cards().load(card.access_id, subject_hash=subject_hash_for(card.grantor_subject)) is None
 
 
 PublishShared = Callable[[str], Awaitable[str]]
@@ -125,9 +137,18 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
                 and binding.holder_subject in ("", card.grantor_subject)):
             bound.setdefault(binding.control_id, []).append(card)
 
+    expired: set[str] = set()
+    for card in (card for cards_of_copy in bound.values() for card in cards_of_copy):
+        try:
+            if await _expired(host, card):
+                expired.add(card.access_id)
+        except Exception as exc:  # noqa: BLE001 - unknown expiry: the rebind is tried and reports its own error
+            counts["expiry_read_error_" + type(exc).__name__] += 1
+
     report = []
     for copy in sorted(copies, key=lambda c: (c.issuer_ref, c.grantor_subject)):
         target = shared.get(copy.issuer_ref)
+        copy_expired = sum(1 for card in bound.get(copy.access_id, ()) if card.access_id in expired)
         row = {
             "agent": copy.issuer_ref,
             "owner": copy.grantor_subject,
@@ -135,6 +156,9 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
             "administrator_edited": dict(copy.provenance or {}).get(AGENT_DESCRIPTOR_CARD_EDIT_PROVENANCE_KEY) is True,
             "differs_from_shared": _differs(copy, target),
             "bound_agent_cards": len(bound.get(copy.access_id, ())),
+            # Of those, the expired ones: they keep naming the copy until
+            # their owner's next sync, and do not hold the copy back.
+            "expired_agent_cards": copy_expired,
             # The owner's own connectors this copy listed. After the
             # move they reach the agent only through the descriptor's resource
             # families; with none declared they are no longer admitted.
@@ -161,6 +185,9 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
         failed: list[dict[str, str]] = []
         row["rebind_failed"] = failed
         for card in bound.get(copy.access_id, ()):
+            if card.access_id in expired:
+                counts["agent_cards_left_expired"] += 1
+                continue
             try:
                 # The stored record, with its credential handles: the edit keeps them.
                 loaded = await host._load_record_any_state(card.access_id, grantor_subject=card.grantor_subject)
@@ -193,6 +220,8 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
             continue
         revoked = answer.get("ok") is True
         counts["copies_revoked" if revoked else "revoke_refused"] += 1
+        if revoked and copy_expired:
+            counts["copies_revoked_with_expired_cards"] += 1
         if not revoked:
             row["revoke_failed"] = str(answer.get("error") or "revoke_refused")
 
