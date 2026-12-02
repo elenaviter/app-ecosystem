@@ -990,3 +990,84 @@ def test_cancelling_a_waiting_replacement_never_cancels_the_predecessors_cleanup
     records = h.links._records()
     assert records["link-1"]["state"] == "ended" and records["link-1"]["outcome"] == "cancelled_after_confirm"
     assert records["link-2"]["state"] == "ended" and records["link-2"]["outcome"] == "cancelled"
+
+
+@pytest.mark.parametrize("hold", ["report", "discard"])
+def test_a_restart_expiry_is_the_links_tracked_task(tmp_path, monkeypatch, hold):
+    """Review P1: a running-only record after a restart; its expiry report (or its discard) held open while the
+    board's cancel is replayed and a replacement for the project arrives. One discard for the old link, and the
+    replacement authorizes only after it."""
+
+    from project_board.client import authorization, cli
+    from relay_helpers import make_host, make_supervisor
+
+    monkeypatch.setattr(card_link, "CLEANUP_RETRY_SECONDS", (0.0,))
+    host, _identity, channel = make_host(tmp_path)
+    links = card_link.CardLinks(host.field_root / "card-links" / f"{channel.worker_name}.json")
+    links._set("link-5", project_ref=B, state="running")
+    order: list[str] = []
+    gate = asyncio.Event()
+
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        order.append(f"report:{payload.get('link_id')}:{payload.get('state')}")
+        if hold == "report" and payload.get("link_id") == "link-5":
+            await gate.wait()
+        return {"ok": True}
+
+    async def fake_discard(config_path, *, profile_name, project_ref, access_id=""):
+        order.append("discard")
+        if hold == "discard":
+            await gate.wait()
+        return {}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    monkeypatch.setattr(authorization, "discard_project_card", fake_discard)
+    supervisor = make_supervisor(host)
+    tracked = supervisor._card_links_for(host, channel.worker_name)
+    authorized: list[str] = []
+
+    async def fake_authorize(**kwargs):
+        order.append(f"authorize:{kwargs['card_link_id']}")
+        authorized.append(kwargs["card_link_id"])
+        return {"project_card": {"state": "confirmed", "access_id": "aut-6"}}
+
+    async def scenario():
+        supervisor._sweep_card_links_once(host, channel)
+        await asyncio.sleep(0.02)
+        assert "link-5" in tracked.tasks and not tracked.tasks["link-5"].done()
+        notice = lambda link_id, action: card_link.notice(  # noqa: E731
+            _board_notice({"link_id": link_id, "project_ref": B, "action": action}))
+        tracked.start(notice("link-5", "cancel"), authorize=fake_authorize,
+                      report=supervisor._card_link_report(host, channel, B),
+                      discard=supervisor._card_link_discard(channel))
+        tracked.start(notice("link-6", "authorize"), authorize=fake_authorize,
+                      report=supervisor._card_link_report(host, channel, B),
+                      discard=supervisor._card_link_discard(channel))
+        await asyncio.sleep(0.02)
+        if hold == "discard":
+            assert authorized == []   # the replacement waits for the old link's cleanup still in progress
+        gate.set()
+        await asyncio.gather(*supervisor._card_link_sweeps, *list(tracked.tasks.values()), return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert order.count("discard") == 1
+    assert order.index("discard") < order.index("authorize:link-6")
+    records = tracked._records()
+    assert records["link-5"]["state"] == "ended"
+    assert records["link-6"]["outcome"] == "confirmed"
+
+
+def test_a_restart_expiry_rechecks_the_record_after_its_report(tmp_path):
+    """The sweep re-reads the link after the expiry report: a record ended meanwhile (another writer of the
+    state file) is neither moved to cleanup nor discarded again."""
+
+    links = card_link.CardLinks(tmp_path / "links.json")
+    links._set("link-5", project_ref=B, state="running")
+    discard = FlakyDiscard(0)
+
+    async def report(payload):
+        links._end("link-5", "cancelled")   # ended by another path while the report was out
+
+    asyncio.run(links.sweep_after_restart(report, discard))
+    assert discard.calls == []
+    assert links._records()["link-5"]["state"] == "ended" and links._records()["link-5"]["outcome"] == "cancelled"

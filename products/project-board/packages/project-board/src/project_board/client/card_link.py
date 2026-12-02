@@ -380,6 +380,42 @@ class CardLinks:
                     LOG.warning("card link end not reported link=%s", link.link_id)
         await self._finish(link, outcome, discard)
 
+    async def _expire_after_restart(self, link_id: str, project_ref: str, *, report: Report,
+                                    discard: Discard | None, reported: list[str]) -> None:
+        """One link a previous relay left running: report it expired, then end its pending Card, as its own task.
+
+        Cancelled during the report (the board's cancel, or a replacement for the project), the link still gets its
+        cleanup here, once; the canceller waits on this task. A cleanup in progress is never cancelled: a cancel
+        that finds the record in ``cleanup`` leaves it alone."""
+
+        me = asyncio.current_task()
+        outcome = "expired"
+        try:
+            try:
+                await report({"link_id": link_id, "state": "expired"})
+            except DomainError as exc:
+                if exc.code not in STOP_CODES:
+                    LOG.warning("card link expiry not reported link=%s", link_id)
+                    return   # left running: the next start tries again
+            except asyncio.CancelledError:
+                outcome = "cancelled"
+            except Exception:  # noqa: BLE001 - try again on the next start
+                LOG.warning("card link expiry not reported link=%s", link_id)
+                return
+            record = self._records().get(link_id)
+            if record is None or record.get("state") != "running":
+                return   # another path already ended it
+            if discard is None:
+                self._end(link_id, outcome)
+            else:
+                self._begin_cleanup(link_id, project_ref, access_id="", outcome=outcome)
+                await self._cleanup(link_id, project_ref, access_id="", outcome=outcome, discard=discard)
+            if outcome == "expired":
+                reported.append(link_id)
+        finally:
+            if self.tasks.get(link_id) is me:
+                self.tasks.pop(link_id, None)
+
     def _track_cleanup(self, link_id: str, project_ref: str, *, access_id: str, outcome: str,
                        discard: Discard, begin: bool = True) -> None:
         """Begin a durable cleanup and run it as this link's task, so a replacement for the project waits for it."""
@@ -412,24 +448,19 @@ class CardLinks:
         cannot resume. Runs before any new control for those links is taken."""
 
         reported: list[str] = []
+        expiring: list[asyncio.Task] = []
         for link_id, project_ref in sorted(self._taken().items()):
-            if link_id in self.tasks:
+            live = self.tasks.get(link_id)
+            if live is not None and not live.done():
                 continue
-            try:
-                await report({"link_id": link_id, "state": "expired"})
-            except DomainError as exc:
-                if exc.code not in STOP_CODES:
-                    LOG.warning("card link expiry not reported link=%s", link_id)
-                    continue
-            except Exception:  # noqa: BLE001 - try again on the next start
-                LOG.warning("card link expiry not reported link=%s", link_id)
-                continue
-            if discard is not None:
-                self._begin_cleanup(link_id, project_ref, access_id="", outcome="expired")
-                await self._cleanup(link_id, project_ref, access_id="", outcome="expired", discard=discard)
-            else:
-                self._end(link_id, "expired")
-            reported.append(link_id)
+            # Tracked as the link's own task (review P1): a cancel or a replacement arriving during the report or
+            # the discard sees it, cancels or waits for it, and never starts a second discard.
+            task = asyncio.get_running_loop().create_task(
+                self._expire_after_restart(link_id, project_ref, report=report, discard=discard, reported=reported))
+            self.tasks[link_id] = task
+            expiring.append(task)
+        if expiring:
+            await asyncio.wait(expiring)
         # Cleanups a previous relay left pending (interrupted, or the Hub failed): resume each, fenced as before.
         if discard is not None:
             resumed = []
