@@ -2821,8 +2821,11 @@ async def _coordinate_direct(
         endpoint = str(getattr(profile, "endpoint", "") or "")
         governed_endpoint_identity(endpoint)
         client = ProblemBoardMcpClient(remote)
-        if transport_request_id:
-            return await client.action_with_transport_identity(
+        # The MCP client has no transport identity (only the Data Bus client does): W1083 live, 2 Dec, every card link
+        # report raised AttributeError here before any tool call. Use it only where the client offers it.
+        with_identity = getattr(client, "action_with_transport_identity", None)
+        if transport_request_id and callable(with_identity):
+            return await with_identity(
                 object_ref=object_ref, action=action, payload=payload, transport_request_id=transport_request_id)
         return await client.action(
             object_ref=object_ref,

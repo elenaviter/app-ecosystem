@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import subprocess
+import sys
 
 import pytest
 
@@ -53,6 +54,12 @@ INSTALL = SpeechInstall(
 )
 
 
+def _envelope(answer):
+    """What the board's worker dispatch returns for an applied operation (``dispatch_worker_operation``)."""
+
+    return {"ok": True, "operation": rt.CLAIM_ACTION, "object": answer}
+
+
 class FakeClient:
     def __init__(self, dispatches, refuse=None):
         self.dispatches = list(dispatches)
@@ -62,9 +69,10 @@ class FakeClient:
     async def action(self, *, object_ref, action, payload=None):
         self.calls.append((object_ref, action, payload))
         if action == rt.CLAIM_ACTION:
+            # W1086 (live 2 Dec 18:33Z): the board's operation envelope, exactly as client.action returns it.
             if self.dispatches:
-                return {"state": "applied", "dispatch": self.dispatches.pop(0)}
-            return dict(WITHOUT_DISPATCH)
+                return _envelope({"state": "applied", "dispatch": self.dispatches.pop(0)})
+            return _envelope(dict(WITHOUT_DISPATCH))
         if action == rt.RESULT_ACTION:
             code = self.refuse.get(payload["dispatch_id"])
             if code:
@@ -108,6 +116,10 @@ def _runner(*, ready=True, run=None, changes=None, resolve=None, ensure=None):
 def test_the_board_answers_parse_exactly():
     assert rt.claim_dispatch(WITH_DISPATCH) == WITH_DISPATCH["dispatch"]
     assert rt.claim_dispatch(WITHOUT_DISPATCH) is None
+    # W1086, live 2 Dec 18:33Z: client.action hands back the board's envelope; the claim is its object. The relay
+    # refused it (transcriber_claim_answer_invalid) while the board counted the job as claimed.
+    assert rt.claim_dispatch(_envelope(WITH_DISPATCH)) == WITH_DISPATCH["dispatch"]
+    assert rt.claim_dispatch(_envelope(WITHOUT_DISPATCH)) is None
 
 
 @pytest.mark.parametrize(
@@ -117,6 +129,7 @@ def test_the_board_answers_parse_exactly():
         {},
         {"state": "unchanged"},  # no dispatch field
         {"result": {"dispatch": None}},  # a wrapper the board does not send
+        {"ok": True, "operation": "transcriber.job.claim", "object": {"state": "unchanged"}},  # envelope, no field
         {"dispatch": {"dispatch_id": "d1"}},  # no schema
         {"dispatch": {**WITH_DISPATCH["dispatch"], "schema": "pb.transcriber.dispatch.v2"}},
         {"dispatch": {k: v for k, v in WITH_DISPATCH["dispatch"].items() if k != "lease_seconds_remaining"}},
@@ -239,7 +252,8 @@ def test_a_recording_that_cannot_be_downloaded_fails_as_recording_unavailable_wi
     assert speech.runs == ["j1"]  # run once, never retried
     outcome = [p for _, a, p in client.calls if a == rt.RESULT_ACTION][0]["outcome"]
     assert outcome["state"] == "failed"
-    assert outcome["error"].startswith("recording_unavailable: fetch audio from https://service.example/")
+    # W1086: the service keeps the recording itself, so the job is handed back to it (not run), not failed.
+    assert outcome["error"].startswith("machine_not_run: recording_unavailable: fetch audio from https://service.example/")
     assert "one-time-secret" not in outcome["error"]
 
 
@@ -251,6 +265,61 @@ def test_a_lease_too_short_fails_the_job_without_running_speech():
     assert speech.runs == []
     outcome = [p for _, a, p in client.calls if a == rt.RESULT_ACTION][0]["outcome"]
     assert (outcome["job_id"], outcome["state"]) == ("j1", "failed")
+    assert outcome["error"].startswith("machine_not_run: ")  # W1086: handed back at once, not left to its lease
+
+
+def test_a_machine_side_failure_hands_the_job_back_and_a_speech_result_does_not():
+    # W1086, live 2 Dec: a claimed job the machine could not run sat as "transcribing" until its lease ended. Every
+    # failure of the machine itself now reports machine_not_run, so the service gives the job to its next provider.
+    class Crashes(FakeSpeech):
+        def __call__(self, argv, *, input, capture_output, timeout, check):
+            raise RuntimeError("the executor broke")
+
+    class Missing(FakeSpeech):
+        def __call__(self, argv, *, input, capture_output, timeout, check):
+            raise FileNotFoundError(2, "No such file or directory")
+
+    class Silent(FakeSpeech):
+        def __call__(self, argv, *, input, capture_output, timeout, check):
+            job = json.loads(input)
+            outcome = {"schema": rt.OUTCOME_SCHEMA, "job_id": job["id"], "state": "failed", "error": "no_speech: silence"}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(outcome).encode(), b"")
+
+    def error_for(speech):
+        client = FakeClient([_dispatch(1)])
+        asyncio.run(_prepared(run=speech).drain(PROJECT, client))
+        return [p for _, a, p in client.calls if a == rt.RESULT_ACTION][0]["outcome"]["error"]
+
+    assert error_for(Crashes()) == "machine_not_run: the machine could not run speech: RuntimeError"
+    assert error_for(Missing()).startswith("machine_not_run: speech could not start")
+    assert error_for(Silent()) == "no_speech: silence"  # the model's own result still fails the job
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "timeout",  # speech ran past the lease's run limit
+        b"",  # speech exited without an outcome
+        {"job_id": "another-job", "state": "transcribed", "transcript": {"text": "x"}},  # an outcome for another job
+        {"state": "queued"},  # an unknown state
+    ],
+)
+def test_every_run_speech_machine_failure_is_handed_back(answer):
+    # claude-ops' mutants on #1029: these four mappings were not pinned by any test.
+    class Answers(FakeSpeech):
+        def __call__(self, argv, *, input, capture_output, timeout, check):
+            job = json.loads(input)
+            if answer == "timeout":
+                raise subprocess.TimeoutExpired(argv, timeout)
+            if isinstance(answer, bytes):
+                return subprocess.CompletedProcess(argv, 1, answer, b"")
+            outcome = {"schema": rt.OUTCOME_SCHEMA, "job_id": job["id"], **answer}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(outcome).encode(), b"")
+
+    client = FakeClient([_dispatch(1)])
+    asyncio.run(_prepared(run=Answers()).drain(PROJECT, client))
+    outcome = [p for _, a, p in client.calls if a == rt.RESULT_ACTION][0]["outcome"]
+    assert outcome["state"] == "failed" and outcome["error"].startswith("machine_not_run: ")
 
 
 def test_a_malformed_claim_answer_stops_the_drain():
@@ -311,3 +380,67 @@ def test_the_queue_collapses_repeats_and_runs_drains_one_at_a_time():
     asyncio.run(go())
     assert [run["job"]["id"] for run in speech.runs] == ["j1", "j2"]
     assert sum(1 for _, a, _ in clients["a"].calls if a == rt.CLAIM_ACTION) == 2  # one drain: claim, then none
+
+
+def _group_script(tmp_path, *, child_sleeps, parent_sleeps):
+    """A stand-in for speech: starts a long-lived child (its whisper server), records its pid, then sleeps."""
+
+    pid_file = tmp_path / "child.pid"
+    script = tmp_path / "speech.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({child_sleeps})'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "sys.stdin.read()\n"
+        f"time.sleep({parent_sleeps})\n"
+        "print('{}')\n"
+    )
+    return [sys.executable, str(script)], pid_file
+
+
+def _gone(pid, *, within=5.0):
+    import os
+    import time
+
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:  # reaped by init already, or a zombie of ours: either way not running
+            with open(f"/proc/{pid}/stat") as handle:
+                if handle.read().split()[2] == "Z":
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.05)
+    return False
+
+
+def test_a_speech_timeout_ends_what_speech_started(tmp_path):
+    """W1086 live (2 Dec, 108 s on a 6.5 s clip): a timeout ends speech's whole process group, its whisper server
+    included, so nothing it started holds the machine for the next job."""
+
+    argv, pid_file = _group_script(tmp_path, child_sleeps=60, parent_sleeps=60)
+    outcome = rt.run_speech(argv, {"id": "j1"}, timeout=1.0)
+    assert outcome["state"] == "failed" and outcome["error"].startswith("machine_not_run: speech timed out")
+    assert _gone(int(pid_file.read_text()))
+
+
+def test_after_speech_returns_nothing_it_started_lives_on_and_the_job_is_not_held(tmp_path):
+    """A child speech left running still holds its output pipes: the job ends when speech does, not at the timeout."""
+
+    import time
+
+    argv, pid_file = _group_script(tmp_path, child_sleeps=60, parent_sleeps=0)
+    started = time.monotonic()
+    completed = rt.run_in_group(argv, input=b"{}", capture_output=True, timeout=20.0, check=False)
+    assert time.monotonic() - started < 10.0
+    assert completed.returncode == 0 and completed.stdout.strip() == b"{}"
+    assert _gone(int(pid_file.read_text()))
+
+
+def test_the_runner_uses_the_group_runner_by_default():
+    assert rt.TranscriberRunner.__init__.__kwdefaults__["run"] is rt.run_in_group
+    assert rt.run_speech.__kwdefaults__["run"] is rt.run_in_group

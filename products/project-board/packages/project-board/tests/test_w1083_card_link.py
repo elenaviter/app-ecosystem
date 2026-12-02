@@ -425,7 +425,7 @@ def test_the_supervisor_authorizes_reports_with_its_own_card_and_discards_on_fai
     authorized, reported, discarded = [], [], []
 
     async def fake_authorize(config_path, *, profile_name, device, project_ref, device_presenter, card_link_id,
-                             before_card_ready):
+                             before_card_ready, own_card_call=None):
         authorized.append({"profile": profile_name, "device": device, "project_ref": project_ref,
                            "card_link_id": card_link_id})
         device_presenter(_prompt())
@@ -1259,3 +1259,221 @@ def test_an_exhausted_unscoped_cleanup_fences_the_projects_next_consent(tmp_path
     assert authorized == ["link-1", "link-3"]
     assert {"link_id": "link-2", "state": "refused", "code": card_link.CLEANUP_PENDING} in reports
     assert links._records()["link-3"]["outcome"] == "confirmed"
+
+
+def test_a_refused_prompt_report_stops_the_link_at_once_and_says_why(tmp_path, caplog):
+    """W1083 live (2 Dec): the project's Control Card withheld card_link.report, so the board never showed the code
+    and the owner waited. A refused prompt report now ends the device flow at once, cleans up, and logs the code."""
+
+    import logging
+
+    h = Harness(tmp_path)
+    h.report_error = DomainError("work_worker_operation_withheld_by_control_card", "withheld", status=403)
+    gate = asyncio.Event()   # the device flow would wait for the owner's approval (never comes here)
+
+    async def scenario():
+        h.start(_link(), h.authorize(wait=gate))
+        await asyncio.wait_for(_settle(h.links.tasks["link-1"]), 2)
+
+    with caplog.at_level(logging.INFO, logger="project_board.client.card_link"):
+        asyncio.run(scenario())
+    record = h.links._records()["link-1"]
+    assert record["state"] == "ended" and record["outcome"] == "closed"
+    assert h.ready_seen == []                     # never reached card_ready
+    assert [r["state"] for r in h.reports] == ["prompted"]   # no end report after a refusal
+    assert h.discarded == [B]
+    assert "card link report refused link=link-1 state=prompted code=work_worker_operation_withheld_by_control_card" in caplog.text
+
+
+def test_a_delivered_report_is_logged(tmp_path, caplog):
+    import logging
+
+    h = Harness(tmp_path)
+
+    async def scenario():
+        h.start(_link(), h.authorize())
+        await _settle(h.links.tasks["link-1"])
+
+    with caplog.at_level(logging.INFO, logger="project_board.client.card_link"):
+        asyncio.run(scenario())
+    assert "card link reported link=link-1 state=prompted" in caplog.text
+
+
+def test_a_refused_end_report_does_not_interrupt_the_cleanup(tmp_path):
+    h = Harness(tmp_path)
+
+    async def report(payload):
+        h.reports.append(dict(payload))
+        if payload["state"] != "prompted":
+            raise DomainError("work_worker_operation_withheld_by_control_card", "withheld", status=403)
+
+    async def discard(project_ref, access_id=""):
+        await asyncio.sleep(0.01)   # the Hub call takes a moment: a cancellation here would cut the cleanup
+        h.discarded.append(project_ref)
+
+    async def scenario():
+        h.links.start(_link(), authorize=h.authorize(DomainError("work_card_limit", "no", status=409)),
+                      report=report, discard=discard)
+        await asyncio.wait_for(_settle(h.links.tasks["link-1"]), 2)
+
+    asyncio.run(scenario())
+    assert [r["state"] for r in h.reports] == ["prompted", "refused"]
+    assert h.discarded == [B]
+    assert h.links._records()["link-1"]["state"] == "ended"
+
+
+@pytest.mark.asyncio
+async def test_a_direct_report_goes_through_the_real_mcp_client(monkeypatch, tmp_path):
+    """W1083 live (2 Dec 18:51Z): _coordinate_direct builds the real ProblemBoardMcpClient, which has no
+    action_with_transport_identity, so every report raised AttributeError before any tool call. This drives the
+    real client class over a fake MCP remote (its call_tool), as the relay's in-process path does."""
+
+    import contextlib
+
+    import connection_hub.caller.profile_connection as profile_connection
+    import connection_hub.caller.services as caller_services
+    from project_board.client import cli, mcp_client
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+    calls = []
+
+    class Remote:
+        async def call_tool(self, *, name, arguments, input_responses, request_state, meta, progress_callback):
+            calls.append((name, arguments))
+            envelope = {"ok": True, "operation": name, "object": {"card_link": {"state": "prompted"}}}
+            return SimpleNamespace(structuredContent=envelope, content=[], isError=False)
+
+    @contextlib.asynccontextmanager
+    async def connect(**_kwargs):
+        yield Remote(), None
+
+    services = SimpleNamespace(profiles=SimpleNamespace(require=lambda name: SimpleNamespace(endpoint="https://x/mcp")),
+                               credentials=None, oauth_profile_sessions=None)
+    monkeypatch.setattr(caller_services, "build_caller_services", lambda **_kwargs: services)
+    monkeypatch.setattr(profile_connection, "connect_profile_tools", connect)
+    monkeypatch.setattr(mcp_client, "governed_endpoint_identity", lambda endpoint: None)
+    assert not hasattr(mcp_client.ProblemBoardMcpClient, "action_with_transport_identity")   # the real class
+    answer = await cli._coordinate_direct(config=host, channel=channel, action=card_link.REPORT_ACTION, object_ref=B,
+                                          payload={"link_id": "link-1", "state": "prompted"},
+                                          transport_request_id="card-link-link-1-prompted")
+    assert calls == [(card_link.REPORT_ACTION, {"object_ref": B, "payload": {"link_id": "link-1", "state": "prompted"}})]
+    assert answer["object"]["card_link"]["state"] == "prompted"
+
+
+# --- W1083 live (2 Dec, try 3): the agent's own Card calls go over the Data Bus, not the MCP guard ----------------
+
+class _Bus:
+    """The Data Bus under the real ProblemBoardDataBusClient: it records each request and answers the board's
+    success envelope."""
+
+    connected = True
+    connection_generation = 1
+
+    def __init__(self):
+        self.requests = []
+
+    async def request(self, *, subject, object_ref, payload, idempotency_key, message_id, **_options):
+        self.requests.append({"object_ref": object_ref, "payload": payload, "message_id": message_id,
+                              "idempotency_key": idempotency_key})
+        operation = payload["operation"]
+        answer = {"card_link": {"state": "prompted"}} if operation == card_link.REPORT_ACTION else {"state": "applied"}
+        return SimpleNamespace(status="ok", error=None,
+                               data={"ok": True, "operation": operation, "object": answer})
+
+
+def _live_session(supervisor, channel, bus):
+    from project_board.client.mcp_client import ProblemBoardDataBusClient
+
+    client = ProblemBoardDataBusClient(bus, partition_ref="work:project:own")
+    supervisor._sessions[channel.worker_name] = SimpleNamespace(closing=False, adapter=SimpleNamespace(client=client))
+
+
+def test_a_report_goes_over_the_channels_data_bus_with_its_transport_identity(tmp_path, monkeypatch):
+    """The MCP guard refused the report (operation_not_consented) for a Card older than the operation; the Data Bus
+    admits the active Card and the board decides. The real Data Bus client keeps the report's transport identity."""
+
+    import uuid
+
+    from project_board.client import cli
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    bus = _Bus()
+    _live_session(supervisor, channel, bus)
+
+    async def no_direct(**_kwargs):
+        raise AssertionError("the MCP path was used while the channel is live")
+
+    monkeypatch.setattr(cli, "_coordinate_direct", no_direct)
+    report = supervisor._card_link_report(host, channel, B)
+    answer = asyncio.run(report({"link_id": "link-1", "state": "prompted", "user_code": "AB-12"}))
+    assert answer["object"]["card_link"]["state"] == "prompted"
+    [sent] = bus.requests
+    assert sent["payload"]["operation"] == card_link.REPORT_ACTION and sent["payload"]["object_ref"] == B
+    assert sent["message_id"] == str(uuid.uuid5(uuid.NAMESPACE_URL,
+                                                "problem-board-coordinate:card-link-link-1-prompted"))
+
+
+def test_without_a_live_channel_the_report_falls_back_to_the_direct_path(tmp_path, monkeypatch):
+    from project_board.client import cli
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    sent = []
+
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        sent.append((action, object_ref, transport_request_id))
+        return {"ok": True}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    asyncio.run(supervisor._card_link_report(host, channel, B)({"link_id": "link-1", "state": "refused"}))
+    assert sent == [(card_link.REPORT_ACTION, B, "card-link-link-1-refused")]
+
+
+def test_card_confirm_goes_through_the_own_card_call_and_card_ready_keeps_the_new_card(tmp_path, monkeypatch):
+    from project_board.client import authorization, cli
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+    direct, own = [], []
+
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        direct.append((action, channel.profile))
+        return {"ok": True, "operation": action, "object": {"confirm_nonce": "n-1", "access_id": "aut-2"}}
+
+    async def own_card_call(*, action, object_ref, payload, transport_request_id=""):
+        own.append((action, object_ref, dict(payload)))
+        return {"ok": True, "operation": action, "object": {"state": "applied", "expires_at": "2026-12-03T00:00:00Z"}}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    confirmed = asyncio.run(authorization._confirm_project_card(host, channel, B, "p-beta", card_link_id="link-1",
+                                                                own_card_call=own_card_call))
+    assert direct == [(authorization.CARD_READY_ACTION, "p-beta")]   # the new Card: approved with today's catalogue
+    assert own == [(authorization.CARD_CONFIRM_ACTION, B, {"confirm_nonce": "n-1"})]
+    assert confirmed["state"] == "applied" and confirmed["access_id"] == "aut-2"
+
+
+def test_the_relay_hands_its_own_card_call_to_the_authorization(tmp_path, monkeypatch):
+    from project_board.client import authorization
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    seen = {}
+
+    async def fake_authorize(config_path, **kwargs):
+        seen.update(kwargs)
+        raise DomainError("work_worker_owner_not_member", "x")
+
+    monkeypatch.setattr(authorization, "authorize_worker_profile", fake_authorize)
+    monkeypatch.setattr(supervisor, "_card_link_report", lambda *_a: (lambda payload: asyncio.sleep(0)))
+
+    async def scenario():
+        supervisor._card_link_notice(channel.worker_name, card_link.notice(_board_notice()))
+        await _settle(supervisor._card_links[channel.worker_name].tasks["link-1"])
+
+    asyncio.run(scenario())
+    assert callable(seen.get("own_card_call"))

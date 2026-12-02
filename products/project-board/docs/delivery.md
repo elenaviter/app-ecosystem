@@ -463,6 +463,29 @@ board ends that dispatch at once, and the service re-admits the recording over
 its other providers. A notice no machine claims within the board's claim window
 ends the same way.
 
+A claimed machine returning no transcript—whether it could not start, timed
+out or failed during speech—also lets the same job try the next provider.
+In-house is normally next, then configured paid execution. The job can still
+fail when no remaining provider is available; recording again is not required
+merely because one machine failed.
+
+Text delivery is separate from the machine's result. The requesting page gets
+a state-only event; `transcribe_get` and `transcribe_open` expose status, while
+`transcribe_take` atomically returns completed text and marks it taken. A
+caller-generated `take_id` binds retries of that take. The text belongs to its
+originating conversation, becomes ordinary unsent draft text after insertion,
+and is sent as Board mail only when the person chooses Send. The remaining
+lost-reply/reload limit is described in [Flows](flows.md#a-recording-becomes-text).
+No transcription-specific role, Card operation or Control Card capability
+selects a machine; its existing authenticated channel still requires the
+owner's live Card and the dispatch's own-machine, lease and token checks.
+
+The chosen project-wide **Voice input: on/off** control belongs in the
+existing Project dialog's Voice section; its UI is being added. This differs
+from the existing per-machine `pb host configure --transcribe off` switch.
+Neither the documented control nor a ready relay is a receipt of a successful
+recording-to-page test on every deployment.
+
 ## What the board does not do
 
 The board keeps a durable route to a coding-agent session that is already

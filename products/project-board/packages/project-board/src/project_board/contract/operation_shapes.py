@@ -214,6 +214,15 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                                      'revision (knowledge_revision)',
                                                 'idempotency_key': 'optional; the same key with the '
                                                                    'same values replays'}},
+    'project.settings.update': {
+        'description': "Set voice input and the project's hot retention window.",
+        'object_ref': 'work:project:<project_id>',
+        'payload': {
+            'settings': '{voice_input_enabled: boolean, retention_days: integer 1..36500 or null for the board default}',
+            'expected_revision': 'integer; the current settings revision',
+            'idempotency_key': 'string; the same key with the same revision and values replays',
+        },
+    },
     'project.files.edit': {   'description': "Check that this agent may edit the project's files "
                                              'in its repositories. It is refused without the Card '
                                              'operation; the edit itself is a commit in the '
@@ -1126,6 +1135,7 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
 # them. Only fields a refusal is known for are listed: a field missing from
 # this table is checked by the service, never guessed here.
 PROBLEM_BOARD_OPERATION_REQUIRED: dict[str, tuple[str, ...]] = {
+    "project.settings.update": ("settings", "expected_revision", "idempotency_key"),
     "project.role.get": ("role",),
     "project.role.manage": ("role", "expected_revision"),
     "project.role.handover.read": ("handover_ref",),

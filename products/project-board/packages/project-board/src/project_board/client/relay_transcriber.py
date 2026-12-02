@@ -12,7 +12,8 @@ contract (its slice 2, W1051):
    of state is published again at once.
 2. For a job, the board sends a quiet ``transcription_job_available`` notice
    in a project the person's agent attends. The relay drains that project:
-   ``transcriber.job.claim`` answers ``{"state", "dispatch": {...}}`` with a
+   ``transcriber.job.claim`` answers, as the ``object`` of the board's operation
+   envelope, ``{"state", "dispatch": {...}}`` with a
    ``pb.transcriber.dispatch.v1`` dispatch, or ``{"dispatch": null}``. Any
    other shape is an error, never "no dispatch", so contract drift is loud.
 3. A dispatch carries ``recording_url``, a short-lived download guarded by a
@@ -40,7 +41,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import signal
 import subprocess
+import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -71,6 +75,10 @@ DISPATCH_GONE = frozenset({"work_transcriber_dispatch_mismatch"})
 # missing, used or expired token, or a break half way) is never retried. The
 # job fails with this code; Try again re-admits it with a fresh token.
 RECORDING_UNAVAILABLE = "recording_unavailable"
+# W1086: the machine never produced a transcript for a reason of its own (no time left, speech did not start, crashed,
+# timed out, or could not fetch the recording). The service falls back to its next provider at once instead of failing
+# the job, since another provider may well succeed. A speech result ("failed" from the model) is not this.
+NOT_RUN = "machine_not_run"
 _SPEECH_FETCH_FAILURE = "fetch audio from "
 
 STATE_UNAVAILABLE = "unavailable"
@@ -85,8 +93,14 @@ class ActionClient(Protocol):
 
 
 def claim_dispatch(answer: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """The claimed dispatch, or None for ``{"dispatch": null}``; any other shape is refused."""
+    """The claimed dispatch, or None for ``{"dispatch": null}``; any other shape is refused.
 
+    W1086 (live, 2 Dec 18:33Z): ``client.action`` returns the board's operation envelope
+    ``{"ok", "operation", "object": {"state", "dispatch"}}``, so the claim's answer is its ``object``.
+    """
+
+    if isinstance(answer, Mapping) and isinstance(answer.get("object"), Mapping):
+        answer = answer["object"]
     if not isinstance(answer, Mapping) or "dispatch" not in answer:
         raise DomainError(
             "transcriber_claim_answer_invalid", "transcriber.job.claim answered without a dispatch field.", status=502
@@ -158,8 +172,77 @@ def _failed(job_id: str, error: str) -> dict[str, Any]:
     return {"schema": OUTCOME_SCHEMA, "job_id": job_id, "state": "failed", "error": redact(error)}
 
 
+def _not_run(job_id: str, error: str) -> dict[str, Any]:
+    """A failure of this machine, not of the recording: the service hands the job to its next provider."""
+    return _failed(job_id, f"{NOT_RUN}: {error}")
+
+
+def _end_group(process: subprocess.Popen) -> None:
+    """End speech and everything it started (its whisper server, ffmpeg): they share its own process group."""
+
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    else:  # pragma: no cover - speech runs on macOS and Linux only (speech_install.SUPPORTED)
+        process.kill()
+
+
+def run_in_group(argv: list[str], *, input: bytes, capture_output: bool, timeout: float,
+                 check: bool) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for speech, in its own process group, which is ended when speech returns or times out.
+
+    W1086 live (2 Dec): ``subprocess.run(timeout=…)`` kills only speech itself. A whisper server or ffmpeg it started
+    lived on, could keep the GPU or its port, and make the next job hang too. Same signature and answers as
+    ``subprocess.run`` for the arguments speech uses.
+    """
+
+    pipe = subprocess.PIPE if capture_output else None
+    process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=pipe, stderr=pipe, start_new_session=True)
+    chunks: dict[str, bytes] = {"stdout": b"", "stderr": b""}
+
+    def drain(name: str, stream: Any) -> None:
+        try:
+            chunks[name] = stream.read()
+        finally:
+            stream.close()
+
+    readers = [threading.Thread(target=drain, args=(name, stream), daemon=True)
+               for name, stream in (("stdout", process.stdout), ("stderr", process.stderr)) if stream is not None]
+    for reader in readers:
+        reader.start()
+    try:
+        try:
+            if process.stdin is not None:
+                process.stdin.write(input or b"")
+                process.stdin.close()
+        except BrokenPipeError:
+            pass
+        # Wait for speech itself, not for its pipes: a child it left running (its whisper server) may still hold
+        # them, and waiting on that would turn a finished job into a timeout.
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _end_group(process)
+        process.wait()
+        for reader in readers:
+            reader.join(timeout=5)
+        raise subprocess.TimeoutExpired(argv, timeout, chunks["stdout"], chunks["stderr"]) from exc
+    except BaseException:
+        _end_group(process)
+        process.wait()
+        raise
+    _end_group(process)  # speech is done: nothing it started outlives the job, and its pipes close
+    for reader in readers:
+        reader.join(timeout=5)
+    completed = subprocess.CompletedProcess(argv, process.returncode, chunks["stdout"], chunks["stderr"])
+    if check:
+        completed.check_returncode()
+    return completed
+
+
 def run_speech(
-    argv: list[str], job: Mapping[str, Any], *, timeout: float, run: Callable[..., Any] = subprocess.run
+    argv: list[str], job: Mapping[str, Any], *, timeout: float, run: Callable[..., Any] = run_in_group
 ) -> dict[str, Any]:
     """Run ``speech transcribe-job -`` on one job; any failure becomes a failed outcome."""
 
@@ -167,9 +250,9 @@ def run_speech(
     try:
         completed = run(argv, input=json.dumps(job).encode("utf-8"), capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
-        return _failed(job_id, f"speech timed out after {int(timeout)} s")
+        return _not_run(job_id, f"speech timed out after {int(timeout)} s")
     except OSError as exc:
-        return _failed(job_id, f"speech could not start: {exc.strerror or exc}")
+        return _not_run(job_id, f"speech could not start: {exc.strerror or exc}")
     raw = (completed.stdout or b"")[:MAX_OUTCOME_BYTES]
     try:
         outcome = json.loads(raw.decode("utf-8")) if raw else None
@@ -177,15 +260,18 @@ def run_speech(
         outcome = None
     if not isinstance(outcome, dict) or outcome.get("schema") != OUTCOME_SCHEMA:
         detail = completed.stderr.decode("utf-8", "replace") if completed.stderr else ""
-        return _failed(job_id, f"speech exited {completed.returncode} without an outcome: {detail}")
+        return _not_run(job_id, f"speech exited {completed.returncode} without an outcome: {detail}")
     if str(outcome.get("job_id") or "") != job_id:
-        return _failed(job_id, "speech returned an outcome for another job")
+        return _not_run(job_id, "speech returned an outcome for another job")
     if outcome.get("state") not in {"transcribed", "failed"}:
-        return _failed(job_id, f"speech returned an unknown state {outcome.get('state')!r}")
+        return _not_run(job_id, f"speech returned an unknown state {outcome.get('state')!r}")
     if outcome.get("state") == "failed":
         error = redact(str(outcome.get("error") or "transcription failed"))
         if _SPEECH_FETCH_FAILURE in error and not error.startswith(RECORDING_UNAVAILABLE):
             error = f"{RECORDING_UNAVAILABLE}: {error}"
+        if error.startswith(RECORDING_UNAVAILABLE):
+            # The service keeps the recording itself, so its next provider can still read it.
+            error = f"{NOT_RUN}: {error}"
         outcome = {**outcome, "error": error}
     return outcome
 
@@ -207,7 +293,7 @@ class TranscriberRunner:
         resolve: Callable[[], speech_install.SpeechInstall] = speech_install.resolve,
         model_ready: Callable[[speech_install.SpeechInstall], bool] = speech_install.model_ready,
         ensure_model: Callable[[speech_install.SpeechInstall], None] = speech_install.ensure_model,
-        run: Callable[..., Any] = subprocess.run,
+        run: Callable[..., Any] = run_in_group,
         clock: Callable[[], float] = time.monotonic,
         on_capabilities_changed: Callable[[], Awaitable[None]] | None = None,
         enabled: Callable[[], bool] = lambda: True,
@@ -410,11 +496,14 @@ class TranscriberRunner:
             job = speech_job(dispatch)
             limit = run_seconds(dispatch["lease_seconds_remaining"], self._clock() - received)
             if limit < MIN_RUN_SECONDS:
-                outcome = _failed(job["id"], "the lease left too little time to transcribe")
+                outcome = _not_run(job["id"], "the lease left too little time to transcribe")
             else:
-                outcome = await loop.run_in_executor(
-                    self._jobs, lambda: run_speech(self._install.job_command(), job, timeout=limit, run=self._run)
-                )
+                try:
+                    outcome = await loop.run_in_executor(
+                        self._jobs, lambda: run_speech(self._install.job_command(), job, timeout=limit, run=self._run)
+                    )
+                except Exception as exc:  # noqa: BLE001 - the claimed job is handed back, never left to its lease
+                    outcome = _not_run(job["id"], f"the machine could not run speech: {type(exc).__name__}")
             job.clear()  # the recording URL leaves memory with the job
             state = await self._result(project_ref, client, dispatch, outcome)
             self._log.info(

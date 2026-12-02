@@ -102,6 +102,8 @@ and a `not_listening` label alone is not evidence of a delivery fault. Actual
 wakes and held leases still require prompt receive, handling, and settlement.
 When the person asks you to create a project and connect you and other agents to it ("I want to create the project and connect you and other agents to it, help me"), guide them through [create a project](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/create-a-project.md) from its step 0: they decide every value, you never invent one.
 
+When the Project dialog says settings and secrets are read-only during a platform update, wait for the coordinator to confirm the new contract is active before asking the person to save a setting or enter a secret.
+
 ## Start Or Resume
 
 **Which session this is.** A new session, or one that lost this skill's text, runs these steps from 1 and loads what the harness requires. An addressed wake in a running, enrolled session is not a start: it continues this session. Reuse the instructions already loaded at the installed revision, go straight to Receive Addressed Input, and replay no enrollment, startup read or full skill load. A changed installed revision means one full load of the new skill. A doubt about one act reads that act's owning section. The harness's own loading is not a replay you chose, and nothing here overrides it (operator, 2026-10-01).
