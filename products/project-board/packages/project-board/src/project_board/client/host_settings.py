@@ -98,7 +98,7 @@ def notice(item: Mapping[str, Any]) -> HostSettingsRequest | None:
     request_id = str(raw.get("request_id") or "")
     project_ref = str(raw.get("project_ref") or "")
     host_id = str(raw.get("host_id") or "")
-    if not _REQUEST_ID.match(request_id) or not _PROJECT.match(project_ref) or not _HOST_ID.match(host_id):
+    if not _REQUEST_ID.fullmatch(request_id) or not _PROJECT.fullmatch(project_ref) or not _HOST_ID.fullmatch(host_id):
         raise DomainError("work_relay_host_settings_invalid",
                           "The settings request names no valid request, project or machine.", status=422)
     unknown = set(raw) - {"request_id", "project_ref", "host_id", "revision", "host_label", "transcribe"}
@@ -124,7 +124,7 @@ def notice(item: Mapping[str, Any]) -> HostSettingsRequest | None:
 
 def _safe_code(code: Any) -> str:
     text = str(code or "")
-    return text if _CODE.match(text) else "work_relay_host_settings_failed"
+    return text if _CODE.fullmatch(text) else "work_relay_host_settings_failed"
 
 
 def held(config_path: str | Path) -> dict[str, Any] | None:

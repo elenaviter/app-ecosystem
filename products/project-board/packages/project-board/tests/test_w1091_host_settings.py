@@ -668,3 +668,18 @@ def test_the_relays_resume_writes_only_under_the_conditional_check(tmp_path, mon
     reported, _writes = _resume(host, monkeypatch)
     assert reported[0]["code"] == "work_relay_host_settings_changed_locally"
     assert host_settings.held(host.path)["host_label"] == "Renamed in between"
+
+
+@pytest.mark.parametrize("field", ["request_id", "project_ref", "host_id"])
+def test_a_trailing_newline_never_passes_a_field_check(field):
+    """Review: a pattern ending in $ with .match accepts a trailing newline; every check matches the whole string."""
+
+    value = _request()[field] + "\n"
+    with pytest.raises(DomainError) as caught:
+        host_settings.notice(_board_notice(_request(**{field: value})))
+    assert caught.value.code == "work_relay_host_settings_invalid"
+
+
+def test_a_code_with_a_trailing_newline_is_not_kept():
+    assert host_settings._safe_code("work_x\n") == "work_relay_host_settings_failed"
+    assert host_settings._safe_code("work_x") == "work_x"
