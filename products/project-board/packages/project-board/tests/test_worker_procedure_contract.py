@@ -147,7 +147,7 @@ def test_an_unrecorded_revision_skips_on_an_author_head_and_fails_for_the_merger
 def test_package_manifest_ships_every_reference_the_skill_opens() -> None:
     package = json.loads(_read("package.json"))
     skill = _read("SKILL.md")
-    assert package["revision"] == "2026.12.01.3"
+    assert package["revision"] == "2026.12.02.3"
     assert package["entrypoint"] == "SKILL.md"
     references = set(package["references"])
     # W563: coordinator.md and collaboration.md are indexes over one module
@@ -1336,6 +1336,38 @@ def test_connecting_agents_on_another_machine_starts_at_the_operator_decisions()
     skill = _words(_read("SKILL.md"))
     assert "Connecting agents on another machine follows the add-a-worker-host procedure" in skill
     assert "from its step 0, where the operator decides names, repositories and access before anything changes" in skill
+
+
+def test_an_agent_acts_on_the_projects_hosts_before_asking_the_person() -> None:
+    # W1058, 2026-12-01: an agent recovered a worker over ssh and the operator
+    # only approved the Card link. She asked that agents do what they may on
+    # the project's hosts and leave her only what needs her. The host owner's
+    # allowed list is what makes it allowed; everything else keeps the
+    # Authority Boundary's approval.
+    skill = _words(_read("SKILL.md"))
+    assert "## Act On The Project's Hosts Before Asking" in _read("SKILL.md")
+    assert "A host's owner may pre-approve any of these host actions for their host by naming it on the host's allowed list (Act On The Project's Hosts Before Asking, below)." in skill
+    assert "The list replaces the person's approval for exactly the steps it names." in skill
+    # Review of #995 (2026-12-02): the list waives the person's approval, never
+    # the coordination with the other agents on a shared host.
+    assert "It never replaces the coordination: a relay restart or a `pb source` switch on a shared host still needs the notice to, and the readiness of, the other agents on that host" in skill
+    assert "It is not the other agents' agreement: a relay restart or a `pb source` switch on a shared host is still announced to them and waits for their readiness." in skill
+    assert "you do not capture or read that session's screen (`tmux capture-pane`) while the prompt is open" in skill
+    assert "its owner's **allowed without asking** list, set and dated by that owner and naming whose agents may use its route" in skill
+    assert "**Read the host's page before you hand the person a command for that host.**" in skill
+    assert "that list is the owner's approval for exactly those steps" in skill
+    assert "Leave the person only what truly needs them: an approval on their own device, a password they type, a decision." in skill
+    # Codex parity (W368): a detached terminal session, not a runtime-only tool.
+    assert "`ssh <route> tmux new -d -s <name> '<command>'`" in skill
+    assert "This works the same from Claude Code and from Codex." in skill
+    assert "Never borrow another owner's access." in skill
+    assert "You never type, read, print or store a password or credential: the person types it into the prompt you started, and" in skill
+    assert "End a process only by its exact PID." in skill
+    assert "A step on no page keeps the approval the Authority Boundary above requires." in skill
+    assert "add one dated line to the host's page when the step taught something" in skill
+    # The ruling, verbatim.
+    assert "so most of the things you could try doing yourself. and only leave for me those that are not possible." in skill
+    assert "this is bn overall about the level of the board project team awareness about the scope and helofulness" in skill
 
 
 def test_an_agent_sets_up_its_workspace_from_the_project_record():

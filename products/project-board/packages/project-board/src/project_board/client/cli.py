@@ -8319,7 +8319,7 @@ def _limit_state_command(args: argparse.Namespace, *, stdin: Any = None) -> int:
         payload = json.loads(raw) if raw.strip() else {}
     except (OSError, ValueError) as exc:
         print(f"limit state not recorded: payload unreadable ({exc})", file=sys.stderr)
-        print("limit unknown")
+        print("usage unknown")
         return 0
     observed_at = utc_now()
     if args.source == "stop-failure":
