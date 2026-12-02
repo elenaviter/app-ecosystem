@@ -9,7 +9,7 @@ from ..contract.errors import PERMANENT_CREDENTIAL_CODES, DomainError
 from ..contract.runtime_account import normalize_runtime_account
 from .credential_refusal import RECONNECT_CODES, requires_browser_reconnect as _requires_browser_reconnect
 from .agent_session import project_profile_name
-from .host_config import HostRelayConfig, WorkerChannelConfig, set_worker_project_profile
+from .host_config import HostRelayConfig, WorkerChannelConfig, remove_worker_project_profile, set_worker_project_profile
 from ..contract.worker_identity import WorkerSessionIdentity
 from .runtime_account import read_runtime_account
 
@@ -382,6 +382,7 @@ async def authorize_worker_profile(
     replace_card: bool = False,
     coordinator: bool = False,
     project_ref: str = "",
+    forget: bool = False,
 ) -> dict[str, Any]:
     """Authorize one enrolled channel from the user's interactive desktop.
 
@@ -391,6 +392,12 @@ async def authorize_worker_profile(
     """
 
     project = str(project_ref or "").strip()
+    if forget and not project:
+        raise DomainError(
+            "work_relay_project_profile_forget_arguments",
+            "--forget names the project left: pass --project-ref.",
+            status=400,
+        )
     if not project:
         return await _authorize_worker_profile(
             config_path, profile_name=profile_name, wait_seconds=wait_seconds, no_open=no_open,
@@ -405,6 +412,12 @@ async def authorize_worker_profile(
     config = HostRelayConfig.load(path)
     channel = _matching_channel(config, profile_name)
     identity = WorkerSessionIdentity.create(channel.runtime_kind, channel.runtime_session_id)
+    if forget:
+        # W1060 R1: a left project's profile frees its slot; nothing is asked of the owner.
+        _updated, removed = remove_worker_project_profile(path, identity=identity, project_ref=project)
+        return {"project_ref": project, "forgotten_profile": removed,
+                "rule": "Forgotten: this agent may take another further project." if removed
+                else "This agent kept no profile for that project; nothing changed."}
     project_profile = channel.project_profiles.get(project) or project_profile_name(
         identity, config.profile_scope, project)
     result = await _authorize_worker_profile(
