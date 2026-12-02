@@ -100,6 +100,18 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    # W1062: the card's Knowledge package section, where the project's knowledge
+    # package lives, the release it pins and (W1064) its keeper's host; the board
+    # keeps those values, never the package's content.
+    "project.knowledge.set": {
+        "description": (
+            "Set the project's Knowledge package section: its location "
+            "(git:<repo-alias>/<path> or host:<host-id>:<path>), the package "
+            "release it pins and the host where its knowledge keeper works, "
+            "compare-and-set."
+        ),
+        "grants": ("work:coordinate",),
+    },
     "project.files.edit": {
         "description": (
             "May edit the project's files in its repositories. A read-only "
@@ -682,6 +694,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.set_files",
         "project.worker.card_ready",
         "project.worker.card_confirm",
+        "project.knowledge.set",
         "project.files.edit",
         "project.github.use",
         "project.plan.index",
