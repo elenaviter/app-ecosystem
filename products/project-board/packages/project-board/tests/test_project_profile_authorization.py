@@ -145,3 +145,33 @@ async def test_a_coordinator_never_takes_a_card_for_another_project(tmp_path):
         await authorization.authorize_worker_profile(
             host.path, profile_name=channel.profile, device=True, coordinator=True, project_ref=PROJECT_B)
     assert refused.value.code == "work_relay_project_profile_coordinator"
+
+
+@pytest.mark.asyncio
+async def test_forgetting_a_left_project_frees_its_slot_for_a_third(tmp_path):
+    host, identity, channel = make_host(tmp_path)
+    for project, profile in ((PROJECT_B, "p-b"), (PROJECT_C, "p-c")):
+        host_config.set_worker_project_profile(host.path, identity=identity, project_ref=project, profile=profile)
+    forgotten = await authorization.authorize_worker_profile(
+        host.path, profile_name=channel.profile, project_ref=PROJECT_B, forget=True)
+    assert forgotten["forgotten_profile"] == "p-b"
+    assert host_config.HostRelayConfig.load(host.path).worker(identity).project_profiles == {PROJECT_C: "p-c"}
+    # The freed slot takes a third further project.
+    updated = host_config.set_worker_project_profile(
+        host.path, identity=identity, project_ref=PROJECT_D, profile="p-d")
+    assert updated.project_profiles == {PROJECT_C: "p-c", PROJECT_D: "p-d"}
+    # Forgetting again changes nothing.
+    again = await authorization.authorize_worker_profile(
+        host.path, profile_name=channel.profile, project_ref=PROJECT_B, forget=True)
+    assert again["forgotten_profile"] == ""
+
+
+@pytest.mark.asyncio
+async def test_forget_needs_the_project(tmp_path):
+    host, _identity, channel = make_host(tmp_path)
+    with pytest.raises(DomainError) as refused:
+        await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, forget=True)
+    assert refused.value.code == "work_relay_project_profile_forget_arguments"
+    args = cli.build_parser().parse_args(
+        ["worker", "authorize", "problem-board-codex-one", "--project-ref", PROJECT_B, "--forget"])
+    assert args.forget is True

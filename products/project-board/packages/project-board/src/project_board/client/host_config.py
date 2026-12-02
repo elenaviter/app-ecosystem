@@ -1462,6 +1462,48 @@ def set_worker_project_profile(
         return updated
 
 
+def remove_worker_project_profile(
+    config_path: str | Path,
+    *,
+    identity: WorkerSessionIdentity,
+    project_ref: str,
+) -> tuple[WorkerChannelConfig, str]:
+    """Forget the profile of a project this agent left; return the channel and the profile removed (W1060 R1).
+
+    The Card itself ends on the board (the owner's unlink revokes it); this
+    frees the channel's slot so the agent can take another further project.
+    Forgetting a project with no profile changes nothing and returns "".
+    """
+
+    path = Path(config_path).expanduser().resolve()
+    project = str(project_ref or "").strip()
+    with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
+        value = read_json(path)
+        config = HostRelayConfig.from_mapping(value, path=path)
+        existing = config.worker(identity)
+        if existing is None:
+            raise DomainError(
+                "work_relay_worker_not_enrolled",
+                "This session is not enrolled on this host.",
+                status=404,
+            )
+        removed = existing.project_profiles.get(project, "")
+        if not removed:
+            return existing, ""
+        updated = replace(
+            existing,
+            project_profiles={key: item for key, item in existing.project_profiles.items() if key != project},
+        )
+        value["workers"] = [
+            updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
+            for worker in config.workers
+        ]
+        HostRelayConfig.from_mapping(value, path=path)
+        value["updated_at"] = utc_now()
+        atomic_write_json(path, value)
+        return updated, removed
+
+
 __all__ = [
     "DEFAULT_CONTROL_KINDS",
     "MAX_PROJECT_PROFILES",
@@ -1484,6 +1526,7 @@ __all__ = [
     "selection_arguments",
     "set_worker_channel_state",
     "set_worker_claude_profile",
+    "remove_worker_project_profile",
     "set_worker_project_profile",
     "target_pointer_path",
     "update_host_config",

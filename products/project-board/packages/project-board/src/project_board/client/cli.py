@@ -924,6 +924,14 @@ def build_parser() -> argparse.ArgumentParser:
             "project uses the agent's own Card."
         ),
     )
+    command.add_argument(
+        "--forget",
+        action="store_true",
+        help=(
+            "With --project-ref: forget the profile of a project this agent left, "
+            "so it can take another. No consent is asked; the Card itself ends on the board."
+        ),
+    )
 
     command = worker_commands.add_parser(
         "forget-card",
@@ -6154,6 +6162,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 replace_card=args.replace_card,
                 coordinator=args.coordinator,
                 project_ref=getattr(args, "project_ref", "") or "",
+                forget=bool(getattr(args, "forget", False)),
             )
         )
     if args.worker_command == "forget-card":
