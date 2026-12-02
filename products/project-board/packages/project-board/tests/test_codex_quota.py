@@ -368,7 +368,7 @@ def test_no_observation_and_a_stale_positive_read_are_unknown_not_available():
     assert merge_codex_quota(None, None, runtime_session_id=SESSION, now=NOW) is None
     stale = merge_codex_quota(None, _capacity(SESSION), runtime_session_id=SESSION, now="2026-10-01T00:45:00Z")
     assert stale["kind"] == "unknown" and stale["reached"] == "quota_read_stale"
-    assert limit_state_line(stale) == "limit unknown"
+    assert limit_state_line(stale) == "usage unknown"
 
 
 def test_new_provider_refusal_wins_over_an_earlier_native_positive_read():

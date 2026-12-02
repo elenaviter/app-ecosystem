@@ -634,7 +634,7 @@ def limit_state_line(state: Mapping[str, Any] | None) -> str:
     """One short line for a status bar: what the limit is and when it resets."""
 
     if not isinstance(state, Mapping) or not state:
-        return "limit unknown"
+        return "usage unknown"
     kind = str(state.get("kind") or KIND_UNKNOWN)
     resets = str(state.get("resets_at") or "")
     when = f", resets {resets[11:16]}Z" if len(resets) >= 16 else ""
@@ -662,7 +662,7 @@ def limit_state_line(state: Mapping[str, Any] | None) -> str:
             return "capacity available; receive observed, handling separate"
         windows = limit_windows_line(state)
         return "usage ok (" + windows + ")" if windows else "usage ok"
-    return "limit unknown"
+    return "usage unknown"
 
 
 def qualify_limit_state(
