@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import argparse
 import asyncio
 import hashlib
@@ -29,6 +30,7 @@ from ..contract.reference_artifacts import (
 from ..contract.refs import normalize_reference_mapping, parse_ref
 from .agent_session import resolve_agent_session
 from .authorization import (
+    CARD_CONFIRM_ACTION,
     PROFILE_METADATA_ABSENT,
     authorization_command,
     authorize_worker_profile,
@@ -614,6 +616,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_COORDINATE_TIMEOUT_SECONDS,
         help="Maximum time to wait for the worker relay response (1..600 seconds).",
     )
+    coordinate.add_argument(
+        "--project-ref",
+        dest="card_project_ref",
+        default="",
+        help=(
+            "The project the call is for, when the object is one of its records: "
+            "the call then carries that project's own Card if this agent has one."
+        ),
+    )
     _agent_identity(coordinate)
     _host_config(coordinate)
 
@@ -922,6 +933,14 @@ def build_parser() -> argparse.ArgumentParser:
             "Authorize this session's own Card for a further project: the "
             "owner consents to a new Card that acts in that project only. The first "
             "project uses the agent's own Card."
+        ),
+    )
+    command.add_argument(
+        "--forget",
+        action="store_true",
+        help=(
+            "With --project-ref: forget the profile of a project this agent left, "
+            "so it can take another. No consent is asked; the Card itself ends on the board."
         ),
     )
 
@@ -3047,11 +3066,15 @@ def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict
             details={"worker_name": identity.worker_name},
         )
     _raise_if_channel_not_usable(path, channel)
+    # W1060 R4: the project a record-kind call is for, so it carries that project's Card.
+    card_project_ref = str(getattr(args, "card_project_ref", "") or "").strip()
     if str(getattr(args, "route", "relay") or "relay") == "direct":
+        named = card_project_ref or (object_ref if object_ref.startswith("work:project:") else "")
         return asyncio.run(
             _coordinate_direct(
                 config=config,
-                channel=channel,
+                channel=channel if action == CARD_CONFIRM_ACTION else replace(
+                    channel, profile=channel.profile_for(named)),
                 action=action,
                 object_ref=object_ref,
                 payload=payload,
@@ -3139,6 +3162,7 @@ def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict
             payload=payload,
             timeout_seconds=timeout_seconds,
             request_id=request_id,
+            card_project_ref=card_project_ref,
         )
     except BaseException:
         if recovery is not None:
@@ -6154,6 +6178,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 replace_card=args.replace_card,
                 coordinator=args.coordinator,
                 project_ref=getattr(args, "project_ref", "") or "",
+                forget=bool(getattr(args, "forget", False)),
             )
         )
     if args.worker_command == "forget-card":
@@ -7085,6 +7110,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
                         "payload_file": None,
                         "route": "relay",
                         "timeout_seconds": DEFAULT_COORDINATE_TIMEOUT_SECONDS,
+                        # A report is a record of this project: it goes with this project's Card (W1060).
+                        "card_project_ref": f"work:project:{project_id}",
                     }
                 )
             )
