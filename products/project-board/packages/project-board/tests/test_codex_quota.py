@@ -340,6 +340,37 @@ def test_expired_positive_read_is_unknown_not_resurrected_old_exhaustion():
     assert state["observed_at"] == NOW and state["reached"] == "quota_read_stale"
 
 
+
+def _exhausted(session_id, *, credits=False):
+    state = _capacity(session_id, percent=100)
+    state["credits_available"] = credits
+    state["buckets"] = {"codex": {**state["buckets"]["codex"], "credits_available": credits,
+                                  "kind": state["kind"], "reached": state["reached"],
+                                  "resets_at": state["resets_at"]}}
+    return state
+
+
+def test_a_stale_exhausted_read_stays_limited_until_its_reset():
+    # W1074: an idle agent out of usage is read only on the wake path; its
+    # measured exhaustion must not decay to "unknown" (shown as available).
+    reading = _exhausted(SESSION)
+    assert reading["kind"] == "rate_limited" and reading["resets_at"] > "2026-10-01T00:45:00Z"
+    stale = merge_codex_quota(None, reading, runtime_session_id=SESSION, now="2026-10-01T00:45:00Z")
+    assert stale["kind"] == "rate_limited" and stale["reading_stale"] is True
+    assert stale["resets_at"] == reading["resets_at"]
+    assert limit_state_line(stale).startswith("rate limited") and limit_state_line(stale).endswith(", no paid credits")
+    # After its reset nothing measured the new window: unknown, never ok.
+    after = limit_module.limit_state_at(stale, now="2026-10-09T00:00:00Z")
+    assert after["kind"] == "unknown"
+
+
+def test_no_observation_and_a_stale_positive_read_are_unknown_not_available():
+    assert merge_codex_quota(None, None, runtime_session_id=SESSION, now=NOW) is None
+    stale = merge_codex_quota(None, _capacity(SESSION), runtime_session_id=SESSION, now="2026-10-01T00:45:00Z")
+    assert stale["kind"] == "unknown" and stale["reached"] == "quota_read_stale"
+    assert limit_state_line(stale) == "limit unknown"
+
+
 def test_new_provider_refusal_wins_over_an_earlier_native_positive_read():
     old = {**_old(), "observed_at": "2026-10-01T00:42:00Z"}
     assert merge_codex_quota(old, _capacity(SESSION), runtime_session_id=SESSION,
