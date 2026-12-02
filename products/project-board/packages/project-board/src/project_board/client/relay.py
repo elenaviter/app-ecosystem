@@ -7874,18 +7874,22 @@ class ProblemBoardRelaySupervisor:
         async def report(payload: Mapping[str, Any]) -> Any:
             from .cli import _coordinate_direct  # lazy: cli imports this module
 
+            # One transport identity per link and state: a resend after a lost outcome replays the stored answer.
+            identity = f"card-link-{payload.get('link_id')}-{payload.get('state')}"
             return await _coordinate_direct(config=host, channel=channel, action=card_link.REPORT_ACTION,
-                                            object_ref=project_ref, payload=dict(payload))
+                                            object_ref=project_ref, payload=dict(payload),
+                                            transport_request_id=identity)
 
         return report
 
     def _card_link_discard(self, channel: WorkerChannelConfig):
         """End the pending project Card a link took (review P1): its channel record and its Connection Hub profile."""
 
-        async def discard(project_ref: str) -> Any:
+        async def discard(project_ref: str, access_id: str = "") -> Any:
             from .authorization import discard_project_card
 
-            return await discard_project_card(self.config_path, profile_name=channel.profile, project_ref=project_ref)
+            return await discard_project_card(self.config_path, profile_name=channel.profile, project_ref=project_ref,
+                                              access_id=access_id)
 
         return discard
 

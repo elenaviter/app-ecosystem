@@ -2747,8 +2747,13 @@ async def _coordinate_direct(
     action: str,
     object_ref: str,
     payload: Mapping[str, Any],
+    transport_request_id: str = "",
 ) -> dict[str, Any]:
-    """Use the original in-process path where native credentials are readable."""
+    """Use the original in-process path where native credentials are readable.
+
+    With ``transport_request_id`` the call keeps one Data Bus identity across attempts, so a resend after an
+    unknown outcome replays the board's stored answer instead of acting again (W1083 review).
+    """
 
     from connection_hub.caller.paths import StatePaths
     from connection_hub.caller.profile_connection import connect_profile_tools
@@ -2772,6 +2777,9 @@ async def _coordinate_direct(
         endpoint = str(getattr(profile, "endpoint", "") or "")
         governed_endpoint_identity(endpoint)
         client = ProblemBoardMcpClient(remote)
+        if transport_request_id:
+            return await client.action_with_transport_identity(
+                object_ref=object_ref, action=action, payload=payload, transport_request_id=transport_request_id)
         return await client.action(
             object_ref=object_ref,
             action=action,

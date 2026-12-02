@@ -124,15 +124,20 @@ class Harness:
         self.reports: list[dict] = []
         self.discarded: list[str] = []
         self.report_error = None      # an exception the reports raise
+        self.report_errors: list = []  # exceptions the next reports raise, one each, before report_error
         self.ready_seen: list[list[str]] = []
+        self.discard_calls: list[tuple[str, str]] = []
 
     async def report(self, payload):
         self.reports.append(dict(payload))
+        if self.report_errors:
+            raise self.report_errors.pop(0)
         if self.report_error is not None:
             raise self.report_error
 
-    async def discard(self, project_ref):
+    async def discard(self, project_ref, access_id=""):
         self.discarded.append(project_ref)
+        self.discard_calls.append((project_ref, access_id))
 
     def authorize(self, outcome=None, *, wait=None):
         """A fake device authorization: shows the prompt, waits (a gate) if given, calls before_card_ready, then
@@ -148,7 +153,7 @@ class Harness:
                 self.ready_seen.append([r["state"] for r in self.reports])
             if outcome is not None:
                 raise outcome
-            return {"state": "authorized"}
+            return {"state": "authorized", "project_card": {"state": "confirmed", "access_id": "aut-1"}}
 
         return run
 
@@ -426,11 +431,12 @@ def test_the_supervisor_authorizes_reports_with_its_own_card_and_discards_on_fai
         await before_card_ready()
         raise DomainError("work_worker_owner_not_member", "x")
 
-    async def fake_direct(*, config, channel, action, object_ref, payload):
-        reported.append({"action": action, "object_ref": object_ref, "payload": payload, "profile": channel.profile})
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        reported.append({"action": action, "object_ref": object_ref, "payload": payload, "profile": channel.profile,
+                         "transport_request_id": transport_request_id})
         return {"ok": True}
 
-    async def fake_discard(config_path, *, profile_name, project_ref):
+    async def fake_discard(config_path, *, profile_name, project_ref, access_id=""):
         discarded.append((profile_name, project_ref))
         return {}
 
@@ -450,6 +456,8 @@ def test_the_supervisor_authorizes_reports_with_its_own_card_and_discards_on_fai
     assert all(r["profile"] == channel.profile for r in reported)   # the agent's own Card: B's does not exist yet
     assert discarded == [(channel.profile, B)]
     assert "device_code" not in json.dumps(reported)
+    # One transport identity per link and state, so a resend replays the board's stored answer.
+    assert [r["transport_request_id"] for r in reported] == ["card-link-link-1-prompted", "card-link-link-1-refused"]
 
 
 def test_the_supervisor_refuses_a_link_for_a_worker_not_on_this_host(tmp_path):
@@ -470,11 +478,11 @@ def test_the_restart_sweep_runs_once_per_channel(tmp_path, monkeypatch):
     links._set("link-9", project_ref=B, state="running")
     reported, discarded = [], []
 
-    async def fake_direct(*, config, channel, action, object_ref, payload):
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
         reported.append((object_ref, dict(payload)))
         return {"ok": True}
 
-    async def fake_discard(config_path, *, profile_name, project_ref):
+    async def fake_discard(config_path, *, profile_name, project_ref, access_id=""):
         discarded.append(project_ref)
 
     monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
@@ -551,6 +559,12 @@ async def test_a_board_link_always_takes_a_fresh_consent_for_an_unrecorded_proje
     await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, device=True,
                                                  project_ref=B, card_link_id="link-1")
     assert inner.await_args.kwargs["replace_card"] is True   # a left-over consent is never reused
+    # Even when the channel already records the project (a confirmed link the board then cancelled).
+    from project_board.client import host_config
+    host_config.set_worker_project_profile(host.path, identity=_identity, project_ref=GAMMA, profile="p-gamma")
+    await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, device=True,
+                                                 project_ref=GAMMA, card_link_id="link-2")
+    assert inner.await_args.kwargs["replace_card"] is True
     await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, device=True,
                                                  project_ref=GAMMA)
     assert inner.await_args.kwargs["replace_card"] is False  # the typed authorize keeps its consent for a retry
@@ -577,6 +591,50 @@ async def test_card_ready_names_the_card_link_it_answers(monkeypatch, tmp_path):
     assert ready[0]["link_id"] == "link-1" and "link_id" not in ready[1]  # the manual flow is unchanged
 
 
+def _hub(monkeypatch, profiles):
+    from unittest.mock import AsyncMock
+
+    import connection_hub.caller.services as caller_services
+
+    disconnect = AsyncMock()
+    services = SimpleNamespace(profiles=SimpleNamespace(get=profiles.get),
+                               profile_service=SimpleNamespace(disconnect=disconnect))
+    monkeypatch.setattr(caller_services, "build_caller_services", lambda **_kwargs: services)
+    return disconnect
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held, given, ends", [("aut-1", "aut-1", True), ("aut-2", "aut-1", False)])
+async def test_discard_of_a_confirmed_link_is_fenced_on_its_own_card(monkeypatch, tmp_path, held, given, ends):
+    from project_board.client import agent_session, authorization, host_config
+    from relay_helpers import make_host
+
+    host, identity, channel = make_host(tmp_path)
+    b_profile = agent_session.project_profile_name(identity, host.profile_scope, B)
+    host_config.set_worker_project_profile(host.path, identity=identity, project_ref=B, profile=b_profile)
+    disconnect = _hub(monkeypatch, {b_profile: SimpleNamespace(name=b_profile, access_id=held)})
+    done = await authorization.discard_project_card(host.path, profile_name=channel.profile, project_ref=B,
+                                                    access_id=given)
+    assert done["disconnected"] is ends and done["forgotten"] is ends
+    worker = host_config.HostRelayConfig.load(host.path).worker(identity)
+    assert (B in worker.project_profiles) is not ends   # a replacement's newer Card is kept
+    assert disconnect.await_count == (1 if ends else 0)
+
+
+@pytest.mark.asyncio
+async def test_discard_of_an_unconfirmed_link_never_touches_a_recorded_profile(monkeypatch, tmp_path):
+    from project_board.client import agent_session, authorization, host_config
+    from relay_helpers import make_host
+
+    host, identity, channel = make_host(tmp_path)
+    b_profile = agent_session.project_profile_name(identity, host.profile_scope, B)
+    host_config.set_worker_project_profile(host.path, identity=identity, project_ref=B, profile=b_profile)
+    disconnect = _hub(monkeypatch, {b_profile: SimpleNamespace(name=b_profile, access_id="aut-1")})
+    done = await authorization.discard_project_card(host.path, profile_name=channel.profile, project_ref=B)
+    assert done == {"project_ref": B, "profile": b_profile, "forgotten": False, "disconnected": False}
+    disconnect.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_discard_ends_only_the_projects_pending_card(monkeypatch, tmp_path):
     from unittest.mock import AsyncMock
@@ -599,3 +657,82 @@ async def test_discard_ends_only_the_projects_pending_card(monkeypatch, tmp_path
     # The agent's own profile and another project's record are untouched.
     worker = host_config.HostRelayConfig.load(host.path).worker(identity)
     assert worker.profile == channel.profile and worker.project_profiles == {GAMMA: "p-gamma"}
+
+
+
+@pytest.mark.parametrize("lost", [1, 2])
+def test_a_lost_report_outcome_from_the_real_client_is_resent_under_its_identity(tmp_path, lost):
+    """ProblemBoardMcpClient surfaces a lost Data Bus outcome as DomainError status 504 (review P1)."""
+
+    h = Harness(tmp_path)
+    h.report_errors = [DomainError("databus_outcome_unknown", "lost", status=504) for _ in range(lost)]
+
+    async def scenario():
+        h.start(_link(), h.authorize())
+        await _settle(h.links.tasks["link-1"])
+
+    asyncio.run(scenario())
+    if lost == 1:   # the resend replays the stored answer: card_ready runs on a confirmed prompt
+        assert h.ready_seen == [["prompted", "prompted"]]
+        assert h.links._records()["link-1"]["outcome"] == "confirmed"
+    else:           # still unknown: the link stops before card_ready
+        assert h.ready_seen == []
+        assert h.links._records()["link-1"]["outcome"] == "refused"
+        assert h.discarded == [B]
+
+
+def test_a_cancel_after_confirmation_ends_exactly_that_card(tmp_path):
+    h = Harness(tmp_path)
+
+    async def scenario():
+        h.start(_link(), h.authorize())
+        await _settle(h.links.tasks["link-1"])
+        assert h.discard_calls == []   # confirmed: kept for the owner's link
+        assert h.start(_link(action="cancel"), h.authorize()) == "cancelled"
+        await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+    assert h.discard_calls == [(B, "aut-1")]
+    assert h.links._records()["link-1"]["outcome"] == "cancelled_after_confirm"
+
+
+@pytest.mark.asyncio
+async def test_a_direct_call_with_a_transport_identity_keeps_it_across_attempts(monkeypatch, tmp_path):
+    import contextlib
+
+    import connection_hub.caller.profile_connection as profile_connection
+    import connection_hub.caller.services as caller_services
+    from project_board.client import cli, mcp_client
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+    calls = []
+
+    class FakeClient:
+        def __init__(self, remote):
+            pass
+
+        async def action(self, **kwargs):
+            calls.append(("action", kwargs))
+            return {"ok": True}
+
+        async def action_with_transport_identity(self, **kwargs):
+            calls.append(("identity", kwargs))
+            return {"ok": True}
+
+    @contextlib.asynccontextmanager
+    async def connect(**_kwargs):
+        yield object(), None
+
+    services = SimpleNamespace(profiles=SimpleNamespace(require=lambda name: SimpleNamespace(endpoint="https://x/mcp")),
+                               credentials=None, oauth_profile_sessions=None)
+    monkeypatch.setattr(caller_services, "build_caller_services", lambda **_kwargs: services)
+    monkeypatch.setattr(profile_connection, "connect_profile_tools", connect)
+    monkeypatch.setattr(mcp_client, "ProblemBoardMcpClient", FakeClient)
+    monkeypatch.setattr(mcp_client, "governed_endpoint_identity", lambda endpoint: None)
+    await cli._coordinate_direct(config=host, channel=channel, action=card_link.REPORT_ACTION, object_ref=B,
+                                 payload={"link_id": "link-1"}, transport_request_id="card-link-link-1-prompted")
+    await cli._coordinate_direct(config=host, channel=channel, action="project.plan.item", object_ref=B, payload={})
+    assert calls[0] == ("identity", {"object_ref": B, "action": card_link.REPORT_ACTION, "payload": {"link_id": "link-1"},
+                                     "transport_request_id": "card-link-link-1-prompted"})
+    assert calls[1][0] == "action"   # a call without one is unchanged

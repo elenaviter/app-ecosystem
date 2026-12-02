@@ -45,6 +45,8 @@ EXPIRED_CODES = frozenset({"oauth_device_expired"})
 _LINK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}\Z")
 _USER_CODE = re.compile(r"[A-Za-z0-9-]{1,32}\Z")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,95}\Z")
+# A lost Data Bus outcome (ProblemBoardMcpClient: DomainError status 504): resent once under the same identity.
+UNKNOWN_STATUS = 504
 # The board answers these to a report or card_ready for a link it no longer holds open (W1083): stop and forget.
 STOP_CODES = frozenset({"work_card_link_not_hub_link", "work_card_link_prompt_invalid", "work_card_link_closed"})
 _PROJECT = re.compile(r"work:project:[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z")
@@ -52,7 +54,7 @@ MAX_USER_CODE = 32
 
 Report = Callable[[Mapping[str, Any]], Awaitable[Any]]
 Authorize = Callable[..., Awaitable[Any]]  # authorize(project_ref=..., device_presenter=...)
-Discard = Callable[[str], Awaitable[Any]]  # discard(project_ref): end this link's pending project Card
+Discard = Callable[..., Awaitable[Any]]    # discard(project_ref, access_id=""): end this link's project Card
 
 
 @dataclass(frozen=True)
@@ -202,6 +204,13 @@ class CardLinks:
                 self._end(link.link_id, "cancelled")
                 asyncio.get_running_loop().create_task(_quiet(discard(link.project_ref)))
                 return "cancelled"
+            if record is not None and record.get("outcome") == "confirmed" and record.get("access_id"):
+                # Confirmed, then cancelled (or lapsed) before the owner attached it: end exactly that Card, fenced
+                # on its access id so a replacement's newer Card is kept (review P1).
+                self._end(link.link_id, "cancelled_after_confirm")
+                asyncio.get_running_loop().create_task(
+                    _quiet(discard(link.project_ref, access_id=str(record["access_id"]))))
+                return "cancelled"
             return "ignored"   # an ended or unknown link: nothing of this link is left to stop
         if record is not None and record.get("state") == "ended":
             return "done"
@@ -249,30 +258,39 @@ class CardLinks:
             payload = prompt_report(link.link_id, prompt)
             pending.append((loop.create_task(guarded(payload)), payload))
 
+        async def _resend(payload: Mapping[str, Any]) -> None:
+            try:
+                await guarded(payload)
+            except Exception as again:  # noqa: BLE001 - still unknown: the link stops before card_ready
+                raise DomainError("work_relay_card_link_report_uncertain",
+                                  "The board did not confirm the prompt; the link stops.") from again
+
         async def before_card_ready() -> None:
             # The board accepts card_ready only once it holds this link's prompt (review P1): every prompt report
             # must have landed. A report whose outcome is unknown is sent once more; still unknown stops the link.
             for task, payload in list(pending):
                 try:
                     await task
-                except DomainError:
-                    raise
-                except Exception:  # noqa: BLE001 - unknown outcome: one resend under the same payload
-                    try:
-                        await guarded(payload)
-                    except Exception as again:  # noqa: BLE001
-                        raise DomainError("work_relay_card_link_report_uncertain",
-                                          "The board did not confirm the prompt; the link stops.") from again
+                except DomainError as lost:
+                    if getattr(lost, "status", None) != UNKNOWN_STATUS:
+                        raise
+                    # The outcome is unknown: the board may have stored the prompt and only its answer was lost.
+                    # The resend carries the same transport identity, so it replays the stored answer.
+                    await _resend(payload)
+                except Exception:  # noqa: BLE001 - unknown outcome: one resend under the same identity
+                    await _resend(payload)
             pending.clear()
             if stopped:
                 raise DomainError(stopped[0], "The board closed this link.", status=409)
 
         end: dict[str, Any] | None = None
         try:
-            await authorize(project_ref=link.project_ref, device_presenter=present, card_link_id=link.link_id,
-                            before_card_ready=before_card_ready)
+            result = await authorize(project_ref=link.project_ref, device_presenter=present,
+                                     card_link_id=link.link_id, before_card_ready=before_card_ready)
             outcome = "confirmed"
-            self._set(link.link_id, confirmed=True)
+            card = result.get("project_card") if isinstance(result, Mapping) else None
+            access_id = str((card or {}).get("access_id") or "") if isinstance(card, Mapping) else ""
+            self._set(link.link_id, confirmed=True, access_id=access_id)
         except asyncio.CancelledError:
             outcome = "closed" if stopped else "cancelled"
             for task, _payload in pending:

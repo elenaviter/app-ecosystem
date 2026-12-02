@@ -438,9 +438,10 @@ async def authorize_worker_profile(
             status=409,
             details={"projects": sorted(channel.project_profiles)},
         )
-    # W1083 (review P1): a board-driven link always takes a fresh consent for a project this channel has not
-    # recorded, so a Card left by an earlier, cancelled or closed link is never reused without the owner's approval.
-    fresh = bool(card_link_id) and project not in channel.project_profiles
+    # W1083 (review P1): a board-driven link always takes a fresh consent, so a Card left by an earlier link
+    # (cancelled, expired or closed, confirmed or not) is never reused without the owner's approval. The board
+    # opens a card link only for a project the agent does not attend, so no attached Card is replaced.
+    fresh = bool(card_link_id)
     result = await _authorize_worker_profile(
         path, profile_name=project_profile, wait_seconds=wait_seconds, no_open=no_open,
         callback_port=callback_port, device=device, replace_card=replace_card or fresh,
@@ -489,11 +490,17 @@ def _refused(answer: Any, step: str) -> DomainError | None:
     return None
 
 
-async def discard_project_card(config_path: str | Path, *, profile_name: str, project_ref: str) -> dict[str, Any]:
-    """W1083 (review P1): end the Card a board-driven link took for ``project_ref`` when the link ends without one.
+async def discard_project_card(config_path: str | Path, *, profile_name: str, project_ref: str,
+                               access_id: str = "") -> dict[str, Any]:
+    """W1083 (review P1): end the Card a board-driven link took for ``project_ref`` when the link ends unattached.
 
-    The channel's record of that project is removed (it exists only once card_confirm succeeded), and the
-    project profile in Connection Hub is disconnected, which revokes its Card, so a later link cannot reuse it.
+    Fenced on the link's own Card:
+    - ``access_id`` given (a confirmed link the board then cancelled or let lapse): only while the project's
+      Connection Hub profile still holds exactly that Card is its channel record removed and the profile
+      disconnected (which revokes the Card). A replacement link's newer Card, or an attached one, is kept.
+    - no ``access_id`` (a link that ended before card_confirm): its consent never reached the channel record, so
+      the profile is disconnected only when the channel records nothing for the project; a recorded profile
+      belongs to another link or to a manual authorization and is kept.
     The agent's own profile and every other project's are untouched. Returns what was done.
     """
 
@@ -507,18 +514,27 @@ async def discard_project_card(config_path: str | Path, *, profile_name: str, pr
     if project_profile == channel.profile:
         raise DomainError("work_relay_project_profile_invalid", "A project profile is never the agent's own.",
                           status=409)
-    _updated, forgotten = remove_worker_project_profile(path, identity=identity, project_ref=project)
     from connection_hub.caller.paths import StatePaths
     from connection_hub.caller.services import build_caller_services
 
     paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
              else StatePaths.default())
     services = build_caller_services(paths=paths)
-    disconnected = False
-    if services.profiles.get(project_profile) is not None:
+    existing = services.profiles.get(project_profile)
+    held = str(getattr(existing, "access_id", "") or "") if existing is not None else ""
+    recorded = project in channel.project_profiles
+    if access_id:
+        ours = existing is not None and held == str(access_id)
+    else:
+        ours = existing is not None and not recorded
+    forgotten = disconnected = False
+    if ours:
+        if recorded:
+            _updated, removed = remove_worker_project_profile(path, identity=identity, project_ref=project)
+            forgotten = bool(removed)
         await services.profile_service.disconnect(project_profile)
         disconnected = True
-    return {"project_ref": project, "profile": project_profile, "forgotten": bool(forgotten),
+    return {"project_ref": project, "profile": project_profile, "forgotten": forgotten,
             "disconnected": disconnected}
 
 
