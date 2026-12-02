@@ -8717,9 +8717,10 @@ def _sweep_project_folders(workspace: Path, config: Any, field: Any, identity: A
     """The agent's project folders the sweep also inspects (W1060): each further project's, and the
     first project's once migrated."""
 
-    channel = config.worker(identity) if config is not None else None
+    worker_of = getattr(config, "worker", None)
+    channel = worker_of(identity) if callable(worker_of) else None
     if channel is None:
-        return []
+        return []  # no channel names a project folder; the agent's own folder is still swept
     refs = set(getattr(channel, "project_profiles", {}) or {})
     try:
         worker = field.read_worker(identity.worker_name)
