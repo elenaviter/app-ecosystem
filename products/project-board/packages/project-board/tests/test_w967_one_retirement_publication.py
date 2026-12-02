@@ -9,6 +9,7 @@ by its author's own reporter.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -396,3 +397,34 @@ def test_an_unsettled_overdue_publication_is_still_adopted(tmp_path):
     _bind(message, first)
     assert _publish(field, 'codex-reporter-b', message)['publication_worker_name'] == 'codex-reporter-b'
     assert _in_flight(field) == [('pending', 'codex-reporter-b', first['outbox_id'])]
+
+
+def test_a_settled_publication_without_its_index_entry_is_never_written_again(tmp_path):
+    """W1087 review: settlement stopped after writing the settled file and before its day index, leaving the
+    pending copy. The first reconciliation finds the settled file by the copy's coordinates, repairs its index and
+    removes the copy; a later reconciliation, which knows only the id and the bound publisher, still finds the
+    settled outcome by id and writes no new row."""
+
+    from project_board.client.local_store import IDS_FILE, slug_component
+    from project_board.client.outbox_store import _created
+
+    field = _field(tmp_path)
+    message = _control_original('work:mail:preindex')
+    first = _publish(field, 'codex-reporter-a', message)
+    _bind(message, first)
+    path = next(path for path in field._outbox.in_flight('pending') if path.stem == first['outbox_id'])
+    row = read_json(path)
+    target = field._outbox.partitioned(PROJECT).record_path(
+        row['worker_name'], _created(row), row['outbox_id'], slug=f"sent-{slug_component(row['kind'])}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({**row, 'state': 'sent'}))  # the settled file, with no index line
+    assert not (target.parent.parent / IDS_FILE).exists()
+
+    once = _publish(field, 'codex-reporter-a', message)  # reconciliation removes the stale copy
+    assert _in_flight(field) == []
+    assert (target.parent.parent / IDS_FILE).read_text().split() == [row['outbox_id'], target.parent.name]
+    twice = _publish(field, 'codex-reporter-a', message)  # it knows only the id and the bound publisher
+    assert _in_flight(field) == [], "no new pending or claimable row"
+    assert once['outbox_id'] == twice['outbox_id'] == first['outbox_id']
+    found = field._outbox.find(first['outbox_id'], worker_name='codex-reporter-a', project_ref=PROJECT)
+    assert found is not None and found[1] == 'sent' and found[0] == target

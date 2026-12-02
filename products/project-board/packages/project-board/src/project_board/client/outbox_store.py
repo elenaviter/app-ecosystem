@@ -335,6 +335,9 @@ class OutboxStore:
         if row is not None:
             exact = self._settled_by_path(outbox_id, row)
             if exact is not None:
+                # A stop between writing the settled file and its day index left it unfindable by id; repair the
+                # index now, so it stays discoverable once the stale in-flight copy is gone (W1087 review).
+                self.partitioned(str(row.get("project_ref") or "")).ensure_indexed(outbox_id, exact[0])
                 return exact
         roots = self.agent_roots(worker_name=worker_name, project_ref=project_ref)
         by_project: dict[str, list[str]] = {}
