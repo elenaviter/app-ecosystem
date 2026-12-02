@@ -239,6 +239,15 @@ application cannot publish (`unavailable`, `busy`, a refusal) keeps its copy;
 its report row says why, and a later apply publishes and rebinds it. Copies are listed, never carried over. A Card the
 migration misses moves on its owner's next sync.
 
+An expired Agent Card is not rebound: a Card transaction never writes an
+expired Card, and renewing it would give an owner who stopped using the agent a
+fresh lease. Each row counts `expired_agent_cards` among its
+`bound_agent_cards`; the apply leaves those Cards as they are
+(`agent_cards_left_expired`) and still revokes the copy when no unexpired Card
+is bound to it (`copies_revoked_with_expired_cards`). An expired Card grants
+nothing; its owner's next sync renews it onto the shared Control, even though
+the copy it names is revoked.
+
 ### Credential delivery and resource reach
 
 How a caller receives a credential and how many card resources it can use are
