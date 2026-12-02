@@ -267,7 +267,7 @@ def test_a_replacement_starts_only_after_the_replaced_links_cleanup(tmp_path):
     h = Harness(tmp_path)
     order = []
 
-    async def slow_discard(project_ref):
+    async def slow_discard(project_ref, access_id=""):
         order.append("discard-start")
         await asyncio.sleep(0.05)
         order.append("discard-end")
@@ -736,3 +736,170 @@ async def test_a_direct_call_with_a_transport_identity_keeps_it_across_attempts(
     assert calls[0] == ("identity", {"object_ref": B, "action": card_link.REPORT_ACTION, "payload": {"link_id": "link-1"},
                                      "transport_request_id": "card-link-link-1-prompted"})
     assert calls[1][0] == "action"   # a call without one is unchanged
+
+
+class FlakyDiscard:
+    """A discard (the Hub's disconnect) that fails its first ``failures`` calls, recording each attempt."""
+
+    def __init__(self, failures):
+        self.failures = failures
+        self.calls: list[tuple[str, str]] = []
+
+    async def __call__(self, project_ref, access_id=""):
+        self.calls.append((project_ref, access_id))
+        if self.failures:
+            self.failures -= 1
+            raise RuntimeError("hub unavailable")
+
+
+def _confirm_then(h, discard):
+    """Confirm link-1 with Card aut-1, then cancel it with ``discard`` as the cleanup."""
+
+    async def scenario():
+        h.start(_link(), h.authorize())
+        await _settle(h.links.tasks["link-1"])
+        state = h.links.start(_link(action="cancel"), authorize=h.authorize(), report=h.report, discard=discard)
+        task = h.links.tasks.get("link-1")
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        return state
+
+    return asyncio.run(scenario())
+
+
+def test_a_failed_confirmed_cleanup_is_retried_then_settles(tmp_path, monkeypatch):
+    monkeypatch.setattr(card_link, "CLEANUP_RETRY_SECONDS", (0.0, 0.0, 0.0))
+    h = Harness(tmp_path)
+    discard = FlakyDiscard(2)
+    assert _confirm_then(h, discard) == "cancelled"
+    assert discard.calls == [(B, "aut-1")] * 3
+    record = h.links._records()["link-1"]
+    assert record["state"] == "ended" and record["outcome"] == "cancelled_after_confirm"
+
+
+def test_a_cleanup_still_failing_stays_pending_and_resumes_after_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(card_link, "CLEANUP_RETRY_SECONDS", (0.0, 0.0))
+    h = Harness(tmp_path)
+    discard = FlakyDiscard(5)
+    _confirm_then(h, discard)
+    record = h.links._records()["link-1"]
+    assert record["state"] == "cleanup" and record["access_id"] == "aut-1"
+    # A redelivered cancel neither forgets it nor starts the link again.
+    restarted = card_link.CardLinks(tmp_path / "card-links" / f"{WORKER}.json")
+    later = FlakyDiscard(0)
+
+    async def after_restart():
+        return await restarted.sweep_after_restart(h.report, later)
+
+    assert asyncio.run(after_restart()) == []
+    assert later.calls == [(B, "aut-1")]   # the exact Card, fenced in discard itself
+    assert restarted._records()["link-1"]["state"] == "ended"
+
+
+def test_a_stop_inside_cleanup_leaves_it_for_the_restart_sweep(tmp_path):
+    links = card_link.CardLinks(tmp_path / "links.json")
+    links._begin_cleanup("link-1", B, access_id="aut-1", outcome="cancelled_after_confirm")   # then the stop
+    discard = FlakyDiscard(0)
+    restarted = card_link.CardLinks(tmp_path / "links.json")
+    asyncio.run(restarted.sweep_after_restart(lambda payload: asyncio.sleep(0), discard))
+    assert discard.calls == [(B, "aut-1")]
+
+
+def test_a_replacement_waits_for_a_pending_cleanup_and_never_cancels_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(card_link, "CLEANUP_RETRY_SECONDS", (0.0,))
+    h = Harness(tmp_path)
+    order: list[str] = []
+    gate = asyncio.Event()
+
+    async def slow_discard(project_ref, access_id=""):
+        order.append(f"discard:{access_id}")
+        await gate.wait()
+
+    def authorize_second():
+        inner = h.authorize()
+
+        async def run(**kwargs):
+            order.append("authorize:link-2")
+            return await inner(**kwargs)
+
+        return run
+
+    async def scenario():
+        h.start(_link(), h.authorize())
+        await _settle(h.links.tasks["link-1"])
+        h.links.start(_link(action="cancel"), authorize=h.authorize(), report=h.report, discard=slow_discard)
+        await asyncio.sleep(0.01)
+        cleanup = h.links.tasks["link-1"]
+        assert h.links.start(_link("link-2"), authorize=authorize_second(), report=h.report,
+                             discard=h.discard) == "started"
+        await asyncio.sleep(0.01)
+        assert not cleanup.cancelled() and order == ["discard:aut-1"]   # the replacement waits
+        gate.set()
+        await _settle(h.links.tasks["link-2"])
+        return cleanup
+
+    cleanup = asyncio.run(scenario())
+    assert not cleanup.cancelled()
+    assert order == ["discard:aut-1", "authorize:link-2"]
+    records = h.links._records()
+    assert records["link-1"]["state"] == "ended" and records["link-2"]["outcome"] == "confirmed"
+
+
+def test_a_redelivered_cancel_resumes_a_pending_cleanup(tmp_path, monkeypatch):
+    monkeypatch.setattr(card_link, "CLEANUP_RETRY_SECONDS", (0.0,))
+    h = Harness(tmp_path)
+    _confirm_then(h, FlakyDiscard(5))
+    assert h.links._records()["link-1"]["state"] == "cleanup"
+    again = FlakyDiscard(0)
+
+    async def redeliver():
+        state = h.links.start(_link(action="cancel"), authorize=h.authorize(), report=h.report, discard=again)
+        await asyncio.gather(h.links.tasks["link-1"], return_exceptions=True)
+        return state
+
+    assert asyncio.run(redeliver()) == "cancelled"
+    assert again.calls == [(B, "aut-1")]
+    assert h.links._records()["link-1"]["state"] == "ended"
+
+
+def test_a_replacement_first_resumes_a_pending_cleanup_nothing_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(card_link, "CLEANUP_RETRY_SECONDS", (0.0,))
+    h = Harness(tmp_path)
+    _confirm_then(h, FlakyDiscard(5))   # retries exhausted: pending, with no task
+    assert h.links._records()["link-1"]["state"] == "cleanup" and h.links.tasks.get("link-1") is None
+    order: list[str] = []
+
+    async def discard(project_ref, access_id=""):
+        order.append(f"discard:{access_id}")
+
+    inner = h.authorize()
+
+    async def authorize(**kwargs):
+        order.append("authorize:link-2")
+        return await inner(**kwargs)
+
+    async def scenario():
+        h.links.start(_link("link-2"), authorize=authorize, report=h.report, discard=discard)
+        await _settle(h.links.tasks["link-2"])
+
+    asyncio.run(scenario())
+    assert order == ["discard:aut-1", "authorize:link-2"]
+    assert h.links._records()["link-1"]["state"] == "ended"
+
+
+def test_an_unconfirmed_links_failed_cleanup_is_durable(tmp_path, monkeypatch):
+    monkeypatch.setattr(card_link, "CLEANUP_RETRY_SECONDS", (0.0,))
+    h = Harness(tmp_path)
+
+    async def scenario():
+        h.links.start(_link(), authorize=h.authorize(DomainError("work_card_limit", "no", status=409)),
+                      report=h.report, discard=FlakyDiscard(5))
+        await _settle(h.links.tasks["link-1"])
+
+    asyncio.run(scenario())
+    record = h.links._records()["link-1"]
+    assert record["state"] == "cleanup" and record["access_id"] == "" and record["outcome"] == "refused"
+    later = FlakyDiscard(0)
+    restarted = card_link.CardLinks(tmp_path / "card-links" / f"{WORKER}.json")
+    asyncio.run(restarted.sweep_after_restart(h.report, later))
+    assert later.calls == [(B, "")]   # unconfirmed: discard's own fence keeps any recorded profile

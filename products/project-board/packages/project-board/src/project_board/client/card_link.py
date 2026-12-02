@@ -137,6 +137,7 @@ def prompt_report(link_id: str, prompt: Any, *, now: datetime | None = None) -> 
 
 ENDED_KEEP = 50                 # ended links kept, so a redelivered control never runs one again
 ENDED_KEEP_SECONDS = 24 * 3600
+CLEANUP_RETRY_SECONDS = (0.0, 5.0, 30.0)   # in-process attempts; a cleanup still pending resumes on restart
 
 
 class CardLinks:
@@ -188,6 +189,34 @@ class CardLinks:
         """Running links and their project (the restart sweep's input)."""
         return {k: str(v.get("project_ref") or "") for k, v in self._records().items() if v.get("state") == "running"}
 
+    def _pending_cleanups(self) -> dict[str, dict[str, Any]]:
+        """Links whose Card cleanup has not been confirmed yet, with the exact access id it is fenced on."""
+        return {k: v for k, v in self._records().items() if v.get("state") == "cleanup"}
+
+    def _begin_cleanup(self, link_id: str, project_ref: str, *, access_id: str, outcome: str) -> None:
+        # Durable first: a stop after this line leaves the cleanup to the restart sweep, never forgotten.
+        self._set(link_id, project_ref=project_ref, state="cleanup", outcome=outcome, access_id=access_id)
+
+    async def _cleanup(self, link_id: str, project_ref: str, *, access_id: str, outcome: str,
+                       discard: Discard) -> bool:
+        """End this link's Card, fenced on ``access_id`` inside discard itself; True once that is settled (removed,
+        or a different or absent Card found). A failure is retried; still failing leaves it pending for restart."""
+
+        for delay in CLEANUP_RETRY_SECONDS:
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                await discard(project_ref, access_id=access_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - a temporary Hub or store error: try again
+                LOG.warning("card link cleanup failed link=%s; will retry", link_id, exc_info=True)
+                continue
+            self._end(link_id, outcome)
+            return True
+        LOG.warning("card link cleanup still pending link=%s; it resumes on the next start", link_id)
+        return False
+
     # --- actions -----------------------------------------------------------------------------------------------
     def start(self, link: CardLinkNotice, *, authorize: Authorize, report: Report, discard: Discard) -> str:
         """Start, keep or cancel a link: "started", "running", "done" (it ended already), "cancelled" or "ignored"."""
@@ -196,32 +225,50 @@ class CardLinks:
         record = records.get(link.link_id)
         running = self.tasks.get(link.link_id)
         if link.action == "cancel":
+            if record is not None and record.get("state") == "cleanup":
+                # Its cleanup is pending: never cancel it; resume it when nothing runs it now.
+                if running is None or running.done():
+                    self._track_cleanup(link.link_id, str(record.get("project_ref") or link.project_ref),
+                                        access_id=str(record.get("access_id") or ""),
+                                        outcome=str(record.get("outcome") or "cancelled"), discard=discard,
+                                        begin=False)
+                return "cancelled"
             if running is not None and not running.done():
                 running.cancel()   # its own cleanup runs in _run
                 return "cancelled"
             if record is not None and record.get("state") == "running":
-                # Taken before a restart and not resumed: end it here, with its own cleanup.
-                self._end(link.link_id, "cancelled")
-                asyncio.get_running_loop().create_task(_quiet(discard(link.project_ref)))
+                # Taken before a restart and not resumed: its cleanup, durable and tracked.
+                self._track_cleanup(link.link_id, link.project_ref, access_id="", outcome="cancelled",
+                                    discard=discard)
                 return "cancelled"
             if record is not None and record.get("outcome") == "confirmed" and record.get("access_id"):
                 # Confirmed, then cancelled (or lapsed) before the owner attached it: end exactly that Card, fenced
-                # on its access id so a replacement's newer Card is kept (review P1).
-                self._end(link.link_id, "cancelled_after_confirm")
-                asyncio.get_running_loop().create_task(
-                    _quiet(discard(link.project_ref, access_id=str(record["access_id"]))))
+                # on its access id so a replacement's newer Card is kept (review P1); durable until settled.
+                self._track_cleanup(link.link_id, link.project_ref, access_id=str(record["access_id"]),
+                                    outcome="cancelled_after_confirm", discard=discard)
                 return "cancelled"
             return "ignored"   # an ended or unknown link: nothing of this link is left to stop
-        if record is not None and record.get("state") == "ended":
+        if record is not None and record.get("state") in {"ended", "cleanup"}:
             return "done"
         if running is not None and not running.done():
             return "running"
         # A new request for the same project replaces a waiting one; it starts only after that link's cleanup.
+        # A cleanup already under way, or left pending, is never cancelled: the replacement waits for it, and the
+        # cleanup's own access-id fence keeps the replacement's newer Card (review P1).
+        for other_id, other in sorted(records.items()):
+            if (other_id != link.link_id and other.get("state") == "cleanup"
+                    and other.get("project_ref") == link.project_ref
+                    and (other_id not in self.tasks or self.tasks[other_id].done())):
+                self._track_cleanup(other_id, link.project_ref, access_id=str(other.get("access_id") or ""),
+                                    outcome=str(other.get("outcome") or "ended"), discard=discard,
+                                    begin=False)
+        records = self._records()
         previous = [task for other_id, task in self.tasks.items()
                     if other_id != link.link_id and not task.done()
                     and records.get(other_id, {}).get("project_ref") == link.project_ref]
-        for task in previous:
-            task.cancel()
+        for other_id, task in list(self.tasks.items()):
+            if task in previous and records.get(other_id, {}).get("state") == "running":
+                task.cancel()
         self._set(link.link_id, project_ref=link.project_ref, state="running", confirmed=False)
         self.tasks[link.link_id] = asyncio.get_running_loop().create_task(
             self._run(link, authorize=authorize, report=report, discard=discard, after=previous))
@@ -323,13 +370,31 @@ class CardLinks:
                     LOG.warning("card link end not reported link=%s", link.link_id)
         await self._finish(link, outcome, discard)
 
+    def _track_cleanup(self, link_id: str, project_ref: str, *, access_id: str, outcome: str,
+                       discard: Discard, begin: bool = True) -> None:
+        """Begin a durable cleanup and run it as this link's task, so a replacement for the project waits for it."""
+
+        if begin:
+            self._begin_cleanup(link_id, project_ref, access_id=access_id, outcome=outcome)
+
+        async def run() -> None:
+            try:
+                await self._cleanup(link_id, project_ref, access_id=access_id, outcome=outcome, discard=discard)
+            finally:
+                if self.tasks.get(link_id) is asyncio.current_task():
+                    self.tasks.pop(link_id, None)
+
+        self.tasks[link_id] = asyncio.get_running_loop().create_task(run())
+
     async def _finish(self, link: CardLinkNotice, outcome: str, discard: Discard) -> None:
         if outcome != "confirmed":
-            # Only this link's pending Card: the project is not linked, so nothing else holds it.
-            await _quiet(discard(link.project_ref))
+            # Only this link's pending Card: the project is not linked, so nothing else holds it. Durable first.
+            self._begin_cleanup(link.link_id, link.project_ref, access_id="", outcome=outcome)
+            await self._cleanup(link.link_id, link.project_ref, access_id="", outcome=outcome, discard=discard)
+        else:
+            self._end(link.link_id, outcome)
         if self.tasks.get(link.link_id) is asyncio.current_task():
             self.tasks.pop(link.link_id, None)
-        self._end(link.link_id, outcome)
         LOG.info("card link ended link=%s outcome=%s", link.link_id, outcome)
 
     async def sweep_after_restart(self, report: Report, discard: Discard | None = None) -> list[str]:
@@ -350,9 +415,19 @@ class CardLinks:
                 LOG.warning("card link expiry not reported link=%s", link_id)
                 continue
             if discard is not None:
-                await _quiet(discard(project_ref))
-            self._end(link_id, "expired")
+                self._begin_cleanup(link_id, project_ref, access_id="", outcome="expired")
+                await self._cleanup(link_id, project_ref, access_id="", outcome="expired", discard=discard)
+            else:
+                self._end(link_id, "expired")
             reported.append(link_id)
+        # Cleanups a previous relay left pending (interrupted, or the Hub failed): resume each, fenced as before.
+        if discard is not None:
+            for link_id, record in sorted(self._pending_cleanups().items()):
+                if link_id in self.tasks:
+                    continue
+                await self._cleanup(link_id, str(record.get("project_ref") or ""),
+                                    access_id=str(record.get("access_id") or ""),
+                                    outcome=str(record.get("outcome") or "ended"), discard=discard)
         return reported
 
 
