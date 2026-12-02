@@ -3082,10 +3082,12 @@ def _knowledge_set_preflight(args: Any, object_ref: str, payload: Mapping[str, A
     # The board takes the section nested: {"knowledge": {"location", "release"}, "expected_revision", ...}.
     section = payload.get("knowledge") if isinstance(payload.get("knowledge"), Mapping) else {}
     location = str(section.get("location") or "").strip()
-    if not location:
-        return
-    parsed_location = parse_location(location)
-    if parsed_location.kind != "host":
+    keeper_host = str(section.get("keeper_host") or "").strip()
+    parsed_location = parse_location(location) if location else None
+    # Host ids pb can check against the project's hosts index: the location's host, and the keeper's (W1064).
+    host_ids = [h for h in ((parsed_location.host_id if parsed_location and parsed_location.kind == "host" else ""),
+                            keeper_host) if h]
+    if not host_ids:
         return
     parsed = parse_ref(object_ref)
     if parsed.kind != "project":
@@ -3100,8 +3102,11 @@ def _knowledge_set_preflight(args: Any, object_ref: str, payload: Mapping[str, A
         alias=str(getattr(channel, "worker_alias", "") or ""),
         worker_name=str(getattr(channel, "worker_name", "") or ""),
     )
+    # W1060: the hosts index is read from the project's own clone, in its own folder when it has one.
+    workspace = _project_folder(workspace, channel, object_ref)
     files = field.read_project_files(parsed.object_id) if field._project_path(parsed.object_id).exists() else {}
-    require_known_host(workspace, {"files": files.get("files") or []}, parsed_location.host_id)
+    for host_id in dict.fromkeys(host_ids):
+        require_known_host(workspace, {"files": files.get("files") or []}, host_id)
 
 
 def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict[str, Any]) -> dict[str, Any]:
