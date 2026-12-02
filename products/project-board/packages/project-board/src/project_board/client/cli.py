@@ -491,8 +491,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("on", "off"),
         default=None,
         help=(
-            "Whether this machine transcribes its person's voice recordings (on by default). The relay "
-            "prepares the speech model in the background and publishes the transcriber capability while on."
+            "Whether this machine transcribes its person's voice recordings (on by default). While on, the relay "
+            "downloads the speech model (large-v3-turbo, about 1.6 GB) once, in the background, on its first "
+            "connect, then publishes the transcriber capability. Switch it off first on a machine short of disk."
         ),
     )
     command.add_argument(

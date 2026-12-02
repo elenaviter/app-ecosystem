@@ -415,9 +415,11 @@ brings the transcription programs (the `kdcube-speech` package). Transcribing
 is the machine's capability, with no role (W1086). It is on by default, and
 `pb host configure --transcribe off` switches it off on a machine (operator,
 2026-12-02: "transcription capability is on by default and can be off"). While
-it is on, the relay downloads the model once in the background, checking it by
-SHA-256, and publishes the `transcriber` capability on its channels
-(`transcriber-preparing` while the model downloads). For a recording,
+it is on, the relay downloads the model (`large-v3-turbo`, about 1.6 GB) once
+in the background on its first connect, checking it by SHA-256, and publishes
+the `transcriber` capability on its channels (`transcriber-preparing` while the
+model downloads). On a machine short of disk, switch it off before its relay
+connects. For a recording,
 the board sends that worker a quiet `transcription_job_available` notice. The
 relay settles it itself, with no inbox file and no wake. It then claims the job
 (`transcriber.job.claim`), runs `speech` with a time limit from the lease's
