@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from threading import Event
-from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Protocol, Sequence
 
 try:
     from service_foundation.host_relay import HostRelayRetryableError
@@ -42,6 +42,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
+from . import relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .worktree_files import (
     MAX_OBSERVED_PATHS as MAX_OBSERVED_PATHS_DEFAULT,
@@ -1045,11 +1046,9 @@ class RelayConfig:
             runtime_kind=channel.runtime_kind,
             runtime_session_id=channel.runtime_session_id,
             working_directory=channel.working_directory,
-            # W1048: a host with a configured transcriber command offers the
-            # "transcriber" capability; the board wakes such workers for voice jobs.
-            capabilities=tuple(channel.capabilities) + (
-                ("transcriber",) if getattr(host, "transcriber_command", "") else ()
-            ),
+            # W1051: the "transcriber" capability comes from the machine's
+            # transcriber at publish time (extra_capabilities), never from config.
+            capabilities=tuple(channel.capabilities),
             host_id=host.host_id,
             host_label=host.host_label,
             host_kind=host.host_kind,
@@ -1441,10 +1440,18 @@ class ProblemBoardHostRelayAdapter:
         store_executor: Executor | None = None,
         team_snapshots: TeamSnapshots | None = None,
         reply_snapshots: ReplySnapshots | None = None,
+        transcription_notice: Callable[[str, str], tuple[bool, str, str]] | None = None,
+        extra_capabilities: Callable[[], Iterable[str]] | None = None,
     ) -> None:
         self.config = config
         self.field = field
         self.client = client
+        # W1051: the machine's transcriber, owned by the supervisor. A
+        # transcription_job_available notice goes to it and is settled here,
+        # never written to the inbox; its readiness is published among this
+        # worker's capabilities.
+        self._transcription_notice = transcription_notice
+        self._extra_capabilities = extra_capabilities
         # Children share one process-memory pair owner across attendance cycles.
         self._team_snapshots = team_snapshots if team_snapshots is not None else TeamSnapshots()
         self._reply_snapshots = reply_snapshots if reply_snapshots is not None else ReplySnapshots()
@@ -2547,6 +2554,8 @@ class ProblemBoardHostRelayAdapter:
             capabilities.add("journal-view")
         # W370: this relay serves views of the project's listed files.
         capabilities.add("file-view")
+        if self._extra_capabilities is not None:
+            capabilities.update(str(item) for item in self._extra_capabilities() if str(item))
         published_capabilities = sorted(capabilities)
         # The advertised interval sizes the board's relay window (three
         # intervals), so an idling worker publishes the interval it will
@@ -2939,6 +2948,32 @@ class ProblemBoardHostRelayAdapter:
                     },
                 )
                 counts["controls_refused"] += 1
+                continue
+            transcription_project = (
+                relay_transcriber.notice_project(item, f"work:project:{self.config.project_id}")
+                if self._transcription_notice is not None
+                else ""
+            )
+            if transcription_project:
+                # W1051: the machine's transcriber takes it; no inbox file, no wake.
+                # Acknowledged: a claim follows. Refused: this machine cannot
+                # transcribe now, and the board ends the dispatch at once.
+                handled, summary, reason = self._transcription_notice(self.config.worker_name, transcription_project)
+                settle: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if handled:
+                    settle["result_ref"] = ""
+                else:
+                    settle["result"] = {"transcriber": {"declined": reason}}
+                await self._settle_leased_control(
+                    command_ref,
+                    action="control.acknowledge" if handled else "control.refuse",
+                    kind=kind,
+                    payload=settle,
+                )
                 continue
             if kind == FILE_EDIT_KIND:
                 edit_ref, summary = await self._serve_file_edit(item)
@@ -4723,6 +4758,7 @@ class ProblemBoardHostRelayAdapter:
             self._sync_project_repositories(project)
             self._sync_project_card(project)
             self._sync_project_files(project, heartbeat)
+            self._sync_project_knowledge(project)
             return False
         if not project:
             return False
@@ -4746,6 +4782,7 @@ class ProblemBoardHostRelayAdapter:
         self._sync_project_repositories(project)
         self._sync_project_card(project)
         self._sync_project_files(project, heartbeat)
+        self._sync_project_knowledge(project)
         return True
 
     def _sync_project_files(self, project: Mapping[str, Any], heartbeat: Mapping[str, Any]) -> None:
@@ -4765,6 +4802,21 @@ class ProblemBoardHostRelayAdapter:
             goal=project.get("goal"),
             edit_allowed=allowed if isinstance(allowed, bool) else None,
             worker_name=self.config.worker_name,
+        )
+
+    def _sync_project_knowledge(self, project: Mapping[str, Any]) -> None:
+        """Keep the card's knowledge package section on this host (W1062, W1063).
+
+        ``knowledge_revision`` marks a board that sends the section; an older
+        board omits it and ``pb worker context`` reports no knowledge fields.
+        """
+
+        if "knowledge_revision" not in project:
+            return
+        self.field.sync_project_knowledge(
+            self.config.project_id,
+            knowledge=project.get("knowledge"),
+            revision=int(project.get("knowledge_revision") or 0),
         )
 
     def _sync_project_card(self, project: Mapping[str, Any]) -> None:
@@ -5810,6 +5862,8 @@ class ProblemBoardHostRelayAdapter:
             store_executor=self._store_thread(),
             team_snapshots=self._heartbeat_teams(),
             reply_snapshots=self._heartbeat_replies(),
+            transcription_notice=self._transcription_notice,
+            extra_capabilities=self._extra_capabilities,
         )
 
     async def poll_attendances_once(self) -> dict[str, Any]:
@@ -6233,6 +6287,14 @@ class ProblemBoardRelaySupervisor:
         # inside it (W287, rule LS5 in storage-and-retention.md).
         self._maintenance_task: asyncio.Task | None = None
         self._loop_lag_task: asyncio.Task | None = None
+        # W1051: one transcriber per machine, serving every channel. Its queue
+        # runs beside the cycle; a channel's new connection is noticed after
+        # its attendance poll (keyed by client identity and its reconnect
+        # generation), and a readiness change re-publishes every channel.
+        self._transcriber = relay_transcriber.TranscriberRunner(
+            on_capabilities_changed=self._transcriber_capabilities_changed,
+        )
+        self._transcriber_connections: dict[str, tuple[int, int]] = {}
         # Each channel's turn (open or reopen, reconnect grace, drain,
         # attendance, then its own finishing) runs as its own task, keyed by
         # worker name. The cycle starts turns and waits only a short grace for
@@ -7408,6 +7470,8 @@ class ProblemBoardRelaySupervisor:
                 ),
                 workspace_sizes=self._workspace_sizes,
                 store_executor=self._store_executors.for_channel(channel.worker_name),
+                transcription_notice=self._transcriber.notice,
+                extra_capabilities=self._transcriber.capabilities,
             )
         except BaseException as exc:
             self._pacing.record_attempt_ended(channel.worker_name)
@@ -8203,6 +8267,7 @@ class ProblemBoardRelaySupervisor:
                 operation="attendance.reconcile",
             ):
                 result = await session.adapter.poll_attendances_once()
+            self._transcriber_note_connection(channel.worker_name, session)
             if coordinate["claimed"]:
                 result = {**dict(result), "coordinate_requests": coordinate}
             return result
@@ -8235,6 +8300,7 @@ class ProblemBoardRelaySupervisor:
         await self.stop_outbox_server()
         await self.stop_local_state_maintenance()
         await self.stop_loop_lag_sampler()
+        await self._transcriber.close()
         # W461: turns still running now are counted once as abandoned at
         # shutdown, before their cancellation below, and the final bucket is
         # handed to the writer with one bounded wait.
@@ -8731,6 +8797,53 @@ class ProblemBoardRelaySupervisor:
             # frames holding the loop while a stall is happening (W456).
             self._trace.watchdog.start()
             self._trace.accounting.announce_process_start()
+
+    # --- W1051: the machine's transcriber ------------------------------
+
+    def _transcriber_client(self, worker_name: str) -> ControlClient | None:
+        """A worker's live channel client for the transcriber; None while closing or reconnecting."""
+
+        session = self._sessions.get(worker_name)
+        if session is None or session.closing:
+            return None
+        client = session.adapter.client
+        if not getattr(client, "connected", True):
+            return None
+        return client
+
+    def _transcriber_note_connection(self, worker_name: str, session: "_ChannelSession") -> None:
+        """After an attendance poll: on a new connection, let the transcriber check the role and drain."""
+
+        client = session.adapter.client
+        key = (id(client), int(getattr(client, "connection_generation", 0) or 0))
+        if self._transcriber_connections.get(worker_name) == key:
+            return
+        self._transcriber_connections[worker_name] = key
+        cache = getattr(session.adapter, "_attendance_cache", None) or {}
+        items = cache.get("items") if isinstance(cache, Mapping) else None
+        project_refs = sorted({
+            str(item.get("project_ref") or "")
+            for item in (items or [])
+            if isinstance(item, Mapping) and item.get("project_ref")
+        })
+        self._transcriber.connected(worker_name, project_refs, client)
+
+    async def _transcriber_capabilities_changed(self) -> None:
+        """Publish every connected channel again at once, so the board sees the new readiness."""
+
+        for worker_name, session in list(self._sessions.items()):
+            if self._transcriber_client(worker_name) is None:
+                continue
+            try:
+                await session.adapter._publish_worker(
+                    reconcile_ceiling_seconds=session.adapter._published_interval
+                )
+            except Exception as exc:  # the next registration publishes it anyway
+                logger.warning(
+                    "Problem Board transcriber capability publish failed worker=%s error=%s",
+                    worker_name,
+                    getattr(exc, "code", "") or type(exc).__name__,
+                )
 
     async def stop_loop_lag_sampler(self) -> None:
         self._trace.watchdog.stop()
@@ -9844,6 +9957,7 @@ class ProblemBoardRelaySupervisor:
             host = await self._load_host_config()
         self._ensure_local_state_maintenance(host.field_root)
         self._ensure_loop_lag_sampler()
+        self._transcriber.start(self._transcriber_client)
         with self._trace.stage(
             "channels.retire_local",
             operation="terminal_listener.reconcile",

@@ -123,6 +123,7 @@ from .github_key import (
 from .project_connect import Connector, Machine, connect_repositories, next_step
 from .runtime_launch import capture as capture_runtime_launch, capture_session_binding
 from .project_files import changed_files, files_context, files_fingerprint, missing_files
+from .knowledge_location import knowledge_context, parse_location, require_known_host
 from .workspace_report import build_workspace_report, commit_identity, report_signature
 from .limit_state import (
     limit_state_from_claude_statusline,
@@ -506,16 +507,6 @@ def build_parser() -> argparse.ArgumentParser:
             "Absolute LOCAL folder, outside every Git tree, holding runtime-window database "
             "backups: one private folder per project with its manifest (pb worker backup). "
             "An empty value clears it. The operator's choice per host."
-        ),
-    )
-    command.add_argument(
-        "--transcriber-command",
-        default=None,
-        help=(
-            "Absolute path of the program this host runs for a board voice transcription job: it is "
-            "called as '<command> transcribe-job -', reads a speech.job.v1 job on stdin and writes a "
-            "speech.job-outcome.v1 outcome on stdout. Set, this host offers the 'transcriber' "
-            "capability (pb worker transcribe-job). An empty value clears it. The operator's choice."
         ),
     )
     timing = command.add_mutually_exclusive_group()
@@ -923,6 +914,23 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Request the descriptor's coordinator profile for a first or "
             "replacement Card."
+        ),
+    )
+    command.add_argument(
+        "--project-ref",
+        default="",
+        help=(
+            "Authorize this session's own Card for a further project: the "
+            "owner consents to a new Card that acts in that project only. The first "
+            "project uses the agent's own Card."
+        ),
+    )
+    command.add_argument(
+        "--forget",
+        action="store_true",
+        help=(
+            "With --project-ref: forget the profile of a project this agent left, "
+            "so it can take another. No consent is asked; the Card itself ends on the board."
         ),
     )
 
@@ -1496,22 +1504,6 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--prune", action="store_true", help="Keep only the newest backup, which must have passed verification; report only unless --apply.")
     command.add_argument("--all-clear", default="", help="With --prune: the evidence that the window's ALL CLEAR was verified (its receipt or message).")
     command.add_argument("--apply", action="store_true", help="With --prune: delete the older backups the manifest lists.")
-
-    command = worker_commands.add_parser(
-        "transcribe-job",
-        help=(
-            "On a transcriber host: claim this project's pending voice transcription jobs one at a time "
-            "(voice.job.claim), run the host's transcriber command on each, and attach its outcome "
-            "(voice.transcript.attach), until none is left. Run it for a voice_job_available notice. "
-            "The job's audio link is never printed."
-        ),
-    )
-    _host_config(command)
-    _agent_identity(command)
-    command.add_argument("--project-ref", required=True, help="The project whose voice jobs to drain.")
-    command.add_argument("--lease-seconds", type=int, default=None, help="Lease per claimed job, at most 3600; it must exceed --command-timeout by at least 120 s. Default: --command-timeout plus 120 s.")
-    command.add_argument("--max-jobs", type=int, default=20, help="Stop after this many jobs in one run (default 20).")
-    command.add_argument("--command-timeout", type=float, default=900.0, help="Seconds one transcriber run may take (default 900).")
 
     command = worker_commands.add_parser(
         "idle",
@@ -2462,7 +2454,6 @@ def _host_view(config: HostRelayConfig) -> dict[str, Any]:
             "protected_paths": list(config.workspace_sweep_protected),
         },
         "backups": {"root": config.backup_root},
-        "transcriber": {"command": config.transcriber_command},
         "workers": [worker.to_mapping() for worker in config.workers],
     }
 
@@ -2617,7 +2608,6 @@ def _host_command(args: Any) -> dict[str, Any]:
             workspace_sweep_auto_apply=getattr(args, "workspace_sweep_auto_apply", None),
             workspace_sweep_protected=getattr(args, "workspace_sweep_protect", None),
             backup_root=getattr(args, "backup_root", None),
-            transcriber_command=getattr(args, "transcriber_command", None),
             message_timing_until=getattr(args, "message_timing_until", None),
             message_timing_off=bool(getattr(args, "message_timing_off", False)),
             remove_disabled_channels=bool(getattr(args, "remove_disabled_channels", False)),
@@ -3046,45 +3036,43 @@ def _coordinate_command(args: Any) -> dict[str, Any]:
     refuse_unreadable_board_text(
         action, payload, argument="--payload-file" if getattr(args, "payload_file", "") else "--payload-json",
     )
+    if action == "project.knowledge.set":
+        _knowledge_set_preflight(args, str(args.object_ref or ""), payload)
     return _coordinate_invoke(args, action=action, object_ref=str(args.object_ref or ""), payload=payload)
 
 
-def _worker_transcribe_job(args: Any) -> dict[str, Any]:
-    """Drain this project's voice transcription jobs with the host's transcriber command (W1048)."""
+def _knowledge_set_preflight(args: Any, object_ref: str, payload: Mapping[str, Any]) -> None:
+    """Refuse a knowledge location pb can already tell is wrong, before the board is called (W1062, W1063).
 
-    from . import transcribe_job
+    The board checks the form only: it cannot read the project's hosts index,
+    which lives in the project's files. So a ``host:`` id is checked here
+    against ``hosts/hosts.yaml`` in this agent's clone, and nothing is sent
+    when it is not listed.
+    """
 
+    # The board takes the section nested: {"knowledge": {"location", "release"}, "expected_revision", ...}.
+    section = payload.get("knowledge") if isinstance(payload.get("knowledge"), Mapping) else {}
+    location = str(section.get("location") or "").strip()
+    if not location:
+        return
+    parsed_location = parse_location(location)
+    if parsed_location.kind != "host":
+        return
+    parsed = parse_ref(object_ref)
+    if parsed.kind != "project":
+        return  # require_coordinate_shape names the wrong object
+    identity = _identity(args)
     config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
-    command = str(getattr(config, "transcriber_command", "") or "")
-    if not command:
-        raise DomainError(
-            "transcriber_command_unset",
-            "This host has no transcriber command; the operator sets one with "
-            "pb host configure --transcriber-command <path>.",
-            status=409,
-        )
-    project_ref = str(args.project_ref or "")
-    command_timeout = float(getattr(args, "command_timeout", 900.0) or 900.0)
-    # The claim's lease must outlive the command, or a slow run loses the job to
-    # another transcriber and its attach is refused (W1048 review).
-    claim_payload: dict[str, Any] = {
-        "lease_seconds": transcribe_job.claim_lease_seconds(command_timeout, getattr(args, "lease_seconds", None)),
-    }
-
-    def claim() -> dict[str, Any]:
-        return _coordinate_invoke(args, action="voice.job.claim", object_ref=project_ref, payload=dict(claim_payload))
-
-    def attach(job_id: str, lease_id: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
-        return _coordinate_invoke(
-            args, action="voice.transcript.attach", object_ref=project_ref,
-            payload={"job_id": job_id, "lease_id": lease_id, "outcome": dict(outcome)},
-        )
-
-    return transcribe_job.drain(
-        command=command, claim=claim, attach=attach,
-        max_jobs=int(getattr(args, "max_jobs", 20) or 20),
-        command_timeout=command_timeout,
+    channel = config.worker(identity)
+    field = SharedFieldStore(config.field_root)
+    workspace, _, _ = agent_workspace(
+        config,
+        recorded=str(getattr(channel, "working_directory", "") or ""),
+        alias=str(getattr(channel, "worker_alias", "") or ""),
+        worker_name=str(getattr(channel, "worker_name", "") or ""),
     )
+    files = field.read_project_files(parsed.object_id) if field._project_path(parsed.object_id).exists() else {}
+    require_known_host(workspace, {"files": files.get("files") or []}, parsed_location.host_id)
 
 
 def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -6210,6 +6198,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 device=args.device,
                 replace_card=args.replace_card,
                 coordinator=args.coordinator,
+                project_ref=getattr(args, "project_ref", "") or "",
+                forget=bool(getattr(args, "forget", False)),
             )
         )
     if args.worker_command == "forget-card":
@@ -6590,8 +6580,6 @@ def _worker_command(args: Any) -> dict[str, Any]:
         }
     if args.worker_command == "backup":
         return _worker_backup(field, identity, args)
-    if args.worker_command == "transcribe-job":
-        return _worker_transcribe_job(args)
     if args.worker_command == "scratch":
         return _worker_scratch(identity, args)
     if args.worker_command == "workspace":
@@ -7510,6 +7498,18 @@ def _worker_project_context(
         else {"known": False}
     )
     files_fields: dict[str, Any] = files_context(workspace, files) if files.get("known") else {}
+    # W1063: the card's knowledge package section (W1062), as this agent sees it. Present only once
+    # the board has sent the section, so an older board reads as unknown, not as unset.
+    knowledge = field.read_project_knowledge(parsed.object_id) if on_host else {"known": False}
+    if knowledge.get("known"):
+        files_fields.update(
+            knowledge_context(
+                workspace,
+                {"files": files.get("files") or [], "knowledge": knowledge},
+                str(getattr(channel, "worker_alias", "") or ""),
+            )
+        )
+        files_fields["knowledge_revision"] = knowledge["knowledge_revision"]
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
     rules = _project_files_block(workspace, channel, parsed.object_id, files) if on_host else {}
     if files.get("known"):
@@ -8370,7 +8370,7 @@ def _limit_state_command(args: argparse.Namespace, *, stdin: Any = None) -> int:
         payload = json.loads(raw) if raw.strip() else {}
     except (OSError, ValueError) as exc:
         print(f"limit state not recorded: payload unreadable ({exc})", file=sys.stderr)
-        print("limit unknown")
+        print("usage unknown")
         return 0
     observed_at = utc_now()
     if args.source == "stop-failure":

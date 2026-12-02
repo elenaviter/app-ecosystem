@@ -36,6 +36,10 @@ PROJECT_AGENT_CARD_DETACH = "project.agent_card.detach"
 PROJECT_AGENT_CARD_APPLY_PROFILE = "project.agent_card.apply_profile"
 # W1055: an agent's move to a new Card ends its replaced Card in the same project transaction.
 PROJECT_AGENT_CARD_REVOKE_REPLACED = "project.agent_card.revoke_replaced"
+# W1060: a further project's agent Card is linked once, by its owner, which stamps its scope,
+# and is ended (not merely unlinked) when the agent leaves that project.
+PROJECT_AGENT_CARD_ATTACH_SCOPED = "project.agent_card.attach_scoped"
+PROJECT_AGENT_CARD_REVOKE_SCOPED = "project.agent_card.revoke_scoped"
 PROJECT_INVITATION_CONTROL_CREATE = "project.invitation_control.create"
 PROJECT_INVITATION_CONTROL_READ = "project.invitation_control.read"
 PROJECT_INVITATION_CONTROL_UPDATE = "project.invitation_control.update"
@@ -84,6 +88,8 @@ PROJECT_PERSON_CONTROL_OPERATIONS = frozenset(
         PROJECT_AGENT_CARD_DETACH,
         PROJECT_AGENT_CARD_APPLY_PROFILE,
         PROJECT_AGENT_CARD_REVOKE_REPLACED,
+        PROJECT_AGENT_CARD_ATTACH_SCOPED,
+        PROJECT_AGENT_CARD_REVOKE_SCOPED,
         *PROJECT_INVITATION_CONTROL_OPERATIONS,
     }
 )

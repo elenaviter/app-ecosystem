@@ -8,7 +8,9 @@ from typing import Any, Sequence
 from ..contract.errors import PERMANENT_CREDENTIAL_CODES, DomainError
 from ..contract.runtime_account import normalize_runtime_account
 from .credential_refusal import RECONNECT_CODES, requires_browser_reconnect as _requires_browser_reconnect
-from .host_config import HostRelayConfig, WorkerChannelConfig
+from .agent_session import project_profile_name
+from .host_config import HostRelayConfig, WorkerChannelConfig, remove_worker_project_profile, set_worker_project_profile
+from ..contract.worker_identity import WorkerSessionIdentity
 from .runtime_account import read_runtime_account
 
 
@@ -22,15 +24,18 @@ def _worker_client_name(
     channel: WorkerChannelConfig,
     *,
     coordinator: bool = False,
+    project_ref: str = "",
 ) -> str:
     # W304 finding 22: a Card's title leads with who it is (the alias), not
     # with the tool that registered it; the session id stays, for the exact
     # address.
     role = "coordinator" if coordinator else "worker"
     session = f"{channel.runtime_kind}:{channel.runtime_session_id}"
+    # W1060: a further project's Card names its project, so the owner consents to exactly it.
+    project = f" · {project_ref}" if project_ref else ""
     if channel.worker_alias:
-        return f"{channel.worker_alias} · Problem Board {role} · {session}"
-    return f"Problem Board {role} · {session}"
+        return f"{channel.worker_alias} · Problem Board {role}{project} · {session}"
+    return f"Problem Board {role}{project} · {session}"
 
 
 def _worker_client_metadata(
@@ -39,6 +44,7 @@ def _worker_client_metadata(
     *,
     coordinator: bool = False,
     runtime_account: Mapping[str, Any] | None = None,
+    project_ref: str = "",
 ) -> dict[str, Any]:
     """Public correlation facts asserted by this enrolled worker.
 
@@ -62,6 +68,8 @@ def _worker_client_metadata(
             "coordinator" if coordinator else "worker"
         ),
     }
+    if project_ref:
+        metadata["kdcube_project_ref"] = project_ref
     account = normalize_runtime_account(runtime_account)
     if account:
         metadata["kdcube_agent_account"] = account
@@ -203,7 +211,7 @@ def authorization_command(
 def _matching_channel(
     config: HostRelayConfig, profile_name: str
 ) -> WorkerChannelConfig:
-    matches = [channel for channel in config.workers if channel.profile == profile_name]
+    matches = [channel for channel in config.workers if profile_name in channel.all_profiles()]
     if len(matches) != 1:
         raise DomainError(
             "work_relay_authorization_profile_not_enrolled",
@@ -373,8 +381,66 @@ async def authorize_worker_profile(
     device: bool = False,
     replace_card: bool = False,
     coordinator: bool = False,
+    project_ref: str = "",
+    forget: bool = False,
 ) -> dict[str, Any]:
-    """Authorize one enrolled channel from the user's interactive desktop."""
+    """Authorize one enrolled channel from the user's interactive desktop.
+
+    W1060: with ``project_ref`` it authorizes this session's own Card for that
+    further project: a new Card under its own profile, which the owner consents
+    to on their device, recorded on the channel once the consent succeeds.
+    """
+
+    project = str(project_ref or "").strip()
+    if forget and not project:
+        raise DomainError(
+            "work_relay_project_profile_forget_arguments",
+            "--forget names the project left: pass --project-ref.",
+            status=400,
+        )
+    if not project:
+        return await _authorize_worker_profile(
+            config_path, profile_name=profile_name, wait_seconds=wait_seconds, no_open=no_open,
+            callback_port=callback_port, device=device, replace_card=replace_card, coordinator=coordinator)
+    if coordinator:
+        raise DomainError(
+            "work_relay_project_profile_coordinator",
+            "A coordinator attends only its own project, so it never takes a Card for another one.",
+            status=409,
+        )
+    path = Path(config_path).expanduser().resolve()
+    config = HostRelayConfig.load(path)
+    channel = _matching_channel(config, profile_name)
+    identity = WorkerSessionIdentity.create(channel.runtime_kind, channel.runtime_session_id)
+    if forget:
+        # W1060 R1: a left project's profile frees its slot; nothing is asked of the owner.
+        _updated, removed = remove_worker_project_profile(path, identity=identity, project_ref=project)
+        return {"project_ref": project, "forgotten_profile": removed,
+                "rule": "Forgotten: this agent may take another further project." if removed
+                else "This agent kept no profile for that project; nothing changed."}
+    project_profile = channel.project_profiles.get(project) or project_profile_name(
+        identity, config.profile_scope, project)
+    result = await _authorize_worker_profile(
+        path, profile_name=project_profile, wait_seconds=wait_seconds, no_open=no_open,
+        callback_port=callback_port, device=device, replace_card=replace_card,
+        channel=channel, project_ref=project)
+    set_worker_project_profile(path, identity=identity, project_ref=project, profile=project_profile)
+    return {**result, "project_ref": project, "project_profile": project_profile}
+
+
+async def _authorize_worker_profile(
+    config_path: str | Path,
+    *,
+    profile_name: str,
+    wait_seconds: float = 600.0,
+    no_open: bool = False,
+    callback_port: int | None = None,
+    device: bool = False,
+    replace_card: bool = False,
+    coordinator: bool = False,
+    channel: WorkerChannelConfig | None = None,
+    project_ref: str = "",
+) -> dict[str, Any]:
 
     path = Path(config_path).expanduser().resolve()
     if device and (no_open or callback_port is not None):
@@ -384,7 +450,8 @@ async def authorize_worker_profile(
             status=400,
         )
     config = HostRelayConfig.load(path)
-    channel = _matching_channel(config, profile_name)
+    if channel is None:
+        channel = _matching_channel(config, profile_name)
     try:
         from connection_hub.caller.paths import StatePaths
         from connection_hub.caller.services import build_caller_services
@@ -592,12 +659,14 @@ async def authorize_worker_profile(
             client_name=_worker_client_name(
                 channel,
                 coordinator=coordinator,
+                project_ref=project_ref,
             ),
             client_metadata=_worker_client_metadata(
                 config,
                 channel,
                 coordinator=coordinator,
                 runtime_account=runtime_account,
+                project_ref=project_ref,
             ),
             timeout_seconds=max(30.0, min(float(wait_seconds), 1800.0)),
             **options,

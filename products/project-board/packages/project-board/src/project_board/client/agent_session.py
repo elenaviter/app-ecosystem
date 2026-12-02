@@ -93,4 +93,23 @@ def default_profile_name(
     return f"problem-board-{runtime}-{digest}"
 
 
-__all__ = ["RUNTIME_SESSION_ENV", "default_profile_name", "resolve_agent_session"]
+def project_profile_name(
+    identity: WorkerSessionIdentity, target_scope: str, project_ref: str
+) -> str:
+    """The Connection Hub profile of one session's Card for one further project (W1060).
+
+    An agent's first project uses its base profile; each further project gets a
+    new Card by the owner's consent, held under its own profile so the relay can
+    present that project's bearer for that project's calls only.
+    """
+
+    project = str(project_ref or "").strip()
+    if not project:
+        raise DomainError("field_project_ref_required", "A project profile needs a project.")
+    material = f"{identity.worker_identity}\0{str(target_scope or '').strip()}\0project:{project}"
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:12]
+    runtime = "claude" if identity.runtime_kind == "claude-code" else identity.runtime_kind
+    return f"problem-board-{runtime}-p-{digest}"
+
+
+__all__ = ["RUNTIME_SESSION_ENV", "default_profile_name", "project_profile_name", "resolve_agent_session"]
