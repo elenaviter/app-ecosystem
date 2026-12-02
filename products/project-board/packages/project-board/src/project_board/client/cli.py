@@ -3116,7 +3116,8 @@ def _knowledge_set_preflight(args: Any, object_ref: str, payload: Mapping[str, A
     workspace = _project_folder(workspace, channel, object_ref)
     files = field.read_project_files(parsed.object_id) if field._project_path(parsed.object_id).exists() else {}
     for host_id in dict.fromkeys(host_ids):
-        require_known_host(workspace, {"files": files.get("files") or []}, host_id)
+        require_known_host(workspace, {"files": files.get("files") or [],
+                                       "knowledge": field.read_project_knowledge(parsed.object_id)}, host_id)
 
 
 def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -7661,7 +7662,8 @@ def _worker_project_context(
         )
         files_fields["knowledge_revision"] = knowledge["knowledge_revision"]
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
-    rules = _project_files_block(workspace, channel, parsed.object_id, files) if on_host else {}
+    rules = (_project_files_block(workspace, channel, parsed.object_id, files, knowledge=knowledge,
+                                  knowledge_fields=files_fields) if on_host else {})
     if files.get("known"):
         card_fields: dict[str, Any] = {"project_card": "known", "project_goal": files["goal"]}
     else:
@@ -7815,15 +7817,37 @@ def _procedure_targets(args: Any) -> tuple[list[str], str]:
     return [kind for kind in PROCEDURE_TARGETS if kind in kinds], "host_channels"
 
 
-def _project_files_block(workspace: str, channel: Any, project_id: str, files: Mapping[str, Any]) -> dict[str, Any]:
+# W1066: why a project's package cannot be read here, by W1063 state, for the one line the block then holds.
+_PACKAGE_ABSENT_REASONS = {
+    "missing": "the folder is not in this agent's clone; pull the repository.",
+    "not_cloned": "this agent has no clone of its repository; clone it into this workspace.",
+    "elsewhere": "it is a folder on another host, read only there.",
+    "host_unmatched": "this agent is in no host's agents list in hosts/hosts.yaml.",
+    "host_unknown": "its host is not in the project's hosts index.",
+    "hosts_index_missing": "the project's hosts index is not readable here.",
+    "invalid": "the stored location does not parse in this pb; update pb.",
+}
+
+
+def _project_files_block(workspace: str, channel: Any, project_id: str, files: Mapping[str, Any], *,
+                         knowledge: Mapping[str, Any] | None = None,
+                         knowledge_fields: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """W802: write, refresh or remove the workspace's project-files block; never fails the calling command.
 
     Operator, 2026-10-13: "CLAUDE.md / AGENTS.md made from project file (which we have multiple of them).",
     "and in case of new project even NONE", "the folders must be aliases".
+
+    W1066 (design note and amendment 1): while the card lists project files, they make the block, so a project
+    with no package is unchanged. Once the card lists none and a knowledge location is set, the block comes from
+    the package's project area; when this agent cannot read it, the block says so in one line. There is no
+    fallback to the card: a migrated card has nothing left to fall back to.
     """
 
+    from .project_area import read_project_area
     from .project_files import listed_file
-    from .workspace_instructions import ensure_project_files_block, remove_legacy_rules
+    from .workspace_instructions import (
+        ensure_project_files_block, remove_legacy_rules, render_package_absent_body, render_package_body,
+    )
 
     runtime_kind = str(getattr(channel, "runtime_kind", "") or "")
     alias = str(getattr(channel, "worker_alias", "") or "")
@@ -7836,7 +7860,29 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                 return {}
             state = remove_legacy_rules(workspace)
             return {"state": state["state"], "written": state["written"]} if state["written"] else {}
-        rows = [listed_file(workspace, row) for row in files.get("files") or [] if isinstance(row, Mapping)]
+        listed = [row for row in files.get("files") or [] if isinstance(row, Mapping)]
+        location = str((knowledge or {}).get("location") or "").strip() if (knowledge or {}).get("known") else ""
+        # Only a git: package is read here; a host: location keeps the card's behaviour (amendment 1, F1).
+        if not listed and location.startswith("git:"):
+            area = read_project_area(workspace, knowledge or {})
+            state_name = str((knowledge_fields or {}).get("knowledge_state") or "missing")
+            if area is not None:
+                body = render_package_body(area, runtime_kind, location=location)
+            elif state_name in ("present", "unset"):
+                # A package here without a project area yet (a new project): no block, as with no files at all
+                # (operator, 2026-10-13: "and in case of new project even NONE").
+                body = ""
+            else:
+                body = render_package_absent_body(
+                    location=location, state=state_name,
+                    reason=_PACKAGE_ABSENT_REASONS.get(state_name, "it is not readable from this host."))
+            state = ensure_project_files_block(
+                workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
+                files_revision=int(files.get("files_revision") or 0), files=[], body=body,
+                knowledge_revision=int((knowledge or {}).get("knowledge_revision") or 0),
+            )
+            return {key: state[key] for key in ("state", "written") if key in state} | {"source": "package"}
+        rows = [listed_file(workspace, row) for row in listed]
         state = ensure_project_files_block(
             workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
             files_revision=int(files.get("files_revision") or 0), files=rows,
