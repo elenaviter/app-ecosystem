@@ -48,7 +48,7 @@ from kdcube_ai_app.apps.chat.sdk.solutions.named_services_providers import (
     dispatch_named_service_api_request,
 )
 from kdcube_ai_app.infra.plugin.bundle_loader import api, bundle_entrypoint, bundle_id, cron, mcp, ui_widget
-from kdcube_ai_app.infra.secrets import ephemeral_secret_store
+from kdcube_ai_app.infra.redis.one_time_state import RedisOneTimeStatePayloadStore
 from connection_hub.delegated_credentials.cards.cache import DelegatedCardRuntimeCache
 from connection_hub.delegated_credentials.cards.composition import (
     CardTransactionsUnavailable,
@@ -2282,13 +2282,18 @@ def _delegated_to_kdcube_oauth_state_store(entrypoint: Any) -> RedisOAuthStateSt
     tenant, project = _runtime_tenant_project(entrypoint)
     settings = get_settings()
     redis = getattr(entrypoint, "redis", None) or get_async_redis_client(settings.REDIS_URL)
+    prefix = f"kdcube:connection-hub:{tenant}:{project}:delegated-to-kdcube:oauth-state"
+    # The attempt payload stays in Redis with the attempt's TTL, sealed with the
+    # account-connect state secret. Never the deployment's secret provider: it
+    # has no expiry, bills per record, and abandoned attempts accumulate there.
     return RedisOAuthStateStore(
         redis,
-        prefix=f"kdcube:connection-hub:{tenant}:{project}:delegated-to-kdcube:oauth-state",
-        secret_store=ephemeral_secret_store(
-            namespace="login-attempts",
-            settings=settings,
-            bundle_id=_entrypoint_bundle_id(entrypoint),
+        prefix=prefix,
+        secret_store=RedisOneTimeStatePayloadStore(
+            redis,
+            prefix=prefix,
+            namespace="account-connect",
+            seal_secret=lambda: _delegated_to_kdcube_oauth_state_secret(entrypoint),
         ),
     )
 

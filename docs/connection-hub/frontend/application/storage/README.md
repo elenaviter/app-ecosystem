@@ -337,18 +337,22 @@ affected OAuth credential or in-flight protocol. It must never produce an
 implicit allow. Durable card/catalog state can restore authority documents,
 but it cannot recreate a lost bearer binding or credential handle.
 
-Account-connect state is a split record rather than Redis protocol authority.
-Its secret-bearing payload is stored under the deployment's short-lived
-`login-attempts` namespace. The Redis pointer is transactionally claimed once
-and includes the creating server `run_id`. Local deployments use the host
-vault. AWS deployments use one Secrets Manager record per attempt under
-`<deployment-prefix>/runtime/login-attempts/`, deleted with
-`ForceDeleteWithoutRecovery` after claim or expiry.
-Expiry cleanup is bounded background work: one scan per namespace and runtime
-process every five minutes, with at most three AWS Secrets Manager pages per
-pass. The host-vault inventory is sorted and refuses inventories above its
-1,024-name response limit instead of silently returning a partial cleanup set.
-Direct claim and deletion remain independent of this best-effort sweep.
+Account-connect state is a split record of two Redis keys, both with the
+attempt's TTL. The Redis pointer is transactionally claimed once and includes
+the creating server `run_id`. The payload is a separate Redis value sealed with
+AES-GCM under a key derived from the account-connect state secret
+(`connections.delegated_to_kdcube.oauth_state_secret`), using the platform's
+`RedisOneTimeStatePayloadStore` (namespace `account-connect`). It is deleted
+after the claim, and an abandoned attempt simply expires.
+
+The payload is deliberately not kept in the deployment's secret provider. A
+secret manager has no expiry and bills each record for a month, so attempts
+nobody completes would accumulate there. Releases before this one wrote one
+record per attempt to the `login-attempts` runtime namespace; those leftovers
+are removed by the provider's best-effort purge or by the operator.
+
+This needs a platform release that ships
+`kdcube_ai_app.infra.redis.one_time_state`.
 
 Connection Hub also uses Redis as a short-lived selector cache for
 request-authenticator metadata:
