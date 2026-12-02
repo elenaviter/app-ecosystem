@@ -457,9 +457,16 @@ class CardLinks:
                 outcome = state
                 end = {"link_id": link.link_id, "state": state,
                        **({"code": _safe_code(exc.code)} if state == "refused" else {})}
+                # W1083 live (2 Dec, try 4): the owner saw "Refused" and no one could tell why. The code and the step
+                # it came from are logged here (never the message text, which may quote a URL).
+                LOG.warning("card link %s link=%s code=%s step=%s status=%s", state, link.link_id, exc.code,
+                            str((getattr(exc, "details", None) or {}).get("step") or ""),
+                            getattr(exc, "status", ""))
         except Exception as exc:  # noqa: BLE001 - the board must hear the end, never the text
             outcome = "refused"
             end = {"link_id": link.link_id, "state": "refused", "code": _safe_code(str(getattr(exc, "code", "") or ""))}
+            LOG.warning("card link refused link=%s code=%s error=%s", link.link_id, end["code"], type(exc).__name__,
+                        exc_info=True)
         if end is not None and not stopped:
             for task, _payload in pending:   # the prompt before any end state
                 try:

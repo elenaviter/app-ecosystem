@@ -1477,3 +1477,28 @@ def test_the_relay_hands_its_own_card_call_to_the_authorization(tmp_path, monkey
 
     asyncio.run(scenario())
     assert callable(seen.get("own_card_call"))
+
+
+@pytest.mark.parametrize("failure, code", [
+    (DomainError("work_worker_project_card_limit", "x", status=409, details={"step": "project.worker.card_ready"}),
+     "work_worker_project_card_limit"),
+    (RuntimeError("boom"), "work_relay_card_link_failed"),
+])
+def test_a_refusal_is_logged_with_its_code_and_reported_with_it(tmp_path, caplog, failure, code):
+    """W1083 live (2 Dec, try 4): the dialog said "Refused" and nothing said why. The relay logs the code (and the
+    step) and sends it in the refused report."""
+
+    import logging
+
+    h = Harness(tmp_path)
+
+    async def scenario():
+        h.start(_link(), h.authorize(failure))
+        await _settle(h.links.tasks["link-1"])
+
+    with caplog.at_level(logging.WARNING, logger="project_board.client.card_link"):
+        asyncio.run(scenario())
+    assert {"link_id": "link-1", "state": "refused", "code": code} in h.reports
+    assert f"link=link-1 code={code}" in caplog.text
+    if isinstance(failure, DomainError):
+        assert "step=project.worker.card_ready" in caplog.text
