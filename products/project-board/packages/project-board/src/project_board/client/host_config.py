@@ -19,6 +19,33 @@ from .journals import repository_entries, repository_entry
 from .message_timing import MessageTimingConfig
 
 
+# W1060: an agent attends at most 3 projects of its owner (operator, 2 Dec): the
+# first on its base Card, at most two more on Cards of their own.
+MAX_PROJECT_PROFILES = 2
+
+
+def _project_profiles(value: Any, *, base: Any) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise DomainError("work_relay_config_invalid", "worker.project_profiles must be an object.")
+    result: dict[str, str] = {}
+    for raw_project, raw_profile in value.items():
+        project = str(raw_project or "")
+        if not project or project != project.strip() or len(project) > 256 or not project.isprintable():
+            raise DomainError("work_relay_config_invalid", "worker.project_profiles names an invalid project.")
+        result[project] = component(_required(raw_profile, "worker.project_profiles"), field="profile")
+    profiles = list(result.values())
+    if len(profiles) != len(set(profiles)) or str(base or "") in profiles:
+        raise DomainError(
+            "work_relay_config_invalid",
+            "Each project profile is distinct from the base profile and from every other project's.",
+        )
+    if len(result) > MAX_PROJECT_PROFILES:
+        raise DomainError("work_relay_config_invalid", "An agent attends at most 3 projects.")
+    return result
+
+
 def _message_timing_config(value: Any) -> MessageTimingConfig:
     try:
         return MessageTimingConfig.from_mapping(value)
@@ -198,6 +225,17 @@ class WorkerChannelConfig:
     # ({config_dir, email, account_id, executable, bound_by, bound_at}) or
     # why it is not ({state, reason}); see claude_profile.
     claude_profile: Mapping[str, Any] = field(default_factory=dict)
+    # W1060: this session's Card per further project ({project_ref: profile}).
+    # The first project uses ``profile``; each further one has its own Card from
+    # the owner's consent, so its bearer is presented for that project only.
+    project_profiles: Mapping[str, str] = field(default_factory=dict)
+
+    def all_profiles(self) -> tuple[str, ...]:
+        return (self.profile, *self.project_profiles.values())
+
+    def profile_for(self, project_ref: str) -> str:
+        """The profile whose Card acts in ``project_ref``: its own, else the base."""
+        return self.project_profiles.get(str(project_ref or "").strip(), self.profile)
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "WorkerChannelConfig":
@@ -247,6 +285,7 @@ class WorkerChannelConfig:
             working_directory=working_directory,
             runtime_launch=dict(value.get("runtime_launch") or {}) if isinstance(value.get("runtime_launch"), Mapping) else {},
             claude_profile=dict(value.get("claude_profile") or {}) if isinstance(value.get("claude_profile"), Mapping) else {},
+            project_profiles=_project_profiles(value.get("project_profiles"), base=value.get("profile")),
         )
         return result
 
@@ -267,6 +306,7 @@ class WorkerChannelConfig:
             ),
             **({"runtime_launch": dict(self.runtime_launch)} if self.runtime_launch else {}),
             **({"claude_profile": dict(self.claude_profile)} if self.claude_profile else {}),
+            **({"project_profiles": dict(self.project_profiles)} if self.project_profiles else {}),
         }
 
 
@@ -386,7 +426,7 @@ class HostRelayConfig:
             if isinstance(item, Mapping)
         )
         identities = [worker.worker_identity for worker in workers]
-        profiles = [worker.profile for worker in workers]
+        profiles = [profile for worker in workers for profile in worker.all_profiles()]
         if len(identities) != len(set(identities)) or len(profiles) != len(set(profiles)):
             raise DomainError(
                 "work_relay_config_invalid",
@@ -1380,8 +1420,93 @@ def set_worker_claude_profile(
         return updated
 
 
+def set_worker_project_profile(
+    config_path: str | Path,
+    *,
+    identity: WorkerSessionIdentity,
+    project_ref: str,
+    profile: str,
+) -> WorkerChannelConfig:
+    """Record the profile of this session's own Card for one further project (W1060)."""
+
+    path = Path(config_path).expanduser().resolve()
+    project = str(project_ref or "").strip()
+    with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
+        value = read_json(path)
+        config = HostRelayConfig.from_mapping(value, path=path)
+        existing = config.worker(identity)
+        if existing is None:
+            raise DomainError(
+                "work_relay_worker_not_enrolled",
+                "This session is not enrolled on this host.",
+                status=404,
+            )
+        if existing.project_profiles.get(project) == profile:
+            return existing
+        if project not in existing.project_profiles and len(existing.project_profiles) >= MAX_PROJECT_PROFILES:
+            raise DomainError(
+                "work_relay_project_profile_limit",
+                "An agent attends at most 3 projects: its first on its own Card and two more on Cards of their own.",
+                status=409,
+                details={"projects": sorted(existing.project_profiles)},
+            )
+        updated = replace(existing, project_profiles={**existing.project_profiles, project: profile})
+        # Validate the whole host config with the new profile before writing it.
+        value["workers"] = [
+            updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
+            for worker in config.workers
+        ]
+        HostRelayConfig.from_mapping(value, path=path)
+        value["updated_at"] = utc_now()
+        atomic_write_json(path, value)
+        return updated
+
+
+def remove_worker_project_profile(
+    config_path: str | Path,
+    *,
+    identity: WorkerSessionIdentity,
+    project_ref: str,
+) -> tuple[WorkerChannelConfig, str]:
+    """Forget the profile of a project this agent left; return the channel and the profile removed (W1060 R1).
+
+    The Card itself ends on the board (the owner's unlink revokes it); this
+    frees the channel's slot so the agent can take another further project.
+    Forgetting a project with no profile changes nothing and returns "".
+    """
+
+    path = Path(config_path).expanduser().resolve()
+    project = str(project_ref or "").strip()
+    with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
+        value = read_json(path)
+        config = HostRelayConfig.from_mapping(value, path=path)
+        existing = config.worker(identity)
+        if existing is None:
+            raise DomainError(
+                "work_relay_worker_not_enrolled",
+                "This session is not enrolled on this host.",
+                status=404,
+            )
+        removed = existing.project_profiles.get(project, "")
+        if not removed:
+            return existing, ""
+        updated = replace(
+            existing,
+            project_profiles={key: item for key, item in existing.project_profiles.items() if key != project},
+        )
+        value["workers"] = [
+            updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
+            for worker in config.workers
+        ]
+        HostRelayConfig.from_mapping(value, path=path)
+        value["updated_at"] = utc_now()
+        atomic_write_json(path, value)
+        return updated, removed
+
+
 __all__ = [
     "DEFAULT_CONTROL_KINDS",
+    "MAX_PROJECT_PROFILES",
     "HOST_CONFIG_POINTER_SCHEMA",
     "HOST_CONFIG_SCHEMA",
     "CONFIG_ENV",
@@ -1401,6 +1526,8 @@ __all__ = [
     "selection_arguments",
     "set_worker_channel_state",
     "set_worker_claude_profile",
+    "remove_worker_project_profile",
+    "set_worker_project_profile",
     "target_pointer_path",
     "update_host_config",
 ]
