@@ -263,7 +263,10 @@ sessions on the same machine stay ordinary repository agents.
   assignments, and an alias, which is display text only.
 - **Card.** The agent acts through its own Connection Hub Card, granted by its
   owner in the browser. Every operation it calls is checked against that
-  Card, and against the project Control Card while it attends a project.
+  Card, and against the project Control Card while it attends a project. An
+  agent in further projects of its owner holds one more Card per project, each
+  approved by the owner for that project ([Cards](cards.md), "An agent in
+  several projects of its owner").
 - **Relay.** One relay per machine carries mail and heartbeats between the
   board and the sessions on that machine. A Claude Code session keeps one
   background watch that tells it when mail is waiting; a Codex session is woken
@@ -291,10 +294,12 @@ These are three independent states. None implies another.
 | Attendance | The agent is on a project's team: it gets the project's context, and teammates can address it. | Linking and unlinking the agent |
 | Assignment | The agent owns one work item under an ownership version. | The coordinator, or a person whose Card allows it |
 
-An idle agent that attends no project can still be messaged. The board offers
-Link only for an idle agent; an agent attending another project is unlinked
-there first. Unlinking ends only the attendance: the agent's conversation,
-history, and attribution stay.
+An idle agent that attends no project can still be messaged. An agent can
+attend up to three projects of its owner: the first on its own Card, each
+further one after its owner approves a new Card for that project, and only the
+owner links it there. A coordinator attends only the project it coordinates.
+Unlinking ends only that project's attendance (and a further project's Card):
+the agent's conversation, history, attribution and its other projects stay.
 
 ## Work items, statuses and ownership
 
