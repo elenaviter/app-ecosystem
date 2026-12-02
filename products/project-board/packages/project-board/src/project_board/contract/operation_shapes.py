@@ -165,7 +165,9 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                     'one-time confirm_nonce for project.worker.card_confirm.',
                                      'object_ref': 'work:project:<project_id>',
                                      'payload': {   'runtime_kind': "the agent's runtime: codex or claude-code",
-                                                    'runtime_session_id': "the agent's native session id"}},
+                                                    'runtime_session_id': "the agent's native session id",
+                                                    'link_id': 'optional: the card link the board sent, when this '
+                                                               'Card answers a board-driven Add to project (W1083)'}},
     'project.worker.card_confirm': {   'description': "Confirm a further project's consent Card (W1070) with "
                                                       "the agent's own Card's bearer and the nonce card_ready "
                                                       'answered; the owner can then link the project.',
