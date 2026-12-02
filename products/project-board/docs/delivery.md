@@ -292,8 +292,14 @@ Until it is finished, the send does not count as sent. A refusal still lets
 the same key send again. A relay that refuses the row releases the key while
 holding the outbox lock, and the send keeps that lock from publishing the row
 to writing its final receipt, so the receipt can never bring a released key
-back. If a retry finds its row already refused or ignored, it releases the key
-itself and sends anew; that row is never published again.
+back. Every retry first checks the row its key names. If it is refused or
+ignored (settlement may have stopped before releasing the key), the retry
+releases the key and sends anew, and that row is never published again.
+Otherwise different content is refused as a conflict before anything is
+published. The row's settled record decides even while a stale in-flight copy
+of it remains (a stop inside settlement), and releasing a key removes a receipt
+only when that receipt names the row being settled, so an old row settled late
+never releases a newer delivery under the same key.
 
 **A send names exactly one recipient.** `pb worker send --recipient` takes
 one value. Giving it twice with different values is refused before anything is
