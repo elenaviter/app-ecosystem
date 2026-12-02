@@ -9409,6 +9409,34 @@ class SharedFieldStore:
             ):
                 root = worker_root
                 mail_project = ""
+        if not (root / "leased" / name).exists():
+            # W1098: an agent in several projects settles a message where it lives. Without a project the
+            # attended projects' mailboxes are searched; a project named that is not where the lease lives
+            # is refused, never settled for the named project.
+            try:
+                attended = self.read_worker(clean_worker).get("attended_project_refs") or []
+            except DomainError:
+                attended = []
+            for ref in sorted(str(item) for item in attended if str(item or "").strip()):
+                other = ref[len("work:project:"):] if ref.startswith("work:project:") else ref
+                if not other or other == clean_project:
+                    continue
+                candidate = self._mail_root(other, clean_worker)
+                if not (candidate / "leased" / name).exists():
+                    continue
+                if clean_project:
+                    _LOGGER.warning("mail settle refused worker=%s message=%s code=field_mail_project_mismatch "
+                                   "named=%s lives_in=%s", clean_worker, parsed.object_id, clean_project, other)
+                    raise DomainError(
+                        "field_mail_project_mismatch",
+                        f"This message belongs to work:project:{other}, not work:project:{clean_project}: settle "
+                        "it without --project-ref, or name its own project.",
+                        status=409,
+                        details={"message_ref": message_ref, "project_ref": f"work:project:{clean_project}",
+                                 "message_project_ref": f"work:project:{other}"},
+                    )
+                root, mail_project = candidate, other
+                break
         source = root / "leased" / name
         with exclusive_lock(root / ".mail.lock"):
             # The terminal row is committed before publishing the outbox. Retry
@@ -9537,8 +9565,12 @@ class SharedFieldStore:
         payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
         command_ref = str(payload.get("command_ref") or "")
         if command_ref and outcome != "obsolete":
+            # W1098: the board settlement goes under the project the message lives in (that project's Card),
+            # never the one the settle command named.
+            _LOGGER.info("mail settle control worker=%s message=%s project=%s", clean_worker, parsed.object_id,
+                        mail_project or "-")
             settlement = self.enqueue_control_settlement(
-                clean_project,
+                mail_project,
                 worker_name=clean_worker,
                 command_ref=command_ref,
                 message_ref=str(row.get("message_ref") or ""),

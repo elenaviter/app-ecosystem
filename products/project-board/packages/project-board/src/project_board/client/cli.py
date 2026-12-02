@@ -3249,6 +3249,7 @@ def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict
     _raise_if_channel_not_usable(path, channel)
     # W1060 R4: the project a record-kind call is for, so it carries that project's Card.
     card_project_ref = str(getattr(args, "card_project_ref", "") or "").strip()
+    card_project_ref = _coordinate_folder_project(config, identity, action, object_ref, payload, card_project_ref)
     if str(getattr(args, "route", "relay") or "relay") == "direct":
         named = card_project_ref or (object_ref if object_ref.startswith("work:project:") else "")
         return asyncio.run(
@@ -7603,7 +7604,7 @@ def _attended_project_ref(field: SharedFieldStore, worker_name: str) -> str:
 
 # W1098: the worker commands that act for one project and take it from the folder when none is named. The GitHub
 # key session (push, gh, the git credential helper) resolves the same way.
-FOLDER_PROJECT_COMMANDS = frozenset({"send"})
+FOLDER_PROJECT_COMMANDS = frozenset({"send", "journal-search"})   # W1098 audit gap 3: the journal of the folder's project
 
 
 def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd: str | Path | None = None) -> str:
@@ -7655,6 +7656,47 @@ def _folder_project(config: Any, identity: Any, field: SharedFieldStore,
     # --project-ref there wins (review of #1042: a default, not a lock).
     first = sorted(ref for ref in attended if ref not in further and not channel.uses_project_folder(ref))
     return (first[0] if len(first) == 1 else ""), False
+
+
+def _coordinate_folder_project(config: Any, identity: Any, action: str, object_ref: str, payload: Any,
+                               named: str) -> str:
+    """The project a multi-project agent's ``pb coordinate`` call is for when it names none (W1098 audit, gap 2).
+
+    A call that names a project (``--project-ref``, a project object, or ``payload.project_ref``) keeps it. Else
+    the folder it runs in names the project, so a call on a record (an item, a control, a report) carries that
+    project's Card. Outside the agent's folder such a call is refused with the attended projects: it would go
+    with the agent's first Card. A single-project agent, ``card_confirm`` and calls on the worker itself are
+    unchanged.
+    """
+
+    from_payload = str(payload.get("project_ref") or "").strip() if isinstance(payload, Mapping) else ""
+    if named or object_ref.startswith("work:project:") or from_payload or action == CARD_CONFIRM_ACTION:
+        return named
+    channel = config.worker(identity)
+    if channel is None or not getattr(channel, "project_profiles", None):
+        return named
+    field = SharedFieldStore(config.field_root)
+    folder = _folder_project_ref(config, identity, field)
+    log = logging.getLogger(__name__)
+    if folder:
+        log.info("pb project resolved worker_name=%s source=folder project=%s action=%s",
+                 identity.worker_name, folder, action)
+        return folder
+    if object_ref.startswith("work:") and not object_ref.startswith("work:worker:"):
+        try:
+            attended = sorted(str(ref) for ref in field.read_worker(identity.worker_name).get("attended_project_refs")
+                              or [] if str(ref or "").strip())
+        except DomainError:
+            attended = []
+        log.warning("pb project resolution refused worker_name=%s code=field_project_ref_required step=coordinate "
+                    "action=%s", identity.worker_name, action)
+        raise DomainError(
+            "field_project_ref_required",
+            "This agent works in several projects and this call names a record of one of them: run it in that "
+            "project's folder, or add --project-ref.",
+            details={"attended_project_refs": attended, "action": action},
+        )
+    return named
 
 
 def _resolve_project_ref(args: Any, config: Any, field: SharedFieldStore, identity: Any, *, required: bool,
