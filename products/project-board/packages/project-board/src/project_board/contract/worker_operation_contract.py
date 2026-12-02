@@ -119,6 +119,29 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    # W1091 (slice 3): a person's machines and their settings (name, transcribe), set from the board as a
+    # request to that machine's own relay, which applies it to its host config and reports a receipt.
+    "project.machines.list": {
+        "description": (
+            "The caller's own machines, from their agents' relays: name, kind, last seen, agents, "
+            "capabilities and settings, with any pending settings request and its last receipt."
+        ),
+        "grants": ("work:observe",),
+    },
+    "project.machine.settings.set": {
+        "description": (
+            "Ask one of the caller's machines to change its name or its transcribe switch. Only a person "
+            "who owns every agent on that machine's relay may; the machine's relay applies it."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "project.machine.settings.report": {
+        "description": (
+            "A machine's relay reports a settings request's outcome (applied or refused) and the "
+            "settings it now holds."
+        ),
+        "grants": ("work:coordinate",),
+    },
     "project.worker.card_confirm": {
         "description": (
             "The agent's own Card confirms a further project's consent Card with "
@@ -737,6 +760,9 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.worker.card_link.get",
         "project.worker.card_link.cancel",
         "project.worker.card_link.report",
+        "project.machines.list",
+        "project.machine.settings.set",
+        "project.machine.settings.report",
         "project.knowledge.set",
         "project.settings.update",
         "project.files.edit",
