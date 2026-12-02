@@ -7904,6 +7904,21 @@ class ProblemBoardRelaySupervisor:
 
         return call
 
+    def _new_card_call(self, host: HostRelayConfig, channel: WorkerChannelConfig):
+        """A call with a further project's **new** Card over a Data Bus connection opened with it, for this call only
+        (W1083 live, 2 Dec, try 4: Connection Hub's MCP guard refused card_ready because the new Card's own operation
+        list, taken from that project's preset, does not name it; the Data Bus admits the active Card)."""
+
+        async def call(*, project_profile: str, action: str, object_ref: str, payload: Mapping[str, Any]) -> Any:
+            epoch = self._replacement_epochs.get(channel.worker_name, 0)
+            logger.info("Problem Board card link new-Card call worker=%s action=%s transport=data_bus",
+                        channel.worker_name, action)
+            async with self.connector(host, replace(channel, profile=project_profile),
+                                      replacement_epoch=epoch) as client:
+                return await client.action(object_ref=object_ref, action=action, payload=dict(payload))
+
+        return call
+
     def _card_link_report(self, host: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str):
         """The report callable for one link: the agent's own Card, object the project being linked."""
 
@@ -7942,7 +7957,7 @@ class ProblemBoardRelaySupervisor:
             return await authorize_worker_profile(
                 self.config_path, profile_name=channel.profile, device=True, project_ref=project_ref,
                 device_presenter=device_presenter, card_link_id=card_link_id, before_card_ready=before_card_ready,
-                own_card_call=self._own_card_call(host, channel))
+                own_card_call=self._own_card_call(host, channel), new_card_call=self._new_card_call(host, channel))
 
         state = self._card_links_for(host, worker_name).start(
             link, authorize=authorize, report=self._card_link_report(host, channel, link.project_ref),

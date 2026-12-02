@@ -425,7 +425,7 @@ def test_the_supervisor_authorizes_reports_with_its_own_card_and_discards_on_fai
     authorized, reported, discarded = [], [], []
 
     async def fake_authorize(config_path, *, profile_name, device, project_ref, device_presenter, card_link_id,
-                             before_card_ready, own_card_call=None):
+                             before_card_ready, own_card_call=None, new_card_call=None):
         authorized.append({"profile": profile_name, "device": device, "project_ref": project_ref,
                            "card_link_id": card_link_id})
         device_presenter(_prompt())
@@ -1502,3 +1502,79 @@ def test_a_refusal_is_logged_with_its_code_and_reported_with_it(tmp_path, caplog
     assert f"link=link-1 code={code}" in caplog.text
     if isinstance(failure, DomainError):
         assert "step=project.worker.card_ready" in caplog.text
+
+
+def test_card_ready_goes_through_the_new_card_call_with_the_new_profile(tmp_path, monkeypatch):
+    """W1083 live (2 Dec, try 4): the new Card's own operation list (from the further project's preset) does not
+    name card_ready, and the Hub MCP guard refused it; it now goes over a Data Bus connection opened with that Card."""
+
+    from project_board.client import authorization, cli
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+    new, own = [], []
+
+    async def no_direct(**_kwargs):
+        raise AssertionError("the MCP path was used for a card link call")
+
+    async def new_card_call(*, project_profile, action, object_ref, payload):
+        new.append((project_profile, action, object_ref, payload.get("link_id")))
+        return {"ok": True, "operation": action, "object": {"confirm_nonce": "n-1", "access_id": "aut-2"}}
+
+    async def own_card_call(*, action, object_ref, payload, transport_request_id=""):
+        own.append(action)
+        return {"ok": True, "operation": action, "object": {"state": "applied"}}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", no_direct)
+    confirmed = asyncio.run(authorization._confirm_project_card(
+        host, channel, B, "p-beta", card_link_id="link-1", own_card_call=own_card_call, new_card_call=new_card_call))
+    assert new == [("p-beta", authorization.CARD_READY_ACTION, B, "link-1")]
+    assert own == [authorization.CARD_CONFIRM_ACTION]
+    assert confirmed["access_id"] == "aut-2"
+
+
+def test_the_relays_new_card_call_opens_a_data_bus_connection_with_the_new_profile(tmp_path):
+    import contextlib
+
+    from project_board.client.mcp_client import ProblemBoardDataBusClient
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    bus, opened = _Bus(), []
+
+    @contextlib.asynccontextmanager
+    async def connector(host_config, opened_channel, *, replacement_epoch):
+        opened.append(opened_channel.profile)
+        yield ProblemBoardDataBusClient(bus, partition_ref="work:project:own")
+
+    supervisor.connector = connector
+    call = supervisor._new_card_call(host, channel)
+    answer = asyncio.run(call(project_profile="p-beta", action=card_link.REPORT_ACTION, object_ref=B,
+                              payload={"link_id": "link-1", "state": "prompted"}))
+    assert opened == ["p-beta"]                       # the new Card's own profile, not the channel's
+    assert bus.requests[0]["payload"]["operation"] == card_link.REPORT_ACTION
+    assert answer["ok"] is True
+
+
+def test_the_relay_hands_its_new_card_call_to_the_authorization(tmp_path, monkeypatch):
+    from project_board.client import authorization
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    seen = {}
+
+    async def fake_authorize(config_path, **kwargs):
+        seen.update(kwargs)
+        raise DomainError("work_worker_owner_not_member", "x")
+
+    monkeypatch.setattr(authorization, "authorize_worker_profile", fake_authorize)
+    monkeypatch.setattr(supervisor, "_card_link_report", lambda *_a: (lambda payload: asyncio.sleep(0)))
+
+    async def scenario():
+        supervisor._card_link_notice(channel.worker_name, card_link.notice(_board_notice()))
+        await _settle(supervisor._card_links[channel.worker_name].tasks["link-1"])
+
+    asyncio.run(scenario())
+    assert callable(seen.get("new_card_call"))
