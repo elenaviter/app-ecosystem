@@ -72,6 +72,10 @@ DISPATCH_GONE = frozenset({"work_transcriber_dispatch_mismatch"})
 # missing, used or expired token, or a break half way) is never retried. The
 # job fails with this code; Try again re-admits it with a fresh token.
 RECORDING_UNAVAILABLE = "recording_unavailable"
+# W1086: the machine never produced a transcript for a reason of its own (no time left, speech did not start, crashed,
+# timed out, or could not fetch the recording). The service falls back to its next provider at once instead of failing
+# the job, since another provider may well succeed. A speech result ("failed" from the model) is not this.
+NOT_RUN = "machine_not_run"
 _SPEECH_FETCH_FAILURE = "fetch audio from "
 
 STATE_UNAVAILABLE = "unavailable"
@@ -165,6 +169,11 @@ def _failed(job_id: str, error: str) -> dict[str, Any]:
     return {"schema": OUTCOME_SCHEMA, "job_id": job_id, "state": "failed", "error": redact(error)}
 
 
+def _not_run(job_id: str, error: str) -> dict[str, Any]:
+    """A failure of this machine, not of the recording: the service hands the job to its next provider."""
+    return _failed(job_id, f"{NOT_RUN}: {error}")
+
+
 def run_speech(
     argv: list[str], job: Mapping[str, Any], *, timeout: float, run: Callable[..., Any] = subprocess.run
 ) -> dict[str, Any]:
@@ -174,9 +183,9 @@ def run_speech(
     try:
         completed = run(argv, input=json.dumps(job).encode("utf-8"), capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
-        return _failed(job_id, f"speech timed out after {int(timeout)} s")
+        return _not_run(job_id, f"speech timed out after {int(timeout)} s")
     except OSError as exc:
-        return _failed(job_id, f"speech could not start: {exc.strerror or exc}")
+        return _not_run(job_id, f"speech could not start: {exc.strerror or exc}")
     raw = (completed.stdout or b"")[:MAX_OUTCOME_BYTES]
     try:
         outcome = json.loads(raw.decode("utf-8")) if raw else None
@@ -184,15 +193,18 @@ def run_speech(
         outcome = None
     if not isinstance(outcome, dict) or outcome.get("schema") != OUTCOME_SCHEMA:
         detail = completed.stderr.decode("utf-8", "replace") if completed.stderr else ""
-        return _failed(job_id, f"speech exited {completed.returncode} without an outcome: {detail}")
+        return _not_run(job_id, f"speech exited {completed.returncode} without an outcome: {detail}")
     if str(outcome.get("job_id") or "") != job_id:
-        return _failed(job_id, "speech returned an outcome for another job")
+        return _not_run(job_id, "speech returned an outcome for another job")
     if outcome.get("state") not in {"transcribed", "failed"}:
-        return _failed(job_id, f"speech returned an unknown state {outcome.get('state')!r}")
+        return _not_run(job_id, f"speech returned an unknown state {outcome.get('state')!r}")
     if outcome.get("state") == "failed":
         error = redact(str(outcome.get("error") or "transcription failed"))
         if _SPEECH_FETCH_FAILURE in error and not error.startswith(RECORDING_UNAVAILABLE):
             error = f"{RECORDING_UNAVAILABLE}: {error}"
+        if error.startswith(RECORDING_UNAVAILABLE):
+            # The service keeps the recording itself, so its next provider can still read it.
+            error = f"{NOT_RUN}: {error}"
         outcome = {**outcome, "error": error}
     return outcome
 
@@ -417,11 +429,14 @@ class TranscriberRunner:
             job = speech_job(dispatch)
             limit = run_seconds(dispatch["lease_seconds_remaining"], self._clock() - received)
             if limit < MIN_RUN_SECONDS:
-                outcome = _failed(job["id"], "the lease left too little time to transcribe")
+                outcome = _not_run(job["id"], "the lease left too little time to transcribe")
             else:
-                outcome = await loop.run_in_executor(
-                    self._jobs, lambda: run_speech(self._install.job_command(), job, timeout=limit, run=self._run)
-                )
+                try:
+                    outcome = await loop.run_in_executor(
+                        self._jobs, lambda: run_speech(self._install.job_command(), job, timeout=limit, run=self._run)
+                    )
+                except Exception as exc:  # noqa: BLE001 - the claimed job is handed back, never left to its lease
+                    outcome = _not_run(job["id"], f"the machine could not run speech: {type(exc).__name__}")
             job.clear()  # the recording URL leaves memory with the job
             state = await self._result(project_ref, client, dispatch, outcome)
             self._log.info(
