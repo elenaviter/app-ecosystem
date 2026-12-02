@@ -53,8 +53,10 @@ def _world(tmp_path: Path, *, skill: bool = False) -> tuple[Path, dict, dict]:
     _git(repo, "config", "user.name", "agent")
     proj = repo / "proj"
     (proj / "hosts").mkdir(parents=True)
-    (proj / "instructions.md").write_text("# Instructions\n\nRead [the facts](project-facts.md) first.\n",
-                                          encoding="utf-8")
+    (proj / "instructions.md").write_text(
+        "# Instructions\n\nRead [the facts](project-facts.md) first.\n\n"
+        "The rules: [rules](repo:apps/playground/AGENTS.md), [web](https://example.test/a.md).\n",
+        encoding="utf-8")
     (proj / "project-facts.md").write_text(FACTS, encoding="utf-8")
     (proj / "environment.md").write_text("# Environment\n\nAll hosts are Linux.\n", encoding="utf-8")
     (proj / "runbook.md").write_text("# Runbook\n\nRestart the relay.\n", encoding="utf-8")
@@ -77,6 +79,14 @@ def _world(tmp_path: Path, *, skill: bool = False) -> tuple[Path, dict, dict]:
         rows.append({"alias": "apps", "path": "proj/skills/SKILL.md"})
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "seed")
+    other = workspace / "ae"
+    (other / "docs").mkdir(parents=True)
+    _git(other, "init", "-q", "-b", "main")
+    (other / "docs" / "env.md").write_text("# Platform notes\n\nSee [the guide](guide.md).\n", encoding="utf-8")
+    (other / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    _git(other, "add", "-A")
+    _git(other, "-c", "user.email=a@example.test", "-c", "user.name=a", "commit", "-q", "-m", "seed")
+    rows.append({"alias": "ae", "path": "docs/env.md", "description": "Platform notes"})
     return workspace, {"files": rows, "files_revision": 4}, {"location": "git:apps/projects/demo"}
 
 
@@ -92,6 +102,7 @@ def test_the_plan_maps_every_file_to_the_adopting_layout_and_writes_nothing(tmp_
         "wiki/project/facts/repositories.md": "apps/proj/project-facts.md",
         "wiki/project/environment/overview.md": "apps/proj/environment.md",
         "wiki/project/runbook.md": "apps/proj/runbook.md",
+        "wiki/project/env.md": "ae/docs/env.md",
         "wiki/project/environment/hosts/hosts.yaml": "apps/proj/hosts/hosts.yaml",
         "wiki/project/environment/build-1.md": "apps/proj/hosts/build-1.md",  # named by the index, moved with it
     }
@@ -131,7 +142,7 @@ def test_what_cannot_move_whole_is_refused_by_name(tmp_path, change, reason):
     plan = km.plan_migration(str(workspace), files, knowledge)
     assert reason in {r["reason"] for r in plan.refusals}
     with pytest.raises(DomainError) as refused:
-        km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY)
+        km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY, base="main")
     assert refused.value.code == "work_relay_knowledge_migration_refused"
     assert "knowledge-migrate/demo" not in _git(workspace / "apps", "branch")
 
@@ -156,7 +167,7 @@ def test_only_a_git_package_in_this_clone_is_migrated(tmp_path, location, code):
 def test_apply_commits_on_a_branch_and_pb_then_reads_the_package(tmp_path):
     workspace, files, knowledge = _world(tmp_path)
     plan = km.plan_migration(str(workspace), files, knowledge)
-    result = km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY)
+    result = km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY, base="main")
     repo = workspace / "apps"
     assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip() == "knowledge-migrate/demo"
     assert _git(repo, "status", "--porcelain").strip() == ""
@@ -192,7 +203,44 @@ def test_generated_front_matter_matches_the_package_article_schema(tmp_path):
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     workspace, files, knowledge = _world(tmp_path)
     plan = km.plan_migration(str(workspace), files, knowledge)
-    km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY)
+    km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY, base="main")
     for page in (workspace / "apps/projects/demo/wiki/project").rglob("*.md"):
         meta = yaml.safe_load(page.read_text(encoding="utf-8").split("---\n")[1])
         jsonschema.validate(meta, {**schema, "$ref": "#/$defs/wiki"})
+
+
+def test_scheme_links_stay_byte_for_byte_and_other_repositories_get_repo_links_review_f1_f2(tmp_path):
+    workspace, files, knowledge = _world(tmp_path)
+    plan = km.plan_migration(str(workspace), files, knowledge)
+    km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY, base="main")
+    data = workspace / "apps" / "projects" / "demo"
+    instructions = (data / "wiki/project/instructions.md").read_text(encoding="utf-8")
+    assert "[rules](repo:apps/playground/AGENTS.md)" in instructions and "[web](https://example.test/a.md)" in instructions
+    env = (data / "wiki/project/env.md").read_text(encoding="utf-8")
+    assert "[the guide](repo:ae/docs/guide.md)" in env and "../" not in env.split("---\n", 2)[2]
+    assert km.verify(plan) == []
+
+
+def test_the_moved_index_names_each_host_page_from_its_new_place_review_f3(tmp_path):
+    workspace, files, knowledge = _world(tmp_path)
+    plan = km.plan_migration(str(workspace), files, knowledge)
+    km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY, base="main")
+    index_path = workspace / "apps/projects/demo/wiki/project/environment/hosts/hosts.yaml"
+    for host in yaml.safe_load(index_path.read_text(encoding="utf-8"))["hosts"]:
+        assert (index_path.parent / host["page"]).resolve().is_file(), host
+    assert km.verify(plan) == []
+
+
+def test_apply_starts_only_at_the_merged_branch_review_f4(tmp_path):
+    workspace, files, knowledge = _world(tmp_path)
+    repo = workspace / "apps"
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "unrelated.txt").write_text("x", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "unrelated work")
+    plan = km.plan_migration(str(workspace), files, knowledge)
+    with pytest.raises(DomainError) as refused:
+        km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY, base="main")
+    assert refused.value.code == "work_relay_knowledge_migration_base"
+    assert "knowledge-migrate/demo" not in _git(repo, "branch")
+

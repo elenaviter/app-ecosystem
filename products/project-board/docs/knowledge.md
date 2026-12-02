@@ -171,8 +171,10 @@ steps; the card changes only in the last.
      as the page's summary;
    - the tree nodes are added under `project`.
 
-   Relative links follow their files. The plan refuses by name, writing
-   nothing, when:
+   Relative links follow their files. A link to a file in another
+   repository becomes `repo:<alias>/<path>`, and a link with a scheme
+   (`repo:`, `https:`) stays as written. The moved hosts index names each host
+   page from its new place. The plan refuses by name, writing nothing, when:
    - the package's folder has uncommitted changes;
    - a page already exists at a target;
    - a listed file is missing from the clone;
@@ -183,7 +185,10 @@ steps; the card changes only in the last.
    `work_relay_knowledge_migration_host_location`: its project keeps the card's
    files.
 2. **`--apply`** writes the pages on a new branch of the package's repository
-   and commits. The pages are drafts, each with its source file and commit and
+   and commits. The branch starts at the repository's merged branch
+   (`--merged-ref`, `origin/HEAD` by default, fetched first), and the command
+   refuses with `work_relay_knowledge_migration_base` unless the clone has
+   exactly that commit checked out. The pages are drafts, each with its source file and commit and
    a dated note. The command prints the manifest, which records every source
    line range and its target, and the push and pull-request commands. A
    project's rulings stay quoted verbatim.
@@ -191,6 +196,11 @@ steps; the card changes only in the last.
    fetched, checks that every page is on the merged branch and that the
    hosts index resolves through the package. It then empties the card's files
    list, and from then on agents read the package.
+
+   **Retire only when every host the project's agents work on runs a pb with
+   this support.** An older pb reads only the card, so its agents would lose
+   their project files and the hosts index. The coordinator checks that in the
+   client table first.
 
 To undo it, set the card's files back with `pb coordinate project.set_files`
 (the output lists them); the package pages stay, unused.

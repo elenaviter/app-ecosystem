@@ -35,6 +35,8 @@ from .project_area import INSTRUCTIONS, PROJECT_AREA
 
 NOTE = "moved from the project card's files (W1066)"
 _LINK = re.compile(r"(\[[^\]]*\]\()([^)\s#]+)((?:#[^)]*)?\))")
+_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:")  # repo:, https:, mailto:, ... never rewritten (review F1)
+_PAGE = re.compile(r"^(?P<lead>\s*(?:-\s+)?page:\s*)(?P<page>[^\s#]+)(?P<tail>.*)$", re.M)
 _SLUG = re.compile(r"[^a-z0-9]+")
 TREE = PurePosixPath("ontology/product-tree")
 TREE_ID = PurePosixPath("product-tree")  # a tree node's id path, inside the ontology component
@@ -64,7 +66,7 @@ class Target:
     summary: str
     body: str
     kind: str = "wiki"           # wiki | file
-    rewrites: list[tuple[str, str]] = field(default_factory=list)  # (old link target, new link target)
+    rewrites: list[tuple[str, str]] = field(default_factory=list)  # (old fragment, new fragment), exact text
 
 
 @dataclass
@@ -244,7 +246,10 @@ def plan_migration(workspace: str, files: Mapping[str, Any], knowledge: Mapping[
         if local.is_file():
             meta, body = _split_front_matter(local.read_text(encoding="utf-8"))
             sources[key] = body
-            commits[key] = commits.get(next(iter(commits), ""), "")
+            try:
+                commits[key] = _git(Path(workspace) / alias, "rev-parse", "HEAD").strip()
+            except (OSError, subprocess.CalledProcessError):
+                commits[key] = ""
             title = str(meta.get("title") or "") or _title(body, host_id)
             targets.append(Target(PROJECT_AREA / "environment" / f"{host_id}.md", key,
                                   (1, max(1, len(body.splitlines()))), title, _summary(body, title), body))
@@ -257,7 +262,8 @@ def plan_migration(workspace: str, files: Mapping[str, Any], knowledge: Mapping[
             refusals.append({"path": str(target.path), "reason": "target_exists"})
     if INSTRUCTIONS not in seen:
         refusals.append({"path": str(INSTRUCTIONS), "reason": "no_instructions_file_on_the_card"})
-    _rewrite_links(Path(workspace), data, targets)
+    _rewrite_links(Path(workspace), data, clone, targets)
+    _rewrite_index_pages(targets, host_pages)
     needed = {PurePosixPath("project")}
     for target in targets:
         parent = target.path.parent.relative_to("wiki")
@@ -272,12 +278,19 @@ def plan_migration(workspace: str, files: Mapping[str, Any], knowledge: Mapping[
     return Plan(data, clone, namespace, sources, commits, targets, nodes, refusals)
 
 
-def _rewrite_links(workspace: Path, data: Path, targets: list[Target]) -> None:
-    """Point each relative body link at the same file from the page's new place (a moved file: its new page)."""
+def _rewrite_links(workspace: Path, data: Path, clone: Path, targets: list[Target]) -> None:
+    """Point each relative body link at the same file from the page's new place.
+
+    A moved file's link goes to its new page; a file inside the package's repository gets a relative path; a file
+    in another repository of the workspace gets the project's own ``repo:<alias>/<path>`` form, so no link climbs
+    out of the package's repository (review F2). A link with a scheme (``repo:``, ``https:``, ...) or an absolute
+    path is left as written (review F1).
+    """
 
     moved: dict[Path, Path] = {}
     for t in targets:  # a split file's links go to its first page
         moved.setdefault((workspace / t.source).resolve(), data / t.path)
+    root, clone_root = workspace.resolve(), clone.resolve()
     for target in targets:
         if target.kind != "wiki":
             continue
@@ -286,16 +299,50 @@ def _rewrite_links(workspace: Path, data: Path, targets: list[Target]) -> None:
 
         def replace(match: re.Match) -> str:
             old = match.group(2)
-            if "://" in old or old.startswith(("/", "mailto:")):
+            if _SCHEME.match(old) or old.startswith("/"):
                 return match.group(0)
             resolved = (source_dir / old).resolve()
-            destination = moved.get(resolved, resolved)
-            new = os.path.relpath(destination, new_dir).replace(os.sep, "/")
-            if new != old:
-                target.rewrites.append((old, new))
+            destination = moved.get(resolved)
+            if destination is not None:
+                new = os.path.relpath(destination, new_dir).replace(os.sep, "/")
+            else:
+                try:
+                    resolved.relative_to(clone_root)
+                    new = os.path.relpath(resolved, new_dir.resolve()).replace(os.sep, "/")
+                except ValueError:
+                    try:
+                        inside = resolved.relative_to(root)
+                    except ValueError:
+                        return match.group(0)  # outside the workspace: leave it as written
+                    new = f"repo:{inside.as_posix()}"
+            if new == old:
+                return match.group(0)
+            target.rewrites.append((f"]({old}", f"]({new}"))
             return f"{match.group(1)}{new}{match.group(3)}"
 
         target.body = _LINK.sub(replace, target.body)
+
+
+def _rewrite_index_pages(targets: list[Target], host_pages: Mapping[str, str]) -> None:
+    """The moved hosts index names each moved host page from its new place (review F3)."""
+
+    index = next((t for t in targets if t.path == PACKAGE_HOSTS_INDEX), None)
+    if index is None or not host_pages:
+        return
+    index_dir = PurePosixPath(index.source.split("/", 1)[1]).parent
+    by_name = {str(PurePosixPath(page).relative_to(index_dir)) if PurePosixPath(page).is_relative_to(index_dir)
+               else page: host for page, host in host_pages.items()}
+
+    def replace(match: re.Match) -> str:
+        host = by_name.get(match.group("page"))
+        if not host:
+            return match.group(0)
+        new = f"../{host}.md"
+        target_line = f"{match.group('lead')}{new}{match.group('tail')}"
+        index.rewrites.append((match.group(0), target_line))
+        return target_line
+
+    index.body = _PAGE.sub(replace, index.body)
 
 
 def _front_matter(plan: Plan, target: Target, commit: str, today: str) -> str:
@@ -363,16 +410,29 @@ def verify(plan: Plan) -> list[str]:
         for target in (t for t in plan.targets if t.source == source):
             body = target.body
             for old, new in reversed(target.rewrites):
-                body = body.replace(f"]({new}", f"]({old}", 1)
+                body = body.replace(new, old, 1)
             parts.append(body)
         if "".join(parts) != text:
             lost.append(source)
     return lost
 
 
-def apply_migration(plan: Plan, *, branch: str, today: str, author: str = "") -> dict[str, Any]:
-    """Write the pages and nodes on ``branch`` in the package's repository and commit; never touches the card."""
+def apply_migration(plan: Plan, *, branch: str, today: str, base: str = "origin/HEAD",
+                    author: str = "") -> dict[str, Any]:
+    """Write the pages and nodes on ``branch`` in the package's repository and commit; never touches the card.
 
+    The branch starts at ``base`` (the repository's merged branch, fetched): the clone must have exactly that
+    commit checked out, so the change request carries only the move (review F4).
+    """
+
+    try:
+        at_base = _git(plan.clone, "rev-parse", "HEAD").strip() == _git(plan.clone, "rev-parse", base).strip()
+    except subprocess.CalledProcessError:
+        at_base = False
+    if not at_base:
+        raise refused("work_relay_knowledge_migration_base",
+                      f"Check out {base} (fetched) in the package's clone first; the change request must start there.",
+                      base=base)
     if plan.refusals:
         raise refused("work_relay_knowledge_migration_refused", "Nothing was written; clear the named paths first.",
                       refusals=plan.refusals)

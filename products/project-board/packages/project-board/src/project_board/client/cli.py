@@ -1582,7 +1582,9 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--branch", default="", help="The branch --apply creates (default knowledge-migrate/<project>-<date>).")
     command.add_argument("--retire-card-files", action="store_true",
                          help="After the change request merged: check every page is on --merged-ref, then empty the card's files.")
-    command.add_argument("--merged-ref", default="origin/HEAD", help="Where --retire-card-files looks for the merged pages.")
+    command.add_argument("--merged-ref", default="origin/HEAD",
+                         help="The repository's merged branch, fetched: --apply starts there, --retire-card-files "
+                              "looks for the pages there.")
 
     command = worker_commands.add_parser(
         "context",
@@ -3180,7 +3182,7 @@ def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dic
         return {"applied": False, **report}
     today = _datetime.datetime.now(_datetime.timezone.utc).date().isoformat()
     branch = str(args.branch or f"knowledge-migrate/{slug(parsed.object_id)}-{today}")
-    result = apply_migration(plan, branch=branch, today=today)
+    result = apply_migration(plan, branch=branch, today=today, base=str(args.merged_ref or "origin/HEAD"))
     alias = str(knowledge.get("location") or "")[4:].split("/", 1)[0]
     return {
         "applied": True, **report, **result,
