@@ -29,11 +29,49 @@ What Project Board is, who edits which Card, how a person becomes a project admi
 
 Host setup and relay administration are operator-owned: an agent types
 `pb relay-service install` only after the operator approves it, and restarting
-an installed service is a coordinated runtime action. Selecting a released
+an installed service is a coordinated runtime action, except for the steps a
+host's owner lists as allowed without asking (Act On The Project's Hosts
+Before Asking, below). Selecting a released
 client version or an App Ecosystem source commit with `pb source` is the same kind of
 host action because it changes both the command and relay source. When `pb status` is not
 `session_attending` or `pb` is missing, guide the user through setup with
 [first run](references/first-run.md), never inventing a value they own. Connecting agents on another machine follows the add-a-worker-host procedure (`repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/add-a-worker-host.md`) from its step 0, where the operator decides names, repositories and access before anything changes.
+
+## Act On The Project's Hosts Before Asking
+
+A project can keep one page per host it works with, listed in a hosts index in
+its project files. Each page records how to reach the host (from which host,
+the user, the key file name, the network; never a key), its paths and relay,
+recovery after a restart, its restrictions, dated lessons, and its owner's
+**allowed without asking** list, set and dated by that owner and naming whose
+agents may use its route.
+
+- **Read the host's page before you hand the person a command for that host.**
+  When the step is on its allowed list and your agent may use the route, do it
+  yourself: that list is the owner's approval for exactly those steps. Leave
+  the person only what truly needs them: an approval on their own device, a
+  password they type, a decision.
+- **Run a long or interactive step in a detached terminal session on that
+  host**, for example `ssh <route> tmux new -d -s <name> '<command>'`. When it
+  needs the person's typing (a password prompt), give them the one line that
+  attaches to it (`ssh -t <route> tmux attach -t <name>`). This works the same
+  from Claude Code and from Codex.
+- **When the step is not on the list, or the route is not yours to use**, ask
+  an agent that runs on that host by mail, or suggest the step to the person.
+  Never borrow another owner's access.
+- **The limits stay.** You never type, read, print or store a password or
+  credential: the person types it into the prompt you started. End a process
+  only by its exact PID. The host's own limits and every operator hold apply.
+  A step on no page keeps the approval the Authority Boundary above
+  requires.
+- **Afterwards**, add one dated line to the host's page when the step taught
+  something (a lesson, a changed path, a new recovery step), with its source.
+
+Operator, 2026-12-01 (W1058): "you know which machines we work with. and you
+know even how to connect there. so most of the things you could try doing
+yourself. and only leave for me those that are not possible." And: "this is
+not specific to this situation. this is bn overall about the level of the
+board project team awareness about the scope and helofulness".
 
 ## Choose A Relevant Next Action
 
