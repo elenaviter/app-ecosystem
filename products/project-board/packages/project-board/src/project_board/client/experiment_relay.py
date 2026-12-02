@@ -147,13 +147,21 @@ def open_requests(program: Program) -> list[dict[str, Any]]:
 
 
 def send_pass(program: Program, send: Send, *, admitted: Callable[[str], bool],
+              held: Callable[[str], str] = lambda key: "",
               limit: int = MAX_REQUESTS_PER_PASS) -> dict[str, Any]:
-    """Mail each open request not admitted yet, at most ``limit`` new ones; name every refusal by code."""
+    """Mail each open request not admitted yet, at most ``limit`` new ones; name every refusal by code.
+
+    A refusal that belongs to one request (its recipient cannot be reached, its mail is not admitted) is reported
+    for that request and the pass goes on; a failure of the channel or host is raised by the caller before the
+    pass. ``held(key)`` names why a request is held back for now (a delivery the board refused, waiting out its
+    backoff), so a request refused over and over never takes the pass's budget.
+    """
 
     rows = open_requests(program)
     sent: list[dict[str, Any]] = []
     already: list[str] = []
     refused: list[dict[str, Any]] = []
+    waiting: list[dict[str, Any]] = []
     deferred = 0
     for request in rows:
         bad = request_problem(request)
@@ -171,13 +179,24 @@ def send_pass(program: Program, send: Send, *, admitted: Callable[[str], bool],
         if admitted(key):
             already.append(correlation)
             continue
+        reason = held(key)
+        if reason:
+            waiting.append({"code": reason, "correlation": correlation})
+            continue
         if len(sent) >= limit:
             deferred += 1
             continue
-        receipt = send(request, subject(request), body(request), key, json.dumps(request, indent=2, sort_keys=True))
+        try:
+            receipt = send(request, subject(request), body(request), key,
+                           json.dumps(request, indent=2, sort_keys=True))
+        except DomainError as error:  # this request's own refusal: report it and go on with the next
+            refused.append({"code": error.code, "correlation": correlation})
+            continue
         sent.append({"correlation": correlation, "kind": request["kind"], "to": str(request["to"]).lower(),
-                     "idempotency_key": key, "message_ref": str(receipt.get("message_ref") or "")})
-    return {"open": len(rows), "sent": sent, "already_sent": already, "refused": refused, "deferred": deferred}
+                     "idempotency_key": key, "message_ref": str(receipt.get("message_ref") or ""),
+                     "outbox_id": str(receipt.get("outbox_id") or "")})
+    return {"open": len(rows), "sent": sent, "already_sent": already, "refused": refused, "held": waiting,
+            "deferred": deferred}
 
 
 def receipt_problem(receipt: Any) -> str:

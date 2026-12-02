@@ -4868,23 +4868,29 @@ def _worker_experiment_relay(
 
     message_ref = str(args.message_ref or "").strip()
     if not message_ref:
+        # The channel is checked once for the pass: a channel or host failure stops the pass, while a refusal of
+        # one request (its recipient, its admission) is reported for that request and the pass goes on.
+        if channel is not None:
+            _raise_if_channel_not_usable(path, channel, sending=True, idempotency_key="experiment-relay")
+            _raise_if_send_channel_reconnecting(path, me, idempotency_key="experiment-relay")
+        sends = _ExperimentSends(field, project_id, me)
+
         def send(request, subject, body, key, attachment):
             recipient = str(field.resolve_mail_recipient(project_id, str(request["to"]))["worker_name"])
-            if channel is not None:
-                _raise_if_channel_not_usable(path, channel, sending=True, idempotency_key=key)
-                _raise_if_send_channel_reconnecting(path, me, idempotency_key=key)
             with tempfile.TemporaryDirectory(prefix="pb-exp-") as folder:
                 file = Path(folder) / f"{request['kind']}-{request['correlation']}.json"
                 file.write_text(attachment, encoding="utf-8")
-                return field.enqueue_remote_mail(
+                queued = field.enqueue_remote_mail(
                     project_id, sender=me, recipient=recipient, kind="request",
                     subject=subject, body=body, payload={}, correlation_id=str(request["correlation"]),
                     idempotency_key=key, attachments=[{"path": str(file)}],
                 )
+            sends.record(key, str(queued.get("outbox_id") or ""))
+            return queued
 
         admitted = lambda key: field.mail_admission(project_id, sender=me, idempotency_key=key) is not None  # noqa: E731
         return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "send",
-                **relay.send_pass(program, send, admitted=admitted)}
+                **relay.send_pass(program, send, admitted=admitted, held=sends.held)}
     if not str(args.lease_id or "").strip():
         raise DomainError("work_relay_experiment_lease_required", "--message-ref needs its --lease-id.")
     message = field.read_worker_mail_lease(
@@ -4911,6 +4917,22 @@ def _worker_experiment_relay(
         try:
             result = relay.apply_reply(program, request, reply, write_receipt=write_receipt)
         except DomainError as refused:
+            if refused.code.startswith("work_relay_experiment_program_"):
+                # The package failed, timed out or could not start: no proof it refused the reply, nor that it did
+                # not store it. Reconcile before saying anything: written if the request is no longer open;
+                # otherwise the failure stands, the ops agent is not told to correct anything, and this lease stays
+                # for a later try.
+                try:
+                    still_open = any(str(r.get("correlation") or "") == str(request["correlation"])
+                                     for r in relay.open_requests(program))
+                except DomainError:
+                    raise refused from None
+                if still_open:
+                    raise refused from None
+                return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
+                        "message_ref": message_ref, "state": "written", "reconciled": True,
+                        "correlation": str(request["correlation"]), "request_kind": str(request["kind"]),
+                        "instruction": "Settle this lease now; the run holds the reply."}
             # The bound ops agent is told why (a fixed code, and sanitized paths for a secret), once per reply mail.
             # The request stays open, so a corrected reply (a new send, by its content) can still be written.
             fields = list((refused.details or {}).get("fields") or []) if refused.code == relay.SECRET_CODE else []
@@ -4937,6 +4959,65 @@ def _worker_experiment_relay(
     return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
             "message_ref": message_ref, **result,
             "instruction": "Settle this lease now; the run holds the reply."}
+
+
+class _ExperimentSends:
+    """W1067 (b): which experiment requests this agent mailed, and which the board refused, per project.
+
+    A refusal releases the key, so the next pass would mail the same request again at once and, refused every time,
+    it would take the pass's budget forever. A request whose last mail the board refused is held back with a
+    growing wait (15 min, doubling, at most 6 h). Kept beside the field's other local state.
+    """
+
+    FIRST_WAIT_SECONDS = 15 * 60
+    MAX_WAIT_SECONDS = 6 * 3600
+
+    def __init__(self, field: SharedFieldStore, project_id: str, sender: str) -> None:
+        self.field, self.project_id, self.sender = field, project_id, sender
+        self.path = Path(field.control) / "experiment-relay" / f"{project_id}.json"
+
+    def _load(self) -> dict[str, Any]:
+        try:
+            value = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _save(self, value: Mapping[str, Any]) -> None:
+        from .io import atomic_write_json
+
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write_json(self.path, dict(value))
+
+    def record(self, key: str, outbox_id: str) -> None:
+        state = self._load()
+        entry = dict(state.get(key) or {})
+        entry.update(outbox_id=outbox_id, sent_at=utc_now())
+        state[key] = entry
+        self._save(state)
+
+    def held(self, key: str) -> str:
+        from ..contract.refs import make_ref
+        from .io import parse_utc
+
+        state = self._load()
+        entry = dict(state.get(key) or {})
+        outbox_id = str(entry.get("outbox_id") or "")
+        if not outbox_id:
+            return ""
+        if entry.get("refused_outbox_id") != outbox_id:
+            settled = self.field._outbox.find_settled(
+                outbox_id, worker_name=self.sender, project_ref=make_ref("project", self.project_id))
+            if settled is None or settled[1] not in {"refused", "ignored"}:
+                return ""
+            entry.update(refused_outbox_id=outbox_id, refusals=int(entry.get("refusals") or 0) + 1,
+                         refused_at=utc_now())
+            state[key] = entry
+            self._save(state)
+        wait = min(self.FIRST_WAIT_SECONDS * 2 ** (int(entry.get("refusals") or 1) - 1), self.MAX_WAIT_SECONDS)
+        if (datetime.now(timezone.utc) - parse_utc(str(entry.get("refused_at") or utc_now()))).total_seconds() < wait:
+            return "work_relay_experiment_request_refused_by_board"
+        return ""
 
 
 def _worker_experiment_reply(

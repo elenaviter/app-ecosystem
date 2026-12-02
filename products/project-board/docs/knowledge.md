@@ -266,7 +266,11 @@ FAILED, EXTENDED, RELEASED and KEPT come back as a `reply` to it.
   against the pass's 50 new sends, so a request still waiting, or a refused
   one, never holds back the requests after it. Queuing is durable across a
   stop: the receipt is written before the outbox row, so a retry after a crash
-  queues that same mail, not a second one.
+  queues that same mail, not a second one. A request whose ops agent cannot be
+  reached (a retired or unlinked worker) is refused for that request alone,
+  with its code, and the pass goes on to the next one. A request whose last mail
+  the board refused waits before it is mailed again: 15 minutes, doubling up to
+  6 hours. It is listed as `held` and never takes the pass's budget.
 - **Answering (ops agent):** `pb worker experiment-reply --project-ref P
   --message-ref <the request> --lease-id L --reply-file reply.json`. The file
   is one JSON object: `{kind: ready, receipt}`, `{kind: failed|kept, reason}`
@@ -292,7 +296,11 @@ FAILED, EXTENDED, RELEASED and KEPT come back as a `reply` to it.
   Then the reply is checked again and handed to the run
   (`experiment provision <correlation> …`); you settle the lease. A
   correlation the run already holds a reply for is skipped (`state: skipped`),
-  so the first reply the run accepts is kept. A reply refused at this step
+  so the first reply the run accepts is kept. When the package itself fails,
+  times out or cannot start, that proves nothing about the reply: the relay
+  checks whether the run now holds it (`state: written`, `reconciled: true`).
+  If it does not, the error stands, the ops agent is told nothing, and the
+  same lease can be written back later. A reply refused at this step
   draws one notice to the ops agent with the refusal's code. The request stays
   open for a corrected reply.
 - **No secrets in requests or receipts.** A receipt names references only:

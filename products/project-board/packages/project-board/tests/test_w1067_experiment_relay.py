@@ -53,11 +53,12 @@ def _request(correlation: str, kind: str = "provision", **extra: Any) -> dict[st
 class FakeExperiment:
     """The package's ``experiment provisions`` and ``experiment provision``: a request is open until answered."""
 
-    def __init__(self, requests: Sequence[dict[str, Any]], *, refuse: int = 0) -> None:
+    def __init__(self, requests: Sequence[dict[str, Any]], *, refuse: int = 0, timeout: str = "") -> None:
         self.requests = list(requests)
         self.replies: dict[str, list[str]] = {}
         self.receipts: dict[str, Any] = {}
         self.refuse = refuse  # how many provision calls the package refuses first
+        self.timeout = timeout  # "after_write": stores the reply, then times out; "before_write": times out first
 
     def __call__(self, args: Sequence[str]) -> Any:
         if list(args) == ["provisions"]:
@@ -67,11 +68,19 @@ class FakeExperiment:
             self.refuse -= 1
             raise DomainError("work_relay_experiment_program_failed", "experiment provision exited with status 1.",
                               status=502, details={"command": "provision", "exit_status": 1})
+        timed_out = DomainError("work_relay_experiment_program_timeout", "experiment provision did not finish.",
+                                status=504, details={"command": "provision", "timeout_seconds": 120})
+        if self.timeout == "before_write":
+            self.timeout = ""
+            raise timed_out
         correlation = args[1]
         assert correlation not in self.replies, f"{correlation} answered twice"
         self.replies[correlation] = list(args[2:])
         if args[2] == "ready":
             self.receipts[correlation] = json.loads(Path(args[3]).read_text(encoding="utf-8"))
+        if self.timeout == "after_write":
+            self.timeout = ""
+            raise timed_out
         return {"correlation": correlation, "kind": args[2]}
 
 
@@ -297,29 +306,76 @@ def test_a_reply_not_bound_to_the_sent_request_is_refused_before_its_attachment_
     assert program.replies == {}
 
 
-def test_a_reply_the_package_refuses_is_reported_and_a_corrected_one_is_written_once(agents, tmp_path):
+@pytest.mark.parametrize("failure", ["refuse", "before_write"])
+def test_a_package_failure_is_not_reported_as_a_refusal_and_the_lease_writes_later(agents, tmp_path, failure):
+    """codex-app@e-home (0ce763b7) P2: a failed or timed-out package write proves nothing about the reply's content.
+    No notice goes to the ops agent, the request stays open, and the same leased reply writes once the package
+    works again; a later reply is skipped, so the run keeps the reply it accepted."""
+
     me, ops = agents
-    program = FakeExperiment([_request("c-1")], refuse=1)
+    program = FakeExperiment([_request("c-1")], refuse=1 if failure == "refuse" else 0,
+                             timeout="before_write" if failure == "before_write" else "")
     _request_mail, leased_request = _request_at_ops(me, ops, program)
     _first, leased_first = _reply_at_me(me, ops, leased_request, {"kind": "ready", "receipt": RECEIPT}, tmp_path)
 
-    with pytest.raises(DomainError) as refused:
+    with pytest.raises(DomainError) as failed:
         _relay(me, program, leased_first)
-    assert refused.value.code == "work_relay_experiment_program_failed"
-    [told] = [row for row in _queued(me) if row["kind"] == "reply"]
-    assert (told["recipient"], told["reply_to"]) == (OPS, leased_first["message_ref"])
-    assert "work_relay_experiment_program_failed" in told["body"] and program.replies == {}
+    assert failed.value.code.startswith("work_relay_experiment_program_")
+    assert [row for row in _queued(me) if row["kind"] == "reply"] == []  # the ops agent is told nothing
+    assert program.replies == {}
+    assert _relay(me, program, leased_first)["state"] == "written"  # the same lease, once the package works
+    assert program.receipts["c-1"] == RECEIPT
+    _later, leased_later = _reply_at_me(me, ops, leased_request, {"kind": "failed", "reason": "later"}, tmp_path)
+    assert _relay(me, program, leased_later)["state"] == "skipped"
 
-    # The ops agent corrects its reply: a new send by its content, though the request is the same.
-    corrected = {**RECEIPT, "location": {"url": "http://build-1:5174"}}
-    _second, leased_second = _reply_at_me(me, ops, leased_request, {"kind": "ready", "receipt": corrected},
-                                          tmp_path)
-    assert _relay(me, program, leased_second)["state"] == "written"
-    assert program.receipts["c-1"]["location"] == {"url": "http://build-1:5174"}
-    # A third reply can be sent, but the run keeps the reply it holds.
-    _third, leased_third = _reply_at_me(me, ops, leased_request, {"kind": "failed", "reason": "later"}, tmp_path)
-    assert _relay(me, program, leased_third)["state"] == "skipped"
-    assert program.replies["c-1"][0] == "ready"
+
+def test_a_package_that_wrote_before_timing_out_is_reconciled_as_written(agents, tmp_path):
+    me, ops = agents
+    program = FakeExperiment([_request("c-1")], timeout="after_write")
+    _request_mail, leased_request = _request_at_ops(me, ops, program)
+    _reply_mail, leased_reply = _reply_at_me(me, ops, leased_request, {"kind": "ready", "receipt": RECEIPT}, tmp_path)
+
+    written = _relay(me, program, leased_reply)
+    assert (written["state"], written["reconciled"]) == ("written", True)
+    assert program.receipts["c-1"] == RECEIPT
+    assert [row for row in _queued(me) if row["kind"] == "reply"] == []
+
+
+def test_an_unreachable_ops_agent_is_refused_for_its_request_and_the_pass_goes_on(tmp_path):
+    """P1: a request whose recipient cannot be resolved (a retired or unlinked agent) is reported by its code and
+    correlation; the requests after it are still sent."""
+
+    me = _store(tmp_path / "me", ME)
+    known = me.resolve_mail_recipient
+
+    def resolve(project_id, recipient):
+        if recipient == "claude-code-retired-ops":
+            raise DomainError("work_worker_not_found", "The address is not a stable worker name.", status=404)
+        return known(project_id, recipient)
+
+    me.resolve_mail_recipient = resolve
+    program = FakeExperiment([_request("c-1", to="claude-code-retired-ops"), _request("c-2")])
+    result = _relay(me, program)
+    assert result["refused"] == [{"code": "work_worker_not_found", "correlation": "c-1"}]
+    assert [s["correlation"] for s in result["sent"]] == ["c-2"]
+
+
+def test_a_request_the_board_refused_is_held_back_and_never_takes_the_budget(tmp_path):
+    """P1: a refusal releases the key, so without a record the same request would be mailed again on every pass."""
+
+    me = _store(tmp_path / "me", ME)
+    program = FakeExperiment([_request("c-1"), _request("c-2")])
+    first = _relay(me, program)
+    outbox_id = next(s["outbox_id"] for s in first["sent"] if s["correlation"] == "c-1")
+    for row in me.pull_outbox(relay_id="relay-01", kinds={"mail.route"}):  # the board refuses c-1, delivers c-2
+        me.settle_outbox(row["outbox_id"], relay_id="relay-01",
+                         outcome="refused" if row["outbox_id"] == outbox_id else "sent",
+                         remote_disposition="refused_by_board")
+
+    again = _relay(me, program)
+    assert again["sent"] == [] and again["already_sent"] == ["c-2"]
+    assert again["held"] == [{"code": "work_relay_experiment_request_refused_by_board", "correlation": "c-1"}]
+    assert _relay(me, program)["held"] == again["held"]  # still held: one refusal counted, its wait running
 
 
 def test_the_same_reply_sent_twice_is_one_mail(agents, tmp_path):
