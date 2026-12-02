@@ -99,6 +99,19 @@ SELECTION_UNKNOWN = "unknown"
 _REVISION_HASH_CHARS = 12
 
 
+SCOPE_REF_MAX_CHARS = 256
+
+
+def is_valid_scope_ref(scope_ref: Any) -> bool:
+    """An opaque scope: a printable string of 1..256 characters, no outer spaces."""
+    return (
+        type(scope_ref) is str
+        and 0 < len(scope_ref) <= SCOPE_REF_MAX_CHARS
+        and scope_ref == scope_ref.strip()
+        and scope_ref.isprintable()
+    )
+
+
 class CardRecordError(ValueError):
     """A card payload could not be trusted as authorization state."""
 
@@ -393,6 +406,25 @@ class CardAuthority:
     composition_mode: str = ""
     # Non-secret, operator-reviewed policy applied with this Card revision.
     properties: Mapping[str, Any] = field(default_factory=dict)
+    # W1060: the one project a further project's agent Card exists for. It is
+    # opaque (never parsed here), stamped once when the owner links the Card,
+    # and binds the Card only under the Control it names. Empty on every other
+    # Card and not written then, so existing records are unchanged.
+    scope_ref: str = ""
+
+    def _check_scope(self) -> None:
+        """A scoped Card is an agent Card bound only under its own scope's Control."""
+        if self.scope_ref == "":
+            return
+        if not is_valid_scope_ref(self.scope_ref):
+            raise CardRecordError("scope_ref_invalid")
+        if self.card_kind not in (CARD_KIND_AGENT, CARD_KIND_AUTOMATION):
+            raise CardRecordError("scoped_card_kind_invalid")
+        binding = self.control_card
+        if binding is not None and (
+            binding.issuer_kind != "application" or binding.issuer_ref != self.scope_ref
+        ):
+            raise CardRecordError("scoped_card_binding_scope_mismatch")
 
     @classmethod
     def from_mapping(cls, value: Any) -> "CardAuthority":
@@ -526,6 +558,7 @@ class CardAuthority:
                 )
             ),
             properties=copy.deepcopy(dict(properties)),
+            scope_ref=value.get("scope_ref", ""),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -578,6 +611,8 @@ class CardAuthority:
             payload["named_service_operations"] = stored_selection
         if self.control_card is not None:
             payload["control_card"] = self.control_card.to_dict()
+        if self.scope_ref:
+            payload["scope_ref"] = self.scope_ref
         return payload
 
     def __post_init__(self) -> None:
@@ -627,6 +662,7 @@ class CardAuthority:
         if len(encoded_properties.encode("utf-8")) > 65536:
             raise CardRecordError("properties_too_large")
         object.__setattr__(self, "properties", copy.deepcopy(dict(self.properties)))
+        self._check_scope()
         mode = clean_text(self.composition_mode).lower()
         if mode and mode not in CONTROL_COMPOSITIONS:
             raise CardRecordError("control_card_composition_mode_invalid")

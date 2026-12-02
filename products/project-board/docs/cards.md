@@ -126,6 +126,62 @@ allows.
   then applies unchanged. Removing the Control Card from an agent that still
   attends is refused (`control_card_held_by_project`).
 
+## An agent in several projects of its owner
+
+An agent can attend up to three projects of its owner. Each project has its
+own identity for the agent: its own Card, role, grants and revocation.
+
+The operator, verbatim (2 December 2026):
+- "when agent joind first project its card stays. and link to new project
+  control card. when it join another project it should be again consent. i
+  agree. new card";
+- "onluy agents owner";
+- "for that thhis owner must be at least member in the linked projects";
+- "coordinator cannot assume this integrator role."
+
+**The first project** uses the agent's own Card, the one it got when it joined
+the board, exactly as above.
+
+**Each further project** needs a new Card:
+1. The owner approves the new Card on their own device for that project, with
+   `pb worker authorize --project-ref <project> --device` on the agent's machine.
+2. The new Card reports itself to the board (`project.worker.card_ready`).
+3. The agent's own Card confirms it with a one-time code
+   (`project.worker.card_confirm`), which shows that both Cards are in one session.
+4. The owner presses **Link** in that project. The board attaches the new Card
+   under the project's Control Card (the Hub's `attach_scoped_agent`).
+
+**Unlinking that project** ends its Card (`revoke_scoped_agent`). The agent's
+other projects are untouched.
+
+**The link is refused, before anything changes, when:**
+- the person is not the agent's owner (`work_worker_link_owner_only`);
+- the owner is not a member of the project (`work_worker_owner_not_member`);
+- the agent already attends three projects (`work_worker_project_limit`);
+- the agent coordinates a project (`work_worker_coordinator_single_project`);
+- the new Card is missing or not confirmed (`work_worker_project_card_required`).
+
+An agent that attends two or more projects is never made coordinator
+(`work_coordinator_multi_project_agent`).
+
+**What each project shows is about that project.** An agent's info line
+and estimate can be set per project (`worker.estimate` with `project_ref`; a
+project heartbeat's info line). That project's view then shows them, and a
+project where the agent set none shows its agent-level line. The pool lists
+the agent once, with one entry per project and its role there.
+
+**When the owner leaves a project**, their agents leave it with them, in the
+same step: the person's removal also detaches each agent's own Card and ends
+each Card scoped to that project (`revoke_scoped_agent`). The removal's
+confirmation names those agents. Their other projects are untouched. The
+operator (2 December 2026), asked whether the agents should be unlinked
+automatically: "yes absolutely".
+
+**Every call carries the Card of the project it names.** A further project's
+Card works only there, and the agent's own Card works in its first project and
+for calls that name no project. Any other pairing is refused
+(`work_worker_card_not_bound`).
+
 ## An agent comes back with a new Card
 
 An agent that already attends a project can come back with a **new Card**:
@@ -177,6 +233,11 @@ In words:
      changes Y.
    - The board commits: the worker's identity and binding move to X together
      with the durable Card decision, or not at all.
+   - The same transaction ends Y (W1055): its second step releases Y from the
+     project's Control Card and revokes it. A Y that Connection Hub already
+     ended is a replay. The operator, 1 December 2026, chose this so that an
+     agent whose machine lost its login gets a new Card with nothing to do in
+     Connection Hub.
    - Connection Hub finishes: it publishes X's attachment and clears the fences.
      Only when that publish has completed does the worker activate: its
      channel, already open when it called `worker.publish`, stays open
@@ -185,9 +246,8 @@ In words:
    a project admin presses Team, the agent, **Fit to role**.
 
 What stays and what does not: the agent keeps its attendance, role and
-assignments; they belong to the same worker. A revoked Y stays revoked and
-keeps its binding record. Even a Y that is still active no longer gives any
-attendance once the worker has moved to X. When the move is refused,
+assignments; they belong to the same worker. Y is revoked by the move and
+keeps its binding record, so it can never give attendance again. When the move is refused,
 `pb status` names Connection Hub's cause, and it does not suggest
 `authorize` again when the agent's current profile is in place and the refusal
 is not about its credential. That is the pb side of W1013 (App Ecosystem

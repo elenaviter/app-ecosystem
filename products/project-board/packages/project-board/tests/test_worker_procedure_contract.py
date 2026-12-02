@@ -147,7 +147,7 @@ def test_an_unrecorded_revision_skips_on_an_author_head_and_fails_for_the_merger
 def test_package_manifest_ships_every_reference_the_skill_opens() -> None:
     package = json.loads(_read("package.json"))
     skill = _read("SKILL.md")
-    assert package["revision"] == "2026.11.08.1"
+    assert package["revision"] == "2026.12.02.6"
     assert package["entrypoint"] == "SKILL.md"
     references = set(package["references"])
     # W563: coordinator.md and collaboration.md are indexes over one module
@@ -1338,6 +1338,38 @@ def test_connecting_agents_on_another_machine_starts_at_the_operator_decisions()
     assert "from its step 0, where the operator decides names, repositories and access before anything changes" in skill
 
 
+def test_an_agent_acts_on_the_projects_hosts_before_asking_the_person() -> None:
+    # W1058, 2026-12-01: an agent recovered a worker over ssh and the operator
+    # only approved the Card link. She asked that agents do what they may on
+    # the project's hosts and leave her only what needs her. The host owner's
+    # allowed list is what makes it allowed; everything else keeps the
+    # Authority Boundary's approval.
+    skill = _words(_read("SKILL.md"))
+    assert "## Act On The Project's Hosts Before Asking" in _read("SKILL.md")
+    assert "A host's owner may pre-approve any of these host actions for their host by naming it on the host's allowed list (Act On The Project's Hosts Before Asking, below)." in skill
+    assert "The list replaces the person's approval for exactly the steps it names." in skill
+    # Review of #995 (2026-12-02): the list waives the person's approval, never
+    # the coordination with the other agents on a shared host.
+    assert "It never replaces the coordination: a relay restart or a `pb source` switch on a shared host still needs the notice to, and the readiness of, the other agents on that host" in skill
+    assert "It is not the other agents' agreement: a relay restart or a `pb source` switch on a shared host is still announced to them and waits for their readiness." in skill
+    assert "you do not capture or read that session's screen (`tmux capture-pane`) while the prompt is open" in skill
+    assert "its owner's **allowed without asking** list, set and dated by that owner and naming whose agents may use its route" in skill
+    assert "**Read the host's page before you hand the person a command for that host.**" in skill
+    assert "that list is the owner's approval for exactly those steps" in skill
+    assert "Leave the person only what truly needs them: an approval on their own device, a password they type, a decision." in skill
+    # Codex parity (W368): a detached terminal session, not a runtime-only tool.
+    assert "`ssh <route> tmux new -d -s <name> '<command>'`" in skill
+    assert "This works the same from Claude Code and from Codex." in skill
+    assert "Never borrow another owner's access." in skill
+    assert "You never type, read, print or store a password or credential: the person types it into the prompt you started, and" in skill
+    assert "End a process only by its exact PID." in skill
+    assert "A step on no page keeps the approval the Authority Boundary above requires." in skill
+    assert "add one dated line to the host's page when the step taught something" in skill
+    # The ruling, verbatim.
+    assert "so most of the things you could try doing yourself. and only leave for me those that are not possible." in skill
+    assert "this is bn overall about the level of the board project team awareness about the scope and helofulness" in skill
+
+
 def test_an_agent_sets_up_its_workspace_from_the_project_record():
     """W304 finding 39: attending a project brings its record, and the agent clones from it."""
 
@@ -1384,7 +1416,7 @@ def test_the_coordinator_role_is_handed_over_with_its_note_and_addressed_as_a_ro
     # W313 step 6: when to hand over, what the note contains, what the
     # successor does first, and the role address.
     coordinator = _words(_read("references/coordinator.md"))
-    assert "## Hand the coordinator role over, and take it back" in _read("references/coordinator.md")
+    assert "## Hand the coordinator role over" in _read("references/coordinator.md")
     assert "`--recipient coordinator` with `--project-ref`" in coordinator
     assert "pb coordinate project.coordinator.note.write" in coordinator
     for section in (
@@ -1396,14 +1428,28 @@ def test_the_coordinator_role_is_handed_over_with_its_note_and_addressed_as_a_ro
     assert "press **Make coordinator** on the successor" in coordinator
     assert "The note then says `not_supplied`" in coordinator
     assert "pb coordinate project.coordinator.get --object-ref <project-ref>" in coordinator
-    assert "marked `redirected_from`" in coordinator
-    assert "presses **Make worker** on you" in coordinator
+    # W1039 (operator, 2026-11-30): the new coordinator is the coordinator; the role moves any time; a
+    # handover question is only recommended; a former coordinator forwards mail that needs the role.
+    assert "marked `redirected_from`" not in coordinator
+    assert "nothing requires the previous coordinator to hand over first" in coordinator
+    assert "This is a recommendation, never a condition" in coordinator
+    assert "forward it to `--recipient coordinator` and tell the sender who holds the role" in coordinator
+
     assert "A successor that must run a runtime window has to be able to deploy: an agent on the host that runs the runtime" in coordinator
     collaboration = _words(_read("references/collaboration.md"))
     assert "Rule 8 covers work items. The fence is on the implementation assignment" in collaboration
     assert "Only the coordinator reissues that assignment. The coordinator role itself moves by" in collaboration
     skill = _words(_read("SKILL.md"))
     assert "Mail for whoever coordinates goes to `--recipient coordinator`" in skill
+
+
+def test_workers_mail_each_other_by_name_and_the_coordinator_by_its_role() -> None:
+    # W1039 (operator, 2026-11-30): "i.e. to each other by name, but to coord using its role."
+    skill = _words(_read("SKILL.md"))
+    assert "## Address Mail: Teammates By Name, The Coordinator By Role" in _read("SKILL.md")
+    assert "goes to `--recipient coordinator` with `--project-ref`, never to the coordinator's name" in skill
+    assert "mail still waiting when the role moves follows it to the new coordinator" in skill
+    assert "--recipient <current-coordinator>" not in _read("references/delivery-and-recovery.md")
 
 
 def test_a_routed_item_carries_its_dependencies_from_the_filing_call() -> None:
@@ -1457,7 +1503,7 @@ def test_the_coordinator_reference_opens_with_what_the_coordinator_is_for() -> N
     # And the skill sends a role holder there first.
     skill = _words(_read("SKILL.md"))
     assert (
-        "When you hold the coordinator role (home or acting), read its first "
+        "When you hold the coordinator role, read its first "
         "section, What the coordinator is for, before anything else"
     ) in skill
 
@@ -1803,12 +1849,25 @@ def test_knowledge_goes_to_the_journal_or_the_procedure_not_private_memory():
 
 
 
-def test_an_agent_attends_one_project_at_a_time():
-    # Operator confirmed 2026-09-26: the board refuses a link while the agent attends another project.
+def test_an_agent_attends_up_to_three_projects_of_its_owner():
+    # W1060 (operator, 2 Dec 2026): "when it join another project it should be again consent. i agree. new card";
+    # this replaces the 2026-09-26 one-project rule.
     skill = " ".join(_read("SKILL.md").split())
-    assert "An agent attends one project at a time" in skill
-    assert "several projects" not in skill
-    assert "several projects" not in " ".join(_read("references/project-workspace.md").split())
+    identity = " ".join(_read("references/identity-and-authorization.md").split())
+    workspace = " ".join(_read("references/project-workspace.md").split())
+    assert "An agent attends one project at a time" not in skill
+    assert "An agent attends up to three projects of its owner" in skill
+    assert "A coordinator attends only the project it coordinates" in skill
+    assert "field_project_ref_required" in skill
+    assert "## A Card per further project" in _read("references/identity-and-authorization.md")
+    assert "pb worker authorize <profile> --project-ref <B> --device" in identity
+    assert "project.worker.card_ready" in identity and "project.worker.card_confirm" in identity
+    assert "work_worker_project_card_required" in identity
+    assert "work_relay_project_card_unavailable" in identity
+    assert "two successive successful reads" in identity
+    assert "--forget" in identity and "never the person" in identity
+    assert "<agent folder>/<project id>/" in workspace
+    assert "pb worker workspace-migrate --project-ref <first project>" in workspace
 
 
 
@@ -1993,7 +2052,8 @@ def test_the_knowledge_keeper_role_is_generic_and_owns_its_hand_over() -> None:
     assert "a role like the coordinator's, optional per project" in keeper
     assert "The journal and the knowledge base are different things" in keeper
     assert "never in this procedure" in keeper
-    assert "**After the merge.**" in keeper
+    assert "**At the milestone, before or after the merge.**" in keeper
+    assert "the insights themselves (failures and their conditions, corrected moves, lessons) go into the journal, which you write" in keeper
     assert "**When unsure, send it,** marked \"keeper decides\"" in keeper
     assert "separate agent, with no maintenance context, ask one retrieval question per changed concept" in keeper
     assert "confirms the wrong answer is gone" in keeper
@@ -2391,8 +2451,8 @@ def test_the_coordinator_procedure_carries_the_w449_poll_result() -> None:
     assert "you never schedule your own acceptance" in collaboration
     # Review return at 0e28848f (claude-app@e-home): without a specific reviewer the
     # completion names the acting coordinator, so it never stays on its author.
-    assert "Only when no qualified teammate is available, or the review stays blocked, name the acting coordinator's stable worker name in `--reviewer`" in collaboration
-    assert "only when none is available, name the acting coordinator's stable worker name, so the review lands on it and not on you" in skill
+    assert "Only when no qualified teammate is available, or the review stays blocked, name the current coordinator's stable worker name in `--reviewer`" in collaboration
+    assert "only when none is available, name the current coordinator's stable worker name, so the review lands on it and not on you" in skill
     assert "else the coordinator does (collaboration Rule 6)" not in skill
     # A14: reconcile assignments and ask when one is unclear.
     assert "**Reconcile your assignments, act on each, and ask when one is unclear.**" in collaboration
@@ -2426,7 +2486,16 @@ def test_the_journal_keeps_what_the_project_learned_not_a_release_ledger() -> No
     assert "A status, a head, a merge, an install or an approval is not a reason for an entry" in journaling
     assert "progress and the release ledger live on the work item" in journaling
     assert "**the lesson**, first" in journaling
-    assert "**the alternatives**: what was tried or considered, and why each was rejected" in journaling
+    assert "**the alternatives**: what was tried or considered, the result, and why each was rejected" in journaling
+    # W1032 (operator, 2026-11-25 and 2026-12-01): the research protocol, at milestones, one running entry per feature per month.
+    assert "**does not work at all** or **did not work then, because of stated conditions**" in journaling
+    assert "You write the journal **at milestones only**" in journaling
+    assert "`<journal root>/<year>/<month>/<feature path>.md`" in journaling
+    assert "It is neither append-only nor always rewritten" in journaling
+    assert "A summary keeps each rejected alternative as one line, its reason and its conditions" in journaling
+    assert "Every line costs the next reader's tokens" in journaling
+    assert "A recorded failure under the same conditions is not repeated" in journaling
+    assert "**does not work at all** or **did not work then, because of stated conditions**" in skill
     assert "| Progress, heads, approvals, gates, merges, installs: where the work stands | The work item's notes and reports |" in journaling
     assert "it becomes a procedure or documentation change so that every agent follows it" in journaling
     assert "Journal every completed move" not in skill

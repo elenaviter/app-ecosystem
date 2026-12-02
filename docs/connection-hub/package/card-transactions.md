@@ -651,6 +651,63 @@ catalog and builds each candidate under only its own step's grants, platform
 flag and P locator. The caller binds the signed proposal to its transaction.
 A successful plan is input to prepare, not permission to commit.
 
+**Moving an agent to a new Card (W1055).** When an agent moves from its Card
+Y to a new Card X, the project host sends one plan with two updates:
+`attach_agent` X under the project Control P, and `revoke_replaced_agent` Y
+(the common agent fields, `original_revision: 0` to plan against Y's current
+revision, authorized as `project.agent_card.revoke_replaced`). Y's member is
+one `revoke` candidate that both clears Y's Control binding and ends it. The
+planner accepts it only when Y is an agent or automation Card bound under this
+project's P and the same plan attaches a different Card of the same owner
+under that P; otherwise it refuses `agent_plan_replacement_invalid` (or the
+agent step's usual target and Control refusals). A Y that has already ended
+is checked as this agent's Card and then planned as nothing: a retry of the
+committed move (X already bound under P, Y ended) answers
+`card_plan_already_applied`. Y's credentials end with its Card: the refresh
+grant and the bearer guard both read the live Card, and a revoked Card serves
+neither.
+
+**An agent's further projects (W1060).** An agent that attends several
+projects of its owner keeps its own Card for its first project, linked and
+unlinked with `attach_agent` and `detach_agent` as above. Each further project
+gets a new Card, which the owner approves on their own device (the usual
+device authorization). That Card exists for one project only, which it records
+in `scope_ref`:
+
+- **Linking.** `attach_scoped_agent` (`project.agent_card.attach_scoped`, with
+  `parent` P) binds the new Card under P and stamps P's project as its
+  `scope_ref`, in one `attach` candidate.
+  - The planner accepts it only when the plan's actor is the Card's owner
+    (else `agent_plan_scoped_actor_not_owner`).
+  - The Card must be new: unbound, unscoped and never touched by a project
+    agent step, whose audit its provenance would carry (else
+    `agent_plan_scoped_card_not_new`).
+- **Leaving.** `revoke_scoped_agent` (`project.agent_card.revoke_scoped`) clears
+  the binding of a Card scoped to this project and ends it, in one `revoke`
+  candidate (`agent_plan_scoped_card_scope_mismatch` for any other Card). A
+  repeat of a committed unlink answers `card_plan_already_applied`. The Card's
+  credentials end at once, not at token expiry: the refresh grant and the
+  bearer guard both resolve the caller's live Card, and a revoked Card serves
+  neither, as for W1055's Y.
+- **Never by the other steps.** `attach_agent`, `detach_agent` and
+  `revoke_replaced_agent` refuse a scoped Card
+  (`agent_plan_scoped_card_step_invalid`): it is linked and ended only by its
+  own steps, never merely unlinked or replaced.
+- **The record and the gate.** `scope_ref` is opaque to the Hub and written
+  only when set, so every unscoped record is unchanged.
+  - A scoped Card is an agent or automation Card bound only under the
+    application Control its scope names (checked on every record).
+  - The caller-writer gate lets only an `attach` stamp it, once, and only on a
+    Card that was unbound and never linked by a project
+    (`caller_writer_scope_ref_card_not_new`).
+  - No write may change or clear it (`caller_writer_scope_ref_changed`).
+- **When the owner leaves.** A `remove_person` plan must also end, in the same
+  decision, every live agent Card the person owns that is scoped to this
+  project. The Hub reads the person's current Cards itself and refuses a plan
+  that leaves one out (`card_plan_remove_person_agents_incomplete`). Their
+  first project's own Card is unlinked by the host's `detach_agent` and stays
+  live. A Card scoped to another project is untouched.
+
 ## Editing a managed Card from the Hub
 
 The Hub participant's durable single/group intents store only exact Card

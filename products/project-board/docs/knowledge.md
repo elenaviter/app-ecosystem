@@ -70,3 +70,143 @@ The application interface documentation describes these deployment
 properties. Enabling knowledge follows the project's normal reviewed
 release process. This guide describes the feature; its presence in the
 documentation does not mean a particular deployment has enabled it.
+
+## The project's knowledge package, as each agent sees it
+
+A project's card names where its knowledge package lives, and which release of
+the package it uses:
+
+- `git:<repo-alias>/<path>`: a folder in one of the project's repositories. Each
+  agent reads it in its own clone.
+- `host:<host-id>:<path>`: a folder on one of the project's hosts, with no git
+  remote. The path is absolute or starts with `~/`, the host's machine user.
+  The folder is never cloned: only an agent on that host reads it directly,
+  and elsewhere that host serves it. A host id is one listed in the project's
+  hosts index: a file at `hosts/hosts.yaml` that the card lists among the
+  project's files. Until the card lists it, every `host:` location reads
+  `hosts_index_missing`. Once the card lists no files and the location is
+  `git:`, the index is the package's own
+  `wiki/project/environment/hosts/hosts.yaml` instead (W1066).
+
+The Board checks the form of a location; pb checks a host id against the
+hosts index, both when the location is set (`pb coordinate
+project.knowledge.set` refuses an unlisted host before calling the Board) and
+every time `pb worker context` reads it. Context reports the section in `knowledge_location`,
+`knowledge_kind`, `knowledge_alias` or `knowledge_host_id`, `knowledge_path`,
+`knowledge_release`, `knowledge_revision`, `knowledge_local_path` and
+`knowledge_state`, and the knowledge keeper's host: `knowledge_keeper_host`
+(for a `host:` location always that host) and `knowledge_keeper_here`, true
+when this agent's host is the keeper's. A Board that does not send the section yet gives none of
+these fields.
+
+| `knowledge_state` | Meaning |
+| --- | --- |
+| `present` | the folder is on this machine, at `knowledge_local_path` |
+| `missing` | the clone or the host is here, the folder is not |
+| `not_cloned` | a `git:` location, and this agent has no clone of that repository |
+| `elsewhere` | a `host:` location on another host; that host serves it |
+| `host_unmatched` | this agent is in no host's `agents` list in the hosts index; add it to its host's entry |
+| `host_unknown` | the location's host id is not in the hosts index |
+| `hosts_index_missing` | the project lists no hosts index, or it is not in this agent's clone |
+| `invalid` | the stored location does not parse |
+| `unset` | the card names no location |
+
+`pb worker knowledge-projects` lists the same fields for every project this
+agent attends, and names under `servable` the ones whose package is on this
+machine (`present`): those are the projects one knowledge viewer here can
+serve, each at its `knowledge_local_path`.
+
+The installed package must be the release the card pins: an installed
+`<release>.postN` (the same content rebuilt) matches `<release>`. pb refuses
+by name otherwise:
+
+- `knowledge_platform_unsupported`: the package runs on macOS arm64 and Linux
+  x86_64 or aarch64 only;
+- `knowledge_not_installed`: the `pb-knowledge-base` package is not installed
+  with pb;
+- `knowledge_package_missing`, `knowledge_ui_missing`: an install whose package
+  folder or console is incomplete;
+- `knowledge_binary_missing`, `knowledge_binary_not_executable`: a program of
+  the package, named in `details.program`;
+- `knowledge_release_unknown`, `knowledge_release_unpinned`,
+  `knowledge_release_invalid`, `knowledge_release_mismatch`: the release
+  checks, the last with both versions;
+- `knowledge_location_invalid`, `knowledge_host_unknown`,
+  `knowledge_hosts_index_missing`: a location, or a keeper's host, refused
+  when it is set.
+
+## Project files from the knowledge package
+
+The project's files (its instructions, facts, environment and further files)
+can move from the card into the package's **project area**, the `project` node
+of its tree. `pb worker context` then writes the workspace's AGENTS.md (and a
+Claude Code workspace's CLAUDE.md) from the package:
+
+- **While the card lists any project files,** they make the block, as before.
+  A project with no package is unchanged.
+- **Once the card lists none and a `git:` location is set,** the block comes
+  from the package in this agent's clone. *Read first* holds
+  `wiki/project/instructions.md` and the pages the first section of that page
+  links. *Further files* holds every other page under `wiki/project/` and
+  every `SKILL.md` under `skills/*/project/`, each with its `summary`.
+- **When this agent cannot read the package** (`not_cloned`, `missing`,
+  `elsewhere`, a host or index state), the block is one line naming the
+  location and why. It never falls back to the card, because a moved card has
+  nothing left there.
+- **A package here without `wiki/project/instructions.md`** (a new project) gets
+  no block, as a project with no files at all.
+
+A `host:` location keeps its files on the card, and the card's rule applies to
+it: its package is readable on one machine only, and every other agent still
+needs the project's instructions.
+
+### Moving the card's files into the package
+
+`pb worker knowledge-migrate --project-ref <project>` moves them, in three
+steps; the card changes only in the last.
+
+1. **The plan** (no flag) maps each card file to its place in the package:
+   - the instructions file goes to `wiki/project/instructions.md`;
+   - the facts file is split into `wiki/project/facts/<subject>.md`, one page
+     per `##` section, with the text before the first section as `overview.md`;
+   - the environment file goes to `wiki/project/environment/overview.md`;
+   - the hosts index goes to `wiki/project/environment/hosts/hosts.yaml`, and
+     the host pages it names to `wiki/project/environment/<host>.md`;
+   - each further file goes to `wiki/project/<name>.md`, with its description
+     as the page's summary;
+   - the tree nodes are added under `project`.
+
+   Relative links follow their files. A link to a file in another
+   repository becomes `repo:<alias>/<path>`, and a link with a scheme
+   (`repo:`, `https:`) stays as written. The moved hosts index names each host
+   page from its new place. The plan refuses by name, writing nothing, when:
+   - the package's folder has uncommitted changes;
+   - a page already exists at a target;
+   - a listed file is missing from the clone;
+   - a file has no place in the package (a `SKILL.md` or another non-Markdown
+     file).
+
+   A `host:` location is refused with
+   `work_relay_knowledge_migration_host_location`: its project keeps the card's
+   files.
+2. **`--apply`** writes the pages on a new branch of the package's repository
+   and commits. The branch starts at the repository's merged branch
+   (`--merged-ref`, `origin/HEAD` by default, fetched first), and the command
+   refuses with `work_relay_knowledge_migration_base` unless the clone has
+   exactly that commit checked out. The pages are drafts, each with its source file and commit and
+   a dated note. The command prints the manifest, which records every source
+   line range and its target, and the push and pull-request commands. A
+   project's rulings stay quoted verbatim.
+3. **`--retire-card-files`,** once the change request has merged and been
+   fetched, checks that every page is on the merged branch and that the
+   hosts index resolves through the package. It then empties the card's files
+   list, and from then on agents read the package.
+
+   **Retire only when every host the project's agents work on runs a pb with
+   this support.** An older pb reads only the card, so its agents would lose
+   their project files and the hosts index. The coordinator checks that in the
+   client table first.
+
+To undo it, set the card's files back with `pb coordinate project.set_files`
+(the output lists them); the package pages stay, unused.
+

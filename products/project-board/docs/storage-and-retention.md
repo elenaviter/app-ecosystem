@@ -198,7 +198,7 @@ number of operations in flight.
 | undeliverable mail | project, original recipient, message id | recipient `pending/` until its sender notice is terminal | 30 days, 100 MiB, 50,000 records | reconciliation reads pending notices only |
 | mail quarantine | project, recipient, message id | `quarantine/` | 1,000 records; overflow remains retryable and emits a bound error | listed only by the quarantine command |
 | source-scope leases | project, worker, lease id | worker `pending/` while active | 30 days, 50 MiB, 50,000 records | conflict checks active pending rows only |
-| journal receipts | project, `-`, entry id | none | 90 days, 100 MiB, 50,000 records | exact entry lookup or newest-hour listing |
+| journal receipts (the current hash and `commit`, plus at most 100 `local_operations` labelled `scope: local`; the durable content history is the entry's Git history, W1031) | project, `-`, entry id | none | 90 days, 100 MiB, 50,000 records | exact entry lookup or newest-hour listing |
 | journal-index operations | `-`, operation id; step pointers use step, field and value hash | `-/pending/` until complete | 30 days, 50 MiB, 25,000 operations | operation and status-by-outbox are exact lookups |
 | assignments | project, worker, assignment id | worker `pending/` | active projection only | observers and sync read pending assignments only |
 | agent sessions | project, worker, session id | mutable current-state rows | detached rows: 90 days; 1,000 rows per worker | bounded current-state listing |
@@ -619,6 +619,28 @@ place, as for events):
   `date_to`), not the platform's turn catalog, which holds only live turns.
   A search with text still uses the platform's ranked search, which reaches
   archived turns through its own cold arm.
+
+### Original role hand-overs
+
+The current authorized holder uses `project.role.handover.read` to read one
+pending original by the role listing's full hand-over reference. The Board
+links that row to the durable mail envelope across delivery attempts and
+sender retirement. Cold originals use the same verified date-range reader
+with the original persisted timestamp and actual archive partition. The
+read leaves delivery, queue, and archive state intact.
+
+A missing verified link is reported as unverified. An indexed archive part
+that cannot be read or verified is reported as unavailable. A failed lookup
+alone does not establish permanent loss. Some originals predate durable
+worker mail. Keep a historical hand-over queued when its original is
+proven lost, with the gap recorded. Recover historical originals only when
+their identity, payload and integrity can be verified through a scoped review.
+
+Attachment descriptors record the original files. Adding the exact
+`file_ref` to the read asks the Board to verify custody and issue one download
+link after rechecking the current holder and Card. The link has a 24-hour
+token lifetime. Losing the role or Card blocks new links. An issued link is
+still governed by its existing token validation and expiration.
 
 **The way back.** Code without the mail archive cannot read archived
 messages. A rollback past it would hide them, although they stay in their

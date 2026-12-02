@@ -84,6 +84,34 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    # W1070: a further project's consent Card reports itself (its own bearer);
+    # the owner's link then binds it under that project's Control Card.
+    "project.worker.card_ready": {
+        "description": (
+            "An agent's new Card, approved by its owner for a further project, "
+            "reports itself with the agent's session; the owner's link then binds it."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "project.worker.card_confirm": {
+        "description": (
+            "The agent's own Card confirms a further project's consent Card with "
+            "the one-time nonce card_ready answered."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    # W1062: the card's Knowledge package section, where the project's knowledge
+    # package lives, the release it pins and (W1064) its keeper's host; the board
+    # keeps those values, never the package's content.
+    "project.knowledge.set": {
+        "description": (
+            "Set the project's Knowledge package section: its location "
+            "(git:<repo-alias>/<path> or host:<host-id>:<path>), the package "
+            "release it pins and the host where its knowledge keeper works, "
+            "compare-and-set."
+        ),
+        "grants": ("work:coordinate",),
+    },
     "project.files.edit": {
         "description": (
             "May edit the project's files in its repositories. A read-only "
@@ -268,10 +296,34 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:admin",),
     },
+    "project.role.handover.read": {
+        "description": (
+            "Read the original envelope of one pending role hand-over. "
+            "The currently authorized role holder only."
+        ),
+        "grants": ("work:observe",),
+    },
     "project.role.handover.decide": {
         "description": (
             "The agent holding an optional role records a hand-over as "
             "incorporated, declined or needing evidence."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    # Transcription on a person's own machine (W1051): the board offers one
+    # job to one machine's relay, which claims it and returns the outcome;
+    # the board hands it to the transcription service. Agent-only.
+    "transcriber.job.claim": {
+        "description": (
+            "A transcriber agent takes the transcription job the board offered "
+            "to its machine, under a lease, with a short-lived download link."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "transcriber.job.result": {
+        "description": (
+            "The transcriber holding a dispatch's lease returns its "
+            "speech.job-outcome.v1 (transcribed or failed)."
         ),
         "grants": ("work:coordinate",),
     },
@@ -620,6 +672,7 @@ READ_OPERATIONS = frozenset(
         "project.plan.resolve",
         "project.plan.search",
         "project.role.get",
+        "project.role.handover.read",
         "workspace.shared_write.list",
     }
 )
@@ -647,6 +700,9 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.set_repositories",
         "project.set_commit_identity",
         "project.set_files",
+        "project.worker.card_ready",
+        "project.worker.card_confirm",
+        "project.knowledge.set",
         "project.files.edit",
         "project.github.use",
         "project.plan.index",
@@ -670,7 +726,10 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.people.card.update",
         "project.role.get",
         "project.role.manage",
+        "project.role.handover.read",
         "project.role.handover.decide",
+        "transcriber.job.claim",
+        "transcriber.job.result",
         "project.coordinator.get",
         "project.coordinator.hand_over",
         "project.coordinator.return",

@@ -105,6 +105,10 @@ class _Cards:
                         for card in authorities}
         self.reads: list[tuple[str, str]] = []
 
+    async def list_current(self, *, subject_hash: str):
+        # The persistence read a removal uses to find the person's own scoped agent Cards.
+        return [card for (owner, _), card in self.current.items() if owner == subject_hash]
+
     async def load_current(self, access_id: str, *, subject_hash: str):
         self.reads.append((subject_hash, access_id))
         card = self.current.get((subject_hash, access_id))

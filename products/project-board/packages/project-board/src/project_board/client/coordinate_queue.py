@@ -128,6 +128,7 @@ class CoordinateQueue:
         payload: Mapping[str, Any],
         timeout_seconds: float = DEFAULT_COORDINATE_TIMEOUT_SECONDS,
         request_id: str = "",
+        card_project_ref: str = "",
     ) -> dict[str, Any]:
         """Publish one request. A caller that must track it across an
         interruption names its ``request_id`` before publishing (W404)."""
@@ -160,6 +161,12 @@ class CoordinateQueue:
                 object_ref, field="object_ref", maximum=1000
             ),
             "payload": dict(payload),
+            # W1060: the project whose own Card carries a call on one of its records.
+            **(
+                {"card_project_ref": bounded_text(card_project_ref, field="card_project_ref", maximum=256)}
+                if card_project_ref
+                else {}
+            ),
             "created_at": utc_now(),
             "expires_at": _utc_after(timeout),
             "not_before": "",

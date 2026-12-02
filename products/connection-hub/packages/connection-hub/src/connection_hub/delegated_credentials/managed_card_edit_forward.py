@@ -395,6 +395,16 @@ def managed_revoke_kind(record: Any, *, authority_from_record: Callable[[Any], A
         return "person_my"
     if str(getattr(record, "source", "") or "").strip() == agent_source:
         return "agent"
+    # W1055: a pb worker's Card comes from the OAuth device flow (source "oauth"). An agent or automation Card
+    # bound under a project Control is an agent Card whatever its source (the kinds agent attach accepts).
+    from .cards.identity import CARD_KIND_AGENT, CARD_KIND_AUTOMATION
+
+    try:
+        card_kind = str(record.card_kind or "").strip()
+    except AttributeError:
+        card_kind = ""
+    if bound and card_kind in {CARD_KIND_AGENT, CARD_KIND_AUTOMATION}:
+        return "agent"
     return "managed"
 
 

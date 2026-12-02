@@ -124,6 +124,7 @@ from ..contract.mail_attachments import (
 from .local_wake import notify_worker_watch
 from .mail_history import MailHistoryStore
 from .idempotency_store import IdempotencyStore
+from .journal_receipt_precondition import receipt_precondition_allows
 from .journal_receipt_store import JournalReceiptStore
 from .scope_lease_store import ScopeLeaseStore
 from .projection import build_projection
@@ -3649,6 +3650,7 @@ class SharedFieldStore:
         worker_name: str,
         *,
         check_interval_seconds: int = 30,
+        session_binding: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         worker = self.read_worker(worker_name)
         clean_name = str(worker.get("worker_name") or "")
@@ -3721,6 +3723,9 @@ class SharedFieldStore:
                 # Kept across listen, or an unlink between two receives is
                 # never told: every session start runs listen (rehearsal gap 7).
                 listener["observed_project_refs"] = list(previous["observed_project_refs"])
+            if session_binding is not None:
+                # This binding stays on the host, outside the listener wire view.
+                row["model_session_binding"] = dict(session_binding)
             row.update(listener=listener, updated_at=now)
             atomic_write_json(path, row)
             return self._session_with_presence(listener)
@@ -6857,15 +6862,11 @@ class SharedFieldStore:
             correlation_id=str(message.get("correlation_id") or ""),
             reply_to="", idempotency_key=idempotency_key,
         )
-        # Direct worker mail is always adjudicated by the board, even when
-        # the recipient is absent from this host's directory (W304).
-        direct = str(recipient or "").strip().lower()
-        if not project_id and direct not in {"operator", "owner", *ROLE_RECIPIENTS}:
-            return self.enqueue_remote_mail(**common, attachments=files)
-        resolution = self.resolve_mail_recipient(project_id, recipient)
-        if files or resolution["route"] == "remote":
-            return self.enqueue_remote_mail(**common, attachments=files)
-        return self.send_mail(**common)
+        # Every forward is adjudicated by the board (W1033); a role address
+        # still needs its project, which the local resolution refuses early.
+        if str(recipient or "").strip().lower() in ROLE_RECIPIENTS:
+            self.resolve_mail_recipient(project_id, recipient)
+        return self.enqueue_remote_mail(**common, attachments=files)
 
     def record_worker_mail_settlement(
         self, worker_name: str, *, message_ref: str
@@ -7834,16 +7835,6 @@ class SharedFieldStore:
             if not clean_project and requested_recipient not in {"operator", "owner"}
             else self.resolve_mail_recipient(clean_project, requested_recipient)
         )
-        if resolution["route"] != "remote" and not attachment_sources:
-            raise DomainError(
-                "field_mail_route_mismatch",
-                "The addressed worker belongs to this host; use the local route.",
-                status=409,
-                details={
-                    "recipient": resolution["worker_name"],
-                    "required_route": "local",
-                },
-            )
         clean_recipient = str(resolution["worker_name"])
         mail = {
             "kind": clean_kind,
@@ -10145,6 +10136,9 @@ class SharedFieldStore:
                     "host_kind": str(member.get("host_kind") or ""),
                     "pool_status": str(member.get("pool_status") or ""),
                     "presence": str(member.get("presence") or ""),
+                    **({"model_presence": member["model_presence"]} if member.get("model_presence") in (
+                        "online", "absent", "detached", "unknown"
+                    ) else {}),
                     # W26 line 7: a teammate's usage limit as its runtime
                     # last reported it; empty means not reported.
                     "limit_state": _team_limit_state(member.get("limit_state")),
@@ -10410,6 +10404,52 @@ class SharedFieldStore:
             record["updated_at"] = utc_now()
             atomic_write_json(path, record)
             return True
+
+    def sync_project_knowledge(self, project_id: str, *, knowledge: Any, revision: int) -> bool:
+        """Keep the card's knowledge package section as the board last sent it (W1062, W1063).
+
+        One location (``git:<repo-alias>/<path>`` or ``host:<host-id>:<path>``)
+        and one release, kept by ``knowledge_revision`` like the files list:
+        an older or equal revision never replaces a newer one. The board
+        checks the syntax; pb checks a host id against the project's hosts
+        index when it reads the section (``knowledge_location``).
+        """
+
+        clean_id = component(project_id, field="project_id")
+        path = self._project_dir(clean_id) / "knowledge.json"
+        section = knowledge if isinstance(knowledge, Mapping) else {}
+        stored = read_json(path, required=False) or {}
+        if stored and int(revision) <= int(stored.get("knowledge_revision") or 0):
+            return False
+        with exclusive_lock(self._project_lock(clean_id)):
+            self.read_project(clean_id)
+            current = read_json(path, required=False) or {}
+            if current and int(revision) <= int(current.get("knowledge_revision") or 0):
+                return False
+            atomic_write_json(
+                path,
+                {
+                    "location": str(section.get("location") or "").strip()[:512],
+                    "release": str(section.get("release") or "").strip()[:64],
+                    # W1064: the host where the project's knowledge keeper operates the package.
+                    "keeper_host": str(section.get("keeper_host") or "").strip()[:64],
+                    "knowledge_revision": int(revision),
+                    "updated_at": utc_now(),
+                },
+            )
+            return True
+
+    def read_project_knowledge(self, project_id: str) -> dict[str, Any]:
+        """The kept section; ``known`` is False until a board that sends it answered."""
+
+        record = read_json(self._project_dir(component(project_id, field="project_id")) / "knowledge.json", required=False) or {}
+        return {
+            "known": bool(record),
+            "location": str(record.get("location") or ""),
+            "release": str(record.get("release") or ""),
+            "keeper_host": str(record.get("keeper_host") or ""),
+            "knowledge_revision": int(record.get("knowledge_revision") or 0),
+        }
 
     def _project_files_access_path(self, clean_id: str, worker_name: str) -> Path:
         return (
@@ -11407,7 +11447,34 @@ class SharedFieldStore:
         *,
         worker_name: str,
         entry: Mapping[str, Any],
+        mode: str = "index",
+        precondition: Mapping[str, Any] | None = None,
+        target_commit: str = "",
+        operation_id: str = "",
     ) -> dict[str, Any]:
+        """Record, or deliberately advance, the local receipt of one journal entry.
+
+        Without ``mode="update"`` a receipt is immutable, as before: identical
+        content replays it and different content is refused. W1031 adds a
+        compare-and-advance under the same project lock. ``precondition`` is
+        ``{"kind": "absent"}`` (no receipt may exist yet; a fresh host or a wiped
+        cache materializes it) or ``{"kind": "hash", "previous_content_hash": h}``
+        (the receipt must still hold ``h``, and its commit when named), or
+        ``{"kind": "chain", "earlier": [...]}`` (the receipt must be at a version
+        published before the target). An update whose precondition no longer
+        holds is refused ``journal_update_stale``, so an older operation can never
+        overwrite a newer receipt. The local operations list records what this
+        host did and is labelled local; the durable content history is Git's.
+        """
+        clean_mode = str(mode or "index").strip().lower()
+        if clean_mode not in {"index", "update", "materialize"}:
+            raise DomainError("field_journal_mode_invalid", "mode is index, update or materialize.",
+                              details={"mode": clean_mode})
+        clean_precondition = dict(precondition or {})
+        precondition_kind = str(clean_precondition.get("kind") or "")
+        if precondition_kind not in {"", "absent", "hash", "chain"}:
+            raise DomainError("field_journal_precondition_invalid", "precondition is absent or hash.",
+                              details={"kind": precondition_kind})
         clean_project = (
             component(project_id, field="project_id")
             if str(project_id or "").strip()
@@ -11479,6 +11546,16 @@ class SharedFieldStore:
                 required=True,
             ),
             "created_at": str(entry.get("recorded_at") or utc_now()),
+            "commit": str(target_commit or ""),
+        }
+        local_operation = {
+            "operation_id": str(operation_id or ""),
+            "mode": clean_mode,
+            "content_hash": row["content_hash"],
+            "commit": row["commit"],
+            "worker_name": clean_worker,
+            "at": utc_now(),
+            "scope": "local",
         }
         with exclusive_lock(self._project_lock(clean_project)):
             existing = self._journal_receipts().read(
@@ -11486,23 +11563,111 @@ class SharedFieldStore:
                 parsed_entry.object_id,
             )
             if existing:
-                identity = {
+                fixed = {
                     "entry_ref": row["entry_ref"],
                     "project_ref": row["project_ref"],
                     "repository_journal_ref": row["repository_journal_ref"],
-                    "content_hash": row["content_hash"],
                 }
-                if not _contains_identity(existing, identity):
+                identity = {**fixed, "content_hash": row["content_hash"]}
+                existing_commit = str(existing.get("commit") or "")
+                if _contains_identity(existing, identity):
+                    # Same bytes. A replay only when the commit matches too (or the
+                    # caller names none); equal bytes at another commit are another
+                    # version (pb-knowledge, slice 2 R3).
+                    if not row["commit"] or existing_commit == row["commit"]:
+                        return dict(existing)
+                    if existing_commit and not receipt_precondition_allows(existing, clean_precondition):
+                        if clean_mode == "update" or precondition_kind == "chain":
+                            raise DomainError(
+                                "journal_update_stale",
+                                "The receipt is at another version of this entry than this operation expects.",
+                                status=409,
+                                details={
+                                    "entry_ref": row["entry_ref"],
+                                    "recorded_commit": existing_commit,
+                                    "target_commit": row["commit"],
+                                },
+                            )
+                        return dict(existing)  # an old-style caller: unchanged replay
+                    # Advance the commit only (a receipt written before W1031 is
+                    # stamped explicitly; a newer publication of equal bytes moves on).
+                    stamp = dict(existing)
+                    stamp["commit"] = row["commit"]
+                    operation = {**local_operation,
+                                 "mode": clean_mode if existing_commit else "materialize"}
+                    stamp["local_operations"] = [
+                        *list(existing.get("local_operations") or [])[-99:], operation]
+                    self._journal_receipts().write(clean_project, parsed_entry.object_id, stamp)
+                    return stamp
+                previous = str(clean_precondition.get("previous_content_hash") or "")
+                if (
+                    clean_mode != "update"
+                    or not _contains_identity(existing, fixed)
+                ):
                     raise DomainError(
                         "field_journal_receipt_conflict",
-                        "This journal identity already records different content.",
+                        "This journal identity already records different content. "
+                        "For an amended entry, rerun journal-index with --update; for a "
+                        "real replacement, create a new entry_ref that supersedes it.",
                         status=409,
                         details={
                             "entry_ref": row["entry_ref"],
                             "repository_journal_ref": row["repository_journal_ref"],
                         },
                     )
-                return dict(existing)
+                if not receipt_precondition_allows(existing, clean_precondition):
+                    raise DomainError(
+                        "journal_update_stale",
+                        "The receipt changed since this update was prepared.",
+                        status=409,
+                        details={
+                            "entry_ref": row["entry_ref"],
+                            "expected_previous_content_hash": previous,
+                            "recorded_content_hash": str(existing.get("content_hash") or ""),
+                            "target_content_hash": row["content_hash"],
+                        },
+                    )
+                operations = list(existing.get("local_operations") or [])[-99:]
+                row["created_at"] = str(existing.get("created_at") or row["created_at"])
+                row["local_operations"] = [*operations, local_operation]
+                event_suffix = f"{row['entry_ref']}\n{row['content_hash']}\n{row['commit']}"
+                event_id = (
+                    "journal-updated-"
+                    + hashlib.sha256(event_suffix.encode("utf-8")).hexdigest()[:24]
+                )
+                event = self._record_event_unlocked(
+                    clean_project,
+                    event_id=event_id,
+                    kind="journal.updated",
+                    summary=f"{clean_worker} deliberately updated a work journal entry.",
+                    actor=clean_worker,
+                    work_ref=row["work_ref"],
+                    metadata={
+                        "entry_ref": row["entry_ref"],
+                        "content_hash": row["content_hash"],
+                        "previous_content_hash": previous,
+                        "commit": row["commit"],
+                        "repository_journal_ref": row["repository_journal_ref"],
+                    },
+                )
+                row["event_ref"] = str(event.get("event_ref") or "")
+                self._journal_receipts().write(clean_project, parsed_entry.object_id, row)
+                return row
+            if precondition_kind == "hash":
+                raise DomainError(
+                    "journal_update_stale",
+                    "This update expected a receipt that is no longer on this host.",
+                    status=409,
+                    details={
+                        "entry_ref": row["entry_ref"],
+                        "expected_previous_content_hash": str(
+                            clean_precondition.get("previous_content_hash") or ""
+                        ),
+                        "recorded_content_hash": "",
+                        "target_content_hash": row["content_hash"],
+                    },
+                )
+            row["local_operations"] = [local_operation]
             event_id = (
                 "journal-indexed-"
                 + hashlib.sha256(row["entry_ref"].encode("utf-8")).hexdigest()[:24]
@@ -13461,11 +13626,7 @@ class SharedFieldStore:
             "reply_to": str(payload.get("reply_to") or ""),
             "idempotency_key": replay_key,
         }
-        if resolution["route"] == "local":
-            replay = (self.enqueue_remote_mail(**common, attachments=attachments)
-                      if attachments else self.send_mail(**common))
-        else:
-            replay = self.enqueue_remote_mail(**common, attachments=attachments)
+        replay = self.enqueue_remote_mail(**common, attachments=attachments)
 
         with exclusive_lock(root / ".outbox.lock"):
             found = self._outbox.find(clean_id, worker_name=clean_worker)

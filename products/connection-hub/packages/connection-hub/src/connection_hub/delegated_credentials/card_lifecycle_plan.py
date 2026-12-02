@@ -954,6 +954,8 @@ async def plan_card_lifecycle(
                 raise CardLifecyclePlanRefused("card_plan_parent_cycle")
 
         removals: dict[str, dict[str, CardAuthority]] = {}
+        # W1060: the scoped agent Cards this plan ends, for a removal's completeness check.
+        scoped_revoked: set[tuple[str, str]] = set()
         already_applied = 0
         for index, raw in enumerate(updates):
             if (not isinstance(raw, Mapping)
@@ -1012,8 +1014,11 @@ async def plan_card_lifecycle(
             # loads now; the member carries it and PREPARE fences exactly that.
             # W661: a role_selection likewise applies PB's policy delta to the Card's current version.
             # W661 P4: a person's removal likewise ends the C and My the Hub reads now (PB reads no Card).
+            # W1055: an agent's replaced Card likewise ends at the revision the Hub reads now.
+            # W1060: a scoped agent Card is linked and ended at the revision the Hub reads now.
             read_current = (raw.get("kind") in {"attach_agent", "detach_agent", "apply_agent_profile",
-                                                "role_selection", "remove_person"}
+                                                "revoke_replaced_agent", "role_selection", "remove_person",
+                                                "attach_scoped_agent", "revoke_scoped_agent"}
                             and original_revision == 0)
             if type(original_revision) is not int or (original_revision < 1 and not read_current):
                 raise CardLifecyclePlanRefused("card_plan_revision_invalid", 400)
@@ -1204,20 +1209,29 @@ async def plan_card_lifecycle(
             if ("display_digest" in raw or "control" in raw
                     or ("profile" in raw or "resource" in raw) and raw["kind"] != "apply_agent_profile"):
                 raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
-            if raw["kind"] in {"attach_agent", "detach_agent", "apply_agent_profile"}:
-                if ("parent" in raw) != (raw["kind"] == "attach_agent"):
+            if raw["kind"] in {"attach_agent", "detach_agent", "apply_agent_profile", "revoke_replaced_agent",
+                               "attach_scoped_agent", "revoke_scoped_agent"}:
+                attaches = raw["kind"] in {"attach_agent", "attach_scoped_agent"}
+                if ("parent" in raw) != attaches:
                     raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
                 from connection_hub.delegated_credentials.agent_lifecycle_plan import (
                     build_agent_lifecycle_update,
                 )
-                parent = await parent_for(raw["parent"]) if raw["kind"] == "attach_agent" else None
+                parent = await parent_for(raw["parent"]) if attaches else None
                 built = await build_agent_lifecycle_update(
                     host, original=original,
                     update={**raw, "original_revision": original.card_revision} if read_current else raw, active=active, decision=decision,
                     project_ref=scope, actor_subject=actor, request_id=request_id, now=now,
-                    parent=parent)
+                    parent=parent, plan_updates=updates)
+                if built is None:
+                    # W1055: a replacement already applied (its replaced Card ended, its new Card bound).
+                    # W1060: a scoped Card's unlink already applied (the Card ended).
+                    already_applied += 1
+                    continue
                 members.append(built["member"])
                 originals[(subject_hash, access_id)] = original.to_dict()
+                if raw["kind"] == "revoke_scoped_agent":
+                    scoped_revoked.add((subject_hash, access_id))
                 continue
             if raw["kind"] == "remove_person":
                 if "parent" in raw:
@@ -1310,6 +1324,15 @@ async def plan_card_lifecycle(
                     raise CardLifecyclePlanRefused("card_plan_remove_person_incomplete")
             # A revoked member composes no chain, but the decision still holds
             # the Control it was bound under: a group member, or read present.
+            # W1060: the person's agents leave with them. Every live agent Card scoped to this
+            # project that the person owns ends in this same decision; the Hub reads the owner's
+            # current Cards itself and refuses a plan that leaves one out. (Their
+            # first project's own Card is unlinked by the host's detach_agent, and stays live.)
+            owner_hash = subject_hash_for(target)
+            for owned in await cards.list_current(subject_hash=owner_hash):
+                if (owned.state == CARD_STATE_ACTIVE and owned.scope_ref == scope
+                        and (owner_hash, owned.access_id) not in scoped_revoked):
+                    raise CardLifecyclePlanRefused("card_plan_remove_person_agents_incomplete")
             member_keys = {(member["subject_hash"], member["access_id"]) for member in members}
             for card in removed.values():
                 binding = card.control_card

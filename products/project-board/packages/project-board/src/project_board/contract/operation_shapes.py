@@ -159,6 +159,32 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                      'description?}]',
                                             'expected_revision': "integer; the file list's current "
                                                                  'revision (files_revision)'}},
+    'project.worker.card_ready': {   'description': "Report an agent's new Card for a further project "
+                                                    '(W1070), called with that Card\'s own bearer after the owner '
+                                                    'approved it. The board records it unconfirmed and answers a '
+                                                    'one-time confirm_nonce for project.worker.card_confirm.',
+                                     'object_ref': 'work:project:<project_id>',
+                                     'payload': {   'runtime_kind': "the agent's runtime: codex or claude-code",
+                                                    'runtime_session_id': "the agent's native session id"}},
+    'project.worker.card_confirm': {   'description': "Confirm a further project's consent Card (W1070) with "
+                                                      "the agent's own Card's bearer and the nonce card_ready "
+                                                      'answered; the owner can then link the project.',
+                                       'object_ref': 'work:project:<project_id>',
+                                       'payload': {   'confirm_nonce': 'the one-time nonce card_ready answered'}},
+    'project.knowledge.set': {   'description': "Set the project's Knowledge package section (W1062): "
+                                                "where its knowledge package lives and the release it "
+                                                'pins. The board checks the form only; pb checks a host '
+                                                "id against the project's hosts/hosts.yaml.",
+                                 'object_ref': 'work:project:<project_id>',
+                                 'payload': {   'knowledge': '{location: git:<repo-alias>/<path> | '
+                                                             'host:<host-id>:<path> | "", release: '
+                                                             '<bundle.ref, e.g. 0.2.0> | "", '
+                                                             'keeper_host: <host id; for a host: '
+                                                             'location, that host> | ""}',
+                                                'expected_revision': "integer; the section's current "
+                                                                     'revision (knowledge_revision)',
+                                                'idempotency_key': 'optional; the same key with the '
+                                                                   'same values replays'}},
     'project.files.edit': {   'description': "Check that this agent may edit the project's files "
                                              'in its repositories. It is refused without the Card '
                                              'operation; the edit itself is a commit in the '
@@ -450,9 +476,23 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
     'project.role.manage': {   'description': "Declare or undeclare an optional project role, or name or clear its holder, under the role's revision; a person only.",
                    'object_ref': 'work:project:<project_id>',
                    'payload': {'role': 'knowledge-keeper', 'expected_revision': 'the role revision you read', 'declared': 'true or false: declare or undeclare (use this or worker_name)', 'worker_name': 'the stable name of an attending agent, or empty to clear (use this or declared)'}},
+    'project.role.handover.read': {
+        'description': "Read a pending role hand-over's original subject, body, source ref and attachments. The current authorized role holder can request a download link for one exact original attachment.",
+        'object_ref': 'work:project:<project_id>',
+        'payload': {
+            'handover_ref': "the full hand-over ref from project.role.get",
+            'file_ref': "optional: exact file_ref from the original envelope",
+        },
+    },
     'project.role.handover.decide': {   'description': 'The agent holding an optional role records a hand-over as incorporated (with result_ref), declined or needs_evidence (with reason).',
                    'object_ref': 'work:project:<project_id>',
                    'payload': {'handover_ref': "the hand-over's ref from project.role.get", 'decision': 'incorporated, declined or needs_evidence', 'reason': 'why (declined or needs_evidence)', 'result_ref': 'the published result (incorporated)', 'expected_revision': 'the hand-over revision you read'}},
+    'transcriber.job.claim': {   'description': "A transcriber agent takes the transcription job the board offered to its machine. Answers {state: applied, dispatch: {schema: pb.transcriber.dispatch.v1, dispatch_id, lease_id, lease_expires_at, lease_seconds_remaining, job_id, filename, content_type, language, context, recording_url}} or {state: unchanged, dispatch: null}. recording_url is a short-lived download: never print or log it.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {}},
+    'transcriber.job.result': {   'description': "The transcriber holding the dispatch's lease returns its speech.job-outcome.v1; the board hands it to the service that asked, never to an agent. An expired or foreign lease is refused (work_transcriber_dispatch_mismatch): drop the result, do not retry.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {'dispatch_id': 'the dispatch_id transcriber.job.claim returned', 'lease_id': 'the lease_id transcriber.job.claim returned', 'outcome': 'speech.job-outcome.v1 {schema, job_id, state transcribed|failed, transcript {text, language?, duration?} | error}'}},
     'project.coordinator.get': {   'description': 'Read who holds the coordinator role now, the '
                                                   'home coordinator, and whether the home '
                                                   'coordinator is available.',
@@ -733,7 +773,10 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                            'object_ref': 'work:worker:self or '
                                          'work:worker:<runtime-kind>:<native-session-id>',
                            'payload': {   'busy_until': 'ISO-8601 UTC or empty to clear',
-                                          'note': 'one line'}},
+                                          'note': 'one line',
+                                          'project_ref': 'optional (W1070): the estimate is about the '
+                                                         "agent's work in this project, shown in that "
+                                                         "project's view"}},
     'worker.heartbeat': {   'description': "Refresh relay presence and return the worker's "
                                            'optional current project. When a project is supplied, '
                                            "also report that session's LOCAL inbox evidence and "
@@ -1056,7 +1099,9 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
 PROBLEM_BOARD_OPERATION_REQUIRED: dict[str, tuple[str, ...]] = {
     "project.role.get": ("role",),
     "project.role.manage": ("role", "expected_revision"),
+    "project.role.handover.read": ("handover_ref",),
     "project.role.handover.decide": ("handover_ref", "decision", "expected_revision"),
+    "transcriber.job.result": ("dispatch_id", "lease_id", "outcome"),
     "work.attachment.link": ("file_ref",),
     "assignment.assign": ("idempotency_key",),
     "assignment.return": ("idempotency_key",),

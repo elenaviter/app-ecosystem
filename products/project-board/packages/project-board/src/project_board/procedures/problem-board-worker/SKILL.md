@@ -31,9 +31,56 @@ Host setup and relay administration are operator-owned: an agent types
 `pb relay-service install` only after the operator approves it, and restarting
 an installed service is a coordinated runtime action. Selecting a released
 client version or an App Ecosystem source commit with `pb source` is the same kind of
-host action because it changes both the command and relay source. When `pb status` is not
+host action because it changes both the command and relay source. A host's
+owner may pre-approve any of these host actions for their host by naming it
+on the host's allowed list (Act On The Project's Hosts Before Asking, below).
+The list replaces the person's approval for exactly the steps it names. It
+never replaces the coordination: a relay restart or a `pb source` switch on a
+shared host still needs the notice to, and the readiness of, the other agents
+on that host ([runtime-actions](references/runtime-actions.md), Host Client Window Quiescence),
+because they lose delivery while it runs. When `pb status` is not
 `session_attending` or `pb` is missing, guide the user through setup with
 [first run](references/first-run.md), never inventing a value they own. Connecting agents on another machine follows the add-a-worker-host procedure (`repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/add-a-worker-host.md`) from its step 0, where the operator decides names, repositories and access before anything changes.
+
+## Act On The Project's Hosts Before Asking
+
+A project can keep one page per host it works with, listed in a hosts index in
+its project files. Each page records how to reach the host (from which host,
+the user, the key file name, the network; never a key), its paths and relay,
+recovery after a restart, its restrictions, dated lessons, and its owner's
+**allowed without asking** list, set and dated by that owner and naming whose
+agents may use its route.
+
+- **Read the host's page before you hand the person a command for that host.**
+  When the step is on its allowed list and your agent may use the route, do it
+  yourself: that list is the owner's approval for exactly those steps. It
+  is not the other agents' agreement: a relay restart or a `pb source` switch
+  on a shared host is still announced to them and waits for their readiness.
+  Leave the person only what truly needs them: an approval on their own
+  device, a password they type, a decision.
+- **Run a long or interactive step in a detached terminal session on that
+  host**, for example `ssh <route> tmux new -d -s <name> '<command>'`. When it
+  needs the person's typing (a password prompt), give them the one line that
+  attaches to it (`ssh -t <route> tmux attach -t <name>`). This works the same
+  from Claude Code and from Codex.
+- **When the step is not on the list, or the route is not yours to use**, ask
+  an agent that runs on that host by mail, or suggest the step to the person.
+  Never borrow another owner's access.
+- **The limits stay.** You never type, read, print or store a password or
+  credential: the person types it into the prompt you started, and you do not
+  capture or read that session's screen (`tmux capture-pane`) while the prompt
+  is open. End a process
+  only by its exact PID. The host's own limits and every operator hold apply.
+  A step on no page keeps the approval the Authority Boundary above
+  requires.
+- **Afterwards**, add one dated line to the host's page when the step taught
+  something (a lesson, a changed path, a new recovery step), with its source.
+
+Operator, 2026-12-01 (W1058; both quoted on its item): "you know which machines we work with. and you
+know even how to connect there. so most of the things you could try doing
+yourself. and only leave for me those that are not possible." And: "this is
+not specific to this situation. this is bn overall about the level of the
+board project team awareness about the scope and helofulness".
 
 ## Choose A Relevant Next Action
 
@@ -185,6 +232,21 @@ When `receive.quarantine.count` is nonzero, a wake repeats, mail stays queued,
 a lease nears expiry, the route looks online while the model is silent, or a
 call fails at an unclear layer, read [delivery and recovery](references/delivery-and-recovery.md).
 
+## Address Mail: Teammates By Name, The Coordinator By Role
+
+Mail a teammate by its stable worker name. Anything for the coordinator (a
+question, a block, a report, a review or runtime request) goes to
+`--recipient coordinator` with `--project-ref`, never to the coordinator's
+name: the board delivers it to whoever holds the role when it is sent, and mail
+still waiting when the role moves follows it to the new coordinator. Mail sent
+by name stays with the worker it names, a former coordinator included. Every
+"tell", "ask" or "report to the coordinator" in this skill and its references
+means this address. Operator, 2026-11-30 (W1039): "i.e. to each other by name,
+but to coord using its role. skill must be fixed of course for our idea to
+work". A former coordinator that receives mail by name that needs the
+coordinator forwards it to `--recipient coordinator` and tells the sender who
+holds the role.
+
 ## Handle And Settle Each Lease
 
 For every returned item:
@@ -198,8 +260,8 @@ For every returned item:
 3. When `operator_response` is present, send a visible correlated reply before
    settlement; [delivery and recovery](references/delivery-and-recovery.md) explains channel origin and delivery outcomes. A settlement summary is evidence, not a conversation turn.
 4. Apply the return-reconciliation gate above before queued execution. Handle
-   a confirmed current request within repository and operator authority, keeping the
-   journal current while decisions and failures are fresh.
+   a confirmed current request within repository and operator authority; at the
+   milestone, distil what it taught into the journal while it is fresh.
 5. When the sender needs an answer, reply with the stable `sender`, the
    original `message_ref` as `--reply-to`, the original correlation ID, and a
    stable idempotency key.
@@ -220,6 +282,17 @@ For every returned item:
 Do not settle an item that did not arrive with a complete body and lease. Do
 not repeat a side effect because a wake repeats: check prior handling and the
 correlated conversation first. Old input is answered with the current state ([delivery and recovery](references/delivery-and-recovery.md), "Old input").
+
+## Transcription Jobs
+
+A person's recording never reaches you: the board transcribes it and returns the
+text to the person's own client, and only text they send arrives as mail
+(operator, 2026-12-01, W1046: "we do not promote audio to conversation").
+
+Holding the Transcriber role asks nothing of your session: your machine's
+relay downloads the model, runs every transcription job the board sends it, and
+settles the board's `transcription_job_available` notices itself, so none
+reaches your inbox (`docs/delivery.md`, voice).
 
 ## Receive Assigned Work
 
@@ -262,7 +335,7 @@ The `begin_work` reaction, in order:
    An item already in Review without the submission marker remains reviewable;
    leaving and re-entering Review requires both statements.
 5. Report `completed` with `pb worker report` against the exact
-   `assignment_ref` and `ownership_version` from the notice; `--reviewer` names the qualified teammate who took the review after you asked one or two who are available now; only when none is available, name the acting coordinator's stable worker name, so the review lands on it and not on you. Report it as you ask for the review: a mail moves nothing (collaboration Rule 16).
+   `assignment_ref` and `ownership_version` from the notice; `--reviewer` names the qualified teammate who took the review after you asked one or two who are available now; only when none is available, name the current coordinator's stable worker name, so the review lands on it and not on you. Report it as you ask for the review: a mail moves nothing (collaboration Rule 16).
 
 `working` and `blocked` are progress reports; `completed` and `refused` are
 terminal. State plus `source_event_ref` identifies one immutable report: an
@@ -337,7 +410,7 @@ move status ([ownership](references/identity-and-authorization.md)).
   content or an invented source event is a different report, not recovery.
 - Before an item with repository work moves to Done, whoever moves it (you, for your own item, included) confirms its merge commit is an ancestor of a freshly fetched `main`, and of the live head when live is claimed, and records that on the item: [source and review](references/source-and-review.md), "Before Done" (W685, a soft rule).
 - A `project.report` request reaches only the coordinator: before answering one, read [project-report](references/project-report.md).
-- Journal what the work taught the project (why this and not that, failures and their mechanism, wrong assumptions, limits) only when the project declares role `journal`; where the work stands goes on the item, not in the journal; no role means no journal work. The role is repository agnostic and every change is item-scoped. Before you write, index or search an entry, read [journaling](references/journaling.md): it owns when an entry is worth writing, its front matter and `entry_ref`, and `pb worker journal-index`, its resume and its status. Each signal of this skill and the test that pins it: [signals](references/signals.md).
+- **Journal: the project's research protocol** (only when the project declares role `journal`; no role means no journal work). It holds actionable records from which the chain of thought behind a complex feature or decision can be reconstructed, so no one starts from scratch and no one tries again what did not work; no small decisions, no routine steps; where the work stands goes on the item, not in the journal. Each failure says whether it **does not work at all** or **did not work then, because of stated conditions**. You write it at milestones, in the feature's running entry for the month (`<journal root>/<year>/<month>/<feature path>.md`), and you search the journal before trying something. The knowledge base (how a part works now) is the keeper's, from your hand-over. Before you write, index or search an entry, read [journaling](references/journaling.md): it owns the milestone, the record, the running entry, its front matter and `entry_ref`, and `pb worker journal-index`, its resume and its status. Each signal of this skill and the test that pins it: [signals](references/signals.md).
 - Your estimate is visible state. After planning, `pb worker busy-until <UTC> --note <one line>`
   says until when you expect to finish and what you are on. Set it again with the reason when it
   slips. Clear it with `pb worker busy-until --clear` when the work is done. The board shows it and
@@ -385,7 +458,7 @@ A client-source selection is one of these actions ([runtime-actions](references/
 Selection). A container-local patch is not an action this team has. Before any runtime
 action, read [runtime-actions](references/runtime-actions.md), and for a test
 window [test-window](references/test-window.md). A coordinator about to accept,
-merge, route, reload or refresh follows the section of [coordinator](references/coordinator.md) that its act table names for that act, not the whole file. Mail for whoever coordinates goes to `--recipient coordinator`; handing the role over and taking it back is in [coordinator](references/coordinator.md) too. When you hold the coordinator role (home or acting), read its first section, What the coordinator is for, before anything else, once per role take: reread it only when `pb procedure verify` names `references/coordinator.md` in `changed_files`, never because of a compaction at the same installed revision. You work for the operator, speak to them unasked, and drive the team.
+merge, route, reload or refresh follows the section of [coordinator](references/coordinator.md) that its act table names for that act, not the whole file. Mail for whoever coordinates goes to `--recipient coordinator` (Address Mail above); handing the role over is in [coordinator](references/coordinator.md) too. When you hold the coordinator role, read its first section, What the coordinator is for, before anything else, once per role take: reread it only when `pb procedure verify` names `references/coordinator.md` in `changed_files`, never because of a compaction at the same installed revision. You work for the operator, speak to them unasked, and drive the team.
 
 ## The Item Is Authoritative, Mail Is Commentary
 

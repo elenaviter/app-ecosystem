@@ -8,6 +8,7 @@ from project_board.client.io import content_hash
 from project_board.client.return_reconciliation import PREFIX, ReturnReconciliation
 from project_board.client.store import SharedFieldStore
 from project_board.contract.errors import DomainError
+from project_board.contract.operator_mail_contract import COORDINATOR_RECIPIENT
 from project_board.contract.worker_identity import WorkerSessionIdentity
 
 PROJECT = "work:project:project-one"
@@ -38,16 +39,21 @@ def _host(path, host_id, session_id):
     return host, channel, field
 
 
-def _route(source, destination, receipt):
+def _route(source, destination, receipt, *, coordinator_worker_name=None):
     """Only server transport is a fixture; use the real outbox and materializer."""
     outbound = source._outbox.read(receipt["outbox_id"])
     assert outbound["kind"] == "mail.route"
     mail = deepcopy(outbound["payload"])
+    recipient = mail["recipient"]
+    if recipient == COORDINATOR_RECIPIENT:
+        assert coordinator_worker_name
+        mail["addressed_as"] = recipient
+        recipient = coordinator_worker_name
     payload = {"mail": mail}
     control = {
         "ref": f"work:control:command-{receipt['outbox_id']}", "kind": "mail",
         "project_ref": outbound["project_ref"], "sender": mail["sender"],
-        "recipient": mail["recipient"], "subject": mail["subject"],
+        "recipient": recipient, "subject": mail["subject"],
         "payload": payload, "payload_hash": content_hash(payload),
         "sender_identity": {"kind": "worker", "label": mail["sender"]},
     }
@@ -58,7 +64,8 @@ def _route(source, destination, receipt):
     return delivered
 
 
-def test_cli_return_round_trip_across_separate_host_fields(tmp_path, monkeypatch):
+@pytest.mark.parametrize("use_role", [False, True], ids=["stable-worker", "coordinator-role"])
+def test_cli_return_round_trip_across_separate_host_fields(tmp_path, monkeypatch, use_role):
     requester_host, requester, requester_field = _host(
         tmp_path / "requester", "requester-host", "11111111-1111-4111-8111-111111111111",
     )
@@ -98,13 +105,34 @@ def test_cli_return_round_trip_across_separate_host_fields(tmp_path, monkeypatch
     received = run(requester_host, requester, "receive")
     [signal] = [s for s in received["signals"] if s["kind"] == "worker.return.reconciliation_required"]
     old = received["items"][0]["message"]
-    request = run(requester_host, requester, "send", "--project-ref", PROJECT,
-                  "--recipient", coordinator.worker_name, "--kind", "request",
-                  "--correlation-id", signal["correlation_id"], "--subject", "Return census",
-                  "--body", "One dated old task; current assignment checked. What remains?",
-                  "--idempotency-key", "census")
+
+    def send_request(recipient):
+        return run(requester_host, requester, "send", "--project-ref", PROJECT,
+                   "--recipient", recipient, "--kind", "request",
+                   "--correlation-id", signal["correlation_id"], "--subject", "Return census",
+                   "--body", "One dated old task; current assignment checked. What remains?",
+                   "--idempotency-key", "census")
+
+    if use_role:
+        with pytest.raises(DomainError) as wrong_role:
+            send_request("knowledge-keeper")
+        assert wrong_role.value.code == "field_return_coordinator_mismatch"
+        current["holder"]["attending"] = False
+        with pytest.raises(DomainError) as missing_holder:
+            send_request(COORDINATOR_RECIPIENT)
+        assert missing_holder.value.code == "field_return_coordinator_unknown"
+        current["holder"]["attending"] = True
+
+    address = COORDINATOR_RECIPIENT if use_role else coordinator.worker_name
+    request = send_request(address)
     assert request["delivery_route"] == "remote"
-    local_request = _route(requester_field, coordinator_field, request)
+    outbound = requester_field._outbox.read(request["outbox_id"])["payload"]
+    assert outbound["recipient"] == address
+    assert outbound["payload"]["return_reconciliation"]["coordinator"] == {
+        "worker_name": coordinator.worker_name, "revision": 7, "since": current["since"],
+    }
+    assert outbound["payload"]["return_reconciliation"]["inventory_hash"] == signal["inventory_hash"]
+    local_request = _route(requester_field, coordinator_field, request, coordinator_worker_name=coordinator.worker_name)
     assert local_request["message_ref"] != request["message_ref"], "recipient C differs from sender S"
     coordinator_input = run(coordinator_host, coordinator, "receive")
     [census] = [i["message"] for i in coordinator_input["items"]]
@@ -138,7 +166,7 @@ def test_cli_return_round_trip_across_separate_host_fields(tmp_path, monkeypatch
     assert state.signals() == []
 
 
-@pytest.mark.parametrize("mismatch", ["sender", "correlation", "unadmitted_payload"])
+@pytest.mark.parametrize("mismatch", ["sender", "correlation", "not_a_request", "unadmitted_payload"])
 def test_reply_source_alias_requires_matching_admitted_request(tmp_path, monkeypatch, mismatch):
     host, coordinator, field = _host(
         tmp_path, "coordinator-host", "22222222-2222-4222-8222-222222222222",
@@ -157,7 +185,8 @@ def test_reply_source_alias_requires_matching_admitted_request(tmp_path, monkeyp
             idempotency_key="untrusted-request",
         )
     else:
-        payload = {"mail": {"kind": "request", "subject": "Census", "body": "Waiting.",
+        kind = "blocked" if mismatch == "not_a_request" else "request"
+        payload = {"mail": {"kind": kind, "subject": "Census", "body": "Waiting.",
                             "source_message_ref": source_ref, "correlation_id": correlation, "payload": {}}}
         delivered = field.materialize_control({
             "ref": "work:control:command-one", "kind": "mail", "subject": "Census",

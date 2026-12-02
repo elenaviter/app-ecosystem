@@ -74,6 +74,39 @@ def render_body(files: Iterable[Mapping[str, Any]], runtime_kind: str) -> str:
     return "\n".join(lines)
 
 
+def render_package_body(area: Any, runtime_kind: str, *, location: str) -> str:
+    """W1066: the block for a project whose files live in its knowledge package's project area."""
+
+    claude = runtime_kind in CLAUDE_RUNTIMES
+    lines = [
+        "# Project files (managed by pb from the project's knowledge package; edit nothing between the markers)",
+        "",
+        f"The project keeps its files in its knowledge package, `{location}`, project area. Paths are in this workspace.",
+        "",
+        "## Read first",
+    ]
+    for item in area.read_first:
+        local = f"{area.local_root}/{item.path}"
+        lines.append(f"@{local}" if claude else f"Read `{local}` at the start of every session.")
+    if area.further:
+        lines += ["", "## Further files (read one when its summary fits the task)"]
+        for item in area.further:
+            lines.append(f"- `{area.local_root}/{item.path}`" + (f": {item.summary}" if item.summary else ""))
+    return "\n".join(lines)
+
+
+def render_package_absent_body(*, location: str, state: str, reason: str) -> str:
+    """W1066: the one block for a project whose files are in a package this agent cannot read here."""
+
+    return "\n".join([
+        "# Project files (managed by pb from the project's knowledge package; edit nothing between the markers)",
+        "",
+        f"The project keeps its files in its knowledge package, `{location}`, which is not readable here "
+        f"(`{state}`): {reason}",
+        "Ask the project's coordinator before working without them.",
+    ])
+
+
 def _git_refusal(path: Path) -> str:
     """The named state that refuses this folder, or "" to write; fails closed when git cannot answer."""
 
@@ -134,18 +167,25 @@ def _block(marker: str, body: str) -> str:
 
 def ensure_project_files_block(
     workspace: str | Path, *, alias: str, runtime_kind: str, project_id: str, files_revision: int,
-    files: Iterable[Mapping[str, Any]],
+    files: Iterable[Mapping[str, Any]], body: str | None = None, knowledge_revision: int | None = None,
 ) -> dict[str, Any]:
-    """Write, refresh or remove the workspace's managed block from the project's files; report what changed."""
+    """Write, refresh or remove the workspace's managed block from the project's files; report what changed.
+
+    W1066: ``body`` replaces the card's rendering when the files come from the knowledge package; its marker
+    then also names the section's revision, so a change of package refreshes the block.
+    """
 
     root = Path(workspace)
-    if not alias or root.name != alias:
+    # W1060: the agent's own folder, or one project's folder directly inside it.
+    if not alias or (root.name != alias and root.parent.name != alias):
         return {"workspace": str(root), "state": "workspace_is_not_an_alias_folder", "written": []}
     refusal = _git_refusal(root)
     if refusal:
         return {"workspace": str(root), "state": refusal, "written": []}
-    body = render_body(files, runtime_kind)
+    body = render_body(files, runtime_kind) if body is None else body
     marker = f"project={project_id} files_revision={int(files_revision)}"
+    if knowledge_revision is not None:
+        marker += f" knowledge_revision={int(knowledge_revision)}"
     written: list[str] = []
     if (root / LEGACY_LINK).is_symlink():
         (root / LEGACY_LINK).unlink()

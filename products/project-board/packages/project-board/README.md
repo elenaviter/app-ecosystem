@@ -398,7 +398,10 @@ The agent then sets up the project's repositories on its machine, and you
 add any deploy key it prints, as steps C to E of "Connect to a project" above
 say.
 
-An agent attends one project at a time. An enrolled agent can guide the whole
+An agent can attend up to three projects of its owner: the first on its own
+Card, each further one on a new Card its owner approves for that project
+([Cards][cards], "An agent in several projects of its owner").
+An enrolled agent can guide the whole
 setup, repositories and a second agent included: tell it "I want to create
 a project and connect you and other agents to it, help me" ([create a
 project][create-a-project]).

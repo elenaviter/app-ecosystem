@@ -21,12 +21,18 @@ CARD_SAVE_CODES = frozenset({
     "agent_plan_profile_not_declared",
     "agent_plan_profile_resource_missing",
     "agent_plan_project_control_invalid",
+    "agent_plan_replacement_invalid",  # W1055: a replaced agent Card ends only in the plan that attaches its replacement
+    "agent_plan_scoped_actor_not_owner",  # W1060: only the Card's owner links a further project
+    "agent_plan_scoped_card_not_new",  # W1060: a further project needs a new Card of the owner's consent
+    "agent_plan_scoped_card_scope_mismatch",  # W1060: only a Card scoped to this project is ended by leaving it
+    "agent_plan_scoped_card_step_invalid",  # W1060: a scoped Card is never merely attached, detached or replaced
     "agent_plan_target_invalid",
     "agent_plan_update_invalid",
     "card_custom_mcp_owner_only",  # W918: only the Card's owner adds or changes their MCP connectors
     "card_entry_bound_row_not_selectable",  # W937: a Card editor never adds an entry-bound row
     "card_grantor_inventory_unavailable",  # W918 H2: an addition only the Card's owner can prove
     "card_grantor_proof_invalid",  # W918 H1: the owner's authority proof does not verify for this edit
+    "card_plan_remove_person_agents_incomplete",  # W1060: a person's Cards scoped to the project end with the removal
     "delegated_access_grants_not_delegable",  # W941: an addition beyond what this saver may add, named
     "card_group_control_read_missing",
     "card_group_member_duplicate",
