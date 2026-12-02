@@ -82,11 +82,14 @@ the package it uses:
   remote. The path is absolute or starts with `~/`, the host's machine user.
   The folder is never cloned: only an agent on that host reads it directly,
   and elsewhere that host serves it. A host id is one listed in the project's
-  hosts index, `hosts/hosts.yaml` in its files.
+  hosts index: a file at `hosts/hosts.yaml` that the card lists among the
+  project's files. Until the card lists it, every `host:` location reads
+  `hosts_index_missing`.
 
 The Board checks the form of a location; pb checks a host id against the
-hosts index, both when the location is set and every time `pb worker context`
-reads it. Context reports the section in `knowledge_location`,
+hosts index, both when the location is set (`pb coordinate
+project.knowledge.set` refuses an unlisted host before calling the Board) and
+every time `pb worker context` reads it. Context reports the section in `knowledge_location`,
 `knowledge_kind`, `knowledge_alias` or `knowledge_host_id`, `knowledge_path`,
 `knowledge_release`, `knowledge_revision`, `knowledge_local_path` and
 `knowledge_state`. A Board that does not send the section yet gives none of

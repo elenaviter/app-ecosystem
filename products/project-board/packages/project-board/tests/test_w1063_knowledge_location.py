@@ -190,3 +190,33 @@ def test_worker_context_shows_the_section_once_the_board_has_sent_it(tmp_path, m
     assert context["knowledge_local_path"] == str(workspace / "applications" / "docs")
     assert (context["knowledge_kind"], context["knowledge_alias"], context["knowledge_path"]) == ("git", "applications", "docs")
     assert context["knowledge_release"] == "0.2.0" and context["knowledge_revision"] == 1
+
+
+def test_coordinate_refuses_an_unknown_host_before_calling_the_board(tmp_path, monkeypatch):
+    import json as _json
+
+    from project_board.client import cli
+    from test_project_files import FILES, PROJECT_REF, _setup
+
+    listed = [*FILES, {"purpose": "", "alias": "applications", "path": "docs/hosts/hosts.yaml", "description": ""}]
+    identity, field, config, workspace, adapter, board = _setup(tmp_path, monkeypatch, files=listed)
+    (workspace / "applications" / "docs" / "hosts").mkdir(parents=True, exist_ok=True)
+    (workspace / "applications" / "docs" / "hosts" / "hosts.yaml").write_text(INDEX, encoding="utf-8")
+
+    def preflight(location):
+        payload = {"location": location, "release": "0.2.0", "expected_revision": 0, "idempotency_key": "k"}
+        args = cli.build_parser().parse_args([
+            "coordinate", "project.knowledge.set", "--object-ref", PROJECT_REF, "--payload-json", _json.dumps(payload),
+            "--runtime-kind", identity.runtime_kind, "--runtime-session-id", identity.runtime_session_id,
+        ])
+        cli._knowledge_set_preflight(args, PROJECT_REF, payload)  # noqa: SLF001
+
+    preflight("host:build-1:~/k")  # listed: the board decides the rest
+    preflight("git:applications/docs")  # git: the board checks the alias
+    with pytest.raises(DomainError) as caught:
+        preflight("host:gone:~/k")
+    assert caught.value.code == "knowledge_host_unknown"
+    assert caught.value.details == {"known_hosts": ["build-1", "main-mac"]}
+    with pytest.raises(DomainError) as caught:
+        preflight("host:build-1/~/k")
+    assert caught.value.code == "knowledge_location_invalid"
