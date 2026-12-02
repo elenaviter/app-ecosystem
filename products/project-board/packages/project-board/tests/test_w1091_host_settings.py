@@ -1,0 +1,279 @@
+"""W1091 (slice 3): a machine's name and transcribe switch set from the board, applied by that machine's relay.
+
+The board sends the request as its own quiet notice; the relay checks it is the board's and names this machine,
+applies it with the host config writer `pb host configure` uses, reports project.machine.settings.report with the
+outcome and the settings it now holds, and publishes the machine again at once.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from project_board.client import host_config, host_settings
+from project_board.client import relay_transcriber as rt
+from project_board.contract.errors import DomainError
+
+WORKER = "claude-code-a7b7935d-a064-43ec-937e-2b94f1660b68"
+PROJECT = "work:project:demo-project-0a1b2c3d"
+
+
+def _request(**fields):
+    request = {"request_id": "req-1", "project_ref": PROJECT, "host_id": "host-one", "host_label": "Office Mac"}
+    request.update(fields)
+    return {key: value for key, value in request.items() if value is not None}
+
+
+def _board_notice(request=None, *, sender_identity=None, mail_kind="update"):
+    """The control as the board serializes it (_enqueue_board_notice, then the control descriptor)."""
+
+    mail = {"kind": mail_kind, "subject": "Machine settings", "body": "x",
+            "payload": {host_settings.PAYLOAD_KEY: request if request is not None else _request()},
+            "source_message_ref": "work:mail:x", "correlation_id": "x", "reply_to": "", "work_ref": "",
+            "identity_ref": ""}
+    return {"ref": "work:control:command_1", "object_kind": "control", "project_ref": PROJECT, "work_ref": "",
+            "sender": "control-plane",
+            "sender_identity": sender_identity or {"kind": "service", "label": "Project Board",
+                                                   "worker_name": "control-plane"},
+            "recipient": WORKER, "kind": "mail", "subject": mail["subject"], "payload": {"mail": mail},
+            "created_at": "2026-12-02T19:30:00Z"}
+
+
+# --- notice ----------------------------------------------------------------------------------------------------
+
+def test_the_boards_request_is_read():
+    assert host_settings.notice(_board_notice()) == host_settings.HostSettingsRequest(
+        request_id="req-1", project_ref=PROJECT, host_id="host-one", host_label="Office Mac", transcribe=None)
+    assert host_settings.notice(_board_notice(_request(host_label=None, transcribe=False))).transcribe is False
+
+
+def test_a_control_without_the_key_is_not_a_request():
+    assert host_settings.notice({"kind": "mail", "payload": {"mail": {"payload": {"other": 1}}}}) is None
+
+
+@pytest.mark.parametrize("forged", [
+    {"sender_identity": {"kind": "worker", "worker_name": "claude-code-someone"}},
+    {"sender_identity": {"kind": "service", "worker_name": "another-service"}},
+    {"mail_kind": "request"},
+])
+def test_only_the_board_asks_a_machine_to_change(forged):
+    with pytest.raises(DomainError) as caught:
+        host_settings.notice(_board_notice(**forged))
+    assert caught.value.code == "work_relay_host_settings_not_from_board"
+
+
+@pytest.mark.parametrize("request_", [
+    _request(host_label=""),                                  # an empty name
+    _request(host_label="x" * (host_settings.LABEL_MAX + 1)),  # too long
+    _request(host_label="bad\x07name"),                       # not printable
+    _request(transcribe="off"),                               # not a boolean
+    _request(host_label=None),                                # changes nothing
+    _request(request_id="bad id"),
+    _request(project_ref="not-a-project"),
+    {**_request(), "allowed_roots": ["/"]},                   # a field the board cannot set
+])
+def test_a_malformed_request_is_refused_never_applied(request_):
+    with pytest.raises(DomainError) as caught:
+        host_settings.notice(_board_notice(request_))
+    assert caught.value.code == "work_relay_host_settings_invalid"
+
+
+def test_a_name_is_trimmed_to_single_spaces():
+    assert host_settings.notice(_board_notice(_request(host_label="  Office   Mac "))).host_label == "Office Mac"
+
+
+# --- apply -----------------------------------------------------------------------------------------------------
+
+def test_a_request_for_this_machine_is_applied_with_the_configure_writer(tmp_path):
+    from relay_helpers import make_host
+
+    host, _identity, _channel = make_host(tmp_path)
+    request = host_settings.notice(_board_notice(_request(transcribe=False)))
+    answer = host_settings.apply(host.path, request)
+    assert answer == {"request_id": "req-1", "host_id": "host-one", "state": "applied",
+                      "host_label": "Office Mac", "transcribe": False}
+    held = host_config.HostRelayConfig.load(host.path)
+    assert (held.host_label, held.transcribe) == ("Office Mac", False)
+
+
+def test_a_request_for_another_machine_changes_nothing(tmp_path):
+    from relay_helpers import make_host
+
+    host, _identity, _channel = make_host(tmp_path)
+    before = host.path.read_text()
+    answer = host_settings.apply(host.path, host_settings.notice(_board_notice(_request(host_id="host-two"))))
+    assert answer["state"] == "refused" and answer["code"] == "work_relay_host_settings_other_host"
+    assert host.path.read_text() == before
+
+
+def test_a_failed_write_is_refused_and_the_config_is_kept(tmp_path, monkeypatch):
+    from relay_helpers import make_host
+
+    host, _identity, _channel = make_host(tmp_path)
+    before = host.path.read_text()
+
+    def broken(*_args, **_kwargs):
+        raise DomainError("work_host_config_write_failed", "disk full")
+
+    monkeypatch.setattr(host_config, "update_host_config", broken)
+    answer = host_settings.apply(host.path, host_settings.notice(_board_notice()))
+    assert answer["state"] == "refused" and answer["code"] == "work_host_config_write_failed"
+    assert host.path.read_text() == before
+
+
+def test_the_report_carries_no_path_or_host_detail(tmp_path):
+    from relay_helpers import make_host
+
+    host, _identity, _channel = make_host(tmp_path)
+    answer = host_settings.apply(host.path, host_settings.notice(_board_notice()))
+    assert set(answer) == {"request_id", "host_id", "state", "host_label", "transcribe"}
+    assert str(tmp_path) not in json.dumps(answer)
+
+
+# --- relay ------------------------------------------------------------------------------------------------------
+
+def test_the_supervisor_applies_reports_with_its_own_card_and_republishes(tmp_path, monkeypatch):
+    from project_board.client import cli
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    reported, published = [], []
+
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        reported.append({"action": action, "object_ref": object_ref, "payload": dict(payload),
+                         "profile": channel.profile})
+        return {"ok": True}
+
+    @dataclasses.dataclass(frozen=True)
+    class Config:   # as the real RelayConfig: a frozen dataclass, replaced, never mutated
+        host_label: str
+
+    class Adapter:
+        def __init__(self):
+            self.config = Config(host_label="Local machine")
+            self._published_interval = 30
+
+        async def _publish_worker(self, *, reconcile_ceiling_seconds):
+            published.append(self.config.host_label)
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    supervisor._sessions[channel.worker_name] = SimpleNamespace(closing=False, adapter=Adapter())
+
+    async def scenario():
+        handled, summary, reason = supervisor._host_settings_notice(
+            channel.worker_name, host_settings.notice(_board_notice()))
+        assert (handled, summary, reason) == (True, "machine settings request taken", "")
+        await asyncio.gather(*list(supervisor._host_settings_tasks))
+
+    asyncio.run(scenario())
+    assert reported == [{"action": host_settings.REPORT_ACTION, "object_ref": PROJECT, "profile": channel.profile,
+                         "payload": {"request_id": "req-1", "host_id": "host-one", "state": "applied",
+                                     "host_label": "Office Mac", "transcribe": True}}]
+    assert published == ["Office Mac"]   # the board sees the new name at once
+
+
+def test_a_refused_request_is_reported_and_nothing_is_republished(tmp_path, monkeypatch):
+    from project_board.client import cli
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    reported = []
+
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        reported.append(dict(payload))
+        return {"ok": True}
+
+    async def no_publish(_label):
+        raise AssertionError("republished after a refusal")
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    monkeypatch.setattr(supervisor, "_host_settings_changed", no_publish)
+
+    async def scenario():
+        supervisor._host_settings_notice(channel.worker_name,
+                                         host_settings.notice(_board_notice(_request(host_id="host-two"))))
+        await asyncio.gather(*list(supervisor._host_settings_tasks))
+
+    asyncio.run(scenario())
+    assert [r["state"] for r in reported] == ["refused"]
+    assert reported[0]["code"] == "work_relay_host_settings_other_host"
+
+
+def test_a_worker_not_enrolled_here_is_refused(tmp_path):
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, _channel = make_host(tmp_path)
+    handled, _summary, reason = make_supervisor(host)._host_settings_notice(
+        "claude-code-not-here", host_settings.notice(_board_notice()))
+    assert not handled and reason == "work_relay_worker_not_enrolled"
+
+
+def test_a_switched_off_machine_says_so_among_its_capabilities():
+    assert rt.CAPABILITY_OFF == "transcriber-off" != rt.CAPABILITY_READY
+
+
+# --- the adapter's control loop -------------------------------------------------------------------------------------
+
+class _Client:
+    def __init__(self, items):
+        self.items = items
+        self.calls = []
+        self.connection_generation = 0
+        self.connected = True
+
+    async def action(self, *, object_ref, action, payload):
+        self.calls.append({"object_ref": object_ref, "action": action, "payload": payload})
+        if action == "control.pull":
+            return {"lease_id": "lease-1", "items": self.items}
+        return {"applied": True}
+
+
+def _adapter(client, handler):
+    from project_board.client import relay as relay_module
+
+    adapter = relay_module.ProblemBoardHostRelayAdapter.__new__(relay_module.ProblemBoardHostRelayAdapter)
+    adapter.config = SimpleNamespace(
+        project_id="demo-project-0a1b2c3d", relay_id="relay-dev-main", worker_name=WORKER,
+        reconcile_ceiling_seconds=30, allow_session_resume_view=False, allowed_control_kinds=("mail",),
+        max_control_bytes=65536, allowed_peer_workers=("control-plane",))
+    adapter.client = client
+    adapter._transcription_notice = None
+    adapter._card_link_notice = None
+    adapter._host_settings_notice = handler
+    adapter._extra_capabilities = None
+    return adapter
+
+
+def test_the_adapter_hands_the_request_to_the_supervisor_and_never_to_the_inbox():
+    seen = []
+    client = _Client([_board_notice()])
+    adapter = _adapter(client, lambda worker, request: seen.append((worker, request.request_id))
+                       or (True, "machine settings request taken", ""))
+    asyncio.run(adapter._pull_controls())   # no field store here: an inbox write would raise
+    assert seen == [(WORKER, "req-1")]
+    [settle] = [call for call in client.calls if call["action"] == "control.acknowledge"]
+    assert settle["payload"]["result_summary"] == "machine settings request taken"
+
+
+def test_a_forged_request_is_refused_by_the_adapter_and_never_applied():
+    seen = []
+    forged = _board_notice(sender_identity={"kind": "worker", "worker_name": "claude-code-someone"})
+    client = _Client([forged])
+    adapter = _adapter(client, lambda worker, request: seen.append(request) or (True, "x", ""))
+    asyncio.run(adapter._pull_controls())
+    assert seen == []
+    [settle] = [call for call in client.calls if call["action"] == "control.refuse"]
+    assert settle["payload"]["result"] == {"host_settings": {"refused": "work_relay_host_settings_not_from_board"}}
+
+
+def test_without_a_handler_the_request_is_refused_not_delivered():
+    client = _Client([_board_notice()])
+    asyncio.run(_adapter(client, None)._pull_controls())
+    [settle] = [call for call in client.calls if call["action"] == "control.refuse"]
+    assert settle["payload"]["result"] == {"host_settings": {"refused": "work_relay_host_settings_unavailable"}}

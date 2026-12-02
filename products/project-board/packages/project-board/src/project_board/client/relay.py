@@ -42,7 +42,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
-from . import card_link, relay_transcriber
+from . import card_link, host_settings, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .worktree_files import (
     MAX_OBSERVED_PATHS as MAX_OBSERVED_PATHS_DEFAULT,
@@ -1453,6 +1453,7 @@ class ProblemBoardHostRelayAdapter:
         project_attendance: Callable[[Sequence[str]], list[str]] | None = None,
         transcription_notice: Callable[[str, str], tuple[bool, str, str]] | None = None,
         card_link_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
+        host_settings_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
         extra_capabilities: Callable[[], Iterable[str]] | None = None,
     ) -> None:
         self.config = config
@@ -1469,6 +1470,8 @@ class ProblemBoardHostRelayAdapter:
         self._transcription_notice = transcription_notice
         # W1083: a card link the owner started from the board; the supervisor runs it on this machine.
         self._card_link_notice = card_link_notice
+        # W1091: a machine settings request from the board; the supervisor applies it to this host's config.
+        self._host_settings_notice = host_settings_notice
         self._extra_capabilities = extra_capabilities
         # Children share one process-memory pair owner across attendance cycles.
         self._team_snapshots = team_snapshots if team_snapshots is not None else TeamSnapshots()
@@ -3015,6 +3018,36 @@ class ProblemBoardHostRelayAdapter:
                     action="control.acknowledge" if handled else "control.refuse",
                     kind=kind,
                     payload=settle_link,
+                )
+                continue
+            # W1091: a machine settings request from the board is applied by this machine's relay, never written to
+            # the inbox.
+            try:
+                settings_request = host_settings.notice(item)
+                settings_refusal = ""
+            except DomainError as exc:
+                settings_request, settings_refusal = None, exc.code
+            if settings_request is not None or settings_refusal:
+                settings_handler = getattr(self, "_host_settings_notice", None)
+                if settings_request is not None and settings_handler is not None:
+                    handled, summary, settings_refusal = settings_handler(self.config.worker_name, settings_request)
+                else:
+                    handled, summary = False, "machine settings refused"
+                    settings_refusal = settings_refusal or "work_relay_host_settings_unavailable"
+                settle_settings: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if handled:
+                    settle_settings["result_ref"] = ""
+                else:
+                    settle_settings["result"] = {"host_settings": {"refused": settings_refusal}}
+                await self._settle_leased_control(
+                    command_ref,
+                    action="control.acknowledge" if handled else "control.refuse",
+                    kind=kind,
+                    payload=settle_settings,
                 )
                 continue
             transcription_project = (
@@ -5933,6 +5966,7 @@ class ProblemBoardHostRelayAdapter:
             reply_snapshots=self._heartbeat_replies(),
             transcription_notice=self._transcription_notice,
             card_link_notice=getattr(self, "_card_link_notice", None),
+            host_settings_notice=getattr(self, "_host_settings_notice", None),
             extra_capabilities=self._extra_capabilities,
         )
 
@@ -6458,6 +6492,8 @@ class ProblemBoardRelaySupervisor:
         # W1083: each channel's card links (one task per link) and the channels already swept after a start.
         self._card_links: dict[str, card_link.CardLinks] = {}
         self._card_links_swept: set[str] = set()
+        # W1091: machine settings requests being applied and reported (kept so they are not collected mid-run).
+        self._host_settings_tasks: set[asyncio.Task] = set()
         self._card_link_sweeps: set[asyncio.Task] = set()
         # Each channel's turn (open or reopen, reconnect grace, drain,
         # attendance, then its own finishing) runs as its own task, keyed by
@@ -7794,6 +7830,7 @@ class ProblemBoardRelaySupervisor:
                 ),
                 transcription_notice=self._transcriber.notice,
                 card_link_notice=self._card_link_notice,
+                host_settings_notice=self._host_settings_notice,
                 extra_capabilities=self._transcriber.capabilities,
             )
         except BaseException as exc:
@@ -7965,6 +8002,54 @@ class ProblemBoardRelaySupervisor:
         logger.info("Problem Board card link worker=%s link=%s action=%s state=%s",
                     worker_name, link.link_id, link.action, state)
         return True, f"card link {link.action}: {state}", ""
+
+    def _host_settings_notice(self, worker_name: str, request: Any) -> tuple[bool, str, str]:
+        """W1091: apply a machine settings request from the board to this host, then report it and republish."""
+
+        host = HostRelayConfig.load(self.config_path)
+        channel = next((item for item in host.workers if item.worker_name == worker_name), None)
+        if channel is None:
+            return False, "machine settings refused: no channel for this worker here", "work_relay_worker_not_enrolled"
+        task = asyncio.get_running_loop().create_task(self._apply_host_settings(host, channel, request))
+        self._host_settings_tasks.add(task)
+        task.add_done_callback(self._host_settings_tasks.discard)
+        return True, "machine settings request taken", ""
+
+    async def _apply_host_settings(self, host: HostRelayConfig, channel: WorkerChannelConfig, request: Any) -> None:
+        answer = await asyncio.get_running_loop().run_in_executor(
+            None, host_settings.apply, self.config_path, request)
+        logger.info("Problem Board machine settings request=%s state=%s code=%s",
+                    request.request_id, answer.get("state"), answer.get("code", ""))
+        if answer.get("state") == "applied":
+            await self._host_settings_changed(str(answer.get("host_label") or ""))
+        from .cli import _coordinate_direct  # lazy: cli imports this module
+
+        try:
+            await _coordinate_direct(config=host, channel=channel, action=host_settings.REPORT_ACTION,
+                                     object_ref=request.project_ref, payload=dict(answer))
+        except DomainError as exc:
+            logger.warning("Problem Board machine settings report refused request=%s code=%s",
+                           request.request_id, exc.code)
+        except Exception:  # noqa: BLE001 - the board sees the settings in the next publish anyway
+            logger.warning("Problem Board machine settings report failed request=%s", request.request_id,
+                           exc_info=True)
+        else:
+            logger.info("Problem Board machine settings reported request=%s", request.request_id)
+
+    async def _host_settings_changed(self, host_label: str) -> None:
+        """Publish every connected channel again at once, with the machine's new name and capabilities."""
+
+        for worker_name, session in list(self._sessions.items()):
+            if session.closing:
+                continue
+            adapter = session.adapter
+            if host_label and adapter.config.host_label != host_label:
+                adapter.config = replace(adapter.config, host_label=host_label)
+            try:
+                await adapter._publish_worker(reconcile_ceiling_seconds=adapter._published_interval)
+            except Exception as exc:  # noqa: BLE001 - the next registration publishes it anyway
+                logger.warning("Problem Board machine settings publish failed worker=%s error=%s",
+                               worker_name, getattr(exc, "code", "") or type(exc).__name__)
 
     def _sweep_card_links_once(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> None:
         """After the first open of a channel, report the links a previous relay left waiting as expired, and resume

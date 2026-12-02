@@ -245,7 +245,9 @@ def test_switched_off_the_machine_prepares_nothing_publishes_nothing_and_decline
         await asyncio.gather(*runner._connect_tasks)
 
     asyncio.run(go())
-    assert (prepared, drained, runner.capabilities()) == ([], [], ())
+    # W1091: switched off, it still offers nothing, but says so ("transcriber-off"), so the board can tell off
+    # from unavailable.
+    assert (prepared, drained, runner.capabilities()) == ([], [], (rt.CAPABILITY_OFF,))
     assert runner.notice(WORKER, PROJECT) == (False, "this machine cannot transcribe now: switched_off", "switched_off")
     switch["on"] = True  # switched on again: the next check sees it
     assert runner.capabilities() == (rt.CAPABILITY_READY,)
