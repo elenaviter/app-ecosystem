@@ -206,3 +206,68 @@ async def test_a_removal_is_unchanged_when_the_person_has_no_scoped_card_here():
     result = await _plan(_Host(p, c, my, elsewhere, first), [_remove(c), _remove(my)], p, actor=CREATOR)
     assert result["ok"] is True, result
     assert set(_members(result)) == {c.access_id, my.access_id}
+
+
+# The Card's credentials end with it. The OAuth refresh grant (SDK routes, refresh_token) and the
+# bearer guard's live-grant admission both resolve the caller through resolve_live_grant_card, which
+# reads the live Card from the store; a revoked Card resolves to nothing, so neither serves it.
+
+async def _served(monkeypatch, store, card):
+    from connection_hub.delegated_credentials import live_grant
+    from test_w1055_revoke_replaced_agent import _DurableOnlyCache
+
+    monkeypatch.setattr(live_grant, "DelegatedCardRuntimeCache", _DurableOnlyCache)
+    return await live_grant.resolve_live_grant_card(
+        None, tenant="t", project="p", access_id=card.access_id, expected_client_id=card.client_id,
+        expected_grantor_subject=card.grantor_subject, expected_delegate_subject=card.delegate_subject,
+        card_store=store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["committed", "aborted"])
+async def test_after_leaving_the_scoped_card_serves_no_credential_and_the_others_still_do(
+        tmp_path, monkeypatch, decision):
+    from datetime import datetime, timezone
+
+    from connection_hub.delegated_credentials.cards import transaction_store as tx
+    from connection_hub.delegated_credentials.cards.service import DelegatedCardService
+    from connection_hub.delegated_credentials.cards.store import BundleStorageDelegatedCardStore
+    from test_card_transaction_store import Decisions
+    from test_w1055_revoke_replaced_agent import _RecordingCache, _Reservations, _mutation_lock
+
+    p = _p()
+    store = BundleStorageDelegatedCardStore(tmp_path)
+    decisions = Decisions()
+    tx.bind_transaction_decisions(store, decisions)
+    reservations = _Reservations()
+    tx.bind_catalog_reservations(store, reservations)
+    service = DelegatedCardService(store=store, cache=_RecordingCache(), mutation_lock=_mutation_lock)
+    base = _card("base-card", card_revision=1)                                   # the agent's own Card
+    scoped = _card("scoped-here", scope=PROJECT, bound_under=p, card_revision=1)  # this project's Card
+    other = _card("scoped-elsewhere", scope=OTHER_PROJECT, card_revision=1)      # another project's Card
+    for card in (p, base, scoped, other):
+        await service.commit(card, subject_hash=subject_hash_for(card.grantor_subject), expected_revision=0, now=100)
+    for card in (base, scoped, other):
+        assert (await _served(monkeypatch, store, card)).access_id == card.access_id
+
+    result = await _plan(_Host(p, base, scoped, other), [_step(REVOKE_SCOPED_AGENT, scoped)], p, actor=CREATOR)
+    assert result["ok"] is True, result
+    plan = result["plan"]
+    members = [(member["subject_hash"], scoped, CardAuthority.from_mapping(member["candidate"]), member["action"])
+               for member in plan["candidate_value"]["cards"]]
+    group_id, intent = "e" * 64, "f" * 64
+    staged = await service.stage_group_transaction(
+        transaction_id=group_id, intent_digest=intent, participant="project", members=members,
+        now=datetime.fromtimestamp(100, timezone.utc), reads=plan["reads"], catalog=plan["catalog_digest"])
+    assert staged["staged"] is True, staged
+    decisions.recorded[group_id] = decision
+    decided = await service.decide_group_transaction(transaction_id=group_id, intent_digest=intent,
+                                                     decision=decision, now=100)
+    assert decided["state"] == decision
+    if decision == "committed":
+        assert await _served(monkeypatch, store, scoped) is None
+    else:
+        assert (await _served(monkeypatch, store, scoped)).access_id == scoped.access_id
+    assert (await _served(monkeypatch, store, base)).access_id == base.access_id
+    assert (await _served(monkeypatch, store, other)).access_id == other.access_id
+    assert not reservations.held
