@@ -7486,6 +7486,15 @@ def _worker_project_context(
         alias=str(getattr(channel, "worker_alias", "") or ""),
         worker_name=str(getattr(channel, "worker_name", "") or ""),
     )
+    # W1060: a project in its own folder (every further project, and the first once
+    # migrated) keeps its clones, files block, wt/, rv/ and scratch/ in <alias>/<project>/.
+    common_workspace = workspace
+    uses_project_folder = getattr(channel, "uses_project_folder", None)
+    if workspace and callable(uses_project_folder) and uses_project_folder(project_ref):
+        from .host_config import project_workspace_folder
+
+        workspace = project_workspace_folder(workspace, project_ref)
+        Path(workspace).mkdir(parents=True, exist_ok=True)
     # W343: the journal and the project's pages are read from this worker's
     # own clone of the journal repository, never from a host checkout.
     journal_branch = next(
@@ -7557,6 +7566,7 @@ def _worker_project_context(
         "project_on_this_host": on_host,
         **card_fields,
         "workspace": workspace,
+        **({"common_workspace": common_workspace} if common_workspace != workspace else {}),
         "workspace_source": workspace_source,
         **({"workspace_instructions": rules} if rules else {}),
         **(

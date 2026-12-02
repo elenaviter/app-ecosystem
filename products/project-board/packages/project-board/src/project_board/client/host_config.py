@@ -24,6 +24,26 @@ from .message_timing import MessageTimingConfig
 MAX_PROJECT_PROFILES = 2
 
 
+WORKSPACE_LAYOUT_PER_PROJECT = "per_project"
+
+
+def _workspace_layout(value: Any) -> str:
+    layout = str(value or "").strip()
+    if layout not in ("", WORKSPACE_LAYOUT_PER_PROJECT):
+        raise DomainError("work_relay_config_invalid", "worker.workspace_layout must be per_project or absent.")
+    return layout
+
+
+def project_workspace_folder(agent_folder: str | Path, project_ref: str) -> str:
+    """``<alias>/<project id>/``: one project's own folder inside the agent's common folder (W1060)."""
+
+    project = str(project_ref or "").strip()
+    project_id = project[len("work:project:"):] if project.startswith("work:project:") else project
+    if not project_id or "/" in project_id or project_id in {".", ".."} or not project_id.isprintable():
+        raise DomainError("field_project_ref_invalid", "A project folder needs a plain project id.")
+    return str(Path(agent_folder) / project_id)
+
+
 def _project_profiles(value: Any, *, base: Any) -> dict[str, str]:
     if value is None:
         return {}
@@ -229,6 +249,14 @@ class WorkerChannelConfig:
     # The first project uses ``profile``; each further one has its own Card from
     # the owner's consent, so its bearer is presented for that project only.
     project_profiles: Mapping[str, str] = field(default_factory=dict)
+    # W1060 (operator: "<root>/<alias>/ for that common use and <root>/<alias>/<project>/
+    # ... for per project"): "per_project" once this agent's first project moved into its
+    # own folder (pb worker workspace-migrate); further projects always use their folder.
+    workspace_layout: str = ""
+
+    def uses_project_folder(self, project_ref: str) -> bool:
+        """Whether ``project_ref``'s files live in ``<alias>/<project>/`` rather than ``<alias>/``."""
+        return self.workspace_layout == WORKSPACE_LAYOUT_PER_PROJECT or str(project_ref or "") in self.project_profiles
 
     def all_profiles(self) -> tuple[str, ...]:
         return (self.profile, *self.project_profiles.values())
@@ -286,6 +314,7 @@ class WorkerChannelConfig:
             runtime_launch=dict(value.get("runtime_launch") or {}) if isinstance(value.get("runtime_launch"), Mapping) else {},
             claude_profile=dict(value.get("claude_profile") or {}) if isinstance(value.get("claude_profile"), Mapping) else {},
             project_profiles=_project_profiles(value.get("project_profiles"), base=value.get("profile")),
+            workspace_layout=_workspace_layout(value.get("workspace_layout")),
         )
         return result
 
@@ -307,6 +336,7 @@ class WorkerChannelConfig:
             **({"runtime_launch": dict(self.runtime_launch)} if self.runtime_launch else {}),
             **({"claude_profile": dict(self.claude_profile)} if self.claude_profile else {}),
             **({"project_profiles": dict(self.project_profiles)} if self.project_profiles else {}),
+            **({"workspace_layout": self.workspace_layout} if self.workspace_layout else {}),
         }
 
 
@@ -1502,6 +1532,8 @@ __all__ = [
     "set_worker_channel_state",
     "set_worker_claude_profile",
     "set_worker_project_profile",
+    "project_workspace_folder",
+    "WORKSPACE_LAYOUT_PER_PROJECT",
     "target_pointer_path",
     "update_host_config",
 ]
