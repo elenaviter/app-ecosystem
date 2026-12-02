@@ -159,6 +159,18 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                      'description?}]',
                                             'expected_revision': "integer; the file list's current "
                                                                  'revision (files_revision)'}},
+    'project.worker.card_ready': {   'description': "Report an agent's new Card for a further project "
+                                                    '(W1070), called with that Card\'s own bearer after the owner '
+                                                    'approved it. The board records it unconfirmed and answers a '
+                                                    'one-time confirm_nonce for project.worker.card_confirm.',
+                                     'object_ref': 'work:project:<project_id>',
+                                     'payload': {   'runtime_kind': "the agent's runtime: codex or claude-code",
+                                                    'runtime_session_id': "the agent's native session id"}},
+    'project.worker.card_confirm': {   'description': "Confirm a further project's consent Card (W1070) with "
+                                                      "the agent's own Card's bearer and the nonce card_ready "
+                                                      'answered; the owner can then link the project.',
+                                       'object_ref': 'work:project:<project_id>',
+                                       'payload': {   'confirm_nonce': 'the one-time nonce card_ready answered'}},
     'project.files.edit': {   'description': "Check that this agent may edit the project's files "
                                              'in its repositories. It is refused without the Card '
                                              'operation; the edit itself is a commit in the '
