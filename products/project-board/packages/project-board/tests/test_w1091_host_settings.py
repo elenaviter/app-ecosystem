@@ -23,7 +23,8 @@ PROJECT = "work:project:demo-project-0a1b2c3d"
 
 
 def _request(**fields):
-    request = {"request_id": "req-1", "project_ref": PROJECT, "host_id": "host-one", "host_label": "Office Mac"}
+    request = {"request_id": "req-1", "project_ref": PROJECT, "host_id": "host-one", "revision": 1,
+               "host_label": "Office Mac"}
     request.update(fields)
     return {key: value for key, value in request.items() if value is not None}
 
@@ -47,7 +48,8 @@ def _board_notice(request=None, *, sender_identity=None, mail_kind="update"):
 
 def test_the_boards_request_is_read():
     assert host_settings.notice(_board_notice()) == host_settings.HostSettingsRequest(
-        request_id="req-1", project_ref=PROJECT, host_id="host-one", host_label="Office Mac", transcribe=None)
+        request_id="req-1", project_ref=PROJECT, host_id="host-one", revision=1, host_label="Office Mac",
+        transcribe=None)
     assert host_settings.notice(_board_notice(_request(host_label=None, transcribe=False))).transcribe is False
 
 
@@ -74,6 +76,10 @@ def test_only_the_board_asks_a_machine_to_change(forged):
     _request(host_label=None),                                # changes nothing
     _request(request_id="bad id"),
     _request(project_ref="not-a-project"),
+    _request(revision=None),                                  # no revision
+    _request(revision=0),
+    _request(revision="2"),
+    _request(revision=True),
     {**_request(), "allowed_roots": ["/"]},                   # a field the board cannot set
 ])
 def test_a_malformed_request_is_refused_never_applied(request_):
@@ -107,6 +113,8 @@ def test_a_request_for_another_machine_changes_nothing(tmp_path):
     before = host.path.read_text()
     answer = host_settings.apply(host.path, host_settings.notice(_board_notice(_request(host_id="host-two"))))
     assert answer["state"] == "refused" and answer["code"] == "work_relay_host_settings_other_host"
+    # Nothing of this machine is said under another machine's id (review).
+    assert "host_label" not in answer and "transcribe" not in answer
     assert host.path.read_text() == before
 
 
@@ -277,3 +285,190 @@ def test_without_a_handler_the_request_is_refused_not_delivered():
     asyncio.run(_adapter(client, None)._pull_controls())
     [settle] = [call for call in client.calls if call["action"] == "control.refuse"]
     assert settle["payload"]["result"] == {"host_settings": {"refused": "work_relay_host_settings_unavailable"}}
+
+
+
+# --- durable from admission to receipt (review P1) ----------------------------------------------------------------
+
+def _supervisor_with_report(tmp_path, monkeypatch, *, fail_reports=0):
+    from project_board.client import cli
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    reported = []
+    failures = {"left": fail_reports}
+
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        reported.append(dict(payload))
+        if failures["left"]:
+            failures["left"] -= 1
+            raise ConnectionError("lost")
+        return {"ok": True}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    return host, channel, supervisor, reported
+
+
+def _drain(supervisor):
+    async def run():
+        while supervisor._host_settings_tasks:
+            await asyncio.gather(*list(supervisor._host_settings_tasks))
+
+    asyncio.run(run())
+
+
+def _writes(monkeypatch):
+    calls = []
+    real = host_config.update_host_config
+
+    def counting(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(host_config, "update_host_config", counting)
+    return calls
+
+
+def test_the_request_is_recorded_before_the_control_is_acknowledged(tmp_path, monkeypatch):
+    host, channel, supervisor, _reported = _supervisor_with_report(tmp_path, monkeypatch)
+    ledger = supervisor._host_settings_ledger(host)
+
+    async def scenario():
+        handled, _summary, _reason = supervisor._host_settings_notice(
+            channel.worker_name, host_settings.notice(_board_notice()))
+        assert handled
+        assert ledger.get("req-1")["state"] == "pending"   # durable before the adapter acknowledges
+        await asyncio.gather(*list(supervisor._host_settings_tasks))
+
+    asyncio.run(scenario())
+    assert ledger.get("req-1")["state"] == "reported"
+
+
+def test_a_stop_before_applying_resumes_after_restart(tmp_path, monkeypatch):
+    from relay_helpers import make_supervisor
+
+    host, channel, _first, reported = _supervisor_with_report(tmp_path, monkeypatch)
+    ledger = host_settings.HostSettingsLedger(host.field_root / "host-settings.json")
+    ledger.admit(host_settings.notice(_board_notice()), channel.worker_name)   # then the relay stopped
+    restarted = make_supervisor(host)
+
+    async def scenario():
+        restarted._resume_host_settings_once(host)
+        await asyncio.gather(*list(restarted._host_settings_tasks))
+
+    asyncio.run(scenario())
+    assert [r["state"] for r in reported] == ["applied"]
+    assert host_config.HostRelayConfig.load(host.path).host_label == "Office Mac"
+    assert ledger.get("req-1")["state"] == "reported"
+
+
+def test_a_lost_report_is_resent_with_the_same_answer_and_never_applied_twice(tmp_path, monkeypatch):
+    from project_board.client import relay as relay_module
+    from relay_helpers import make_supervisor
+
+    monkeypatch.setattr(relay_module, "HOST_SETTINGS_REPORT_RETRY_SECONDS", (0.0,))
+    host, channel, supervisor, reported = _supervisor_with_report(tmp_path, monkeypatch, fail_reports=1)
+    writes = _writes(monkeypatch)
+
+    async def first():
+        supervisor._host_settings_notice(channel.worker_name, host_settings.notice(_board_notice()))
+        await asyncio.gather(*list(supervisor._host_settings_tasks))
+
+    asyncio.run(first())
+    ledger = supervisor._host_settings_ledger(host)
+    assert ledger.get("req-1")["state"] == "applied"   # applied, report lost: kept for a resend
+    restarted = make_supervisor(host)
+
+    async def second():
+        restarted._resume_host_settings_once(host)
+        await asyncio.gather(*list(restarted._host_settings_tasks))
+
+    asyncio.run(second())
+    assert len(writes) == 1                             # applied once
+    assert reported[0] == reported[1]                   # the same answer, twice
+    assert ledger.get("req-1")["state"] == "reported"
+
+
+def test_a_redelivered_request_already_reported_is_only_acknowledged(tmp_path, monkeypatch):
+    host, channel, supervisor, reported = _supervisor_with_report(tmp_path, monkeypatch)
+    writes = _writes(monkeypatch)
+
+    async def scenario():
+        supervisor._host_settings_notice(channel.worker_name, host_settings.notice(_board_notice()))
+        await asyncio.gather(*list(supervisor._host_settings_tasks))
+        again = supervisor._host_settings_notice(channel.worker_name, host_settings.notice(_board_notice()))
+        assert again == (True, "machine settings request already reported", "")
+
+    asyncio.run(scenario())
+    assert len(writes) == 1 and len(reported) == 1
+
+
+def test_a_stale_request_is_refused_and_changes_nothing(tmp_path, monkeypatch):
+    host, channel, supervisor, reported = _supervisor_with_report(tmp_path, monkeypatch)
+
+    async def scenario():
+        supervisor._host_settings_notice(channel.worker_name,
+                                         host_settings.notice(_board_notice(_request(revision=5, request_id="new"))))
+        await asyncio.gather(*list(supervisor._host_settings_tasks))
+        supervisor._host_settings_notice(
+            channel.worker_name,
+            host_settings.notice(_board_notice(_request(revision=3, request_id="old", host_label="Old name"))))
+        await asyncio.gather(*list(supervisor._host_settings_tasks))
+
+    asyncio.run(scenario())
+    assert [(r["request_id"], r["state"], r.get("code", "")) for r in reported] == [
+        ("new", "applied", ""), ("old", "refused", "work_relay_host_settings_stale")]
+    assert "host_label" not in reported[1]
+    assert host_config.HostRelayConfig.load(host.path).host_label == "Office Mac"
+
+
+def test_an_unreadable_config_is_refused_at_the_control(tmp_path):
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    host.path.write_text("{not json")
+    handled, summary, reason = supervisor._host_settings_notice(channel.worker_name,
+                                                                host_settings.notice(_board_notice()))
+    assert not handled and reason == "field_record_unreadable" and "unreadable" in summary
+
+
+# --- switched on while running (review P2) ------------------------------------------------------------------------
+
+def test_switching_transcription_on_starts_preparation_on_a_live_connection(tmp_path, monkeypatch):
+    host, channel, supervisor, _reported = _supervisor_with_report(tmp_path, monkeypatch)
+    host_config.update_host_config(host.path, transcribe=False)
+    connected = []
+
+    class Transcriber:
+        def connected(self, worker_name, project_refs, client):
+            connected.append(worker_name)
+
+    @dataclasses.dataclass(frozen=True)
+    class Config:
+        host_label: str
+
+    class Adapter:
+        def __init__(self):
+            self.config = Config(host_label="Local machine")
+            self._published_interval = 30
+            self.client = SimpleNamespace(connection_generation=1, connected=True)
+            self._attendance_cache = {"items": [{"project_ref": PROJECT}]}
+
+        async def _publish_worker(self, *, reconcile_ceiling_seconds):
+            return None
+
+    supervisor._transcriber = Transcriber()
+    session = SimpleNamespace(closing=False, adapter=Adapter())
+    supervisor._sessions[channel.worker_name] = session
+    # The connection was already noted while transcription was off: the transcriber did nothing then.
+    supervisor._transcriber_connections[channel.worker_name] = (id(session.adapter.client), 1)
+
+    async def scenario():
+        supervisor._host_settings_notice(
+            channel.worker_name, host_settings.notice(_board_notice(_request(host_label=None, transcribe=True))))
+        await asyncio.gather(*list(supervisor._host_settings_tasks))
+
+    asyncio.run(scenario())
+    assert connected == [channel.worker_name]   # told again: it prepares and drains now

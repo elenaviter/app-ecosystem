@@ -3,7 +3,10 @@
 The board sends a person's request to the machine's own relay as its quiet notice: a ``mail`` control from the
 service itself, ``mail.kind`` "update", with ``mail.payload["host_settings"]``:
 
-    {"request_id", "project_ref", "host_id", "host_label"?, "transcribe"?}
+    {"request_id", "project_ref", "host_id", "revision", "host_label"?, "transcribe"?}
+
+``revision`` is the board's sequence for this machine's settings: a request older than one already applied here is
+refused as stale, never applied, so a late or replayed request cannot undo a newer one.
 
 The relay checks that the request comes from the board and names this machine, applies it to the host config with
 the same writer as ``pb host configure --host-label`` / ``--transcribe`` (``update_host_config``), and reports
@@ -18,17 +21,21 @@ Console), never set from the board.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
 from ..contract.errors import DomainError
+from .io import atomic_write_json, read_json
 
 PAYLOAD_KEY = "host_settings"
 REPORT_ACTION = "project.machine.settings.report"
 # The board stores its own notices with this sender (W1083: the live descriptor says "control-plane").
 BOARD_SENDER_NAMES = frozenset({"", "control-plane"})
 LABEL_MAX = 64
+REVISION_MAX = 2**53
+LEDGER_KEEP = 50          # reported requests kept, so a redelivered control is answered, never applied again
 
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _PROJECT = re.compile(r"^work:project:[A-Za-z0-9._:-]{1,160}$")
@@ -41,6 +48,7 @@ class HostSettingsRequest:
     request_id: str
     project_ref: str
     host_id: str
+    revision: int = 0
     host_label: str | None = None
     transcribe: bool | None = None
 
@@ -89,18 +97,22 @@ def notice(item: Mapping[str, Any]) -> HostSettingsRequest | None:
     if not _REQUEST_ID.match(request_id) or not _PROJECT.match(project_ref) or not _HOST_ID.match(host_id):
         raise DomainError("work_relay_host_settings_invalid",
                           "The settings request names no valid request, project or machine.", status=422)
-    unknown = set(raw) - {"request_id", "project_ref", "host_id", "host_label", "transcribe"}
+    unknown = set(raw) - {"request_id", "project_ref", "host_id", "revision", "host_label", "transcribe"}
     if unknown:
         raise DomainError("work_relay_host_settings_invalid",
                           "The settings request carries a field the board cannot set.", status=422,
                           details={"fields": sorted(unknown)})
+    revision = raw.get("revision")
+    if isinstance(revision, bool) or not isinstance(revision, int) or not 1 <= revision <= REVISION_MAX:
+        raise DomainError("work_relay_host_settings_invalid", "The settings request names no valid revision.",
+                          status=422)
     label = _label(raw["host_label"]) if raw.get("host_label") is not None else None
     transcribe = raw.get("transcribe")
     if transcribe is not None and not isinstance(transcribe, bool):
         raise DomainError("work_relay_host_settings_invalid", "transcribe is true or false.", status=422)
     if label is None and transcribe is None:
         raise DomainError("work_relay_host_settings_invalid", "The settings request changes nothing.", status=422)
-    return HostSettingsRequest(request_id=request_id, project_ref=project_ref, host_id=host_id,
+    return HostSettingsRequest(request_id=request_id, project_ref=project_ref, host_id=host_id, revision=revision,
                                host_label=label, transcribe=transcribe)
 
 
@@ -113,7 +125,8 @@ def apply(config_path: str | Path, request: HostSettingsRequest) -> dict[str, An
     """Apply a request to this machine's host config and answer the report payload (never raises).
 
     A request for another machine is refused: the board addresses one machine, and a relay that is not that machine
-    changes nothing. A write that fails is refused with its code; the host config is left as it was.
+    changes nothing and says nothing about its own settings (review). A write that fails is refused with its code;
+    the host config is left as it was.
     """
 
     from .host_config import HostRelayConfig, update_host_config
@@ -123,7 +136,7 @@ def apply(config_path: str | Path, request: HostSettingsRequest) -> dict[str, An
     except Exception as exc:  # noqa: BLE001 - answered as a refusal, never raised into the relay loop
         return _report(request, "refused", code=_safe_code(getattr(exc, "code", "")), held=None)
     if str(host.host_id or "") != request.host_id:
-        return _report(request, "refused", code="work_relay_host_settings_other_host", held=host)
+        return _report(request, "refused", code="work_relay_host_settings_other_host", held=None)
     try:
         updated = update_host_config(config_path, host_label=request.host_label, transcribe=request.transcribe)
     except Exception as exc:  # noqa: BLE001
@@ -139,3 +152,86 @@ def _report(request: HostSettingsRequest, state: str, *, code: str, held: Any) -
         payload["host_label"] = str(getattr(held, "host_label", "") or "")
         payload["transcribe"] = bool(getattr(held, "transcribe", True))
     return payload
+
+
+def refused(request: HostSettingsRequest, code: str) -> dict[str, Any]:
+    """A refusal that describes nothing of this machine (stale, or its config unreadable)."""
+
+    return _report(request, "refused", code=_safe_code(code), held=None)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+class HostSettingsLedger:
+    """This machine's settings requests, durable from admission to the board's receipt (review P1).
+
+    A request is written ``pending`` before its control is acknowledged; then ``applied`` with its answer (and, when
+    it changed the machine, its revision as ``last_revision``) before it is reported; then ``reported`` once the
+    board took the report. After a restart, or a lost report, ``resumable()`` names what is left: a pending request
+    is applied (unless a newer revision was applied meanwhile, then refused as stale), an applied one is reported
+    again with the same answer, never applied twice.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+
+    def _read(self) -> dict[str, Any]:
+        value = read_json(self.path, required=False) or {}
+        requests = value.get("requests") if isinstance(value, Mapping) else None
+        return {
+            "last_revision": int(value.get("last_revision") or 0) if isinstance(value, Mapping) else 0,
+            "requests": {str(k): dict(v) for k, v in (requests or {}).items() if isinstance(v, Mapping)}
+            if isinstance(requests, Mapping) else {},
+        }
+
+    def _write(self, state: Mapping[str, Any]) -> None:
+        requests = dict(state["requests"])
+        reported = sorted((k for k, v in requests.items() if v.get("state") == "reported"),
+                          key=lambda k: str(requests[k].get("updated_at") or ""), reverse=True)
+        for request_id in reported[LEDGER_KEEP:]:
+            requests.pop(request_id, None)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(self.path, {"schema": "problem-board.host-settings.v1",
+                                      "last_revision": int(state["last_revision"]), "requests": requests})
+
+    @property
+    def last_revision(self) -> int:
+        return self._read()["last_revision"]
+
+    def get(self, request_id: str) -> dict[str, Any] | None:
+        return self._read()["requests"].get(request_id)
+
+    def admit(self, request: HostSettingsRequest, worker_name: str) -> None:
+        state = self._read()
+        state["requests"][request.request_id] = {"state": "pending", "request": asdict(request),
+                                                 "worker_name": worker_name, "updated_at": _now()}
+        self._write(state)
+
+    def applied(self, request: HostSettingsRequest, answer: Mapping[str, Any]) -> None:
+        state = self._read()
+        row = state["requests"].setdefault(request.request_id, {"request": asdict(request)})
+        row.update(state="applied", answer=dict(answer), updated_at=_now())
+        if answer.get("state") == "applied":
+            state["last_revision"] = max(int(state["last_revision"]), int(request.revision))
+        self._write(state)
+
+    def reported(self, request_id: str) -> None:
+        state = self._read()
+        row = state["requests"].get(request_id)
+        if row is not None:
+            row.update(state="reported", updated_at=_now())
+            self._write(state)
+
+    def resumable(self) -> list[tuple[HostSettingsRequest, dict[str, Any]]]:
+        """Requests not yet reported, oldest revision first, with their rows."""
+
+        rows = []
+        for row in self._read()["requests"].values():
+            if row.get("state") in {"pending", "applied"} and isinstance(row.get("request"), Mapping):
+                try:
+                    rows.append((HostSettingsRequest(**row["request"]), row))
+                except TypeError:
+                    continue
+        return sorted(rows, key=lambda item: item[0].revision)

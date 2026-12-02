@@ -6492,8 +6492,12 @@ class ProblemBoardRelaySupervisor:
         # W1083: each channel's card links (one task per link) and the channels already swept after a start.
         self._card_links: dict[str, card_link.CardLinks] = {}
         self._card_links_swept: set[str] = set()
-        # W1091: machine settings requests being applied and reported (kept so they are not collected mid-run).
+        # W1091: machine settings requests being applied and reported (kept so they are not collected mid-run),
+        # one at a time, and resumed once after a start.
         self._host_settings_tasks: set[asyncio.Task] = set()
+        self._host_settings_running: set[str] = set()
+        self._host_settings_lock = asyncio.Lock()
+        self._host_settings_resumed = False
         self._card_link_sweeps: set[asyncio.Task] = set()
         # Each channel's turn (open or reopen, reconnect grace, drain,
         # attendance, then its own finishing) runs as its own task, keyed by
@@ -7905,6 +7909,7 @@ class ProblemBoardRelaySupervisor:
         # 2026-09-22, while the first cycle came round).
         self._pacing.record_success(channel.worker_name)
         self._sweep_card_links_once(host, channel)
+        self._resume_host_settings_once(host)
         return session
 
     def _card_links_for(self, host: HostRelayConfig, worker_name: str) -> card_link.CardLinks:
@@ -8003,25 +8008,82 @@ class ProblemBoardRelaySupervisor:
                     worker_name, link.link_id, link.action, state)
         return True, f"card link {link.action}: {state}", ""
 
-    def _host_settings_notice(self, worker_name: str, request: Any) -> tuple[bool, str, str]:
-        """W1091: apply a machine settings request from the board to this host, then report it and republish."""
+    def _host_settings_ledger(self, host: HostRelayConfig) -> host_settings.HostSettingsLedger:
+        return host_settings.HostSettingsLedger(Path(host.field_root) / "host-settings.json")
 
-        host = HostRelayConfig.load(self.config_path)
+    def _host_settings_notice(self, worker_name: str, request: Any) -> tuple[bool, str, str]:
+        """W1091: take a machine settings request from the board: recorded durably first, then acknowledged.
+
+        Applying and reporting run in the background; a stop or a lost report leaves the record for the next start
+        (or the next delivery of the same request), never a lost request (review P1).
+        """
+
+        try:
+            host = HostRelayConfig.load(self.config_path)
+        except Exception as exc:  # noqa: BLE001 - refused at the control, with its code
+            code = host_settings._safe_code(getattr(exc, "code", "") or "work_relay_host_config_unreadable")
+            return False, "machine settings refused: this machine's config is unreadable", code
         channel = next((item for item in host.workers if item.worker_name == worker_name), None)
         if channel is None:
             return False, "machine settings refused: no channel for this worker here", "work_relay_worker_not_enrolled"
-        task = asyncio.get_running_loop().create_task(self._apply_host_settings(host, channel, request))
-        self._host_settings_tasks.add(task)
-        task.add_done_callback(self._host_settings_tasks.discard)
+        ledger = self._host_settings_ledger(host)
+        row = ledger.get(request.request_id)
+        if row is not None and row.get("state") == "reported":
+            return True, "machine settings request already reported", ""
+        if row is None:
+            ledger.admit(request, worker_name)   # durable before the control is acknowledged
+        self._start_host_settings(host, request)
         return True, "machine settings request taken", ""
 
-    async def _apply_host_settings(self, host: HostRelayConfig, channel: WorkerChannelConfig, request: Any) -> None:
-        answer = await asyncio.get_running_loop().run_in_executor(
-            None, host_settings.apply, self.config_path, request)
-        logger.info("Problem Board machine settings request=%s state=%s code=%s",
-                    request.request_id, answer.get("state"), answer.get("code", ""))
-        if answer.get("state") == "applied":
-            await self._host_settings_changed(str(answer.get("host_label") or ""))
+    def _start_host_settings(self, host: HostRelayConfig, request: Any) -> None:
+        if request.request_id in self._host_settings_running:
+            return
+        self._host_settings_running.add(request.request_id)
+        task = asyncio.get_running_loop().create_task(self._run_host_settings(host, request))
+        self._host_settings_tasks.add(task)
+
+        def done(finished: asyncio.Task, request_id: str = request.request_id) -> None:
+            self._host_settings_tasks.discard(finished)
+            self._host_settings_running.discard(request_id)
+
+        task.add_done_callback(done)
+
+    async def _run_host_settings(self, host: HostRelayConfig, request: Any) -> None:
+        ledger = self._host_settings_ledger(host)
+        async with self._host_settings_lock:   # one request at a time: revisions apply in order
+            row = ledger.get(request.request_id) or {}
+            if row.get("state") == "reported":
+                return
+            if row.get("state") != "applied":
+                if request.revision <= ledger.last_revision:
+                    answer = host_settings.refused(request, "work_relay_host_settings_stale")
+                else:
+                    answer = await asyncio.get_running_loop().run_in_executor(
+                        None, host_settings.apply, self.config_path, request)
+                ledger.applied(request, answer)   # durable before the report: never applied twice
+                logger.info("Problem Board machine settings request=%s revision=%s state=%s code=%s",
+                            request.request_id, request.revision, answer.get("state"), answer.get("code", ""))
+                if answer.get("state") == "applied":
+                    await self._host_settings_changed(str(answer.get("host_label") or ""),
+                                                      enabled=request.transcribe is True)
+            else:
+                answer = dict(row.get("answer") or {})
+        worker_name = str(row.get("worker_name") or "")
+        channel = next((item for item in host.workers if item.worker_name == worker_name), None) or (
+            host.workers[0] if host.workers else None)
+        if channel is None:
+            return
+        for delay in host_settings_report_retry_seconds():
+            if delay:
+                await asyncio.sleep(delay)
+            if await self._report_host_settings(host, channel, request, answer):
+                ledger.reported(request.request_id)
+                return
+        logger.warning("Problem Board machine settings report still pending request=%s; it resumes on the next "
+                       "start", request.request_id)
+
+    async def _report_host_settings(self, host: HostRelayConfig, channel: WorkerChannelConfig, request: Any,
+                                    answer: Mapping[str, Any]) -> bool:
         from .cli import _coordinate_direct  # lazy: cli imports this module
 
         try:
@@ -8030,21 +8092,41 @@ class ProblemBoardRelaySupervisor:
         except DomainError as exc:
             logger.warning("Problem Board machine settings report refused request=%s code=%s",
                            request.request_id, exc.code)
-        except Exception:  # noqa: BLE001 - the board sees the settings in the next publish anyway
+            # The board refused it outright (a closed or unknown request): nothing to resend.
+            return getattr(exc, "status", 500) < 500
+        except Exception:  # noqa: BLE001 - lost: resent with the same answer
             logger.warning("Problem Board machine settings report failed request=%s", request.request_id,
                            exc_info=True)
-        else:
-            logger.info("Problem Board machine settings reported request=%s", request.request_id)
+            return False
+        logger.info("Problem Board machine settings reported request=%s", request.request_id)
+        return True
 
-    async def _host_settings_changed(self, host_label: str) -> None:
-        """Publish every connected channel again at once, with the machine's new name and capabilities."""
+    def _resume_host_settings_once(self, host: HostRelayConfig) -> None:
+        """After the first channel opens: resume the requests a previous relay left unfinished."""
 
+        if self._host_settings_resumed:
+            return
+        self._host_settings_resumed = True
+        for request, _row in self._host_settings_ledger(host).resumable():
+            self._start_host_settings(host, request)
+
+    async def _host_settings_changed(self, host_label: str, *, enabled: bool = False) -> None:
+        """Publish every connected channel again at once, with the machine's new name and capabilities.
+
+        Switched on while running (review P2): a channel that connected while transcription was off never started
+        preparing, and the transcriber notes each connection once, so it is told about every live connection again.
+        """
+
+        if enabled:
+            self._transcriber_connections.clear()
         for worker_name, session in list(self._sessions.items()):
             if session.closing:
                 continue
             adapter = session.adapter
             if host_label and adapter.config.host_label != host_label:
                 adapter.config = replace(adapter.config, host_label=host_label)
+            if enabled:
+                self._transcriber_note_connection(worker_name, session)
             try:
                 await adapter._publish_worker(reconcile_ceiling_seconds=adapter._published_interval)
             except Exception as exc:  # noqa: BLE001 - the next registration publishes it anyway
@@ -10716,3 +10798,13 @@ __all__ = [
     "RelayConfig",
     "channel_lifecycle_labels",
 ]
+
+
+
+def host_settings_report_retry_seconds() -> tuple[float, ...]:
+    """In-process attempts to report a machine settings outcome; one still unreported resumes on the next start."""
+
+    return HOST_SETTINGS_REPORT_RETRY_SECONDS
+
+
+HOST_SETTINGS_REPORT_RETRY_SECONDS: tuple[float, ...] = (0.0, 5.0, 30.0)
