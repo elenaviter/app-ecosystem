@@ -103,20 +103,41 @@ def parse_location(uri: str) -> Location:
     return location
 
 
+# W1066 (amendment 1, F2): once the card's files move into a git: package, its hosts index is here, under the
+# package's project area.
+PACKAGE_HOSTS_INDEX = PurePosixPath("wiki/project/environment/hosts/hosts.yaml")
+
+
 def hosts_index_path(workspace: str, record: Mapping[str, Any]) -> Path | None:
-    """The project's hosts index in this agent's clone: the listed file at ``hosts/hosts.yaml`` of a repository."""
+    """The project's hosts index in this agent's clone.
+
+    The card-listed file at ``hosts/hosts.yaml`` of a repository comes first. When the card lists none (its files
+    moved into the knowledge package, W1066) and the location is ``git:``, the package's own
+    ``wiki/project/environment/hosts/hosts.yaml`` in this agent's clone is the index.
+    """
 
     if not workspace:
         return None
+    listed = False
     for row in record.get("files") or []:
         if not isinstance(row, Mapping):
             continue
         path = PurePosixPath(str(row.get("path") or ""))
         if path.parts[-2:] == HOSTS_INDEX.parts:
+            listed = True
             local = Path(workspace) / str(row.get("alias") or "") / path
             if local.is_file():
                 return local
-    return None
+    knowledge = record.get("knowledge") if isinstance(record.get("knowledge"), Mapping) else {}
+    location = str(knowledge.get("location") or "").strip()
+    if listed or not location.startswith("git:"):
+        return None
+    try:
+        parsed = parse_location(location)
+    except DomainError:
+        return None
+    local = Path(workspace) / parsed.alias / parsed.path / PACKAGE_HOSTS_INDEX
+    return local if local.is_file() else None
 
 
 def read_hosts(index: Path) -> dict[str, dict[str, Any]]:

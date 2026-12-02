@@ -1,0 +1,180 @@
+"""W1066: an agent reads its project's files from the knowledge package once the card lists none.
+
+Design note and amendment 1 on W1066 (reviewed by claude-app@e-home, 2 Dec): the card's files while it lists any;
+then the package's project area (read first: wiki/project/instructions.md and the pages its first section links);
+one line when this agent cannot read the package; no fallback to the card. F2: the hosts index follows a git:
+package once the card lists none.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from project_board.client import knowledge_location as kl
+from project_board.client.cli import _project_files_block
+from project_board.client.project_area import read_project_area
+from project_board.contract.errors import DomainError
+
+LOCATION = "git:apps/projects/demo"
+INDEX = """\
+version: 1
+hosts:
+  - host_id: build-1
+    agents: [alias]
+  - host_id: main-mac
+    agents: [other@main-mac]
+"""
+
+
+def _page(summary: str, body: str = "Text.") -> str:
+    return f"---\nid: knowledge:wiki:x\ntitle: T\nsummary: {summary}\n---\n{body}\n"
+
+
+def _package(workspace: Path, *, instructions: bool = True, index: bool = False) -> Path:
+    root = workspace / "apps" / "projects" / "demo"
+    (root / "wiki" / "project" / "facts").mkdir(parents=True)
+    (root / "wiki" / "project" / "environment").mkdir(parents=True)
+    if instructions:
+        (root / "wiki" / "project" / "instructions.md").write_text(_page(
+            "What every agent reads first",
+            "# Instructions\n\nRead [the rules](rules.md) and [a fact](facts/ruling.md) first; "
+            "[outside](../../../../etc.md) and [web](https://example.test/x.md) are not pages.\n\n"
+            "## Later\n\nSee [the host](environment/build-1.md).\n"), encoding="utf-8")
+    (root / "wiki" / "project" / "rules.md").write_text(_page("House rules"), encoding="utf-8")
+    (root / "wiki" / "project" / "facts" / "ruling.md").write_text(_page("A ruling, quoted"), encoding="utf-8")
+    (root / "wiki" / "project" / "environment" / "build-1.md").write_text(_page("How to work on build-1"),
+                                                                         encoding="utf-8")
+    skill = root / "skills" / "coordinator" / "project" / "route-work"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(_page("How the coordinator routes work"), encoding="utf-8")
+    if index:
+        hosts = root / "wiki" / "project" / "environment" / "hosts"
+        hosts.mkdir(parents=True)
+        (hosts / "hosts.yaml").write_text(INDEX, encoding="utf-8")
+    return root
+
+
+def _workspace(tmp_path: Path) -> Path:
+    workspace = tmp_path / "alias"
+    workspace.mkdir()
+    return workspace
+
+
+def _knowledge(location: str = LOCATION, revision: int = 3) -> dict:
+    return {"known": True, "location": location, "release": "0.2.0", "keeper_host": "",
+            "knowledge_revision": revision}
+
+
+def test_the_read_first_set_is_instructions_and_the_pages_its_first_section_links(tmp_path):
+    workspace = _workspace(tmp_path)
+    _package(workspace)
+    area = read_project_area(str(workspace), _knowledge())
+    assert [str(item.path) for item in area.read_first] == [
+        "wiki/project/instructions.md", "wiki/project/rules.md", "wiki/project/facts/ruling.md"]
+    assert area.read_first[0].summary == "What every agent reads first"
+    # A link of a later section, an escape from the package and a web link are not read first.
+    further = {str(item.path): item.summary for item in area.further}
+    assert further == {"wiki/project/environment/build-1.md": "How to work on build-1",
+                       "skills/coordinator/project/route-work/SKILL.md": "How the coordinator routes work"}
+    assert str(area.local_root) == "apps/projects/demo"
+
+
+@pytest.mark.parametrize("location", ["host:build-1:~/k", "", "git:apps"])
+def test_only_a_git_package_with_a_project_area_is_read(tmp_path, location):
+    workspace = _workspace(tmp_path)
+    _package(workspace)
+    assert read_project_area(str(workspace), _knowledge(location)) is None
+
+
+def test_a_package_without_instructions_has_no_project_area(tmp_path):
+    workspace = _workspace(tmp_path)
+    _package(workspace, instructions=False)
+    assert read_project_area(str(workspace), _knowledge()) is None
+
+
+CLAUDE = SimpleNamespace(runtime_kind="claude-code", worker_alias="alias")
+CODEX = SimpleNamespace(runtime_kind="codex", worker_alias="alias")
+
+
+def _files(rows=(), revision=5):
+    return {"known": True, "files": list(rows), "files_revision": revision, "goal": ""}
+
+
+def test_while_the_card_lists_files_they_make_the_block_even_with_a_package(tmp_path):
+    workspace = _workspace(tmp_path)
+    _package(workspace)
+    (workspace / "apps" / ".git").mkdir()  # a clone, so the listed file reads as present
+    (workspace / "apps" / "proj").mkdir()
+    (workspace / "apps" / "proj" / "facts.md").write_text("facts", encoding="utf-8")
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(
+        [{"alias": "apps", "path": "proj/facts.md", "purpose": "facts"}]), knowledge=_knowledge())
+    text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "source" not in state and "from the project card" in text and "@apps/proj/facts.md" in text
+    assert "knowledge package" not in text
+
+
+def test_once_the_card_lists_none_the_block_comes_from_the_package(tmp_path):
+    workspace = _workspace(tmp_path)
+    _package(workspace)
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(revision=7),
+                                 knowledge_fields={"knowledge_state": "present"})
+    assert state["source"] == "package" and state["state"] == "written"
+    text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "knowledge_revision=7" in text
+    assert "@apps/projects/demo/wiki/project/instructions.md" in text
+    assert "@apps/projects/demo/wiki/project/facts/ruling.md" in text
+    assert "- `apps/projects/demo/wiki/project/environment/build-1.md`: How to work on build-1" in text
+    assert "@AGENTS.md" in (workspace / "CLAUDE.md").read_text(encoding="utf-8")
+    _project_files_block(str(workspace), CODEX, "demo", _files(), knowledge=_knowledge())
+    codex = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Read `apps/projects/demo/wiki/project/instructions.md` at the start of every session." in codex
+
+
+@pytest.mark.parametrize(("state", "words"), [("not_cloned", "clone it"), ("elsewhere", "another host"),
+                                              ("present", "no project area")])
+def test_a_package_not_readable_here_is_one_line_and_never_the_card(tmp_path, state, words):
+    workspace = _workspace(tmp_path)
+    if state == "present":
+        _package(workspace, instructions=False)
+    _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(),
+                         knowledge_fields={"knowledge_state": state})
+    text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert f"(`{state}`)" in text and words in text and "@apps/" not in text
+
+
+def test_no_files_and_no_location_writes_no_block(tmp_path):
+    workspace = _workspace(tmp_path)
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(""))
+    assert state.get("source") != "package" and not (workspace / "AGENTS.md").exists()
+
+
+# F2 (amendment 1): the hosts index follows a git: package once the card lists none.
+
+def test_the_hosts_index_is_the_cards_while_listed_then_the_packages(tmp_path):
+    workspace = _workspace(tmp_path)
+    root = _package(workspace, index=True)
+    retired = {"files": [], "knowledge": {"location": LOCATION}}
+    assert kl.hosts_index_path(str(workspace), retired) == root / "wiki/project/environment/hosts/hosts.yaml"
+    (workspace / "apps" / "proj" / "hosts").mkdir(parents=True)
+    (workspace / "apps" / "proj" / "hosts" / "hosts.yaml").write_text(INDEX, encoding="utf-8")
+    listed = {"files": [{"alias": "apps", "path": "proj/hosts/hosts.yaml"}], "knowledge": {"location": LOCATION}}
+    assert kl.hosts_index_path(str(workspace), listed) == workspace / "apps/proj/hosts/hosts.yaml"
+    # A listed index missing from the clone is missing: the package's copy does not stand in for the card's.
+    (workspace / "apps" / "proj" / "hosts" / "hosts.yaml").unlink()
+    assert kl.hosts_index_path(str(workspace), listed) is None
+    assert kl.hosts_index_path(str(workspace), {"files": [], "knowledge": {"location": "host:build-1:~/k"}}) is None
+
+
+def test_after_retiring_the_keeper_and_host_checks_still_resolve(tmp_path):
+    workspace = _workspace(tmp_path)
+    _package(workspace, index=True)
+    record = {"files": [], "knowledge": {"location": LOCATION, "release": "0.2.0", "keeper_host": "build-1"}}
+    fields = kl.knowledge_context(str(workspace), record, "alias")
+    assert fields["knowledge_keeper_host"] == "build-1" and fields["knowledge_keeper_here"] is True
+    kl.require_known_host(str(workspace), record, "build-1")
+    with pytest.raises(DomainError) as refused:
+        kl.require_known_host(str(workspace), record, "nowhere")
+    assert refused.value.code == "knowledge_host_unknown"

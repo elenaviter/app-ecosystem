@@ -84,7 +84,9 @@ the package it uses:
   and elsewhere that host serves it. A host id is one listed in the project's
   hosts index: a file at `hosts/hosts.yaml` that the card lists among the
   project's files. Until the card lists it, every `host:` location reads
-  `hosts_index_missing`.
+  `hosts_index_missing`. Once the card lists no files and the location is
+  `git:`, the index is the package's own
+  `wiki/project/environment/hosts/hosts.yaml` instead (W1066).
 
 The Board checks the form of a location; pb checks a host id against the
 hosts index, both when the location is set (`pb coordinate
@@ -127,3 +129,26 @@ by name otherwise:
 - `knowledge_location_invalid`, `knowledge_host_unknown`,
   `knowledge_hosts_index_missing`: a location, or a keeper's host, refused
   when it is set.
+
+## Project files from the knowledge package
+
+The project's files (its instructions, facts, environment and further files)
+can move from the card into the package's **project area**, the `project` node
+of its tree. `pb worker context` then writes the workspace's AGENTS.md (and a
+Claude Code workspace's CLAUDE.md) from the package:
+
+- **While the card lists any project files,** they make the block, as before.
+  A project with no package is unchanged.
+- **Once the card lists none and a `git:` location is set,** the block comes
+  from the package in this agent's clone. *Read first* holds
+  `wiki/project/instructions.md` and the pages the first section of that page
+  links. *Further files* holds every other page under `wiki/project/` and
+  every `SKILL.md` under `skills/*/project/`, each with its `summary`.
+- **When this agent cannot read the package** (`not_cloned`, `missing`,
+  `elsewhere`, or a package without `wiki/project/instructions.md`), the block
+  is one line naming the location and why. It never falls back to the card,
+  because a moved card has nothing left there.
+
+A `host:` location keeps its files on the card. Its package is readable on one
+machine only, and every other agent still needs the project's instructions.
+
