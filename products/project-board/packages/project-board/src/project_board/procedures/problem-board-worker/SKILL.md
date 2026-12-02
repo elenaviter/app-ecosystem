@@ -289,10 +289,11 @@ A person's recording never reaches you: the board transcribes it and returns the
 text to the person's own client, and only text they send arrives as mail
 (operator, 2026-12-01, W1046: "we do not promote audio to conversation").
 
-Holding the Transcriber role asks nothing of your session: your machine's
-relay downloads the model, runs every transcription job the board sends it, and
-settles the board's `transcription_job_available` notices itself, so none
-reaches your inbox (`docs/delivery.md`, voice).
+Transcription asks nothing of your session: your machine's relay, while its
+transcription switch is on (the default; `pb host configure --transcribe off`),
+downloads the model, runs every transcription job the board sends it for your
+person's recordings, and settles the board's `transcription_job_available`
+notices itself, so none reaches your inbox (`docs/delivery.md`, voice).
 
 ## Receive Assigned Work
 

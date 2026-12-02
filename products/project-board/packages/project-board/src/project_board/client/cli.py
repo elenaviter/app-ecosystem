@@ -487,6 +487,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
     )
     command.add_argument(
+        "--transcribe",
+        choices=("on", "off"),
+        default=None,
+        help=(
+            "Whether this machine transcribes its person's voice recordings (W1086; on by default). The relay "
+            "prepares the speech model in the background and publishes the transcriber capability while on."
+        ),
+    )
+    command.add_argument(
         "--workspace-sweep-auto-apply",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -2513,6 +2522,7 @@ def _host_view(config: HostRelayConfig) -> dict[str, Any]:
             "protected_paths": list(config.workspace_sweep_protected),
         },
         "backups": {"root": config.backup_root},
+        "transcription": {"enabled": config.transcribe},
         "workers": [worker.to_mapping() for worker in config.workers],
     }
 
@@ -2670,6 +2680,7 @@ def _host_command(args: Any) -> dict[str, Any]:
             message_timing_until=getattr(args, "message_timing_until", None),
             message_timing_off=bool(getattr(args, "message_timing_off", False)),
             remove_disabled_channels=bool(getattr(args, "remove_disabled_channels", False)),
+            transcribe=(None if getattr(args, "transcribe", None) is None else args.transcribe == "on"),
         )
         view = _host_view(updated)
         if getattr(args, "remove_disabled_channels", False):

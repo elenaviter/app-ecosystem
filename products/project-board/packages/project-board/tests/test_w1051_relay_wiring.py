@@ -3,7 +3,7 @@
 A ``transcription_job_available`` notice is settled by the relay (no inbox
 file, no wake) while the machine can transcribe; the transcriber's readiness is
 published among the worker's capabilities; a channel's new connection makes the
-transcriber check the role and drain; a readiness change re-publishes.
+transcriber prepare and drain (W1086: no role); a readiness change re-publishes.
 """
 
 from __future__ import annotations
@@ -32,8 +32,6 @@ class Client:
         self.calls.append({"object_ref": object_ref, "action": action, "payload": payload})
         if action == "control.pull":
             return {"lease_id": "lease-1", "items": self.items}
-        if action == rt.ROLE_ACTION:
-            return {"role": "transcriber", "holders": [{"worker_name": WORKER, "online": True}]}
         return {"applied": True}
 
 
@@ -203,7 +201,10 @@ def test_a_readiness_change_publishes_every_live_channel(tmp_path):
     assert published == [("a", 45)]
 
 
-def test_on_connect_the_role_is_checked_then_prepared_then_drained():
+def test_on_connect_every_attended_project_is_drained_without_a_role_check():
+    """W1086: no role. With transcription on (the default), a connection prepares the model and drains each project
+    the agent attends; the board asks nothing about roles."""
+
     prepared, drained = [], []
     runner = rt.TranscriberRunner(resolve=lambda: None, model_ready=lambda install: True)
 
@@ -212,14 +213,7 @@ def test_on_connect_the_role_is_checked_then_prepared_then_drained():
 
     runner.prepare = prepare
     runner.request_drain = lambda worker, project: drained.append((worker, project))
-
-    class Roles(Client):
-        async def action(self, *, object_ref, action, payload):
-            self.calls.append((object_ref, action, payload))
-            holders = [{"worker_name": WORKER}] if object_ref == PROJECT else [{"worker_name": "someone-else"}]
-            return {"holders": holders}
-
-    client = Roles([])
+    client = Client([])
 
     async def go():
         runner.connected(WORKER, [PROJECT, "work:project:other"], client)
@@ -227,11 +221,36 @@ def test_on_connect_the_role_is_checked_then_prepared_then_drained():
         await runner.close()
 
     asyncio.run(go())
-    assert [call[1:] for call in client.calls] == [
-        (rt.ROLE_ACTION, {"role": "transcriber"}),
-        (rt.ROLE_ACTION, {"role": "transcriber"}),
-    ]
-    assert prepared == [True] and drained == [(WORKER, PROJECT)]
+    assert client.calls == []  # no role read, no board call at all
+    assert prepared == [True] and drained == [(WORKER, PROJECT), (WORKER, "work:project:other")]
+
+
+def test_switched_off_the_machine_prepares_nothing_publishes_nothing_and_declines_notices():
+    """W1086: ``pb host configure --transcribe off`` takes the machine out: no model, no capability, no drain."""
+
+    switch = {"on": False}
+    prepared, drained = [], []
+    runner = rt.TranscriberRunner(resolve=lambda: None, model_ready=lambda install: True,
+                                  enabled=lambda: switch["on"])
+
+    async def prepare():
+        prepared.append(True)
+
+    runner.prepare = prepare
+    runner.request_drain = lambda worker, project: drained.append((worker, project))
+    runner.state = rt.STATE_READY  # even a ready machine offers nothing while off
+
+    async def go():
+        runner.connected(WORKER, [PROJECT], Client([]))
+        await asyncio.gather(*runner._connect_tasks)
+
+    asyncio.run(go())
+    assert (prepared, drained, runner.capabilities()) == ([], [], ())
+    assert runner.notice(WORKER, PROJECT) == (False, "this machine cannot transcribe now: switched_off", "switched_off")
+    switch["on"] = True  # switched on again: the next check sees it
+    assert runner.capabilities() == (rt.CAPABILITY_READY,)
+    assert runner.notice(WORKER, PROJECT) == (True, "handled by the relay", "")
+    asyncio.run(runner.close())
 
 
 def test_a_notice_while_not_ready_queues_nothing_and_says_why():

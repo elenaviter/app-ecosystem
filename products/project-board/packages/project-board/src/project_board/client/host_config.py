@@ -374,6 +374,11 @@ class WorkerChannelConfig:
         }
 
 
+# W1086: the machine's transcription switch when its host config does not name one. The operator, 2 Dec:
+# "transcription capability is on by default and can be off".
+TRANSCRIBE_DEFAULT = True
+
+
 @dataclass(frozen=True)
 class HostRelayConfig:
     path: Path | None
@@ -414,6 +419,9 @@ class HostRelayConfig:
     # would remove. Off until the operator turns it on for the host
     # (``pb host configure --workspace-sweep-auto-apply``).
     workspace_sweep_auto_apply: bool = False
+    # W1086: whether this machine transcribes its person's recordings. The operator: "transcription capability is on
+    # by default and can be off" (``pb host configure --transcribe off``).
+    transcribe: bool = TRANSCRIBE_DEFAULT
     # Paths the sweep never removes, beyond the installed pb client.
     workspace_sweep_protected: tuple[str, ...] = ()
     # W423: where runtime-window database backups live on this host, one
@@ -587,6 +595,10 @@ class HostRelayConfig:
             ),
             allowed_roots=tuple(sorted(str(_absolute(root, "allowed_root")) for root in roots)),
             create_missing_journal_home=bool(journal.get("create_missing_home", False)),
+            transcribe=bool(
+                (value.get("transcription") if isinstance(value.get("transcription"), Mapping) else {})
+                .get("enabled", TRANSCRIBE_DEFAULT)
+            ),
             allowed_control_kinds=tuple(
                 sorted({str(item).strip() for item in kinds if str(item).strip()})
             ),
@@ -984,6 +996,7 @@ def update_host_config(
     message_timing_until: str | None = None,
     message_timing_off: bool = False,
     remove_disabled_channels: bool = False,
+    transcribe: bool | None = None,
 ) -> HostRelayConfig:
     """Apply one explicit, non-secret host configuration revision."""
 
@@ -1076,6 +1089,10 @@ def update_host_config(
             value["journal_workspace"]["create_missing_home"] = bool(
                 create_missing_journal_home
             )
+        if transcribe is not None:
+            # W1086: the machine's transcription switch; the relay reads it on its next connect and notice.
+            section = value.get("transcription") if isinstance(value.get("transcription"), dict) else {}
+            value["transcription"] = {**section, "enabled": bool(transcribe)}
         if agent_workspace_root is not None:
             if not str(agent_workspace_root).strip():
                 # An empty value clears the setting: the first approved root again.
