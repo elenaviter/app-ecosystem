@@ -1320,3 +1320,42 @@ def test_a_refused_end_report_does_not_interrupt_the_cleanup(tmp_path):
     assert [r["state"] for r in h.reports] == ["prompted", "refused"]
     assert h.discarded == [B]
     assert h.links._records()["link-1"]["state"] == "ended"
+
+
+@pytest.mark.asyncio
+async def test_a_direct_report_goes_through_the_real_mcp_client(monkeypatch, tmp_path):
+    """W1083 live (2 Dec 18:51Z): _coordinate_direct builds the real ProblemBoardMcpClient, which has no
+    action_with_transport_identity, so every report raised AttributeError before any tool call. This drives the
+    real client class over a fake MCP remote (its call_tool), as the relay's in-process path does."""
+
+    import contextlib
+
+    import connection_hub.caller.profile_connection as profile_connection
+    import connection_hub.caller.services as caller_services
+    from project_board.client import cli, mcp_client
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+    calls = []
+
+    class Remote:
+        async def call_tool(self, *, name, arguments, input_responses, request_state, meta, progress_callback):
+            calls.append((name, arguments))
+            envelope = {"ok": True, "operation": name, "object": {"card_link": {"state": "prompted"}}}
+            return SimpleNamespace(structuredContent=envelope, content=[], isError=False)
+
+    @contextlib.asynccontextmanager
+    async def connect(**_kwargs):
+        yield Remote(), None
+
+    services = SimpleNamespace(profiles=SimpleNamespace(require=lambda name: SimpleNamespace(endpoint="https://x/mcp")),
+                               credentials=None, oauth_profile_sessions=None)
+    monkeypatch.setattr(caller_services, "build_caller_services", lambda **_kwargs: services)
+    monkeypatch.setattr(profile_connection, "connect_profile_tools", connect)
+    monkeypatch.setattr(mcp_client, "governed_endpoint_identity", lambda endpoint: None)
+    assert not hasattr(mcp_client.ProblemBoardMcpClient, "action_with_transport_identity")   # the real class
+    answer = await cli._coordinate_direct(config=host, channel=channel, action=card_link.REPORT_ACTION, object_ref=B,
+                                          payload={"link_id": "link-1", "state": "prompted"},
+                                          transport_request_id="card-link-link-1-prompted")
+    assert calls == [(card_link.REPORT_ACTION, {"object_ref": B, "payload": {"link_id": "link-1", "state": "prompted"}})]
+    assert answer["object"]["card_link"]["state"] == "prompted"
