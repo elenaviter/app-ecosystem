@@ -37,7 +37,7 @@ on the host's allowed list (Act On The Project's Hosts Before Asking, below).
 The list replaces the person's approval for exactly the steps it names. It
 never replaces the coordination: a relay restart or a `pb source` switch on a
 shared host still needs the notice to, and the readiness of, the other agents
-on that host ([Host Client Window Quiescence](references/runtime-actions.md#host-client-window-quiescence)),
+on that host ([runtime-actions](references/runtime-actions.md), Host Client Window Quiescence),
 because they lose delivery while it runs. When `pb status` is not
 `session_attending` or `pb` is missing, guide the user through setup with
 [first run](references/first-run.md), never inventing a value they own. Connecting agents on another machine follows the add-a-worker-host procedure (`repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/add-a-worker-host.md`) from its step 0, where the operator decides names, repositories and access before anything changes.
@@ -289,14 +289,10 @@ A person's recording never reaches you: the board transcribes it and returns the
 text to the person's own client, and only text they send arrives as mail
 (operator, 2026-12-01, W1046: "we do not promote audio to conversation").
 
-On a transcriber host (the operator set `pb host configure
---transcriber-command <path>`, so your worker offers the `transcriber`
-capability), a `voice_job_available` notice means: run `pb worker
-transcribe-job --project-ref <project-ref>`, which claims, transcribes and
-attaches jobs until none is left, then settle the notice. A job's audio link is
-a short-lived signed URL: never print, log or paste it. Without that host
-setting the command refuses with `transcriber_command_unset`; the setting is the
-operator's, never yours.
+Holding the Transcriber role asks nothing of your session: your machine's
+relay downloads the model, runs every transcription job the board sends it, and
+settles the board's `transcription_job_available` notices itself, so none
+reaches your inbox (`docs/delivery.md`, voice).
 
 ## Receive Assigned Work
 
