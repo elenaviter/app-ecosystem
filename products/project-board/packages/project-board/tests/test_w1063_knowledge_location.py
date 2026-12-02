@@ -1,0 +1,192 @@
+"""W1063: the knowledge location on the card, as this agent sees it (W1062's design, addition 1)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from project_board.client import knowledge_location as kl
+from project_board.contract.errors import DomainError
+
+INDEX = """\
+version: 1
+hosts:
+  - host_id: build-1
+    name: build-1
+    kind: worker
+    os: Linux
+    agents: [agent@build-1]
+    page: build-1.md
+  - host_id: main-mac
+    name: main-mac
+    kind: kdcube-runtime
+    os: macOS
+    agents: [me@main-mac, other@main-mac]
+    page: main-mac.md
+"""
+
+
+def _workspace(tmp_path: Path, *, index: str | None = INDEX, clone: bool = True) -> str:
+    repo = tmp_path / "ws" / "apps"
+    repo.mkdir(parents=True)
+    if clone:
+        (repo / ".git").mkdir()
+    if index is not None:
+        (repo / "proj" / "hosts").mkdir(parents=True)
+        (repo / "proj" / "hosts" / "hosts.yaml").write_text(index, encoding="utf-8")
+    return str(tmp_path / "ws")
+
+
+def _record(location: str = "", release: str = "0.2.0", *, index_listed: bool = True) -> dict:
+    files = [{"alias": "apps", "path": "proj/project-facts.md", "purpose": "facts"}]
+    if index_listed:
+        files.append({"alias": "apps", "path": "proj/hosts/hosts.yaml"})
+    return {"files": files, "knowledge": {"location": location, "release": release}}
+
+
+@pytest.mark.parametrize(
+    ("uri", "parts"),
+    [
+        ("git:apps/proj/knowledge", ("git", "apps", "", "proj/knowledge")),
+        ("git:apps/proj/knowledge/", ("git", "apps", "", "proj/knowledge")),
+        ("host:build-1:~/knowledge/proj", ("host", "", "build-1", "~/knowledge/proj")),
+        ("host:build-1:/data/k", ("host", "", "build-1", "/data/k")),
+    ],
+)
+def test_both_forms_parse(uri, parts):
+    location = kl.parse_location(uri)
+    assert (location.kind, location.alias, location.host_id, location.path) == parts
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "git:apps", "git:apps/", "host:build-1:", "host:build-1/~/k",  # no path; the slash form
+        "host:Build_1:~/k", "host:build-1:rel/path", "host:build-1:~/../etc", "git:apps/../x",
+        "git:apps//abs", "s3:bucket/k", "", "host:build-1:/", "host:build-1:~/",
+    ],
+)
+def test_every_other_form_is_refused_by_name(uri):
+    with pytest.raises(DomainError) as caught:
+        kl.parse_location(uri)
+    assert caught.value.code == "knowledge_location_invalid"
+
+
+def test_unset(tmp_path):
+    fields = kl.knowledge_context(_workspace(tmp_path), _record(""), "me@main-mac")
+    assert fields["knowledge_state"] == "unset"
+    assert fields["knowledge_release"] == "0.2.0"
+
+
+def test_git_present_missing_and_not_cloned(tmp_path):
+    ws = _workspace(tmp_path)
+    assert kl.knowledge_context(ws, _record("git:apps/proj/knowledge"), "me@main-mac")["knowledge_state"] == "missing"
+    (Path(ws) / "apps" / "proj" / "knowledge").mkdir()
+    fields = kl.knowledge_context(ws, _record("git:apps/proj/knowledge"), "me@main-mac")
+    assert fields["knowledge_state"] == "present"
+    assert fields["knowledge_local_path"] == str(Path(ws) / "apps" / "proj" / "knowledge")
+    assert (fields["knowledge_kind"], fields["knowledge_alias"], fields["knowledge_path"]) == ("git", "apps", "proj/knowledge")
+    assert kl.knowledge_context(ws, _record("git:other/k"), "me@main-mac")["knowledge_state"] == "not_cloned"
+
+
+def test_host_on_this_host_present_and_missing(tmp_path):
+    ws, home = _workspace(tmp_path), tmp_path / "home"
+    record = _record("host:main-mac:~/knowledge/proj")
+    fields = kl.knowledge_context(ws, record, "me@main-mac", home=str(home))
+    assert fields["knowledge_state"] == "missing"
+    (home / "knowledge" / "proj").mkdir(parents=True)
+    fields = kl.knowledge_context(ws, record, "me@main-mac", home=str(home))
+    assert fields["knowledge_state"] == "present"
+    assert fields["knowledge_local_path"] == str(home / "knowledge" / "proj")
+    assert fields["knowledge_host_id"] == "main-mac"
+
+
+def test_host_elsewhere_is_served_there_and_never_given_a_local_path(tmp_path):
+    fields = kl.knowledge_context(_workspace(tmp_path), _record("host:build-1:~/k"), "me@main-mac")
+    assert fields["knowledge_state"] == "elsewhere"
+    assert fields["knowledge_local_path"] == ""
+
+
+def test_an_agent_in_no_hosts_list_is_unmatched_not_elsewhere(tmp_path):
+    fields = kl.knowledge_context(_workspace(tmp_path), _record("host:build-1:~/k"), "new@somewhere")
+    assert fields["knowledge_state"] == "host_unmatched"
+    assert fields["knowledge_local_path"] == ""
+
+
+def test_an_unknown_host_and_a_missing_index(tmp_path):
+    ws = _workspace(tmp_path)
+    assert kl.knowledge_context(ws, _record("host:gone:~/k"), "me@main-mac")["knowledge_state"] == "host_unknown"
+    assert kl.knowledge_context(ws, _record("host:build-1:~/k", index_listed=False), "me@main-mac")["knowledge_state"] == "hosts_index_missing"
+    bare = _workspace(tmp_path / "bare", index=None)
+    assert kl.knowledge_context(bare, _record("host:build-1:~/k"), "me@main-mac")["knowledge_state"] == "hosts_index_missing"
+    broken = _workspace(tmp_path / "broken", index="hosts: [: nope")
+    assert kl.knowledge_context(broken, _record("host:build-1:~/k"), "me@main-mac")["knowledge_state"] == "hosts_index_missing"
+
+
+def test_a_stored_value_that_does_not_parse_is_reported_not_raised(tmp_path):
+    assert kl.knowledge_context(_workspace(tmp_path), _record("host:build-1/~/k"), "me@main-mac")["knowledge_state"] == "invalid"
+
+
+def test_set_time_refuses_an_unknown_host_with_the_known_ones(tmp_path):
+    ws = _workspace(tmp_path)
+    kl.require_known_host(ws, _record(), "build-1")
+    with pytest.raises(DomainError) as caught:
+        kl.require_known_host(ws, _record(), "gone")
+    assert caught.value.code == "knowledge_host_unknown"
+    assert caught.value.details == {"known_hosts": ["build-1", "main-mac"]}
+    with pytest.raises(DomainError) as caught:
+        kl.require_known_host(ws, _record(index_listed=False), "build-1")
+    assert caught.value.code == "knowledge_hosts_index_missing"
+
+
+def test_every_state_is_named():
+    assert set(kl.KNOWLEDGE_STATES) == {
+        "present", "missing", "not_cloned", "elsewhere", "host_unmatched", "host_unknown",
+        "hosts_index_missing", "invalid", "unset",
+    }
+
+
+def test_the_store_keeps_the_newest_section_by_revision(tmp_path):
+    from project_board.client.store import SharedFieldStore
+
+    field = SharedFieldStore(tmp_path / "field")
+    project = "demo-project-0a1b2c3d"
+    field.create_project(project_id=project, title="Demo", goal="Demo", owner="control-plane")
+    assert field.read_project_knowledge(project)["known"] is False
+    assert field.sync_project_knowledge(project, knowledge={"location": "git:apps/k", "release": "0.2.0"}, revision=2)
+    assert not field.sync_project_knowledge(project, knowledge={"location": "git:apps/old", "release": "0.1.0"}, revision=1)
+    assert not field.sync_project_knowledge(project, knowledge={"location": "git:apps/same", "release": "0.1.0"}, revision=2)
+    assert field.read_project_knowledge(project) == {
+        "known": True, "location": "git:apps/k", "release": "0.2.0", "knowledge_revision": 2,
+    }
+    assert field.sync_project_knowledge(project, knowledge={"location": "host:build-1:~/k", "release": "0.3.0"}, revision=3)
+    assert field.read_project_knowledge(project)["location"] == "host:build-1:~/k"
+
+
+def test_worker_context_shows_the_section_once_the_board_has_sent_it(tmp_path, monkeypatch):
+    import test_project_files as files_tests
+    from test_project_files import FILES, PROJECT_REF, _cli, _setup
+
+    # A board that predates the section: no knowledge fields, so unknown reads as unknown, not unset.
+    old_identity, *_ = _setup(tmp_path / "old", monkeypatch, files=FILES)
+    assert "knowledge_state" not in _cli(old_identity, "context", "--project-ref", PROJECT_REF)
+
+    # W1062: the heartbeat's project row carries the section; the relay keeps it by revision.
+    original = files_tests.FilesBoard.action
+
+    async def with_knowledge(self, *, object_ref, action, payload=None):
+        answer = await original(self, object_ref=object_ref, action=action, payload=payload)
+        if action == "worker.heartbeat" and (payload or {}).get("project_ref"):
+            answer["object"]["assignment_project"].update(
+                {"knowledge": {"location": "git:applications/docs", "release": "0.2.0"}, "knowledge_revision": 1}
+            )
+        return answer
+
+    monkeypatch.setattr(files_tests.FilesBoard, "action", with_knowledge)
+    identity, field, config, workspace, adapter, board = _setup(tmp_path / "new", monkeypatch, files=FILES)
+    context = _cli(identity, "context", "--project-ref", PROJECT_REF)
+    assert context["knowledge_state"] == "present"
+    assert context["knowledge_local_path"] == str(workspace / "applications" / "docs")
+    assert (context["knowledge_kind"], context["knowledge_alias"], context["knowledge_path"]) == ("git", "applications", "docs")
+    assert context["knowledge_release"] == "0.2.0" and context["knowledge_revision"] == 1

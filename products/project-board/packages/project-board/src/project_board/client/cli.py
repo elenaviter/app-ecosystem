@@ -123,6 +123,7 @@ from .github_key import (
 from .project_connect import Connector, Machine, connect_repositories, next_step
 from .runtime_launch import capture as capture_runtime_launch
 from .project_files import changed_files, files_context, files_fingerprint, missing_files
+from .knowledge_location import knowledge_context
 from .workspace_report import build_workspace_report, commit_identity, report_signature
 from .limit_state import (
     limit_state_from_claude_statusline,
@@ -7527,6 +7528,18 @@ def _worker_project_context(
         else {"known": False}
     )
     files_fields: dict[str, Any] = files_context(workspace, files) if files.get("known") else {}
+    # W1063: the card's knowledge package section (W1062), as this agent sees it. Present only once
+    # the board has sent the section, so an older board reads as unknown, not as unset.
+    knowledge = field.read_project_knowledge(parsed.object_id) if on_host else {"known": False}
+    if knowledge.get("known"):
+        files_fields.update(
+            knowledge_context(
+                workspace,
+                {"files": files.get("files") or [], "knowledge": knowledge},
+                str(getattr(channel, "worker_alias", "") or ""),
+            )
+        )
+        files_fields["knowledge_revision"] = knowledge["knowledge_revision"]
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
     rules = _project_files_block(workspace, channel, parsed.object_id, files) if on_host else {}
     if files.get("known"):
