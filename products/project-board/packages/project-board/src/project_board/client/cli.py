@@ -491,7 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("on", "off"),
         default=None,
         help=(
-            "Whether this machine transcribes its person's voice recordings (W1086; on by default). The relay "
+            "Whether this machine transcribes its person's voice recordings (on by default). The relay "
             "prepares the speech model in the background and publishes the transcriber capability while on."
         ),
     )
