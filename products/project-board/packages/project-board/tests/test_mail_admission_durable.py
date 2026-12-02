@@ -245,3 +245,54 @@ def test_a_stop_after_the_event_and_before_the_final_receipt_records_the_event_o
     assert resumed["replayed"] is True
     assert len(_events(store, resumed["message_ref"])) == 1
     assert len(store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})) == 1
+
+
+@pytest.mark.parametrize("corrected", [False, True])
+def test_a_refusal_that_stopped_before_releasing_a_final_receipt_still_permits_a_new_delivery(
+        tmp_path, monkeypatch, attachment, corrected):
+    """codex-app@e-home P1: the admission finished, then the relay wrote the refused row and stopped before it
+    released the key. The final receipt must not replay a known refusal or turn a correction into a conflict."""
+
+    store = _store(tmp_path / "field")
+    first = _send(store, attachment)
+    [claimed] = store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})
+    monkeypatch.setattr(SharedFieldStore, "_release_outbox_idempotency", lambda self, row: None)  # it stops here
+    store.settle_outbox(claimed["outbox_id"], relay_id="relay-01", outcome="refused",
+                        remote_disposition="refused_by_board")
+    monkeypatch.undo()
+    assert store.mail_admission(PROJECT, sender=WORKER, idempotency_key=KEY) is None
+
+    if corrected:
+        attachment.write_text('{"kind": "provision", "fixed": true}')
+    again = _send(_store(tmp_path / "field"), attachment)
+    assert again.get("replayed") is not True and again["message_ref"] != first["message_ref"]
+    [row] = store.pull_outbox(relay_id="relay-02", kinds={"mail.route"})
+    assert row["outbox_id"] == again["outbox_id"]
+
+
+def test_different_content_after_an_interrupted_admission_is_a_conflict_and_publishes_nothing(
+        tmp_path, monkeypatch, attachment):
+    """codex-app@e-home P2: the stop came before the row was written; a retry with other content is refused before
+    the saved row is published or anything recorded. The original content then finishes the send once."""
+
+    from project_board.contract.errors import DomainError
+
+    store = _store(tmp_path / "field")
+    _stop_at(monkeypatch, "before_the_row")
+    with pytest.raises(Stop):
+        _send(store, attachment)
+    monkeypatch.undo()
+    original = attachment.read_text()
+    attachment.write_text('{"kind": "provision", "other": true}')
+    with pytest.raises(DomainError) as conflict:
+        _send(_store(tmp_path / "field"), attachment)
+    assert conflict.value.code == "field_mail_idempotency_conflict"
+    assert _pending(store) == []
+    assert store.mail_admission(PROJECT, sender=WORKER, idempotency_key=KEY) is None
+
+    attachment.write_text(original)
+    finished = _send(_store(tmp_path / "field"), attachment)
+    assert finished["replayed"] is True
+    [row] = store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})
+    assert row["payload"]["source_message_ref"] == finished["message_ref"]
+    assert len(_events(store, finished["message_ref"])) == 1

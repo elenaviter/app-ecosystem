@@ -7173,30 +7173,43 @@ class SharedFieldStore:
             record_id=self._mail_idempotency_token(clean_sender, key),
         )
 
-    def _finish_remote_admission(
-        self, project_id: str, sender: str, key: str, receipt: Mapping[str, Any]
-    ) -> dict[str, Any] | None:
-        """Complete an admission that stopped after its "admitting" receipt, or release it.
-
-        Everything runs under the outbox lock, the lock relay claims and settlements take, so no settlement can
-        interleave with this lookup, publication and receipt:
-        - a row in no folder is published again, the same row with the same ref;
-        - a row the relay leased or sent stays where it is, and the admission is finished;
-        - a row settled as not sent (refused or ignored) is never published again and its receipt is not restored:
-          the key is released, as settlement does, and None tells the caller this send is a new delivery.
-        """
+    def _receipt_row_state(self, project_id: str, sender: str, receipt: Mapping[str, Any]) -> tuple[dict, str]:
+        """The outbox row a receipt names and the folder it is in ("" when it is in none)."""
 
         row = dict(receipt.get("row") or {})
-        if not row:
-            return {k: v for k, v in receipt.items() if k not in {"row", "admission"}}
+        outbox_id = str(row.get("outbox_id") or receipt.get("outbox_id") or "")
+        project_ref = str(row.get("project_ref") or (make_ref("project", project_id) if project_id else ""))
+        found = self._outbox.find(outbox_id, worker_name=sender, project_ref=project_ref) if outbox_id else None
+        return row, (found[1] if found is not None else "")
+
+    def _resolve_remote_receipt(
+        self, project_id: str, sender: str, key: str, receipt: Mapping[str, Any], request_hash: str
+    ) -> dict[str, Any] | None:
+        """What an earlier send under this key means for this one, decided under the outbox lock.
+
+        The relay settles rows under that lock and writes a refused or ignored row before it releases the key, so a
+        stop between those two writes can leave a receipt, unfinished or final, for a row that was refused:
+        - a row refused or ignored: the key is released (as settlement would have) and None makes this send a new
+          delivery, whatever its content; the refused row is never published again;
+        - otherwise different content is a conflict, raised before anything is published or recorded;
+        - otherwise a final receipt is replayed, and an unfinished one is finished: its same row is published again
+          only when it is in no folder (a row the relay leased or sent stays there), then recorded.
+        """
+
         with exclusive_lock(self._outbox.lock):
-            found = self._outbox.find(
-                str(row.get("outbox_id") or ""), worker_name=sender, project_ref=str(row.get("project_ref") or "")
-            )
-            if found is not None and found[1] in {"refused", "ignored"}:
+            row, state = self._receipt_row_state(project_id, sender, receipt)
+            if state in {"refused", "ignored"}:
                 self._remove_mail_idempotency(project_id, sender, key)
                 return None
-            if found is None:
+            if receipt.get("request_hash") != request_hash:
+                raise DomainError(
+                    "field_mail_idempotency_conflict",
+                    "The mail idempotency key was already used for different content.",
+                    status=409,
+                )
+            if receipt.get("admission") != "admitting" or not row:
+                return {k: v for k, v in receipt.items() if k not in {"row", "admission"}}
+            if not state:
                 self._outbox.write_pending(row)
             return self._complete_remote_admission(
                 project_id, sender, key, row, str(receipt.get("request_hash") or ""),
@@ -7257,7 +7270,9 @@ class SharedFieldStore:
         receipt = self._read_mail_idempotency(clean_project, sender, str(idempotency_key))
         if not receipt or receipt.get("admission") == "admitting":
             return None  # an unfinished admission: sending again finishes it with the same row
-        return dict(receipt)
+        if self._receipt_row_state(clean_project, sender, receipt)[1] in {"refused", "ignored"}:
+            return None  # refused: settlement stopped before releasing the key; sending again is a new delivery
+        return {k: v for k, v in receipt.items() if k != "row"}
 
     def _write_mail_idempotency(
         self,
@@ -7991,17 +8006,12 @@ class SharedFieldStore:
             receipt = self._read_mail_idempotency(
                 clean_project, clean_sender, key
             )
-            if receipt and receipt.get("admission") == "admitting":
-                # Resolve an unfinished admission first: finish it, or, when its row was already settled as not
-                # sent, release the key so this send is a new delivery (as after any refusal).
-                receipt = self._finish_remote_admission(clean_project, clean_sender, key, receipt)
             if receipt:
-                if receipt.get("request_hash") != request_hash:
-                    raise DomainError(
-                        "field_mail_idempotency_conflict",
-                        "The mail idempotency key was already used for different content.",
-                        status=409,
-                    )
+                # Resolve the earlier send first: a row already refused or ignored releases the key, so this send is
+                # a new delivery; otherwise different content is a conflict; otherwise it is a replay (and an
+                # unfinished admission is finished first).
+                receipt = self._resolve_remote_receipt(clean_project, clean_sender, key, receipt, request_hash)
+            if receipt:
                 return {**receipt, "replayed": True}
             message_id = new_id("mail")
             message_created_at = utc_now()
