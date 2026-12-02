@@ -7179,7 +7179,13 @@ class SharedFieldStore:
         row = dict(receipt.get("row") or {})
         outbox_id = str(row.get("outbox_id") or receipt.get("outbox_id") or "")
         project_ref = str(row.get("project_ref") or (make_ref("project", project_id) if project_id else ""))
-        found = self._outbox.find(outbox_id, worker_name=sender, project_ref=project_ref) if outbox_id else None
+        if not outbox_id:
+            return row, ""
+        # The settled record first: a stop inside settlement leaves it beside a stale in-flight copy, and the
+        # durable outcome decides, not the copy.
+        found = self._outbox.find_settled(outbox_id, worker_name=sender, project_ref=project_ref)
+        if found is None:
+            found = self._outbox.find(outbox_id, worker_name=sender, project_ref=project_ref)
         return row, (found[1] if found is not None else "")
 
     def _resolve_remote_receipt(
@@ -13970,9 +13976,14 @@ class SharedFieldStore:
             if key and worker_name:
                 try:
                     project_id = parse_ref(project_ref).object_id if project_ref else ""
-                    self._remove_mail_idempotency(
-                        project_id, worker_name, key
-                    )
+                    # Only this row's receipt: after a refusal the key may already name a newer delivery, and an old
+                    # row's late settlement must never release that one (review of app-ecosystem#1020).
+                    receipt = self._read_mail_idempotency(project_id, worker_name, key) or {}
+                    named = str(receipt.get("outbox_id") or (receipt.get("row") or {}).get("outbox_id") or "")
+                    if not named or named == str(row.get("outbox_id") or ""):
+                        self._remove_mail_idempotency(
+                            project_id, worker_name, key
+                        )
                 except DomainError:
                     pass
             return

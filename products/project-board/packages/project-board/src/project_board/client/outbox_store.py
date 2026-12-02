@@ -318,6 +318,31 @@ class OutboxStore:
                         return path, folder
         return first
 
+    def find_settled(
+        self, outbox_id: str, *, worker_name: str = "", project_ref: str = ""
+    ) -> tuple[Path, str] | None:
+        """``(path, state)`` of one row's settled record (``sent``, ``ignored``, ``refused``), else None.
+
+        A bounded lookup by id in the agents' settled partitions, never the in-flight folders. Settlement writes this
+        record before it removes the in-flight copy, so after a stop between the two both exist, and the settled
+        record is the outcome (review of app-ecosystem#1020).
+        """
+
+        roots = self.agent_roots(worker_name=worker_name, project_ref=project_ref)
+        by_project: dict[str, list[str]] = {}
+        for ref, root in roots:
+            by_project.setdefault(ref, []).append(root.name)
+        for ref, agents in by_project.items():
+            path = self.partitioned(ref).find(outbox_id, agents=agents, within_days=OUTBOX_TERMINAL_RETENTION_DAYS)
+            if path is not None:
+                state = state_of_name(path.name)
+                if not state:
+                    row = read_json(path, required=False)
+                    state = str((row or {}).get("state") or "")
+                if state:
+                    return path, state
+        return None
+
     def find(self, outbox_id: str, *, worker_name: str = "", project_ref: str = "") -> tuple[Path, str] | None:
         """``(path, folder)`` of one row by id, never listing the history.
 

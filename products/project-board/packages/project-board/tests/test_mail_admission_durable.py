@@ -296,3 +296,56 @@ def test_different_content_after_an_interrupted_admission_is_a_conflict_and_publ
     [row] = store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})
     assert row["payload"]["source_message_ref"] == finished["message_ref"]
     assert len(_events(store, finished["message_ref"])) == 1
+
+
+def _settle_and_leave_the_lease(store, monkeypatch, outbox_id: str, outcome: str) -> None:
+    """Settlement that stopped after writing the settled record and before removing the leased copy (and, for a
+    refusal, before releasing the key): both copies exist afterwards."""
+
+    found = store._outbox.find_in_flight(outbox_id, relay_id="relay-01")
+    assert found is not None and found[1] == "leased"
+    lease_path, stale = found[0], found[0].read_bytes()
+    monkeypatch.setattr(SharedFieldStore, "_release_outbox_idempotency", lambda self, row: None)
+    store.settle_outbox(outbox_id, relay_id="relay-01", outcome=outcome, remote_disposition=f"{outcome}_by_board")
+    monkeypatch.undo()
+    lease_path.write_bytes(stale)  # the stale leased copy survives the stop
+
+
+def test_a_refusal_interrupted_inside_settlement_still_permits_a_new_delivery(tmp_path, monkeypatch, attachment):
+    """codex-app@e-home: the settled record is the outcome even while a stale leased copy remains."""
+
+    store = _store(tmp_path / "field")
+    first = _send(store, attachment)
+    [claimed] = store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})
+    _settle_and_leave_the_lease(store, monkeypatch, claimed["outbox_id"], "refused")
+    assert store._outbox.find(claimed["outbox_id"], worker_name=WORKER)[1] == "leased"  # the stale copy is there
+    assert store.mail_admission(PROJECT, sender=WORKER, idempotency_key=KEY) is None
+
+    again = _send(_store(tmp_path / "field"), attachment)
+    assert again.get("replayed") is not True and again["message_ref"] != first["message_ref"]
+
+
+def test_a_sent_row_interrupted_inside_settlement_stays_sent_and_is_not_resent(tmp_path, monkeypatch, attachment):
+    store = _store(tmp_path / "field")
+    first = _send(store, attachment)
+    [claimed] = store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})
+    _settle_and_leave_the_lease(store, monkeypatch, claimed["outbox_id"], "sent")
+    assert store.mail_admission(PROJECT, sender=WORKER, idempotency_key=KEY)["message_ref"] == first["message_ref"]
+
+    again = _send(_store(tmp_path / "field"), attachment)
+    assert again["replayed"] is True and again["message_ref"] == first["message_ref"]
+    assert _pending(store) == []  # nothing published again
+
+
+def test_an_old_rows_late_release_leaves_a_newer_deliverys_receipt_alone(tmp_path, monkeypatch, attachment):
+    """After a refusal the key names a new delivery; the old row's settlement, arriving late, must not release it."""
+
+    store = _store(tmp_path / "field")
+    _send(store, attachment)
+    [old] = store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})
+    _settle_and_leave_the_lease(store, monkeypatch, old["outbox_id"], "refused")
+    newer = _send(store, attachment)  # a new delivery under the same key
+    assert newer["outbox_id"] != old["outbox_id"]
+    store._release_outbox_idempotency({**old, "state": "refused"})  # the old row's release, late
+    receipt = store.mail_admission(PROJECT, sender=WORKER, idempotency_key=KEY)
+    assert receipt is not None and receipt["outbox_id"] == newer["outbox_id"]
