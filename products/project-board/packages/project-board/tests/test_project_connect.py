@@ -26,7 +26,7 @@ import pytest
 
 from project_board.client import cli, project_connect, relay
 from project_board.client.project_connect import (
-    NEEDS_KEY_REASON,
+    NEEDS_GRANT_REASON,
     Connector,
     Machine,
     connect_repositories,
@@ -148,95 +148,30 @@ def test_what_this_machine_reaches_is_cloned_or_fast_forwarded_and_never_forced(
     assert "needs_key" not in next_step([held]) and "left unchanged" in next_step([held])
 
 
-def test_an_unreached_github_repository_gets_this_machines_key_and_a_grant_then_clones_once_added(tmp_path):
+@pytest.mark.parametrize("reach", ["open", "granted"])
+def test_a_github_repository_without_the_projects_key_needs_the_grant_and_nothing_is_cloned(tmp_path, reach):
+    """W1098 (the operator, 2 Dec 2026 ~23:07Z: "ohh yes remove that backdoor"): no deploy key, SSH route or
+    machine credential stands in for the project's GitHub key, even when this machine's SSH would reach it."""
+
     github = GitHub({"kdcube/applications": _remote(tmp_path / "remotes", "applications")})
+    getattr(github, reach).add("kdcube/applications")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    machine = _machine(tmp_path)
-    listed = {"alias": "applications", "url": "git@github.com:kdcube/applications.git", "role": "work"}
-
-    first = Connector(machine, workspace, run=github).connect(listed)
-    assert first["state"] == "needs_key" and first["reason"] == NEEDS_KEY_REASON
-    grant = first["grant"]
-    public = (tmp_path / "ssh" / "deploy_applications.pub").read_text(encoding="utf-8").strip()
-    assert grant == {
-        "alias": "applications",
-        "repository": "kdcube/applications",
-        "page": "https://github.com/kdcube/applications/settings/keys",
-        "title": "host-two agents",
-        "allow_write_access": "yes",
-        "key": public,
-    }
-    # The key is add-a-worker-host step 7's: ed25519, its comment naming the host, alias and repository.
-    assert public.startswith("ssh-ed25519 ") and public.endswith("host-two deploy key: applications kdcube/applications")
-    config = (tmp_path / "ssh" / "config").read_text(encoding="utf-8")
-    assert "Host github-applications\n  HostName github.com\n  User git\n" in config
-    assert f"IdentityFile {tmp_path / 'ssh' / 'deploy_applications'}" in config
-    assert not (workspace / "applications").exists()
-    assert "Add deploy key" in next_step([first]) and "connect-project` again" in next_step([first])
-
-    # A second agent of this Linux user reuses the key and the block.
-    second = Connector(machine, workspace / "other-agent", run=github).connect(listed)
-    assert second["state"] == "needs_key" and second["grant"]["key"] == public
-    assert (tmp_path / "ssh" / "config").read_text(encoding="utf-8") == config
-
-    # The person adds the key: the next run clones through github-applications.
-    github.granted.add("kdcube/applications")
-    done = Connector(machine, workspace, run=github).connect(listed)
-    assert done["state"] == "reachable" and done["action"] == "cloned"
-    origin = _GIT_ORIGIN(workspace / "applications")
-    assert origin == "github-applications:kdcube/applications.git"
-    assert Connector(machine, workspace, run=github).connect(listed)["action"] == "updated"
+    row = Connector(_machine(tmp_path), workspace, run=github).connect(
+        {"alias": "applications", "url": "git@github.com:kdcube/applications.git"}
+    )
+    assert row["state"] == "needs_github_grant" and row["report_reason"] == NEEDS_GRANT_REASON
+    assert "project.github.use" in row["reason"] and "connect-project" in row["reason"]
+    assert "grant" not in row
+    assert not (workspace / "applications").exists(), "nothing is cloned"
+    assert not (tmp_path / "ssh").exists(), "no deploy key is made"
+    assert "grant step" in next_step([row])
 
 
 def _GIT_ORIGIN(folder: Path) -> str:  # noqa: N802 - reads like a constant lookup in the asserts
     return subprocess.run(
         ["git", "remote", "get-url", "origin"], cwd=str(folder), capture_output=True, text=True, check=True
     ).stdout.strip()
-
-
-def test_a_repository_this_machine_already_reaches_gets_no_key(tmp_path):
-    github = GitHub({"kdcube/applications": _remote(tmp_path / "remotes", "applications")})
-    github.open.add("kdcube/applications")
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    row = Connector(_machine(tmp_path), workspace, run=github).connect(
-        {"alias": "applications", "url": "git@github.com:kdcube/applications.git"}
-    )
-    assert row["state"] == "reachable" and row["action"] == "cloned" and "grant" not in row
-    assert not (tmp_path / "ssh").exists()
-    assert _GIT_ORIGIN(workspace / "applications") == "git@github.com:kdcube/applications.git"
-
-
-def test_a_key_or_block_that_differs_is_named_and_never_overwritten(tmp_path):
-    github = GitHub({"kdcube/applications": _remote(tmp_path / "remotes", "applications")})
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    machine = _machine(tmp_path)
-    listed = {"alias": "applications", "url": "git@github.com:kdcube/applications.git"}
-    machine.ssh_dir.mkdir()
-
-    # A key this alias was given for another repository: step 7 retires it, not this command.
-    subprocess.run(
-        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "host-two deploy key: applications kdcube/old",
-         "-f", str(machine.key("applications"))],
-        check=True, stdin=subprocess.DEVNULL,
-    )
-    before = machine.key("applications").with_suffix(".pub").read_text(encoding="utf-8")
-    row = Connector(machine, workspace, run=github).connect(listed)
-    assert row["state"] == "unreachable" and "was made for kdcube/old" in row["reason"] and "step 7" in row["reason"]
-    assert str(machine.key("applications")) + ".pub" in row["reason"]
-    assert machine.key("applications").with_suffix(".pub").read_text(encoding="utf-8") == before
-    assert not machine.ssh_config.exists()
-
-    # A github-<alias> block that resolves elsewhere.
-    for path in machine.ssh_dir.iterdir():
-        path.unlink()
-    machine.ssh_config.write_text("Host github-applications\n  HostName example.org\n", encoding="utf-8")
-    row = Connector(machine, workspace, run=github).connect(listed)
-    assert row["state"] == "unreachable"
-    assert f"github-applications in {machine.ssh_config} resolves to example.org" in row["reason"]
-    assert machine.ssh_config.read_text(encoding="utf-8") == "Host github-applications\n  HostName example.org\n"
 
 
 class GitHubBoard(IdentityBoard):
@@ -252,25 +187,20 @@ class GitHubBoard(IdentityBoard):
         return answer
 
 
-def test_the_command_connects_sets_the_identity_and_reports_needs_key_to_the_board(tmp_path, monkeypatch):
+def test_the_command_connects_sets_the_identity_and_reports_the_missing_grant_to_the_board(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "no-global"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     identity, field, config, workspace = _host(tmp_path, monkeypatch)
     remote = _remote(tmp_path / "remotes", "applications")
     github = GitHub({"kdcube/kdcube": _remote(tmp_path / "remotes", "kdcube")})
+    github.open.add("kdcube/kdcube")   # this machine's SSH would reach it: W1098 does not use that
     monkeypatch.setattr(project_connect, "_run", github)
     ssh_dir = tmp_path / "ssh"
-    # The workspace report asks the same GitHub, and reads github-<alias> from the same SSH config.
     report = cli.build_workspace_report
     monkeypatch.setattr(
         cli,
         "build_workspace_report",
-        functools.partial(
-            report,
-            git=lambda args, cwd, timeout: github(["git", *args], cwd, timeout, None),
-            resolve_host=lambda host: Connector(_machine(tmp_path), workspace)._resolve(host[len("github-"):])[0]  # noqa: SLF001
-            if host.startswith("github-") else host,
-        ),
+        functools.partial(report, git=lambda args, cwd, timeout: github(["git", *args], cwd, timeout, None)),
     )
     board = GitHubBoard(identity.worker_name, remote)
     adapter = relay.ProblemBoardHostRelayAdapter(config=config, field=field, client=board)
@@ -279,28 +209,22 @@ def test_the_command_connects_sets_the_identity_and_reports_needs_key_to_the_boa
     result = _cli(identity, "connect-project", "--ssh-dir", str(ssh_dir))
     assert [(row["alias"], row["state"]) for row in result["connected"]] == [
         ("applications", "reachable"),
-        ("kdcube", "needs_key"),
+        ("kdcube", "needs_github_grant"),
     ]
-    assert [grant["page"] for grant in result["grants"]] == ["https://github.com/kdcube/kdcube/settings/keys"]
-    assert result["grants"][0]["title"].endswith(" agents") and result["host_id"] in result["grants"][0]["title"]
+    assert result["grants"] == [] and not ssh_dir.exists(), "no deploy key is made or offered"
+    assert "project.github.use" in result["connected"][1]["reason"]
     assert result["commit_identity"] == {"name": ALIAS, "email": EMAIL}
-    assert [(row["alias"], row["state"], row["reason"], row.get("identity")) for row in result["workspace_report"]["repositories"]] == [
-        ("applications", "verified", "", "matches"),
-        ("kdcube", "unreachable", NEEDS_KEY_REASON, None),
+    assert [(row["alias"], row["state"], row["reason"]) for row in result["workspace_report"]["repositories"]] == [
+        ("applications", "verified", ""),
+        ("kdcube", "unreachable", NEEDS_GRANT_REASON),
     ]
     assert _config(workspace / "applications", "user.email") == EMAIL
+    assert not (workspace / "kdcube").exists()
+    assert "grant step" in result["next"]
 
     asyncio.run(adapter.poll_attendances_once())
     carried = _heartbeats(board)[-1]["workspace_report"]
-    assert [row["reason"] for row in carried["repositories"]] == ["", NEEDS_KEY_REASON]
-
-    # The person adds the key; the same command, run again, clones it.
-    github.granted.add("kdcube/kdcube")
-    again = _cli(identity, "connect-project", "--ssh-dir", str(ssh_dir))
-    assert [row["state"] for row in again["connected"]] == ["reachable", "reachable"] and again["grants"] == []
-    assert [(row["state"], row["reason"]) for row in again["workspace_report"]["repositories"]] == [("verified", ""), ("verified", "")]
-    assert _config(workspace / "kdcube", "user.name") == ALIAS
-    assert again["next"].startswith("Every repository is reachable")
+    assert [row["reason"] for row in carried["repositories"]] == ["", NEEDS_GRANT_REASON]
 
 
 def test_a_local_repository_is_cloned_when_it_is_here_and_named_when_it_is_on_another_machine(tmp_path):
@@ -335,11 +259,11 @@ def test_a_local_repository_is_cloned_when_it_is_here_and_named_when_it_is_on_an
     assert not (tmp_path / "ssh").exists()
 
 
-def test_every_git_call_is_batch_without_a_terminal_and_alias_calls_read_this_ssh_config(tmp_path):
+def test_every_git_call_is_batch_without_a_terminal(tmp_path):
     """W304 finding 21: a config that requests a terminal must not print "Pseudo-terminal will not be allocated"."""
 
-    github = GitHub({"kdcube/applications": _remote(tmp_path / "remotes", "applications")})
-    github.granted.add("kdcube/applications")
+    github = KeyedGitHub({"kdcube/applications": _remote(tmp_path / "remotes", "applications")})
+    github.keyed.add("kdcube/applications")
     seen: list[tuple[list[str], str]] = []
 
     def recording(argv, cwd, timeout, env):
@@ -349,51 +273,41 @@ def test_every_git_call_is_batch_without_a_terminal_and_alias_calls_read_this_ss
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    machine = _machine(tmp_path)
-    connector = Connector(machine, workspace, run=recording)
-    # The key is made, the person had already added it, so it clones through github-applications, and updates.
-    assert connector.connect({"alias": "applications", "url": "git@github.com:kdcube/applications.git"})["action"] == "cloned"
-    assert connector.connect({"alias": "applications", "url": "git@github.com:kdcube/applications.git"})["action"] == "updated"
+    connector = Connector(_machine(tmp_path), workspace, run=recording, github_key=_key(github, []), helper=HELPER,
+                          alias_name=ALIAS)
+    listed = {"alias": "applications", "url": "git@github.com:kdcube/applications.git"}
+    assert connector.connect(listed)["action"] == "cloned"
+    assert connector.connect(listed)["action"] == "updated"
     assert seen
     for argv, ssh in seen:
         assert "-T" in ssh.split() and "BatchMode=yes" in ssh
-    through_alias = [ssh for argv, ssh in seen if any(arg.startswith("github-applications:") for arg in argv)]
-    assert through_alias and all(f"-F {machine.ssh_config}" in ssh for ssh in through_alias)
+    assert not any(arg.startswith("github-") for argv, _ssh in seen for arg in argv), "no SSH alias route"
 
 
 def test_each_github_repository_says_whether_this_agent_can_open_pull_requests(tmp_path):
-    """W304 finding 23: a deploy-key host pushes, but pull requests need gh signed in with write access."""
+    """W304 finding 23, after W1098: a GitHub repository is reachable only with the owner's key, and that key
+    opens pull requests through ``pb worker gh``; a local repository has none to open."""
 
-    github = GitHub({
+    github = KeyedGitHub({
         "kdcube/applications": _remote(tmp_path / "remotes", "applications"),
         "kdcube/kdcube": _remote(tmp_path / "remotes", "kdcube"),
     })
-    github.open.update({"kdcube/applications", "kdcube/kdcube"})
+    github.keyed.update({"kdcube/applications", "kdcube/kdcube"})
     local = _remote(tmp_path / "remotes", "journal")
     listed = [
         {"alias": "applications", "url": "git@github.com:kdcube/applications.git"},
         {"alias": "kdcube", "url": "https://github.com/kdcube/kdcube"},
         {"alias": "journal", "url": str(local)},
     ]
-
-    def states(**gh: Any) -> list[tuple[str, str]]:
-        for key, value in gh.items():
-            setattr(github, key, value)
-        workspace = tmp_path / f"workspace-{len(list(tmp_path.glob('workspace-*')))}"
-        workspace.mkdir()
-        rows = connect_repositories(Connector(_machine(tmp_path), workspace, run=github), listed)
-        assert [row["state"] for row in rows] == ["reachable"] * 3
-        return [(row["pull_requests"]["state"], row["pull_requests"]["reason"]) for row in rows]
-
-    # The new-machine walk on 2026-09-27: no gh at all. The local journal has no pull requests to open.
-    assert states() == [
-        ("missing", "gh is not installed on this machine"),
-        ("missing", "gh is not installed on this machine"),
-        ("not_applicable", ""),
-    ]
-    assert states(gh_signed_in=False)[0] == ("missing", "gh is not signed in on this machine")
-    rows = states(gh_signed_in=True, permissions={"kdcube/applications": "WRITE", "kdcube/kdcube": "READ"})
-    assert rows[0] == ("ready", "") and rows[1][0] == "missing" and "READ access to kdcube/kdcube" in rows[1][1]
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    rows = connect_repositories(
+        Connector(_machine(tmp_path), workspace, run=github, github_key=_key(github, []), helper=HELPER,
+                  alias_name=ALIAS),
+        listed,
+    )
+    assert [row["state"] for row in rows] == ["reachable"] * 3
+    assert [row["pull_requests"]["state"] for row in rows] == ["ready", "ready", "not_applicable"]
     assert "coordinator to open the pull request" in next_step([{"state": "reachable", "pull_requests": {"state": "missing"}}])
     assert "coordinator" not in next_step([{"state": "reachable", "pull_requests": {"state": "ready"}}])
 
@@ -535,43 +449,54 @@ def test_a_repository_the_owners_key_serves_is_cloned_over_https_with_no_deploy_
     assert issued == ["example-org/app-ecosystem"], "asked once per repository per run"
 
 
-def test_a_refused_key_is_named_and_the_deploy_key_path_runs_as_before(tmp_path):
+def test_a_refused_key_is_named_with_the_grant_step_and_nothing_is_cloned(tmp_path, caplog):
     github = KeyedGitHub({"example-org/applications": _remote(tmp_path / "remotes", "applications")})
+    github.open.add("example-org/applications")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     connector = Connector(
-        _machine(tmp_path), workspace, run=github, github_key=_key(github, []), helper=HELPER, alias_name=ALIAS
+        _machine(tmp_path), workspace, run=github, github_key=_key(github, []), helper=HELPER, alias_name=ALIAS,
+        project_ref="work:project:beta",
     )
 
-    row = connector.connect({"alias": "applications", "url": "git@github.com:example-org/applications.git"})
+    with caplog.at_level("WARNING", logger=project_connect.LOGGER.name):
+        row = connector.connect({"alias": "applications", "url": "git@github.com:example-org/applications.git"})
 
-    assert row["state"] == "needs_key" and row["reason"] == NEEDS_KEY_REASON
+    assert row["state"] == "needs_github_grant" and row["report_reason"] == NEEDS_GRANT_REASON
     assert row["github_key"] == "Your owner has not connected GitHub on this project."
-    assert row["grant"]["repository"] == "example-org/applications"
-    assert connector.commit_email == ""
+    assert "Your owner has not connected GitHub on this project." in row["reason"]
+    assert "work:project:beta" in row["reason"]
+    assert not (workspace / "applications").exists() and connector.commit_email == ""
+    assert any("code=needs_github_grant" in r.getMessage() for r in caplog.records)
 
 
-def test_an_existing_clone_moves_to_https_with_the_key_and_ssh_stays_without_it(tmp_path):
-    """W371 review: the helper answers https://github.com only, so an SSH origin
-    kept pushing with the deploy key. With the owner's key ready, origin goes
-    over HTTPS (fetch and push); without it, the clone keeps its SSH origin."""
+def _old_ssh_clone(github, workspace: Path, alias: str, repo: str) -> Path:
+    """A clone an older pb made over SSH with this machine's deploy key."""
+
+    clone = workspace / alias
+    _REAL_RUN(["git", "clone", "--quiet", str(github.repositories[repo]), str(clone)], workspace, 60, None)
+    _REAL_RUN(["git", "remote", "set-url", "origin", f"git@github.com:{repo}.git"], clone, 60, None)
+    return clone
+
+
+def test_an_old_ssh_clone_moves_to_https_with_the_key_and_is_reported_unused_without_it(tmp_path):
+    """W1098: without the key an old SSH clone is reported with the grant step and left as it is (never fetched
+    or pushed over SSH); with the key, origin moves to HTTPS."""
 
     github = KeyedGitHub({"example-org/app-ecosystem": _remote(tmp_path / "remotes", "app-ecosystem")})
     github.open.add("example-org/app-ecosystem")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     listed = {"alias": "app-ecosystem", "url": "git@github.com:example-org/app-ecosystem.git"}
-    assert Connector(_machine(tmp_path), workspace, run=github).connect(listed)["action"] == "cloned"
-    clone = workspace / "app-ecosystem"
+    clone = _old_ssh_clone(github, workspace, "app-ecosystem", "example-org/app-ecosystem")
     subprocess.run(["git", "config", "remote.origin.pushurl", "git@github.com:example-org/app-ecosystem.git"],
                    cwd=str(clone), check=True)
 
-    # The key does not answer: nothing moves.
     unkeyed = Connector(
         _machine(tmp_path), workspace, run=github, github_key=_key(github, []), helper=HELPER, alias_name=ALIAS
     ).connect(listed)
-    assert unkeyed["state"] == "reachable" and "origin_switched" not in unkeyed
-    assert _GIT_ORIGIN(clone) == "git@github.com:example-org/app-ecosystem.git"
+    assert unkeyed["state"] == "needs_github_grant" and unkeyed["origin"] == "ssh_not_used"
+    assert _GIT_ORIGIN(clone) == "git@github.com:example-org/app-ecosystem.git", "left as it is"
 
     github.keyed.add("example-org/app-ecosystem")
     row = Connector(
@@ -590,24 +515,23 @@ def test_an_existing_clone_moves_to_https_with_the_key_and_ssh_stays_without_it(
     assert again["state"] == "reachable" and "origin_switched" not in again, "the second run has nothing to move"
 
 
+def test_no_ssh_route_is_kept_when_origin_moves_to_https(tmp_path):
+    """W1098: the old ``deploykey`` remote is no longer added; pushes have only the HTTPS route."""
 
-def test_the_ssh_route_is_kept_as_the_deploykey_remote_when_origin_moves_to_https(tmp_path):
     github = KeyedGitHub({"example-org/app-ecosystem": _remote(tmp_path / "remotes", "app-ecosystem")})
-    github.open.add("example-org/app-ecosystem")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     listed = {"alias": "app-ecosystem", "url": "git@github.com:example-org/app-ecosystem.git"}
-    Connector(_machine(tmp_path), workspace, run=github).connect(listed)
+    clone = _old_ssh_clone(github, workspace, "app-ecosystem", "example-org/app-ecosystem")
     github.keyed.add("example-org/app-ecosystem")
 
     Connector(
         _machine(tmp_path), workspace, run=github, github_key=_key(github, []), helper=HELPER, alias_name=ALIAS
     ).connect(listed)
 
-    clone = workspace / "app-ecosystem"
     assert _GIT_ORIGIN(clone) == "https://github.com/example-org/app-ecosystem.git"
-    kept = subprocess.run(["git", "remote", "get-url", "deploykey"], cwd=str(clone), capture_output=True, text=True, check=True)
-    assert kept.stdout.strip() == "git@github.com:example-org/app-ecosystem.git"
+    kept = subprocess.run(["git", "remote", "get-url", "deploykey"], cwd=str(clone), capture_output=True, text=True)
+    assert kept.returncode != 0, "no deploykey remote"
 
 
 def _slow(step: str, *, lock: bool = True):

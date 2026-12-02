@@ -29,8 +29,9 @@ def _setup(tmp_path: Path, monkeypatch, *, code: str, availability: bool, age_se
     deploy = _remote(tmp_path / "remotes", "deploy")
     clone = tmp_path / "clone"
     _git("clone", "-q", str(deploy), str(clone), cwd=tmp_path)
-    # origin fails like an HTTPS push with no credential; deploykey is this machine's deploy route.
-    _git("remote", "set-url", "origin", str(tmp_path / "unreachable.git"), cwd=clone)
+    # origin fails like an HTTPS push whose owner key does not answer; deploykey is an old deploy route.
+    _git("remote", "set-url", "origin", "https://127.0.0.1:9/example-org/app-ecosystem.git", cwd=clone)
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
     _git("remote", "add", "deploykey", str(deploy), cwd=clone)
     _git("checkout", "-q", "-b", "work/fallback", cwd=clone)
     (clone / "NEW.md").write_text("new", encoding="utf-8")
@@ -110,7 +111,7 @@ def test_owner_key_only_never_falls_back_after_an_availability_failure(tmp_path,
     assert _owner_only_push("origin", "work/fallback") != 0
     assert _branch(deploy) == "", "the deploy-key remote received nothing"
     err = capsys.readouterr().err
-    assert "not retried through the deploy key" in err
+    assert "nothing was pushed through the deploy key or another credential" in err
     assert "pushed with the deploy key" not in err
 
 
@@ -145,3 +146,32 @@ def test_the_parser_offers_owner_key_only():
     args = parser.parse_args(["worker", "push", "--owner-key-only", "--", "origin", "main"])
     assert args.owner_key_only is True
     assert parser.parse_args(["worker", "push", "--", "origin", "main"]).owner_key_only is False
+
+
+
+# W1098 (the operator, 2 Dec 2026 ~23:07Z: "ohh yes remove that backdoor"): the HTTPS-with-the-owner's-key check
+# is every push's, not only --owner-key-only's; the flag is kept as a no-op.
+
+
+@pytest.mark.parametrize("url", ["git@github.com:example-org/app-ecosystem.git", "LOCAL"])
+def test_every_push_refuses_a_remote_not_on_https_without_the_flag(tmp_path, monkeypatch, capsys, url):
+    deploy, clone = _setup(tmp_path, monkeypatch, code="http_502", availability=True)
+    _git("remote", "set-url", "origin", str(deploy) if url == "LOCAL" else url, cwd=clone)
+
+    assert _push() == 2
+    assert _branch(deploy) == "", "nothing was pushed over SSH or to the path"
+    assert "pb pushes over HTTPS only, with the owner's key" in capsys.readouterr().err
+
+
+def test_a_push_naming_no_remote_checks_origin(tmp_path, monkeypatch, capsys):
+    deploy, clone = _setup(tmp_path, monkeypatch, code="http_502", availability=True)
+    _git("remote", "set-url", "origin", str(deploy), cwd=clone)
+    assert cli._push_command(SimpleNamespace(git_args=[])) == 2  # noqa: SLF001
+    assert _branch(deploy) == ""
+    assert "origin pushes to" in capsys.readouterr().err
+
+
+def test_the_owner_key_only_flag_is_kept_for_old_scripts():
+    help_text = cli.build_parser().format_help()
+    args = cli.build_parser().parse_args(["worker", "push", "--owner-key-only", "--", "origin", "main"])
+    assert args.owner_key_only is True and isinstance(help_text, str)

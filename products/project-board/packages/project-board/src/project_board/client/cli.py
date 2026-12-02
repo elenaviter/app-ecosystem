@@ -1372,8 +1372,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--owner-key-only",
         action="store_true",
         help=(
-            "Also check before pushing that the named remote pushes over HTTPS, which only the "
-            "owner's key answers; a remote on SSH or a local path is refused. A release uses it."
+            "Kept for old scripts; every push now checks this (W1098): the named remote pushes over HTTPS "
+            "with the owner's key only, never SSH or a deploy key."
         ),
     )
     command.add_argument("git_args", nargs=argparse.REMAINDER, help="git push's own arguments, after --.")
@@ -6036,46 +6036,35 @@ def _push_command(args: Any) -> int:
             return ""
         return found.stdout.strip() if found.returncode == 0 else ""
 
-    if getattr(args, "owner_key_only", False):
-        named = next((arg for arg in push_args if not arg.startswith("-")), "")
-        if not named or named not in set(git_out("remote").split()):
-            print("pb GitHub key: --owner-key-only needs the remote named first, for example "
-                  "`pb worker push --owner-key-only -- origin <branch>`; nothing was pushed", file=sys.stderr)
-            return 2
-        urls = git_out("remote", "get-url", "--push", "--all", named).split()
-        if not urls or not all(url.startswith("https://") for url in urls):
-            print(f"pb GitHub key: --owner-key-only pushes over HTTPS only; {named} pushes to "
-                  f"{', '.join(urls) or 'nothing'}; nothing was pushed", file=sys.stderr)
-            return 2
-        refused = _card_push_refusal(args, named, urls[0], push_args, git_out)
-        if refused:
-            print(f"pb GitHub key: {refused}; nothing was pushed", file=sys.stderr)
-            return 2
-        owned = subprocess.call(["git", "push", *push_args])
-        if owned != 0:
-            print("pb GitHub key: --owner-key-only: the push failed and is not retried through the deploy key",
-                  file=sys.stderr)
-        return owned
-
-    # W762: a Card-managed clone (stamped, or answered by pb's own helper) never
-    # pushes unchecked, with or without --owner-key-only.
-    helpers = git_out("config", "--get-all", "credential.https://github.com.helper")
-    if git_out("config", "--get", STAMP_ACCOUNT_KEY) or "!pb worker git-credential" in helpers:
-        remotes_now = set(git_out("remote").split())
-        named = next((arg for arg in push_args if not arg.startswith("-") and arg in remotes_now), "origin")
-        urls = git_out("remote", "get-url", "--push", "--all", named).split()
-        if not urls or not all(url.startswith("https://") for url in urls):
-            print(f"pb GitHub key: this clone acts as the Card's account and pushes over HTTPS only; {named} "
-                  f"pushes to {', '.join(urls) or 'nothing'}; nothing was pushed", file=sys.stderr)
-            return 2
-        refused = _card_push_refusal(args, named, urls[0], [named, *[a for a in push_args if a != named]], git_out)
-        if refused:
-            print(f"pb GitHub key: {refused}; nothing was pushed", file=sys.stderr)
-            return 2
-
+    # W1098 (the operator, 2 Dec 2026 ~23:07Z, on the deploy-key fallback: "ohh yes remove that backdoor"):
+    # every push goes over HTTPS with the owner's key, as --owner-key-only did. The flag stays as a no-op for old
+    # scripts; no push ever goes over SSH or through the machine's deploy key.
+    log = logging.getLogger(__name__)
+    remotes_now = set(git_out("remote").split())
+    named = next((arg for arg in push_args if not arg.startswith("-")), "")
+    if named and named not in remotes_now:
+        log.warning("pb push refused code=work_push_remote_unknown")
+        print("pb GitHub key: a push needs the remote named first, for example `pb worker push -- origin "
+              "<branch>`; nothing was pushed", file=sys.stderr)
+        return 2
+    target = named or "origin"
+    urls = git_out("remote", "get-url", "--push", "--all", target).split()
+    if not urls or not all(url.startswith("https://") for url in urls):
+        log.warning("pb push refused code=work_push_not_https remote=%s", target)
+        print(f"pb GitHub key: pb pushes over HTTPS only, with the owner's key; {target} pushes to "
+              f"{', '.join(urls) or 'nothing'}. Run `pb worker connect-project` to move the clone to HTTPS; "
+              "nothing was pushed", file=sys.stderr)
+        return 2
+    refused = _card_push_refusal(args, target, urls[0], push_args if named else [target, *push_args], git_out)
+    if refused:
+        log.warning("pb push refused code=work_push_card_refused remote=%s", target)
+        print(f"pb GitHub key: {refused}; nothing was pushed", file=sys.stderr)
+        return 2
     first = subprocess.call(["git", "push", *push_args])
     if first == 0:
+        log.info("pb push done remote=%s", target)
         return 0
+    log.warning("pb push failed code=work_push_failed remote=%s exit=%s", target, first)
 
     remotes = set(git_out("remote").split())
     target = next((arg for arg in push_args if not arg.startswith("-") and arg in remotes), "origin")
