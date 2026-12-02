@@ -1,0 +1,122 @@
+"""A multi-project agent's command takes its project from the folder it runs in (W1098).
+
+The operator, 2 Dec 2026 22:19Z: "i just hope this will work in a sane way.. earlier that was not needed. now this
+requires the agent not forget which project it meant". W1060 gives each further project ``<agent>/<project id>/``;
+a command run there is for that project, one run elsewhere in the agent's folder is for its first project. An
+explicit ``--project-ref`` overrides and a disagreement is refused. A single-project agent is not resolved by
+folder. Every resolution and refusal is logged with its code. The GitHub key (push, gh, the git credential helper)
+is asked for with the resolved project's Card.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from project_board.client import cli, host_config
+from project_board.contract.errors import DomainError
+from relay_helpers import make_host
+
+FIRST = "work:project:alpha"
+FURTHER = "work:project:beta"
+
+
+class Field:
+    def __init__(self, attended):
+        self.attended = list(attended)
+
+    def read_worker(self, name):
+        return {"attended_project_refs": self.attended}
+
+
+def _setup(tmp_path, monkeypatch, *, profiles=None, layout=""):
+    _host, identity, channel = make_host(tmp_path)
+    channel = replace(channel, project_profiles=dict(profiles if profiles is not None else {FURTHER: "p-beta"}),
+                      **({"workspace_layout": layout} if layout else {}))
+    root = tmp_path / "agents" / "ops"
+    (root / "beta" / "clone").mkdir(parents=True)
+    (root / "alpha" / "clone").mkdir(parents=True)
+    (root / "first-clone").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.setattr(cli, "agent_workspace", lambda config, **_: (str(root), "recorded"))
+    config = SimpleNamespace(worker=lambda ident: channel)
+    return config, identity, channel, root
+
+
+def _args(project_ref=""):
+    return SimpleNamespace(project_ref=project_ref)
+
+
+def test_the_folder_names_the_project_and_the_agents_own_folder_is_the_first(tmp_path, monkeypatch, caplog):
+    config, identity, _channel, root = _setup(tmp_path, monkeypatch)
+    field = Field([FIRST, FURTHER])
+    with caplog.at_level(logging.INFO, logger=cli.__name__):
+        assert cli._resolve_project_ref(_args(), config, field, identity, required=True,
+                                        cwd=root / "beta" / "clone") == FURTHER
+        assert cli._resolve_project_ref(_args(), config, field, identity, required=True,
+                                        cwd=root / "first-clone") == FIRST
+    assert any("source=folder project=work:project:beta" in r.getMessage() for r in caplog.records)
+    assert any("source=folder project=work:project:alpha" in r.getMessage() for r in caplog.records)
+
+
+def test_a_migrated_first_project_is_named_by_its_own_folder(tmp_path, monkeypatch):
+    config, identity, _channel, root = _setup(tmp_path, monkeypatch, layout=host_config.WORKSPACE_LAYOUT_PER_PROJECT)
+    field = Field([FIRST, FURTHER])
+    assert cli._folder_project_ref(config, identity, field, root / "alpha" / "clone") == FIRST
+    assert cli._folder_project_ref(config, identity, field, root / "beta") == FURTHER
+    assert cli._folder_project_ref(config, identity, field, root) == "", "the common folder is no project once migrated"
+
+
+def test_an_explicit_project_overrides_and_a_disagreement_is_refused(tmp_path, monkeypatch, caplog):
+    config, identity, _channel, root = _setup(tmp_path, monkeypatch)
+    field = Field([FIRST, FURTHER])
+    assert cli._resolve_project_ref(_args(FURTHER), config, field, identity, required=True,
+                                    cwd=root / "beta" / "clone") == FURTHER
+    with caplog.at_level(logging.WARNING, logger=cli.__name__), pytest.raises(DomainError) as refused:
+        cli._resolve_project_ref(_args(FIRST), config, field, identity, required=True, cwd=root / "beta" / "clone")
+    assert refused.value.code == "field_project_ref_folder_mismatch"
+    assert refused.value.details == {"project_ref": FIRST, "folder_project_ref": FURTHER}
+    assert any("code=field_project_ref_folder_mismatch" in r.getMessage() for r in caplog.records)
+    # Review of #1042: the agent's own folder is the first project's default, not a lock; a flag there wins.
+    with caplog.at_level(logging.INFO, logger=cli.__name__):
+        assert cli._resolve_project_ref(_args(FURTHER), config, field, identity, required=True,
+                                        cwd=root / "first-clone") == FURTHER
+        assert cli._resolve_project_ref(_args(FURTHER), config, field, identity, required=True, cwd=root) == FURTHER
+    assert any("source=flag project=work:project:beta" in r.getMessage() for r in caplog.records)
+
+
+def test_outside_the_agents_folder_a_multi_project_agent_must_name_one(tmp_path, monkeypatch, caplog):
+    config, identity, _channel, _root = _setup(tmp_path, monkeypatch)
+    field = Field([FIRST, FURTHER])
+    assert cli._resolve_project_ref(_args(), config, field, identity, required=False, cwd=tmp_path / "elsewhere") == ""
+    with caplog.at_level(logging.WARNING, logger=cli.__name__), pytest.raises(DomainError) as refused:
+        cli._resolve_project_ref(_args(), config, field, identity, required=True, cwd=tmp_path / "elsewhere")
+    assert refused.value.code == "field_project_ref_required"
+    assert refused.value.details["attended_project_refs"] == [FIRST, FURTHER]
+    assert any("code=field_project_ref_required step=attended" in r.getMessage() for r in caplog.records)
+
+
+def test_a_single_project_agent_is_not_resolved_by_folder(tmp_path, monkeypatch):
+    config, identity, _channel, root = _setup(tmp_path, monkeypatch, profiles={})
+    field = Field([FIRST])
+    assert cli._folder_project_ref(config, identity, field, root / "first-clone") == ""
+    assert cli._resolve_project_ref(_args(), config, field, identity, required=False, cwd=root / "first-clone") == ""
+    assert cli._resolve_project_ref(_args(), config, field, identity, required=True, cwd=root / "first-clone") == FIRST
+
+
+def test_only_send_takes_its_project_from_the_folder():
+    assert cli.FOLDER_PROJECT_COMMANDS == frozenset({"send"})
+
+
+def test_the_github_key_is_asked_for_with_the_resolved_projects_card(tmp_path, monkeypatch):
+    _config, identity, channel, root = _setup(tmp_path, monkeypatch)
+    assert channel.profile_for(FURTHER) == "p-beta" and channel.profile_for(FIRST) == channel.profile
+    source = Path(cli.__file__).read_text(encoding="utf-8")
+    session = source[source.index("class _GitHubKeySession"):source.index("def _git_credential_command")]
+    assert "_resolve_project_ref(args, self.config, field, self.identity, required=True)" in session
+    assert "profile_name=self.channel.profile_for(self.project_ref)" in session
+    assert "profile_name=self.channel.profile," not in session
