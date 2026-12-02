@@ -115,7 +115,7 @@ exact list. *The agent* creates any listed file that does not exist yet in
 its repository, each section with its fact or `Not known yet`, and commits
 it; `pb worker connect-project` then names any listed file still missing.
 
-Then the **knowledge package** (W1062), on the board under **Knowledge package**,
+Then the **knowledge package** (W1062), in the Project dialog under **Project Core**,
 or by the agent with `pb coordinate project.knowledge.set` when its Card holds it
 and the person said yes:
 - **Location:** where the person wants the project's knowledge. The default is
@@ -131,6 +131,12 @@ and the person said yes:
   keeper to work, a host id from `hosts/hosts.yaml`. For a host location it is
   that location's host, so the board fills it in; for a git location the person
   picks one of the project's machines, or leaves it unset.
+
+The same dialog has **Voice input** for recordings and audio transcription in
+the project's Inbox composer and **Retention days** for how long activity and
+mail stay in the live database before archive. Leave the days field blank to
+use the board default. A project owner or admin with the current
+`project.settings.update` Card permission saves both fields together.
 
 A journal is optional. A project without one works fully. When the
 project keeps one, its repository is one of these, with role `journal` and

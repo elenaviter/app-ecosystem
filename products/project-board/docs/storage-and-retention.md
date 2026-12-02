@@ -482,14 +482,14 @@ excluded from timeline results, so one message appears once.
 
 ## Service-Event Archive
 
-Service events older than the board's hot window move from Postgres to the
-board's bundle storage. The window is the board's own bundle property
-`event_archive_hot_days`, **14 days** by default (the operator, 2026-10-07:
-"default is 14 days"). The template sets it explicitly; absent or empty means
-14, and any other value that is not a whole number of days of at least 1
-archives nothing and logs an error. The
-board's `event-archive` job runs once a day at 02:40 UTC, one instance per
-tenant and project, and logs the window and where it came from:
+Service events, inbox mail and controls older than their hot window move from
+Postgres to the board's bundle storage. Project owners and admins can set
+**Retention days** in the Project dialog. Projects that use the board default
+and direct mail use the bundle property `event_archive_hot_days`, **14 days**
+by default. An invalid bundle value stops the job and logs an error.
+The `event-archive` job runs once a day at 02:40 UTC per tenant and deployment
+project. Each project override applies to its own rows, including undelivered
+control expiry. Archive records remain available to dated reads.
 
 ```text
 <board bundle storage>/events/<project-id>/<yyyy>/<mm>/<dd>/

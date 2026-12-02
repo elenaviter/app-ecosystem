@@ -138,6 +138,10 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    "project.settings.update": {
+        "description": "Set voice input and the archive retention window for one project under its current revision.",
+        "grants": ("work:coordinate",),
+    },
     "project.files.edit": {
         "description": (
             "May edit the project's files in its repositories. A read-only "
@@ -734,6 +738,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.worker.card_link.cancel",
         "project.worker.card_link.report",
         "project.knowledge.set",
+        "project.settings.update",
         "project.files.edit",
         "project.github.use",
         "project.plan.index",
