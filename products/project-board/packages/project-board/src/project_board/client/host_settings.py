@@ -139,6 +139,15 @@ def held(config_path: str | Path) -> dict[str, Any] | None:
     return {"host_label": str(host.host_label or ""), "transcribe": bool(host.transcribe)}
 
 
+def host_id(config_path: str | Path) -> str | None:
+    from .host_config import HostRelayConfig
+
+    try:
+        return str(HostRelayConfig.load(config_path).host_id or "")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def reconcile(config_path: str | Path, request: HostSettingsRequest, before: Mapping[str, Any]) -> dict[str, Any] | None:
     """A request whose write may have happened before a stop (review P2): its answer, or None to write it now.
 
@@ -147,6 +156,11 @@ def reconcile(config_path: str | Path, request: HostSettingsRequest, before: Map
     Console), which is kept and never overwritten.
     """
 
+    own_id = host_id(config_path)
+    if own_id is None:
+        return refused(request, "work_relay_host_config_unreadable")
+    if own_id != request.host_id:   # review: a recovery never speaks for another machine
+        return refused(request, "work_relay_host_settings_other_host")
     now = held(config_path)
     if now is None:
         return refused(request, "work_relay_host_config_unreadable")
@@ -164,7 +178,8 @@ class _Held:
     transcribe: bool
 
 
-def apply(config_path: str | Path, request: HostSettingsRequest) -> dict[str, Any]:
+def apply(config_path: str | Path, request: HostSettingsRequest,
+          before: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Apply a request to this machine's host config and answer the report payload (never raises).
 
     A request for another machine is refused: the board addresses one machine, and a relay that is not that machine
@@ -180,8 +195,26 @@ def apply(config_path: str | Path, request: HostSettingsRequest) -> dict[str, An
         return _report(request, "refused", code=_safe_code(getattr(exc, "code", "")), held=None)
     if str(host.host_id or "") != request.host_id:
         return _report(request, "refused", code="work_relay_host_settings_other_host", held=None)
+    def expect(current: Any) -> None:
+        # Under the config's own lock, just before the write (review P2): the addressed host, still holding exactly
+        # the values this request replaces. Anything else is a newer local edit, which is kept.
+        if str(current.host_id or "") != request.host_id:
+            raise DomainError("work_relay_host_settings_other_host", "Another machine.", status=409)
+        if before is not None and (str(current.host_label or ""), bool(current.transcribe)) != (
+                str(before.get("host_label") or ""), bool(before.get("transcribe"))):
+            raise DomainError("work_relay_host_settings_changed_locally",
+                              "The machine's settings changed locally; they are kept.", status=409)
+
     try:
-        updated = update_host_config(config_path, host_label=request.host_label, transcribe=request.transcribe)
+        updated = update_host_config(config_path, host_label=request.host_label, transcribe=request.transcribe,
+                                     expect=expect)
+    except DomainError as exc:
+        if exc.code == "work_relay_host_settings_other_host":
+            return _report(request, "refused", code=exc.code, held=None)
+        if exc.code == "work_relay_host_settings_changed_locally":
+            now = held(config_path)
+            return _report(request, "refused", code=exc.code, held=_Held(**now) if now else None)
+        return _report(request, "refused", code=_safe_code(exc.code), held=host)
     except Exception as exc:  # noqa: BLE001
         return _report(request, "refused", code=_safe_code(getattr(exc, "code", "")), held=host)
     return _report(request, "applied", code="", held=updated)

@@ -8057,19 +8057,30 @@ class ProblemBoardRelaySupervisor:
             if row.get("state") != "applied":
                 loop = asyncio.get_running_loop()
                 answer = None
-                if row.get("state") == "applying":
-                    # A stop may have come between the write and its record: reconcile with the config (review P2).
-                    answer = await loop.run_in_executor(None, host_settings.reconcile, self.config_path, request,
-                                                        dict(row.get("before") or {}))
+                before = dict(row.get("before") or {}) if row.get("state") == "applying" else None
+                own_id = await loop.run_in_executor(None, host_settings.host_id, self.config_path)
+                # Fences first, on every path (review): another machine's request, or one older than a revision
+                # already applied here, is refused before anything is recorded, reconciled or written.
+                if own_id is None:
+                    answer = host_settings.refused(request, "work_relay_host_config_unreadable")
+                elif own_id != request.host_id:
+                    answer = host_settings.refused(request, "work_relay_host_settings_other_host")
                 elif request.revision <= ledger.last_revision:
                     answer = host_settings.refused(request, "work_relay_host_settings_stale")
+                elif before is not None:
+                    # A stop may have come between the write and its record: reconcile with the config (review P2).
+                    answer = await loop.run_in_executor(None, host_settings.reconcile, self.config_path, request,
+                                                        before)
                 if answer is None:
-                    before = await loop.run_in_executor(None, host_settings.held, self.config_path)
+                    if before is None:
+                        before = await loop.run_in_executor(None, host_settings.held, self.config_path)
                     if before is None:
                         answer = host_settings.refused(request, "work_relay_host_config_unreadable")
                     else:
                         ledger.applying(request, before)   # durable before the write, with what it replaces
-                        answer = await loop.run_in_executor(None, host_settings.apply, self.config_path, request)
+                        # The write itself checks the host and these values under the config lock (review P2).
+                        answer = await loop.run_in_executor(None, host_settings.apply, self.config_path, request,
+                                                            before)
                 ledger.applied(request, answer)   # durable before the report: never applied twice
                 logger.info("Problem Board machine settings request=%s revision=%s state=%s code=%s",
                             request.request_id, request.revision, answer.get("state"), answer.get("code", ""))

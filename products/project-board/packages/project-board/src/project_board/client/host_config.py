@@ -997,13 +997,21 @@ def update_host_config(
     message_timing_off: bool = False,
     remove_disabled_channels: bool = False,
     transcribe: bool | None = None,
+    expect: Any = None,
 ) -> HostRelayConfig:
-    """Apply one explicit, non-secret host configuration revision."""
+    """Apply one explicit, non-secret host configuration revision.
+
+    ``expect`` (W1091), when given, is called with the current config under the same lock, before anything is
+    written; it raises to refuse the write. A machine settings request uses it to write only while the host is the
+    one addressed and still holds the values the request replaces, so a local edit made meanwhile is never lost.
+    """
 
     path = Path(config_path).expanduser().resolve()
     with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
         value = read_json(path)
         current = HostRelayConfig.from_mapping(value, path=path)
+        if expect is not None:
+            expect(current)
         if remove_disabled_channels:
             # W304 finding 18: detach and retirement only ever disable a
             # channel row, so a host collected every session it ever ran.

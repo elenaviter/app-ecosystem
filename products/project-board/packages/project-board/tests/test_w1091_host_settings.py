@@ -595,3 +595,76 @@ def test_the_relay_records_applying_before_it_writes(tmp_path, monkeypatch):
 
     asyncio.run(scenario())
     assert seen == [("applying", {"host_label": "Local machine", "transcribe": True})]
+
+
+# --- recovery is fenced by revision and host, and the write is conditional (review, third round) -----------------
+
+def test_a_stale_applying_row_never_overwrites_a_newer_snapshot(tmp_path, monkeypatch):
+    """Revision 1 recorded 'applying' before its write; revision 2 then completed (with the host's old values); the
+    resume of revision 1 is refused as stale, before any reconcile or write."""
+
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+    ledger = host_settings.HostSettingsLedger(host.field_root / "host-settings.json")
+    old = host_settings.held(host.path)
+    first = host_settings.notice(_board_notice(_request(request_id="r1", revision=1, host_label="Office Mac")))
+    second = host_settings.notice(_board_notice(_request(request_id="r2", revision=2, host_label=old["host_label"],
+                                                         transcribe=old["transcribe"])))
+    ledger.admit(first, channel.worker_name)
+    ledger.applying(first, old)
+    ledger.admit(second, channel.worker_name)
+    ledger.applied(second, host_settings.apply(host.path, second, old))
+    ledger.reported("r2")
+    reported, writes = _resume(host, monkeypatch)
+    assert writes == []
+    assert [(r["request_id"], r["state"], r.get("code")) for r in reported] == [
+        ("r1", "refused", "work_relay_host_settings_stale")]
+    assert host_settings.held(host.path) == old
+
+
+def test_a_recovery_for_another_host_never_claims_success(tmp_path, monkeypatch):
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+    local = host_settings.held(host.path)
+    other = host_settings.notice(_board_notice(_request(host_id="host-two", host_label=local["host_label"],
+                                                        transcribe=local["transcribe"])))
+    ledger = host_settings.HostSettingsLedger(host.field_root / "host-settings.json")
+    ledger.admit(other, channel.worker_name)
+    ledger.applying(other, local)
+    reported, writes = _resume(host, monkeypatch)
+    assert writes == []
+    assert reported == [{"request_id": "req-1", "host_id": "host-two", "state": "refused",
+                         "code": "work_relay_host_settings_other_host"}]
+
+
+def test_a_local_edit_between_the_check_and_the_write_is_kept(tmp_path, monkeypatch):
+    """The write itself checks the host and the replaced values under the config lock."""
+
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+    old = host_settings.held(host.path)
+    host_config.update_host_config(host.path, host_label="Renamed just now")   # after the relay read 'old'
+    answer = host_settings.apply(host.path, host_settings.notice(_board_notice()), old)
+    assert answer["state"] == "refused" and answer["code"] == "work_relay_host_settings_changed_locally"
+    assert answer["host_label"] == "Renamed just now"
+    assert host_settings.held(host.path)["host_label"] == "Renamed just now"
+
+
+def test_the_relays_resume_writes_only_under_the_conditional_check(tmp_path, monkeypatch):
+    """The reconcile says 'write now', then a local edit lands before the write: the edit is kept."""
+
+    real = host_settings.reconcile
+
+    def racing(config_path, request, before):
+        answer = real(config_path, request, before)
+        host_config.update_host_config(config_path, host_label="Renamed in between")
+        return answer
+
+    host, ledger = _stopped_mid_write(tmp_path, wrote=False)
+    monkeypatch.setattr(host_settings, "reconcile", racing)
+    reported, _writes = _resume(host, monkeypatch)
+    assert reported[0]["code"] == "work_relay_host_settings_changed_locally"
+    assert host_settings.held(host.path)["host_label"] == "Renamed in between"
