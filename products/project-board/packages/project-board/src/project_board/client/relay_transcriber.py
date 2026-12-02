@@ -12,7 +12,8 @@ contract (its slice 2, W1051):
    of state is published again at once.
 2. For a job, the board sends a quiet ``transcription_job_available`` notice
    in a project the person's agent attends. The relay drains that project:
-   ``transcriber.job.claim`` answers ``{"state", "dispatch": {...}}`` with a
+   ``transcriber.job.claim`` answers, as the ``object`` of the board's operation
+   envelope, ``{"state", "dispatch": {...}}`` with a
    ``pb.transcriber.dispatch.v1`` dispatch, or ``{"dispatch": null}``. Any
    other shape is an error, never "no dispatch", so contract drift is loud.
 3. A dispatch carries ``recording_url``, a short-lived download guarded by a
@@ -85,8 +86,14 @@ class ActionClient(Protocol):
 
 
 def claim_dispatch(answer: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """The claimed dispatch, or None for ``{"dispatch": null}``; any other shape is refused."""
+    """The claimed dispatch, or None for ``{"dispatch": null}``; any other shape is refused.
 
+    W1086 (live, 2 Dec 18:33Z): ``client.action`` returns the board's operation envelope
+    ``{"ok", "operation", "object": {"state", "dispatch"}}``, so the claim's answer is its ``object``.
+    """
+
+    if isinstance(answer, Mapping) and isinstance(answer.get("object"), Mapping):
+        answer = answer["object"]
     if not isinstance(answer, Mapping) or "dispatch" not in answer:
         raise DomainError(
             "transcriber_claim_answer_invalid", "transcriber.job.claim answered without a dispatch field.", status=502
