@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import pytest
 
-from connection_hub.delegated_credentials.caller_writer_gate import candidate_shape_refusal
+from connection_hub.delegated_credentials.caller_writer_gate import (
+    PROJECT_AGENT_LIFECYCLE_AUDIT_KEY,
+    candidate_shape_refusal,
+)
 from connection_hub.delegated_credentials.cards.identity import (
     CARD_KIND_AGENT,
     CARD_KIND_AUTOMATION,
@@ -131,3 +134,23 @@ def test_a_scope_never_changes_or_clears(action) -> None:
     )
     assert _shape(action, before, changed) == "caller_writer_scope_ref_changed"
     assert _shape(action, before, cleared) == "caller_writer_scope_ref_changed"
+
+
+def test_a_scope_is_never_stamped_on_a_card_that_is_bound() -> None:
+    before = _card(control_card=_binding())
+    after = CardAuthority.from_mapping({**before.to_dict(), "card_revision": 2, "scope_ref": SCOPE_A})
+    assert _shape("attach", before, after) == "caller_writer_scope_ref_card_not_new"
+
+
+def test_a_scope_is_never_stamped_on_a_card_a_project_has_linked_before() -> None:
+    # Re-attached after a detach: unbound now, but the project lifecycle audit shows it was linked.
+    before = _card(provenance={PROJECT_AGENT_LIFECYCLE_AUDIT_KEY: {"action": "detach_agent"}})
+    after = _card(card_revision=2, scope_ref=SCOPE_A, control_card=_binding(),
+                  provenance=dict(before.provenance))
+    assert _shape("attach", before, after) == "caller_writer_scope_ref_card_not_new"
+
+
+def test_the_gate_reads_the_same_audit_key_the_agent_steps_stamp() -> None:
+    from connection_hub.delegated_credentials.agent_lifecycle_plan import AUDIT_KEY
+
+    assert PROJECT_AGENT_LIFECYCLE_AUDIT_KEY == AUDIT_KEY
