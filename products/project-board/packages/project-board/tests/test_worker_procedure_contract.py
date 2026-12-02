@@ -1346,7 +1346,13 @@ def test_an_agent_acts_on_the_projects_hosts_before_asking_the_person() -> None:
     # Authority Boundary's approval.
     skill = _words(_read("SKILL.md"))
     assert "## Act On The Project's Hosts Before Asking" in _read("SKILL.md")
-    assert "restarting an installed service is a coordinated runtime action, except for the steps a host's owner lists as allowed without asking (Act On The Project's Hosts Before Asking, below)." in skill
+    assert "A host's owner may pre-approve any of these host actions for their host by naming it on the host's allowed list (Act On The Project's Hosts Before Asking, below)." in skill
+    assert "The list replaces the person's approval for exactly the steps it names." in skill
+    # Review of #995 (2026-12-02): the list waives the person's approval, never
+    # the coordination with the other agents on a shared host.
+    assert "It never replaces the coordination: a relay restart or a `pb source` switch on a shared host still needs the notice to, and the readiness of, the other agents on that host" in skill
+    assert "It is not the other agents' agreement: a relay restart or a `pb source` switch on a shared host is still announced to them and waits for their readiness." in skill
+    assert "you do not capture or read that session's screen (`tmux capture-pane`) while the prompt is open" in skill
     assert "its owner's **allowed without asking** list, set and dated by that owner and naming whose agents may use its route" in skill
     assert "**Read the host's page before you hand the person a command for that host.**" in skill
     assert "that list is the owner's approval for exactly those steps" in skill
@@ -1355,7 +1361,7 @@ def test_an_agent_acts_on_the_projects_hosts_before_asking_the_person() -> None:
     assert "`ssh <route> tmux new -d -s <name> '<command>'`" in skill
     assert "This works the same from Claude Code and from Codex." in skill
     assert "Never borrow another owner's access." in skill
-    assert "You never type, read, print or store a password or credential: the person types it into the prompt you started." in skill
+    assert "You never type, read, print or store a password or credential: the person types it into the prompt you started, and" in skill
     assert "End a process only by its exact PID." in skill
     assert "A step on no page keeps the approval the Authority Boundary above requires." in skill
     assert "add one dated line to the host's page when the step taught something" in skill
