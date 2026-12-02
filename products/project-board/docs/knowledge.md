@@ -210,3 +210,34 @@ steps; the card changes only in the last.
 To undo it, set the card's files back with `pb coordinate project.set_files`
 (the output lists them); the package pages stay, unused.
 
+## Experiments: results and hosts
+
+The knowledge package runs experiments and keeps their records: definitions,
+plans, the ledger, runs and receipts. Its settings live in its own
+`project.yaml`, and the board checks them against the card, copying nothing.
+
+- **Results:** `experiments.results: {repository, path, push}` names where each
+  finished run, plan and ledger entry is committed. On the card that is the
+  repository with role `experiment-results`; that role needs a path, so
+  several projects can share one repository. The card declares one.
+- **Hosts:** `experiments.hosts: [{host, ops_agent, provides, capacity}]` names
+  the experiment hosts. Each `host` must be in the project's hosts index, and
+  each `ops_agent` must be the stable name of a worker attending the project.
+
+`pb worker context` reports `experiments_state` and every mismatch in
+`experiments_refusals`, each named:
+- `work_relay_experiments_results_role_missing`: no card repository has the
+  `experiment-results` role;
+- `work_relay_experiments_results_mismatch`: the repository and path differ
+  from the card's;
+- `work_relay_experiments_hosts_index_missing`: there are hosts but no hosts
+  index;
+- `work_relay_experiments_host_unknown`: a host is not in the hosts index;
+- `work_relay_experiments_ops_agent_not_attending`: an ops agent does not
+  attend the project.
+
+A package with no experiment hosts (only experiments the built-in `workspace`
+runner prepares) needs no hosts index. The state is `unset`, `not_git`,
+`package_not_here`, `no_settings` or `no_experiments` when there is nothing to
+check here.
+

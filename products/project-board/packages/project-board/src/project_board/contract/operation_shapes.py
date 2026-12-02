@@ -132,7 +132,7 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                    'must be present with the journal role.',
                                     'object_ref': 'work:project:<project_id>',
                                     'payload': {   'repositories': '[{alias, url, role: '
-                                                                   'work|journal|artifact, '
+                                                                   'work|journal|artifact|experiment-results, '
                                                                    'branch?, path?}]',
                                                    'expected_revision': 'integer; 0 writes the '
                                                                         'first preset'}},

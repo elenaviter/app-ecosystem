@@ -10175,7 +10175,8 @@ class SharedFieldStore:
             atomic_write_json(path, record)
             return record
 
-    PROJECT_REPOSITORY_ROLES = frozenset({"work", "journal", "artifact"})
+    # W1067: experiment-results is where the knowledge package commits its experiments.
+    PROJECT_REPOSITORY_ROLES = frozenset({"work", "journal", "artifact", "experiment-results"})
 
     def sync_project_repositories(
         self,
@@ -10188,8 +10189,8 @@ class SharedFieldStore:
         """Store the project's repository list as the board last declared it (W304 finding 39).
 
         The board's project card declares the repositories an agent works in,
-        each `{alias, url, role, branch?, path?}` with role work, journal or
-        artifact, under one revision. The agent sets up its workspace from
+        each `{alias, url, role, branch?, path?}` with role work, journal,
+        artifact or experiment-results, under one revision. The agent sets up its workspace from
         this list. A revision this host already holds is not written again.
 
         W368: the preset also carries the email every agent commits with

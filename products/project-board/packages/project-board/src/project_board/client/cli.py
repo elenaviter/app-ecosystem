@@ -7750,6 +7750,16 @@ def _worker_project_context(
             )
         )
         files_fields["knowledge_revision"] = knowledge["knowledge_revision"]
+        # W1067: the package's experiment settings, checked against the card's results role and the hosts index.
+        from .experiment_settings import experiments_check
+
+        try:
+            team = field.read_project_team(parsed.object_id)
+        except Exception:
+            team = []
+        files_fields.update(experiments_check(
+            workspace, knowledge=knowledge, files=files.get("files") or [],
+            repositories=field.read_project_repositories(parsed.object_id).get("repositories") or [], team=team))
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
     rules = (_project_files_block(workspace, channel, parsed.object_id, files, knowledge=knowledge,
                                   knowledge_fields=files_fields) if on_host else {})
