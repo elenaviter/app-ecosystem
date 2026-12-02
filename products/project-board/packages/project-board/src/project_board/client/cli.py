@@ -1554,6 +1554,16 @@ def build_parser() -> argparse.ArgumentParser:
     _agent_identity(command)
 
     command = worker_commands.add_parser(
+        "knowledge-projects",
+        help=(
+            "List the projects this agent attends with their knowledge package's state on this machine "
+            "(W1065): which ones a viewer here can serve (state present), and where."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+
+    command = worker_commands.add_parser(
         "workspace-migrate",
         help=(
             "Move this agent's first project into its own folder, <alias>/<project>/ "
@@ -6800,6 +6810,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "active_leases": active_leases,
             },
         }
+    if args.worker_command == "knowledge-projects":
+        return _knowledge_projects(config, field, identity)
     if args.worker_command == "workspace-migrate":
         from .host_config import WORKSPACE_LAYOUT_PER_PROJECT, set_worker_workspace_layout
         from .workspace_migration import apply_migration, migration_plan
@@ -7403,6 +7415,44 @@ def _whoami_channel(args: Any, identity: WorkerSessionIdentity) -> dict[str, Any
         "board_record": board_record
         or {"state": "not_received", "note": "The relay stores it from its next heartbeat."},
     }
+
+
+def _knowledge_projects(config: Any, field: SharedFieldStore, identity: Any) -> dict[str, Any]:
+    """Each attended project's knowledge package as this agent sees it here (W1065).
+
+    The same fields ``pb worker context`` reports, per project: a project whose
+    state is ``present`` has its package on this machine at ``knowledge_local_path``,
+    so one viewer here can serve it; the others say why not. Read only.
+    """
+
+    channel = config.worker(identity)
+    if channel is None:
+        raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.", status=404)
+    common, _source, _note = agent_workspace(
+        config, recorded=str(getattr(channel, "working_directory", "") or ""),
+        alias=str(getattr(channel, "worker_alias", "") or ""), worker_name=str(getattr(channel, "worker_name", "") or ""),
+    )
+    try:
+        worker = field.read_worker(identity.worker_name)
+    except DomainError:
+        worker = {}
+    rows: list[dict[str, Any]] = []
+    for project_ref in sorted({str(r) for r in worker.get("attended_project_refs") or [] if str(r or "").strip()}):
+        project_id = parse_ref(project_ref).object_id
+        on_host = field._project_path(project_id).exists()
+        knowledge = field.read_project_knowledge(project_id) if on_host else {"known": False}
+        row: dict[str, Any] = {"project_ref": project_ref,
+                               "title": str((field.read_project(project_id) if on_host else {}).get("title") or "")}
+        if not knowledge.get("known"):
+            row["knowledge_state"] = "unknown"  # a board that predates the section, or no record here yet
+        else:
+            files = field.read_project_files(project_id)
+            workspace = _project_folder(common, channel, project_ref)
+            row.update(knowledge_context(workspace, {"files": files.get("files") or [], "knowledge": knowledge},
+                                         str(getattr(channel, "worker_alias", "") or "")))
+        rows.append(row)
+    servable = [row["project_ref"] for row in rows if row.get("knowledge_state") == "present"]
+    return {"projects": rows, "servable": servable}
 
 
 def _attended_project_ref(field: SharedFieldStore, worker_name: str) -> str:

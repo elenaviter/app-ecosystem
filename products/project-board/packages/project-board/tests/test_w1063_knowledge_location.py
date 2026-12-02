@@ -280,3 +280,32 @@ def test_coordinate_refuses_an_unlisted_keeper_host_before_calling_the_board(tmp
     with pytest.raises(DomainError) as caught:
         preflight({"location": "git:applications/docs", "release": "", "keeper_host": "gone"})
     assert caught.value.code == "knowledge_host_unknown"
+
+
+def test_knowledge_projects_lists_what_a_viewer_here_can_serve(tmp_path, monkeypatch):
+    # W1065: one viewer serves the attended projects whose package is on this machine.
+    import test_project_files as files_tests
+    from test_project_files import FILES, PROJECT_REF, _cli, _setup
+
+    old_identity, *_ = _setup(tmp_path / "old", monkeypatch, files=FILES)
+    before = _cli(old_identity, "knowledge-projects")
+    assert before["servable"] == [] and [row["knowledge_state"] for row in before["projects"]] == ["unknown"]
+
+    original = files_tests.FilesBoard.action
+
+    async def with_knowledge(self, *, object_ref, action, payload=None):
+        answer = await original(self, object_ref=object_ref, action=action, payload=payload)
+        if action == "worker.heartbeat" and (payload or {}).get("project_ref"):
+            answer["object"]["assignment_project"].update(
+                {"knowledge": {"location": "git:applications/docs", "release": "0.2.0"}, "knowledge_revision": 1}
+            )
+        return answer
+
+    monkeypatch.setattr(files_tests.FilesBoard, "action", with_knowledge)
+    identity, field, config, workspace, adapter, board = _setup(tmp_path / "new", monkeypatch, files=FILES)
+    listed = _cli(identity, "knowledge-projects")
+    assert listed["servable"] == [PROJECT_REF]
+    [row] = listed["projects"]
+    assert row["project_ref"] == PROJECT_REF and row["knowledge_state"] == "present"
+    assert row["knowledge_local_path"] == str(workspace / "applications" / "docs")
+    assert row["knowledge_release"] == "0.2.0"
