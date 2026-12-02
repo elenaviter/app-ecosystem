@@ -270,9 +270,32 @@ class CardLinks:
             if task in previous and records.get(other_id, {}).get("state") == "running":
                 task.cancel()
         self._set(link.link_id, project_ref=link.project_ref, state="running", confirmed=False)
-        self.tasks[link.link_id] = asyncio.get_running_loop().create_task(
-            self._run(link, authorize=authorize, report=report, discard=discard, after=previous))
+        self._register(link.link_id, link.project_ref, asyncio.get_running_loop().create_task(
+            self._run(link, authorize=authorize, report=report, discard=discard, after=previous)), discard)
         return "started"
+
+    def _register(self, link_id: str, project_ref: str, task: asyncio.Task, discard: Discard | None) -> None:
+        """Track a link's task. Its done callback runs even when the task is cancelled before its first step, when
+        none of its own handlers do (review P1): a link whose record is still ``running`` then gets its cleanup,
+        durably and tracked, so a replacement waits for it."""
+
+        self.tasks[link_id] = task
+        task.add_done_callback(lambda done: self._after_task(link_id, project_ref, done, discard))
+
+    def _after_task(self, link_id: str, project_ref: str, task: asyncio.Task, discard: Discard | None) -> None:
+        if self.tasks.get(link_id) is task:
+            self.tasks.pop(link_id, None)
+        if not task.cancelled():
+            return
+        record = self._records().get(link_id)
+        if record is None or record.get("state") != "running":
+            return   # its own handlers ran (ended, or a durable cleanup)
+        LOG.info("card link cancelled before it started link=%s", link_id)
+        if discard is None:
+            self._end(link_id, "cancelled")
+        else:
+            self._track_cleanup(link_id, project_ref, access_id=str(record.get("access_id") or ""),
+                                outcome="cancelled", discard=discard)
 
     async def _run(self, link: CardLinkNotice, *, authorize: Authorize, report: Report, discard: Discard,
                    after: list[asyncio.Task]) -> None:
@@ -287,7 +310,25 @@ class CardLinks:
             # waiting link (its own cancel, or a further replacement) leaves the predecessor's cleanup running
             # (review P1). Cancelled while waiting, this link took no consent: it ends with nothing to clean up.
             try:
-                await asyncio.wait(after)
+                # Waits again while any task of the project is live: a predecessor cancelled before its first step
+                # hands over to a cleanup task registered by its done callback (review P1).
+                while True:
+                    records = self._records()
+                    live, handover = [], False
+                    for other_id, task in list(self.tasks.items()):
+                        other = records.get(other_id, {})
+                        if other_id == link.link_id or other.get("project_ref") != link.project_ref:
+                            continue
+                        if not task.done():
+                            live.append(task)
+                        elif task.cancelled() and other.get("state") == "running":
+                            handover = True   # its done callback is queued: it registers the cleanup next
+                    if live:
+                        await asyncio.wait(live)
+                    elif handover:
+                        await asyncio.sleep(0)
+                    else:
+                        break
             except asyncio.CancelledError:
                 if self.tasks.get(link.link_id) is me:
                     self.tasks.pop(link.link_id, None)
@@ -430,7 +471,7 @@ class CardLinks:
                 if self.tasks.get(link_id) is asyncio.current_task():
                     self.tasks.pop(link_id, None)
 
-        self.tasks[link_id] = asyncio.get_running_loop().create_task(run())
+        self._register(link_id, project_ref, asyncio.get_running_loop().create_task(run()), discard)
 
     async def _finish(self, link: CardLinkNotice, outcome: str, discard: Discard) -> None:
         if outcome != "confirmed":
@@ -457,10 +498,16 @@ class CardLinks:
             # the discard sees it, cancels or waits for it, and never starts a second discard.
             task = asyncio.get_running_loop().create_task(
                 self._expire_after_restart(link_id, project_ref, report=report, discard=discard, reported=reported))
-            self.tasks[link_id] = task
+            self._register(link_id, project_ref, task, discard)
             expiring.append(task)
         if expiring:
             await asyncio.wait(expiring)
+            # A pre-start cancel hands over to a cleanup task (the done callback): wait for those too.
+            records = self._records()
+            handed = [t for k, t in list(self.tasks.items())
+                      if not t.done() and records.get(k, {}).get("state") == "cleanup"]
+            if handed:
+                await asyncio.wait(handed)
         # Cleanups a previous relay left pending (interrupted, or the Hub failed): resume each, fenced as before.
         if discard is not None:
             resumed = []

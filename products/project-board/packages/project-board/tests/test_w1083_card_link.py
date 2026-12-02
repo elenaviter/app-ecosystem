@@ -1071,3 +1071,59 @@ def test_a_restart_expiry_rechecks_the_record_after_its_report(tmp_path):
     asyncio.run(links.sweep_after_restart(report, discard))
     assert discard.calls == []
     assert links._records()["link-5"]["state"] == "ended" and links._records()["link-5"]["outcome"] == "cancelled"
+
+
+def test_a_restart_expiry_cancelled_before_its_first_step_still_cleans_up_and_the_replacement_waits(tmp_path):
+    """Review P1, deterministic (no sleep): the sweep registers link-5's expiry task; a cancel and a replacement are
+    dispatched before that task's first step. link-5 still gets exactly one durable cleanup, and link-6 authorizes
+    only after it."""
+
+    path = tmp_path / "links.json"
+    links = card_link.CardLinks(path)
+    links._set("link-5", project_ref=B, state="running")
+    order: list[str] = []
+
+    async def report(payload):
+        order.append(f"report:{payload['link_id']}:{payload['state']}")
+
+    async def discard(project_ref, access_id=""):
+        await asyncio.sleep(0.01)   # the Hub takes a moment
+        order.append(f"discard:{project_ref}")
+
+    async def authorize(**kwargs):
+        order.append(f"authorize:{kwargs['card_link_id']}")
+        return {"project_card": {"state": "confirmed", "access_id": "aut-6"}}
+
+    async def scenario():
+        sweep = asyncio.get_running_loop().create_task(links.sweep_after_restart(report, discard))
+        await asyncio.sleep(0)   # the sweep registers link-5's task; that task has not taken its first step
+        assert "link-5" in links.tasks and links._records()["link-5"]["state"] == "running"
+        assert order == []
+        assert links.start(_link("link-5", action="cancel"), authorize=authorize, report=report,
+                           discard=discard) == "cancelled"
+        assert links.start(_link("link-6"), authorize=authorize, report=report, discard=discard) == "started"
+        await sweep
+        assert f"discard:{B}" in order   # the sweep returns only after the handed-over cleanup
+        await asyncio.gather(*list(links.tasks.values()), return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert order.count(f"discard:{B}") == 1
+    assert order.index(f"discard:{B}") < order.index("authorize:link-6")
+    records = links._records()
+    assert records["link-5"]["state"] == "ended" and records["link-5"]["outcome"] == "cancelled"
+    assert records["link-6"]["outcome"] == "confirmed"
+
+
+def test_a_link_cancelled_before_its_first_step_does_not_stay_running(tmp_path):
+    h = Harness(tmp_path)
+
+    async def scenario():
+        h.start(_link(), h.authorize())
+        assert h.start(_link(action="cancel"), h.authorize()) == "cancelled"   # no yield in between
+        await asyncio.sleep(0.01)
+        await asyncio.gather(*list(h.links.tasks.values()), return_exceptions=True)
+
+    asyncio.run(scenario())
+    record = h.links._records()["link-1"]
+    assert record["state"] == "ended" and record["outcome"] == "cancelled"
+    assert h.discarded == [B] and h.reports == []
