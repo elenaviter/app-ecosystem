@@ -5,11 +5,17 @@ same key mint a fresh source ref, and the board deduplicates by that ref as well
 delivered twice (found in the review of app-ecosystem#1018). Now the receipt is written first, as "admitting" with
 the row. A retry finishes it: under the outbox lock it publishes that same row only when the row is in no folder (a
 row the relay already leased or sent stays there), then records what every admission records: an operator reply's
-operator-response record, the final receipt and the project event.
+operator-response record and the project event (under a stable id), then the final receipt.
+
+A relay settlement that refuses the row releases the key under the outbox lock; both the first admission and a
+resumed one hold that lock from publishing the row to writing the final receipt, so a refusal can never release the
+key before the receipt exists and be undone by it. A resumed admission whose row was already settled as not sent
+releases the key itself and becomes a new delivery, as after any refusal.
 """
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -159,3 +165,83 @@ def test_an_uninterrupted_send_and_its_replay_are_unchanged(tmp_path, attachment
     assert again["message_ref"] == first["message_ref"]
     assert len(store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})) == 1
     assert len(_events(store, first["message_ref"])) == 1
+
+
+def _refuse(store: SharedFieldStore, outbox_id: str) -> None:
+    """The relay's definite refusal: claim the row and settle it refused (which releases the key)."""
+
+    claimed = store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})
+    assert [row["outbox_id"] for row in claimed] == [outbox_id]
+    store.settle_outbox(outbox_id, relay_id="relay-01", outcome="refused", remote_disposition="refused_by_board")
+
+
+def test_a_refusal_overlapping_the_first_admission_is_not_undone_by_its_receipt(tmp_path, monkeypatch, attachment):
+    store = _store(tmp_path / "field")
+    original = OutboxStore.write_pending
+    relay = {}
+
+    def publish_then_refuse(self, row):
+        original(self, row)
+        # The relay sees the row at once and refuses it while the sender is still completing the admission.
+        relay["thread"] = threading.Thread(target=_refuse, args=(_store(tmp_path / "field"), row["outbox_id"]))
+        relay["thread"].start()
+        relay["thread"].join(timeout=0.5)
+        relay["waited"] = relay["thread"].is_alive()  # it waits for the outbox lock the sender holds
+
+    monkeypatch.setattr(OutboxStore, "write_pending", publish_then_refuse)
+    first = _send(store, attachment)
+    monkeypatch.undo()
+    relay["thread"].join(timeout=10)
+    assert relay["waited"] is True and not relay["thread"].is_alive()
+
+    # The refusal released the key after the receipt was written, so it stays released.
+    assert store.mail_admission(PROJECT, sender=WORKER, idempotency_key=KEY) is None
+    again = _send(store, attachment)  # a verified refusal permits a new same-key delivery
+    assert again.get("replayed") is not True and again["message_ref"] != first["message_ref"]
+    [row] = store.pull_outbox(relay_id="relay-02", kinds={"mail.route"})
+    assert row["payload"]["source_message_ref"] == again["message_ref"]
+
+
+@pytest.mark.parametrize("corrected", [False, True])
+def test_a_restart_after_a_refusal_that_stopped_before_releasing_the_key_is_a_new_delivery(
+        tmp_path, monkeypatch, attachment, corrected):
+    store = _store(tmp_path / "field")
+    _stop_at(monkeypatch, "after_the_row")
+    with pytest.raises(Stop):
+        _send(store, attachment)
+    monkeypatch.undo()
+    [claimed] = store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})
+    monkeypatch.setattr(SharedFieldStore, "_release_outbox_idempotency", lambda self, row: None)  # it stops here
+    store.settle_outbox(claimed["outbox_id"], relay_id="relay-01", outcome="refused",
+                        remote_disposition="refused_by_board")
+    monkeypatch.undo()
+
+    if corrected:
+        attachment.write_text('{"kind": "provision", "fixed": true}')
+    retried = _send(_store(tmp_path / "field"), attachment)
+    assert retried.get("replayed") is not True
+    assert retried["message_ref"] != claimed["payload"]["source_message_ref"]
+    [row] = store.pull_outbox(relay_id="relay-02", kinds={"mail.route"})
+    assert row["outbox_id"] == retried["outbox_id"]  # the refused row was not published again
+    found = store._outbox.find(claimed["outbox_id"], worker_name=WORKER, project_ref=f"work:project:{PROJECT}")
+    assert found is not None and found[1] == "refused"
+
+
+def test_a_stop_after_the_event_and_before_the_final_receipt_records_the_event_once(tmp_path, monkeypatch,
+                                                                                    attachment):
+    store = _store(tmp_path / "field")
+    original = SharedFieldStore._write_mail_idempotency
+
+    def stop_on_final(self, project_id, sender, key, row):
+        if row.get("admission") != "admitting":
+            raise Stop()
+        return original(self, project_id, sender, key, row)
+
+    monkeypatch.setattr(SharedFieldStore, "_write_mail_idempotency", stop_on_final)
+    with pytest.raises(Stop):
+        _send(store, attachment)
+    monkeypatch.undo()
+    resumed = _send(_store(tmp_path / "field"), attachment)
+    assert resumed["replayed"] is True
+    assert len(_events(store, resumed["message_ref"])) == 1
+    assert len(store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})) == 1

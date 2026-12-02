@@ -7175,30 +7175,40 @@ class SharedFieldStore:
 
     def _finish_remote_admission(
         self, project_id: str, sender: str, key: str, receipt: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        """Complete an admission that stopped after its "admitting" receipt: the same row and ref, once.
+    ) -> dict[str, Any] | None:
+        """Complete an admission that stopped after its "admitting" receipt, or release it.
 
-        Under the outbox lock, so it cannot race a relay moving the row: the row is published again only when it is
-        in no folder at all. A row the relay already leased, sent, ignored or refused stays where it is.
+        Everything runs under the outbox lock, the lock relay claims and settlements take, so no settlement can
+        interleave with this lookup, publication and receipt:
+        - a row in no folder is published again, the same row with the same ref;
+        - a row the relay leased or sent stays where it is, and the admission is finished;
+        - a row settled as not sent (refused or ignored) is never published again and its receipt is not restored:
+          the key is released, as settlement does, and None tells the caller this send is a new delivery.
         """
 
         row = dict(receipt.get("row") or {})
         if not row:
-            return {k: v for k, v in receipt.items() if k != "row"}
+            return {k: v for k, v in receipt.items() if k not in {"row", "admission"}}
         with exclusive_lock(self._outbox.lock):
-            if self._outbox.find(
+            found = self._outbox.find(
                 str(row.get("outbox_id") or ""), worker_name=sender, project_ref=str(row.get("project_ref") or "")
-            ) is None:
+            )
+            if found is not None and found[1] in {"refused", "ignored"}:
+                self._remove_mail_idempotency(project_id, sender, key)
+                return None
+            if found is None:
                 self._outbox.write_pending(row)
-        return self._complete_remote_admission(
-            project_id, sender, key, row, str(receipt.get("request_hash") or ""), str(receipt.get("message_id") or "")
-        )
+            return self._complete_remote_admission(
+                project_id, sender, key, row, str(receipt.get("request_hash") or ""),
+                str(receipt.get("message_id") or ""),
+            )
 
     def _complete_remote_admission(
         self, project_id: str, sender: str, key: str, row: Mapping[str, Any], request_hash: str, message_id: str
     ) -> dict[str, Any]:
-        """What every admitted remote mail records once its row is in the outbox, whether first or resumed:
-        the operator-response record of an operator reply, the final receipt, and the project event."""
+        """What every admitted remote mail records once its row is in the outbox, whether first or resumed: the
+        operator-response record of an operator reply, the project event (under a stable id, so a resumed admission
+        does not repeat it), and last the final receipt, which marks the admission complete."""
 
         mail = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
         recipient = str(mail.get("recipient") or "")
@@ -7217,6 +7227,16 @@ class SharedFieldStore:
                     "created_at": str(row.get("created_at") or ""),
                 },
             )
+        if project_id:
+            self._record_event_unlocked(
+                project_id,
+                event_id=f"mail-queued-{row.get('outbox_id')}",
+                kind="mail.queued_remote",
+                summary=f"{mail.get('kind')} from {sender} to {recipient} was queued for its host relay.",
+                actor=sender,
+                work_ref=str(mail.get("work_ref") or ""),
+                metadata={"message_ref": message_ref, "recipient": recipient},
+            )
         result = {
             "message_id": message_id,
             "message_ref": message_ref,
@@ -7228,15 +7248,6 @@ class SharedFieldStore:
             "created_at": str(row.get("created_at") or ""),
         }
         self._write_mail_idempotency(project_id, sender, key, result)
-        if project_id:
-            self._record_event_unlocked(
-                project_id,
-                kind="mail.queued_remote",
-                summary=f"{mail.get('kind')} from {sender} to {recipient} was queued for its host relay.",
-                actor=sender,
-                work_ref=str(mail.get("work_ref") or ""),
-                metadata={"message_ref": message_ref, "recipient": recipient},
-            )
         return result
 
     def mail_admission(self, project_id: str, *, sender: str, idempotency_key: str) -> dict[str, Any] | None:
@@ -7980,6 +7991,10 @@ class SharedFieldStore:
             receipt = self._read_mail_idempotency(
                 clean_project, clean_sender, key
             )
+            if receipt and receipt.get("admission") == "admitting":
+                # Resolve an unfinished admission first: finish it, or, when its row was already settled as not
+                # sent, release the key so this send is a new delivery (as after any refusal).
+                receipt = self._finish_remote_admission(clean_project, clean_sender, key, receipt)
             if receipt:
                 if receipt.get("request_hash") != request_hash:
                     raise DomainError(
@@ -7987,8 +8002,6 @@ class SharedFieldStore:
                         "The mail idempotency key was already used for different content.",
                         status=409,
                     )
-                if receipt.get("admission") == "admitting":
-                    receipt = self._finish_remote_admission(clean_project, clean_sender, key, receipt)
                 return {**receipt, "replayed": True}
             message_id = new_id("mail")
             message_created_at = utc_now()
@@ -8057,8 +8070,13 @@ class SharedFieldStore:
                  "outbox_id": outbox_id, "request_hash": request_hash, "created_at": message_created_at,
                  "row": row},
             )
-            self._outbox.write_pending(row)
-            result = self._complete_remote_admission(clean_project, clean_sender, key, row, request_hash, message_id)
+            # Under the outbox lock until the final receipt is written: a relay that settles the row as refused
+            # releases the key under this lock, so it can never release it before the receipt exists.
+            with exclusive_lock(self._outbox.lock):
+                self._outbox.write_pending(row)
+                result = self._complete_remote_admission(
+                    clean_project, clean_sender, key, row, request_hash, message_id
+                )
             advisory = self._body_advisory(str(mail.get("body") or ""))
             return {
                 **result,

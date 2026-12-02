@@ -285,10 +285,15 @@ same idempotency key finishes the same send instead of starting a second one:
 - the row is published again only when the relay has not already taken it,
   so a row it leased or sent is never put back;
 - then everything an ordinary send records: for a reply to the operator, the
-  record that lets the operator's message be settled, the final receipt and
-  the project event.
+  record that lets the operator's message be settled, and the project event
+  (once, under an id of its own), and last the final receipt.
 
-Until it is finished, the send does not count as sent.
+Until it is finished, the send does not count as sent. A refusal still lets
+the same key send again. A relay that refuses the row releases the key while
+holding the outbox lock, and the send keeps that lock from publishing the row
+to writing its final receipt, so the receipt can never bring a released key
+back. If a retry finds its row already refused or ignored, it releases the key
+itself and sends anew; that row is never published again.
 
 **A send names exactly one recipient.** `pb worker send --recipient` takes
 one value. Giving it twice with different values is refused before anything is
