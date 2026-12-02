@@ -64,7 +64,8 @@ def test_everything_resolves_with_its_release():
 @pytest.mark.parametrize(
     ("package", "system", "code"),
     [
-        (None, "darwin", "knowledge_package_missing"),
+        (None, "darwin", "knowledge_not_installed"),
+        (_package(error=_Unavailable("knowledge_package_missing", "no package folder")), "darwin", "knowledge_package_missing"),
         (_package(), "win32", "knowledge_platform_unsupported"),
         (_package(error=_Unavailable("knowledge_ui_missing", "no console at /home/x/ui")), "darwin", "knowledge_ui_missing"),
         (_package(release=""), "darwin", "knowledge_release_unknown"),
@@ -76,7 +77,7 @@ def test_each_missing_piece_is_named(package, system, code):
     assert caught.value.code == code
 
 
-@pytest.mark.parametrize(("installed", "pinned"), [("0.2.0", "0.2.0"), ("0.2.0.post1", "0.2.0"), ("0.2.0", "0.2.0.post3")])
+@pytest.mark.parametrize(("installed", "pinned"), [("0.2.0", "0.2.0"), ("0.2.0.post1", "0.2.0")])
 def test_a_post_release_is_the_same_release(installed, pinned):
     ki.check_release(ki.KnowledgeInstall(release=installed, **PATHS), pinned)
 
@@ -88,6 +89,8 @@ def test_a_post_release_is_the_same_release(installed, pinned):
         ("0.2.1", "0.2.0", "knowledge_release_mismatch"),
         ("0.2.0", "", "knowledge_release_unpinned"),
         ("0.2.0", "latest", "knowledge_release_invalid"),
+        # The card pins the bare release; a post-release pin is refused, as the board refuses it (W1062).
+        ("0.2.0", "0.2.0.post3", "knowledge_release_invalid"),
     ],
 )
 def test_a_release_other_than_the_pinned_one_is_refused_by_name(installed, pinned, code):
@@ -96,3 +99,21 @@ def test_a_release_other_than_the_pinned_one_is_refused_by_name(installed, pinne
     assert caught.value.code == code
     if code == "knowledge_release_mismatch":
         assert caught.value.details == {"installed": installed, "pinned": pinned}
+
+
+@pytest.mark.parametrize("code", ["knowledge_binary_missing", "knowledge_binary_not_executable"])
+def test_a_program_code_is_split_into_a_plain_code_and_the_program(code):
+    package = _package(error=_Unavailable(f"{code}:project-viewer", "project-viewer is not usable"))
+    with pytest.raises(DomainError) as caught:
+        _resolve(package)
+    assert caught.value.code == code
+    assert caught.value.details == {"program": "project-viewer"}
+
+
+def test_the_package_codes_this_module_passes_through_are_the_wheels_own():
+    # pb-knowledge-base's paths() (applications src/project-mgmt@1-0/wheel/pb_knowledge_base) raises
+    # these; a rename there must be made here too.
+    doc = ki.__doc__
+    for code in ("knowledge_package_missing", "knowledge_ui_missing", "knowledge_binary_missing",
+                 "knowledge_binary_not_executable", "knowledge_not_installed"):
+        assert f"``{code}``" in doc
