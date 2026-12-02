@@ -5318,6 +5318,7 @@ def _project_workspace(args: Any, config: Any, field: Any, identity: Any) -> tup
             "The host approves no work root, so this agent has no workspace: ask the operator to add one "
             "(`pb host configure --add-allow-root <path>`).",
         )
+    workspace = _project_folder(workspace, recorded, project_ref)
     # W368: the project's commit identity, the agent's alias and the project's email.
     # W371: the owner's My Card email when their GitHub key has answered; the
     # project's email stays the deploy-key fallback.
@@ -5997,14 +5998,34 @@ def _connect_project_command(args: Any, config: Any, field: Any, identity: Any) 
     }
 
 
-def _agent_workspace_for(config: Any, identity: Any) -> str:
+def _project_folder(workspace: str, channel: Any, project_ref: str) -> str:
+    """Where ``project_ref``'s clones, files block, wt/, rv/ and scratch/ live for this agent (W1060).
+
+    Every further project, and the first once migrated, has ``<alias>/<project>/``;
+    otherwise the agent's own folder. Every command that acts for a project resolves
+    its folder here, so connect-project, context, the files signals, the journal
+    and the sweep agree.
+    """
+
+    uses_project_folder = getattr(channel, "uses_project_folder", None)
+    if not (workspace and project_ref and callable(uses_project_folder) and uses_project_folder(project_ref)):
+        return workspace
+    from .host_config import project_workspace_folder
+
+    folder = project_workspace_folder(workspace, project_ref)
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _agent_workspace_for(config: Any, identity: Any, project_ref: str = "") -> str:
     recorded = config.worker(identity)
-    return agent_workspace(
+    workspace = agent_workspace(
         config,
         recorded=str(getattr(recorded, "working_directory", "") or ""),
         alias=str(getattr(recorded, "worker_alias", "") or ""),
         worker_name=identity.worker_name,
     )[0]
+    return _project_folder(workspace, recorded, project_ref)
 
 
 def _record_project_files_seen(config: Any, field: Any, identity: Any, project_ref: str) -> None:
@@ -6019,7 +6040,7 @@ def _record_project_files_seen(config: Any, field: Any, identity: Any, project_r
         identity.worker_name,
         project_id,
         files_revision=int(record.get("files_revision") or 0),
-        files=files_fingerprint(_agent_workspace_for(config, identity), record),
+        files=files_fingerprint(_agent_workspace_for(config, identity, project_ref), record),
     )
 
 
@@ -6062,7 +6083,8 @@ def _with_project_files_signals(received: dict[str, Any], config: Any, field: An
                 }
             )
         seen = field.read_project_files_seen(identity.worker_name, project_id)
-        changes = changed_files(seen, record, files_fingerprint(workspace, record))
+        project_workspace = _project_folder(workspace, config.worker(identity), project_ref)
+        changes = changed_files(seen, record, files_fingerprint(project_workspace, record))
         if changes:
             signals.append(
                 {
@@ -7382,6 +7404,14 @@ def _worker_journals(config: HostRelayConfig, args: Any) -> JournalWorkspace:
         alias=str(getattr(channel, "worker_alias", "") or ""),
         worker_name=identity.worker_name,
     )
+    # W1060: the journal clone of the project named, or of the one attended, in its folder.
+    project_ref = str(getattr(args, "project_ref", "") or "").strip()
+    if not project_ref and getattr(channel, "workspace_layout", ""):
+        try:
+            project_ref = _attended_project_ref(SharedFieldStore(config.field_root), identity.worker_name)
+        except DomainError:
+            project_ref = ""
+    workspace = _project_folder(workspace, channel, project_ref)
     return _journals_in(config, worker_name=identity.worker_name, workspace=workspace)
 
 
@@ -7448,12 +7478,7 @@ def _worker_project_context(
     # W1060: a project in its own folder (every further project, and the first once
     # migrated) keeps its clones, files block, wt/, rv/ and scratch/ in <alias>/<project>/.
     common_workspace = workspace
-    uses_project_folder = getattr(channel, "uses_project_folder", None)
-    if workspace and callable(uses_project_folder) and uses_project_folder(project_ref):
-        from .host_config import project_workspace_folder
-
-        workspace = project_workspace_folder(workspace, project_ref)
-        Path(workspace).mkdir(parents=True, exist_ok=True)
+    workspace = _project_folder(workspace, channel, project_ref)
     # W343: the journal and the project's pages are read from this worker's
     # own clone of the journal repository, never from a host checkout.
     journal_branch = next(
@@ -8653,6 +8678,23 @@ def _sweep_host(args: argparse.Namespace) -> tuple[Path | None, Any]:
     return (Path(directory) if directory else None), config
 
 
+def _sweep_project_folders(workspace: Path, config: Any, field: Any, identity: Any) -> list[Path]:
+    """The agent's project folders the sweep also inspects (W1060): each further project's, and the
+    first project's once migrated."""
+
+    channel = config.worker(identity) if config is not None else None
+    if channel is None:
+        return []
+    refs = set(getattr(channel, "project_profiles", {}) or {})
+    try:
+        worker = field.read_worker(identity.worker_name)
+    except DomainError:
+        worker = {}
+    refs |= {str(ref) for ref in worker.get("attended_project_refs") or [] if str(ref or "").strip()}
+    folders = {_project_folder(str(workspace), channel, ref) for ref in sorted(refs)}
+    return sorted(Path(folder) for folder in folders if folder and Path(folder) != Path(workspace))
+
+
 def _sweep_own_folder(config: Any, args: argparse.Namespace) -> str:
     """This agent's own folder under the agent workspace root, or empty.
 
@@ -8758,6 +8800,7 @@ def _workspace_sweep(field: Any, identity: Any, args: argparse.Namespace, *, app
     consumers = _sweep_item_consumers(field, identity, args)
     trees = workspace_sweep.inspect_workspace(
         workspace, registrations, protected=protected, measure=not only_ended, pins=pins,
+        project_folders=_sweep_project_folders(workspace, config, field, identity),
         generated=generated, consumers=consumers, only_ended=only_ended,
     )
     # W547: the published counts come from the whole inventory, before an
