@@ -134,15 +134,35 @@ def test_once_the_card_lists_none_the_block_comes_from_the_package(tmp_path):
 
 
 @pytest.mark.parametrize(("state", "words"), [("not_cloned", "clone it"), ("elsewhere", "another host"),
-                                              ("present", "no project area")])
+                                              ("missing", "pull the repository")])
 def test_a_package_not_readable_here_is_one_line_and_never_the_card(tmp_path, state, words):
     workspace = _workspace(tmp_path)
-    if state == "present":
-        _package(workspace, instructions=False)
     _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(),
                          knowledge_fields={"knowledge_state": state})
     text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
     assert f"(`{state}`)" in text and words in text and "@apps/" not in text
+
+
+def test_a_present_package_without_a_project_area_writes_no_block_review_f2(tmp_path):
+    """A new project: a package here but no project area yet; "and in case of new project even NONE"."""
+    workspace = _workspace(tmp_path)
+    _package(workspace, instructions=False)
+    (workspace / "AGENTS.md").write_text("# Mine\n", encoding="utf-8")
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(),
+                                 knowledge_fields={"knowledge_state": "present"})
+    assert state["state"] == "none"
+    assert (workspace / "AGENTS.md").read_text(encoding="utf-8") == "# Mine\n"
+    assert not (workspace / "CLAUDE.md").exists()
+
+
+@pytest.mark.parametrize("state", ["present", "elsewhere"])
+def test_a_host_location_with_no_card_files_keeps_the_cards_behaviour_review_f1(tmp_path, state):
+    """Amendment 1, F1: a host: location is never read as a package here; no card files means no block."""
+    workspace = _workspace(tmp_path)
+    result = _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge("host:build-1:~/k"),
+                                  knowledge_fields={"knowledge_state": state})
+    assert result.get("source") != "package"
+    assert not (workspace / "AGENTS.md").exists()
 
 
 def test_no_files_and_no_location_writes_no_block(tmp_path):

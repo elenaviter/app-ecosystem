@@ -7769,7 +7769,6 @@ def _procedure_targets(args: Any) -> tuple[list[str], str]:
 
 # W1066: why a project's package cannot be read here, by W1063 state, for the one line the block then holds.
 _PACKAGE_ABSENT_REASONS = {
-    "present": "the package has no project area (wiki/project/instructions.md) yet.",
     "missing": "the folder is not in this agent's clone; pull the repository.",
     "not_cloned": "this agent has no clone of its repository; clone it into this workspace.",
     "elsewhere": "it is a folder on another host, read only there.",
@@ -7813,12 +7812,17 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
             return {"state": state["state"], "written": state["written"]} if state["written"] else {}
         listed = [row for row in files.get("files") or [] if isinstance(row, Mapping)]
         location = str((knowledge or {}).get("location") or "").strip() if (knowledge or {}).get("known") else ""
-        if not listed and location:
+        # Only a git: package is read here; a host: location keeps the card's behaviour (amendment 1, F1).
+        if not listed and location.startswith("git:"):
             area = read_project_area(workspace, knowledge or {})
+            state_name = str((knowledge_fields or {}).get("knowledge_state") or "missing")
             if area is not None:
                 body = render_package_body(area, runtime_kind, location=location)
+            elif state_name in ("present", "unset"):
+                # A package here without a project area yet (a new project): no block, as with no files at all
+                # (operator, 2026-10-13: "and in case of new project even NONE").
+                body = ""
             else:
-                state_name = str((knowledge_fields or {}).get("knowledge_state") or "missing")
                 body = render_package_absent_body(
                     location=location, state=state_name,
                     reason=_PACKAGE_ABSENT_REASONS.get(state_name, "it is not readable from this host."))

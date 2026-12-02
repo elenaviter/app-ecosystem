@@ -145,10 +145,13 @@ Claude Code workspace's CLAUDE.md) from the package:
   links. *Further files* holds every other page under `wiki/project/` and
   every `SKILL.md` under `skills/*/project/`, each with its `summary`.
 - **When this agent cannot read the package** (`not_cloned`, `missing`,
-  `elsewhere`, or a package without `wiki/project/instructions.md`), the block
-  is one line naming the location and why. It never falls back to the card,
-  because a moved card has nothing left there.
+  `elsewhere`, a host or index state), the block is one line naming the
+  location and why. It never falls back to the card, because a moved card has
+  nothing left there.
+- **A package here without `wiki/project/instructions.md`** (a new project) gets
+  no block, as a project with no files at all.
 
-A `host:` location keeps its files on the card. Its package is readable on one
-machine only, and every other agent still needs the project's instructions.
+A `host:` location keeps its files on the card, and the card's rule applies to
+it: its package is readable on one machine only, and every other agent still
+needs the project's instructions.
 
