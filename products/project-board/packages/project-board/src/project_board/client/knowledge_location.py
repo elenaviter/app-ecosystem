@@ -105,6 +105,10 @@ def parse_location(uri: str) -> Location:
 
 # W1066 (amendment 1, F2): once the card's files move into a git: package, its hosts index is here, under the
 # package's project area.
+# W1082 finding 1: the data location is the package's project root, holding project.yaml and data/; the knowledge
+# (ontology/, wiki/, skills/) is under data/ (the package's knowledge/model.md, "data/ by convention"; the project
+# root is "the folder that holds data/"). Every path into the knowledge goes through PACKAGE_DATA.
+PACKAGE_DATA = PurePosixPath("data")
 PACKAGE_HOSTS_INDEX = PurePosixPath("wiki/project/environment/hosts/hosts.yaml")
 
 
@@ -136,7 +140,7 @@ def hosts_index_path(workspace: str, record: Mapping[str, Any]) -> Path | None:
         parsed = parse_location(location)
     except DomainError:
         return None
-    local = Path(workspace) / parsed.alias / parsed.path / PACKAGE_HOSTS_INDEX
+    local = Path(workspace) / parsed.alias / parsed.path / PACKAGE_DATA / PACKAGE_HOSTS_INDEX
     return local if local.is_file() else None
 
 

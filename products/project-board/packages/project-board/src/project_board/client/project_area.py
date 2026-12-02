@@ -24,6 +24,8 @@ from typing import Any, Mapping
 
 import yaml
 
+from .knowledge_location import PACKAGE_DATA
+
 PROJECT_AREA = PurePosixPath("wiki/project")
 INSTRUCTIONS = PROJECT_AREA / "instructions.md"
 MAX_FURTHER = 200
@@ -39,8 +41,8 @@ class AreaItem:
 
 @dataclass(frozen=True)
 class ProjectArea:
-    root: Path              # the package root in this agent's workspace
-    local_root: PurePosixPath  # the same, relative to the workspace (``<alias>/<path>``)
+    root: Path              # the package's knowledge root (``<project root>/data``) in this agent's workspace
+    local_root: PurePosixPath  # the same, relative to the workspace (``<alias>/<path>/data``)
     read_first: tuple[AreaItem, ...]
     further: tuple[AreaItem, ...]
 
@@ -110,7 +112,9 @@ def read_project_area(workspace: str, knowledge: Mapping[str, Any]) -> ProjectAr
     located = git_package_root(workspace, knowledge)
     if located is None:
         return None
-    root, local_root = located
+    project_root, project_local = located
+    # The knowledge sits under data/ in the project root (W1082 finding 1); paths are relative to it.
+    root, local_root = project_root / PACKAGE_DATA, project_local / PACKAGE_DATA
     instructions = root / INSTRUCTIONS
     if not instructions.is_file():
         return None
