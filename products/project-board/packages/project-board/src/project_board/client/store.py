@@ -8080,15 +8080,16 @@ class SharedFieldStore:
             # Admission is two writes, the outbox row and then the receipt. A stop between them let a retry mint
             # a fresh source ref, which the board deduplicates separately (W1067 review of #1018). So the receipt
             # is written first as "admitting" and holds the row: a retry republishes this same row, or finds it.
-            self._write_mail_idempotency(
-                clean_project, clean_sender, key,
-                {"admission": "admitting", "message_id": message_id, "message_ref": message_ref,
-                 "outbox_id": outbox_id, "request_hash": request_hash, "created_at": message_created_at,
-                 "row": row},
-            )
-            # Under the outbox lock until the final receipt is written: a relay that settles the row as refused
-            # releases the key under this lock, so it can never release it before the receipt exists.
+            # All of it, from the admitting receipt to the final one, is under the outbox lock: a relay settlement
+            # releases a key under this lock, so a late release of an older row can neither run between them nor
+            # remove this delivery's admitting receipt (review of #1020 at 8bcbc6d3).
             with exclusive_lock(self._outbox.lock):
+                self._write_mail_idempotency(
+                    clean_project, clean_sender, key,
+                    {"admission": "admitting", "message_id": message_id, "message_ref": message_ref,
+                     "outbox_id": outbox_id, "request_hash": request_hash, "created_at": message_created_at,
+                     "row": row},
+                )
                 self._outbox.write_pending(row)
                 result = self._complete_remote_admission(
                     clean_project, clean_sender, key, row, request_hash, message_id
@@ -13978,9 +13979,10 @@ class SharedFieldStore:
                     project_id = parse_ref(project_ref).object_id if project_ref else ""
                     # Only this row's receipt: after a refusal the key may already name a newer delivery, and an old
                     # row's late settlement must never release that one (review of app-ecosystem#1020).
-                    receipt = self._read_mail_idempotency(project_id, worker_name, key) or {}
-                    named = str(receipt.get("outbox_id") or (receipt.get("row") or {}).get("outbox_id") or "")
-                    if not named or named == str(row.get("outbox_id") or ""):
+                    receipt = self._read_mail_idempotency(project_id, worker_name, key)
+                    named = str((receipt or {}).get("outbox_id") or ((receipt or {}).get("row") or {}).get("outbox_id") or "")
+                    # No receipt: nothing to release. A receipt naming no row (an old one) is this row's.
+                    if receipt and (not named or named == str(row.get("outbox_id") or "")):
                         self._remove_mail_idempotency(
                             project_id, worker_name, key
                         )

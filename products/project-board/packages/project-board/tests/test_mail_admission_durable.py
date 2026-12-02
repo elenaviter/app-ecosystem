@@ -349,3 +349,69 @@ def test_an_old_rows_late_release_leaves_a_newer_deliverys_receipt_alone(tmp_pat
     store._release_outbox_idempotency({**old, "state": "refused"})  # the old row's release, late
     receipt = store.mail_admission(PROJECT, sender=WORKER, idempotency_key=KEY)
     assert receipt is not None and receipt["outbox_id"] == newer["outbox_id"]
+
+
+def test_a_late_release_overlapping_a_new_admission_never_removes_its_admitting_receipt(tmp_path, monkeypatch,
+                                                                                        attachment):
+    """codex-app@e-home (8bcbc6d3): an old row's release reads the key, then removes it. A new admission whose
+    admitting receipt landed between the two lost its durable record; if its sender then stopped after
+    publishing, a retry made a second delivery. The admitting write is under the outbox lock the release holds."""
+
+    store = _store(tmp_path / "field")
+    _send(store, attachment)
+    [old] = store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})
+    _settle_and_leave_the_lease(store, monkeypatch, old["outbox_id"], "refused")
+    store._remove_mail_idempotency(PROJECT, WORKER, KEY)  # the key is free: the next send is a new delivery
+
+    read_done, proceed = threading.Event(), threading.Event()
+    original_read = SharedFieldStore._read_mail_idempotency
+
+    def paused_read(self, project_id, sender, key):
+        value = original_read(self, project_id, sender, key)
+        if threading.current_thread().name == "late-release":
+            read_done.set()
+            proceed.wait(timeout=5)  # the release pauses between its read and its delete
+        return value
+
+    monkeypatch.setattr(SharedFieldStore, "_read_mail_idempotency", paused_read)
+    def late_release():
+        from project_board.client.io import exclusive_lock
+
+        with exclusive_lock(store._outbox.lock):  # as settle_outbox and mark_routed_mail_refused hold it
+            store._release_outbox_idempotency({**old, "state": "refused"})
+
+    release = threading.Thread(target=late_release, name="late-release")
+    release.start()
+    assert read_done.wait(timeout=5)
+
+    stopped = {}
+
+    def send_then_stop():
+        original_complete = SharedFieldStore._complete_remote_admission
+
+        def stop(self, *args, **kwargs):
+            raise Stop()  # the sender stops after publishing its row, before the final receipt
+
+        monkeypatch.setattr(SharedFieldStore, "_complete_remote_admission", stop)
+        try:
+            _send(_store(tmp_path / "field"), attachment)
+        except Stop:
+            stopped["yes"] = True
+        finally:
+            monkeypatch.setattr(SharedFieldStore, "_complete_remote_admission", original_complete)
+
+    sender = threading.Thread(target=send_then_stop, name="new-sender")
+    sender.start()
+    sender.join(timeout=0.5)
+    assert sender.is_alive()  # it waits for the outbox lock the release holds
+    proceed.set()
+    release.join(timeout=10)
+    sender.join(timeout=10)
+    monkeypatch.undo()
+    assert stopped == {"yes": True}
+
+    # The new delivery's admitting receipt survived the late release: a retry finishes that same delivery.
+    resumed = _send(_store(tmp_path / "field"), attachment)
+    assert resumed["replayed"] is True
+    rows = [row for row in store.pull_outbox(relay_id="relay-02", kinds={"mail.route"})]
+    assert [row["payload"]["source_message_ref"] for row in rows] == [resumed["message_ref"]]
