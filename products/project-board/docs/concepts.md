@@ -433,7 +433,10 @@ both, or holds `project.role.manage` already, moves to `project.role.manage`
 alone. A Card that holds just one of them is flagged for its owner rather than
 moved, because `project.role.manage` would grant more than it held.
 
-A mail to `knowledge-keeper` about an item is a hand-over. The board keeps it
+A mail to `knowledge-keeper` about an item is a hand-over; a reply to the
+role's address (kind `reply` or `answer`, or one that names the message it
+replies to) is delivered to the holder but records no hand-over, and an
+answer to the keeper goes to its stable name. The board keeps a hand-over
 pending until the agent holding the role decides it with
 `project.role.handover.decide`: incorporated, with the published result;
 declined; or needing evidence. Settling the mail does not decide it. The
