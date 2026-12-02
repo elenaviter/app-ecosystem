@@ -634,7 +634,7 @@ def limit_state_line(state: Mapping[str, Any] | None) -> str:
     """One short line for a status bar: what the limit is and when it resets."""
 
     if not isinstance(state, Mapping) or not state:
-        return "limit unknown"
+        return "usage unknown"
     kind = str(state.get("kind") or KIND_UNKNOWN)
     resets = str(state.get("resets_at") or "")
     when = f", resets {resets[11:16]}Z" if len(resets) >= 16 else ""
@@ -647,7 +647,9 @@ def limit_state_line(state: Mapping[str, Any] | None) -> str:
     if kind == KIND_RATE_LIMITED:
         window = _reached_label(state)
         detail = " (" + window + ")" if window else ""
-        return "rate limited" + detail + when
+        # W1074: the reading says whether paid credits could take over; say so when they cannot.
+        credits = ", no paid credits" if state.get("credits_available") is False else ""
+        return "rate limited" + detail + when + credits
     if kind == KIND_OK:
         if state.get("capacity_source") == "paid_credits":
             suffix = "; same-session receive pending" if reached == "capacity_available_receive_pending" else ""
@@ -660,7 +662,7 @@ def limit_state_line(state: Mapping[str, Any] | None) -> str:
             return "capacity available; receive observed, handling separate"
         windows = limit_windows_line(state)
         return "usage ok (" + windows + ")" if windows else "usage ok"
-    return "limit unknown"
+    return "usage unknown"
 
 
 def qualify_limit_state(
@@ -787,6 +789,14 @@ def merge_codex_quota(
         # with the credit reader's older copy of those windows.
         candidate["windows"] = windows
     if age > QUOTA_FRESH_SECONDS:
+        # W1074: a measured exhaustion ends at its reset, not when the reading
+        # ages. The relay refreshes only on the wake path, so an idle agent
+        # that is out of usage would otherwise read "unknown" two minutes
+        # after it was measured, and the board showed it as available.
+        # Paid credits bought meanwhile show on the next reading.
+        resets = _utc(candidate.get("resets_at"))
+        if candidate.get("kind") in (KIND_RATE_LIMITED, KIND_OUT_OF_TOKENS) and resets and resets > current_time:
+            return {**candidate, "reading_stale": True}
         # Do not resurrect an older exhausted rollout as if it were the latest
         # provider measurement. Stale positive capacity is unknown, not ok.
         return {**observation, "kind": KIND_UNKNOWN, "reached": "quota_read_stale", "resets_at": ""}

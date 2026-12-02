@@ -84,20 +84,13 @@ coordinator is refused.
 A photo or a document rides the reply or message as its attachment, checked
 like a board upload. Other kinds (video, stickers) are refused, with the reason.
 
-A **voice note** or an **audio file** never reaches an agent. Operator,
-2026-12-01, verbatim: "we do not promote audio to conversation. i mean if
-audio is sent that is alwaus should result in the transcript response to a
-client from whre it came".
-
-- The bot replies to the voice note with "Transcribing…".
-- A transcriber agent claims the job (`voice.job.claim`) and attaches its text
-  (`voice.transcript.attach`). The bot then edits its reply into the text, in
-  monospace so a tap copies it. A text of at most 256 characters also gets a
-  **Copy** button.
-- The person sends the text as an ordinary message if they want an agent to
-  read it.
-- If no transcriber claims the job within ten minutes, the reply says so. The
-  text still replaces it if a transcriber takes the job later.
+A **voice note** or an **audio file** is not handled. The board does not
+transcribe it, and it never reaches an agent. The bot answers plainly, for
+example "Voice notes aren't handled here. Dictate your message as text
+instead." Telegram's own dictation, on phone and desktop, covers voice input.
+Operator, 2026-12-01, verbatim: "i used telegram on desktop and it has that
+option in desktop as well. regarding the voice note. yes, lets say its not
+handled."
 
 ## Reply in the originating channel
 
