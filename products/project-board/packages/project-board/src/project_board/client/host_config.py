@@ -46,13 +46,14 @@ def _project_profiles(value: Any, *, base: Any) -> dict[str, str]:
     return result
 
 
-def _attended_projects(value: Any, profiles: Mapping[str, str]) -> tuple[str, ...]:
+def _attended_projects(value: Any, profiles: Mapping[str, str] | Sequence[str], *,
+                       field_name: str = "worker.project_profiles_attended") -> tuple[str, ...]:
     if value is None:
         return ()
     if not isinstance(value, (list, tuple)) or any(str(item) not in profiles for item in value):
         raise DomainError(
             "work_relay_config_invalid",
-            "worker.project_profiles_attended lists only projects that have a profile.",
+            f"{field_name} lists only projects that have a profile and were attended.",
         )
     return tuple(sorted({str(item) for item in value}))
 
@@ -243,6 +244,9 @@ class WorkerChannelConfig:
     # W1060 R1: the further projects the board has shown this agent attending. A
     # project that leaves this set (the owner's unlink) has its profile removed.
     project_profiles_attended: tuple[str, ...] = ()
+    # Attended projects one successful attendance read did not show. A second
+    # consecutive such read forgets the profile; one partial read never does.
+    project_profiles_absent: tuple[str, ...] = ()
 
     def all_profiles(self) -> tuple[str, ...]:
         return (self.profile, *self.project_profiles.values())
@@ -303,6 +307,9 @@ class WorkerChannelConfig:
         )
         result = replace(result, project_profiles_attended=_attended_projects(
             value.get("project_profiles_attended"), result.project_profiles))
+        result = replace(result, project_profiles_absent=_attended_projects(
+            value.get("project_profiles_absent"), result.project_profiles_attended,
+            field_name="worker.project_profiles_absent"))
         return result
 
     def to_mapping(self) -> dict[str, Any]:
@@ -326,6 +333,11 @@ class WorkerChannelConfig:
             **(
                 {"project_profiles_attended": list(self.project_profiles_attended)}
                 if self.project_profiles_attended
+                else {}
+            ),
+            **(
+                {"project_profiles_absent": list(self.project_profiles_absent)}
+                if self.project_profiles_absent
                 else {}
             ),
         }
@@ -1491,11 +1503,13 @@ def observe_worker_project_attendance(
 ) -> list[str]:
     """Follow the board's authoritative attendance for this session's further projects (W1060 R1).
 
-    A further project the board shows attending is marked attended. One that was
-    attended and is no longer (the owner unlinked the agent, which also revokes its
-    Card) has its profile forgotten, freeing the slot without anyone's step. A
-    project confirmed but not yet linked is not attended, so it is kept. Returns the
-    projects whose profile was removed.
+    Called only with a successful read. A further project the board shows attending
+    is marked attended. One that was attended and is missing from two consecutive
+    reads (the owner unlinked the agent, which also revokes its Card) has its profile
+    forgotten, freeing the slot without anyone's step; missing from one read only
+    marks it, since a partial read must never cost a Card the owner would have to
+    consent to again. A project confirmed but not yet linked is not attended, so it
+    is kept. Returns the projects whose profile was removed.
     """
 
     path = Path(config_path).expanduser().resolve()
@@ -1507,15 +1521,19 @@ def observe_worker_project_attendance(
         if existing is None or not existing.project_profiles:
             return []
         attended = set(existing.project_profiles_attended)
-        left = sorted(project for project in attended if project not in current)
+        missing = {project for project in attended if project not in current}
+        left = sorted(missing & set(existing.project_profiles_absent))
         now_attended = {project for project in existing.project_profiles if project in current}
         new_attended = tuple(sorted((attended - set(left)) | now_attended))
-        if not left and new_attended == existing.project_profiles_attended:
+        new_absent = tuple(sorted(missing - set(left)))
+        if (not left and new_attended == existing.project_profiles_attended
+                and new_absent == existing.project_profiles_absent):
             return []
         updated = replace(
             existing,
             project_profiles={key: item for key, item in existing.project_profiles.items() if key not in left},
             project_profiles_attended=new_attended,
+            project_profiles_absent=new_absent,
         )
         value["workers"] = [
             updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
@@ -1559,6 +1577,7 @@ def remove_worker_project_profile(
             existing,
             project_profiles={key: item for key, item in existing.project_profiles.items() if key != project},
             project_profiles_attended=tuple(item for item in existing.project_profiles_attended if item != project),
+            project_profiles_absent=tuple(item for item in existing.project_profiles_absent if item != project),
         )
         value["workers"] = [
             updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
