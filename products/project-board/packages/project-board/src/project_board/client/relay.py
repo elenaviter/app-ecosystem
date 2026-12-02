@@ -6076,7 +6076,13 @@ def _request_client(session: Any, request: Mapping[str, Any]) -> Any:
     if str(request.get("action") or "") == CARD_CONFIRM_ACTION:
         return own
     project_clients = getattr(session, "project_clients", None) or {}
-    return project_clients.get(str(request.get("object_ref") or ""), own)
+    object_ref = str(request.get("object_ref") or "")
+    if object_ref in project_clients:
+        return project_clients[object_ref]
+    # A call about this worker (for example its estimate) that names one project goes with that project's Card.
+    payload = request.get("payload")
+    named = str(payload.get("project_ref") or "") if isinstance(payload, Mapping) else ""
+    return project_clients.get(named, own)
 
 
 @dataclass

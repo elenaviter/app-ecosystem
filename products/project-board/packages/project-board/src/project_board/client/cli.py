@@ -1232,6 +1232,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     command.add_argument("--note", default="", help="One line naming the work, required with a time.")
     command.add_argument("--clear", action="store_true", help="Clear the estimate: the work is done.")
+    command.add_argument(
+        "--project-ref",
+        default="",
+        help="State the estimate for one project this agent attends; without it, the agent-level estimate.",
+    )
 
     command = worker_commands.add_parser(
         "info",
@@ -6209,14 +6214,17 @@ def _busy_until_payload(args: Any) -> dict[str, Any]:
             "work_worker_estimate_arguments",
             "Give the UTC time you expect to finish by, with --note, or --clear.",
         )
+    # W1060: an estimate may name one attended project; the relay then sends it with that
+    # project's own Card, which the board requires for a further project.
+    project = {"project_ref": str(args.project_ref).strip()} if str(getattr(args, "project_ref", "") or "").strip() else {}
     if args.clear:
-        return {"busy_until": ""}
+        return {"busy_until": "", **project}
     if not str(args.note or "").strip():
         raise DomainError(
             "work_worker_estimate_note_required",
             "An estimate names the work in one line: pass --note.",
         )
-    return {"busy_until": args.until, "note": _prose_from(args.note, None)}
+    return {"busy_until": args.until, "note": _prose_from(args.note, None), **project}
 
 
 def _worker_command(args: Any) -> dict[str, Any]:

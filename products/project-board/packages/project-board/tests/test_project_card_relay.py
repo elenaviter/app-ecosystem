@@ -139,3 +139,22 @@ def test_a_new_project_card_reopens_the_channel_session(tmp_path):
         assert not supervisor._session_matches(host, with_b, session, require_card=False)
     finally:
         supervisor._store_executors.shutdown()
+
+
+def test_a_worker_call_naming_a_further_project_carries_that_projects_card():
+    own, b_client = object(), object()
+    session = _session(own, {B: b_client})
+    estimate = {"action": "worker.estimate", "object_ref": "work:worker:self",
+                "payload": {"busy_until": "2026-12-02T05:00Z", "note": "x", "project_ref": B}}
+    assert _request_client(session, estimate) is b_client
+    assert _request_client(session, {**estimate, "payload": {"busy_until": ""}}) is own
+
+
+def test_busy_until_names_the_project_it_is_for():
+    args = cli.build_parser().parse_args(
+        ["worker", "busy-until", "2026-12-02T05:00Z", "--note", "on it", "--project-ref", B])
+    assert cli._busy_until_payload(args) == {"busy_until": "2026-12-02T05:00Z", "note": "on it", "project_ref": B}
+    cleared = cli.build_parser().parse_args(["worker", "busy-until", "--clear", "--project-ref", B])
+    assert cli._busy_until_payload(cleared) == {"busy_until": "", "project_ref": B}
+    plain = cli.build_parser().parse_args(["worker", "busy-until", "--clear"])
+    assert cli._busy_until_payload(plain) == {"busy_until": ""}
