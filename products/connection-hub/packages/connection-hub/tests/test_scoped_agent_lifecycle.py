@@ -1,0 +1,208 @@
+"""W1060: an agent's further projects each have their own Card.
+
+The first project keeps the agent's own Card, linked and unlinked as today
+(``attach_agent`` / ``detach_agent``). For each further project the owner
+consents to a new Card, and the owner's own link, ``attach_scoped_agent``,
+binds it under that project's Control P and stamps P's project as its scope.
+Leaving that project ends the Card (``revoke_scoped_agent``), and when the
+owner leaves the project every Card scoped to it ends in the same decision.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from connection_hub.delegated_credentials.agent_lifecycle_plan import (
+    AGENT_ATTACH_SCOPED_OPERATION, AGENT_REVOKE_SCOPED_OPERATION, ATTACH_AGENT, ATTACH_SCOPED_AGENT,
+    AUDIT_KEY, DETACH_AGENT, REVOKE_REPLACED_AGENT, REVOKE_SCOPED_AGENT,
+)
+from connection_hub.delegated_credentials.card_lifecycle_plan import plan_card_lifecycle
+from connection_hub.delegated_credentials.cards.card_group import validate_group_candidate
+from connection_hub.delegated_credentials.cards.lifecycle_plan_operation import UPDATE_STEPS, plan_steps
+from connection_hub.delegated_credentials.cards.model import (
+    CARD_STATE_ACTIVE, CARD_STATE_REVOKED, CardAuthority, ControlCardBinding,
+)
+from connection_hub.delegated_credentials.cards.store import subject_hash_for
+from connection_hub.delegated_credentials.project_authorization import (
+    PROJECT_AGENT_CARD_ATTACH_SCOPED, PROJECT_AGENT_CARD_REVOKE_SCOPED, PROJECT_PERSON_CONTROL_OPERATIONS,
+    LifecyclePlanAuthorization, LifecyclePlanAuthorizationRequest, ProjectAuthorizationDecision,
+    ProjectControlLocator,
+)
+from connection_hub.delegated_credentials.project_identity_lifecycle import new_project_person_my_card
+from test_w578_card_lifecycle_plan import CREATOR, PROJECT, REQUEST, TARGET, _c, _Host, _p
+
+OTHER_PROJECT = "work:project:another"
+FAR = 4_000_000_000
+AGENT_STEPS = {ATTACH_AGENT, DETACH_AGENT, ATTACH_SCOPED_AGENT, REVOKE_SCOPED_AGENT, REVOKE_REPLACED_AGENT}
+
+
+def _card(access_id: str, *, owner: str = TARGET, scope: str = "", bound_under=None, **changes) -> CardAuthority:
+    card = CardAuthority(access_id=access_id, client_id="synthetic-client-" + access_id, grantor_subject=owner,
+                         delegate_subject="integration:synthetic-worker", source="oauth",
+                         card_kind="automation", card_revision=2, expires_at=FAR, scope_ref=scope)
+    if bound_under is not None:
+        card = dataclasses.replace(card, card_revision=3, control_card=ControlCardBinding(
+            control_id=bound_under.access_id, issuer_ref=bound_under.issuer_ref,
+            issuer_kind=bound_under.issuer_kind, issuer_label=bound_under.issuer_label,
+            manage_url=bound_under.manage_url, control_revision=bound_under.card_revision,
+            holder_subject=bound_under.grantor_subject))
+    return dataclasses.replace(card, **changes) if changes else card
+
+
+def _step(kind: str, card: CardAuthority, parent: CardAuthority | None = None) -> dict:
+    value = {"kind": kind, "target_subject": "card:" + card.access_id, "access_id": card.access_id,
+             "subject_hash": subject_hash_for(card.grantor_subject), "original_revision": 0}
+    if kind in {ATTACH_AGENT, ATTACH_SCOPED_AGENT}:
+        value["parent"] = {"access_id": parent.access_id, "holder_subject": parent.grantor_subject}
+    return value
+
+
+def _remove(card: CardAuthority) -> dict:
+    return {"kind": "remove_person", "target_subject": TARGET, "access_id": card.access_id,
+            "subject_hash": subject_hash_for(card.grantor_subject), "original_revision": card.card_revision}
+
+
+async def _plan(host, updates, parent, *, actor: str):
+    steps = plan_steps([], updates)
+    request = LifecyclePlanAuthorizationRequest(actor_subject=actor, project_ref=PROJECT, request_id=REQUEST,
+                                                request_digest="a" * 64, steps=steps)
+    locator = ProjectControlLocator(parent.access_id, parent.grantor_subject)
+    authorization = LifecyclePlanAuthorization(request=request, decisions=tuple(
+        (step.ref, ProjectAuthorizationDecision.allow(
+            request.step_request(step), delegable_grants=("work:admin",), platform_admin=True,
+            project_control=locator if raw["kind"] in AGENT_STEPS else None))
+        for step, raw in zip(steps, updates)))
+    return await plan_card_lifecycle(host, project_ref=PROJECT, creations=[], updates=updates,
+                                     actor_subject=actor, actor_kind="caller", request_id=REQUEST,
+                                     authorization=authorization)
+
+
+def _refused(result, code: str) -> None:
+    assert result["ok"] is False and result["error"] == code, result
+
+
+def _members(result) -> dict:
+    return {member["access_id"]: member for member in result["plan"]["candidate_value"]["cards"]}
+
+
+def test_the_steps_have_their_own_project_operations():
+    assert UPDATE_STEPS[ATTACH_SCOPED_AGENT] == AGENT_ATTACH_SCOPED_OPERATION == PROJECT_AGENT_CARD_ATTACH_SCOPED
+    assert UPDATE_STEPS[REVOKE_SCOPED_AGENT] == AGENT_REVOKE_SCOPED_OPERATION == PROJECT_AGENT_CARD_REVOKE_SCOPED
+    assert {PROJECT_AGENT_CARD_ATTACH_SCOPED, PROJECT_AGENT_CARD_REVOKE_SCOPED} <= PROJECT_PERSON_CONTROL_OPERATIONS
+
+
+@pytest.mark.asyncio
+async def test_the_owner_links_a_further_project_with_a_new_card_and_stamps_its_scope():
+    p = _p()
+    first = _card("first-card", bound_under=_p())  # the agent's own Card, already in a first project
+    new = _card("new-card")
+    result = await _plan(_Host(p, first, new), [_step(ATTACH_SCOPED_AGENT, new, p)], p, actor=TARGET)
+    assert result["ok"] is True, result
+    member = _members(result)[new.access_id]
+    assert member["action"] == "attach"
+    linked = CardAuthority.from_mapping(member["candidate"])
+    assert linked.scope_ref == PROJECT and linked.control_card.control_id == p.access_id
+    assert linked.state == CARD_STATE_ACTIVE and linked.card_revision == new.card_revision + 1
+    assert linked.provenance[AUDIT_KEY]["action"] == ATTACH_SCOPED_AGENT
+    assert first.access_id not in _members(result)  # linking a second project leaves the first Card unchanged
+    validate_group_candidate(result["plan"]["candidate_value"], reads=result["plan"]["reads"])
+
+
+@pytest.mark.asyncio
+async def test_only_the_cards_owner_may_link_a_further_project():
+    p = _p()
+    new = _card("new-card")
+    _refused(await _plan(_Host(p, new), [_step(ATTACH_SCOPED_AGENT, new, p)], p, actor=CREATOR), "agent_plan_scoped_actor_not_owner")
+
+
+@pytest.mark.parametrize("card", [
+    _card("bound-card", bound_under=_p()),
+    _card("scoped-card", scope=OTHER_PROJECT),
+    _card("once-linked", provenance={AUDIT_KEY: {"action": "detach_agent"}}),
+])
+@pytest.mark.asyncio
+async def test_a_further_project_needs_a_new_card_of_the_owners_consent(card):
+    p = _p()
+    _refused(await _plan(_Host(p, card), [_step(ATTACH_SCOPED_AGENT, card, p)], p, actor=TARGET), "agent_plan_scoped_card_not_new")
+
+
+@pytest.mark.asyncio
+async def test_the_first_project_keeps_todays_unscoped_link():
+    p = _p()
+    own = _card("own-card")
+    result = await _plan(_Host(p, own), [_step(ATTACH_AGENT, own, p)], p, actor=CREATOR)
+    linked = CardAuthority.from_mapping(_members(result)[own.access_id]["candidate"])
+    assert linked.scope_ref == "" and linked.control_card.control_id == p.access_id
+
+
+@pytest.mark.parametrize("kind", [ATTACH_AGENT, DETACH_AGENT, REVOKE_REPLACED_AGENT])
+@pytest.mark.asyncio
+async def test_a_scoped_card_is_never_merely_linked_unlinked_or_replaced(kind):
+    p = _p()
+    scoped = _card("scoped-card", scope=PROJECT, bound_under=p)
+    _refused(await _plan(_Host(p, scoped), [_step(kind, scoped, p)], p, actor=TARGET), "agent_plan_scoped_card_step_invalid")
+
+
+@pytest.mark.asyncio
+async def test_leaving_a_further_project_ends_its_card():
+    p = _p()
+    scoped = _card("scoped-card", scope=PROJECT, bound_under=p)
+    result = await _plan(_Host(p, scoped), [_step(REVOKE_SCOPED_AGENT, scoped)], p, actor=CREATOR)
+    assert result["ok"] is True, result
+    member = _members(result)[scoped.access_id]
+    ended = CardAuthority.from_mapping(member["candidate"])
+    assert member["action"] == "revoke"
+    assert ended.state == CARD_STATE_REVOKED and ended.control_card is None and ended.scope_ref == PROJECT
+
+
+@pytest.mark.parametrize("card", [_card("own-card", bound_under=_p()), _card("other-scope", scope=OTHER_PROJECT)])
+@pytest.mark.asyncio
+async def test_only_a_card_scoped_to_this_project_is_ended_by_leaving_it(card):
+    p = _p()
+    _refused(await _plan(_Host(p, card), [_step(REVOKE_SCOPED_AGENT, card)], p, actor=CREATOR), "agent_plan_scoped_card_scope_mismatch")
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_unlink_of_an_ended_scoped_card_is_already_applied():
+    p = _p()
+    ended = _card("scoped-card", scope=PROJECT, state=CARD_STATE_REVOKED)
+    _refused(await _plan(_Host(p, ended), [_step(REVOKE_SCOPED_AGENT, ended)], p, actor=CREATOR), "card_plan_already_applied")
+
+
+def _person_with_agents():
+    p = _p()
+    c = _c(p)
+    my = new_project_person_my_card(control_card=c, now=100)
+    scoped = _card("scoped-here", scope=PROJECT, bound_under=p)
+    elsewhere = _card("scoped-elsewhere", scope=OTHER_PROJECT)
+    return p, c, my, scoped, elsewhere
+
+
+@pytest.mark.asyncio
+async def test_the_owner_leaving_ends_every_card_scoped_to_the_project_in_the_same_decision():
+    p, c, my, scoped, elsewhere = _person_with_agents()
+    host = _Host(p, c, my, scoped, elsewhere)
+    result = await _plan(host, [_remove(c), _remove(my), _step(REVOKE_SCOPED_AGENT, scoped)], p, actor=CREATOR)
+    assert result["ok"] is True, result
+    members = _members(result)
+    assert set(members) == {c.access_id, my.access_id, scoped.access_id}
+    assert all(member["action"] == "revoke" for member in members.values())
+    assert elsewhere.access_id not in members  # a Card scoped to another project is untouched
+
+
+@pytest.mark.asyncio
+async def test_the_owner_leaving_without_ending_a_card_scoped_to_the_project_is_refused():
+    p, c, my, scoped, elsewhere = _person_with_agents()
+    host = _Host(p, c, my, scoped, elsewhere)
+    _refused(await _plan(host, [_remove(c), _remove(my)], p, actor=CREATOR), "card_plan_remove_person_agents_incomplete")
+
+
+@pytest.mark.asyncio
+async def test_a_removal_is_unchanged_when_the_person_has_no_scoped_card_here():
+    p, c, my, _scoped, elsewhere = _person_with_agents()
+    first = _card("first-card", bound_under=p)  # their first project's own Card: the host detaches it
+    result = await _plan(_Host(p, c, my, elsewhere, first), [_remove(c), _remove(my)], p, actor=CREATOR)
+    assert result["ok"] is True, result
+    assert set(_members(result)) == {c.access_id, my.access_id}
