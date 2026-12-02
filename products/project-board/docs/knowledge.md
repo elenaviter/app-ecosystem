@@ -271,18 +271,26 @@ FAILED, EXTENDED, RELEASED and KEPT come back as a `reply` to it.
   - that the leased mail is a `request` addressed to you, on its request's
     correlation;
   - the kind against the request's kind;
-  - that a `ready` receipt has its instance, commits and location;
+  - that a `ready` receipt is one the package accepts: its instance, each
+    commit it was built from, and a location with a `url` or a `path`
+    relative to the experiment agent's workspaces folder (never absolute,
+    never through `..`);
   - that nothing names a secret.
 
   Then it replies to the request with the checked JSON attached and the
-  request's source ref in the payload (`experiment_request_ref`).
+  request's source ref in the payload (`experiment_request_ref`). The same
+  reply sent twice is one mail. A corrected reply, with different content, is
+  a new mail.
 - **Writing back:** with the leased reply, `pb worker experiment-relay
   --project-ref P --root RUN --message-ref M --lease-id L`. Before the
   attachment is read, the mail must be a `reply`, from the request's `to`, on
   its correlation, and naming the source ref of the request this agent sent.
   Then the reply is checked again and handed to the run
   (`experiment provision <correlation> …`); you settle the lease. A
-  correlation the run already holds a reply for is skipped (`state: skipped`).
+  correlation the run already holds a reply for is skipped (`state: skipped`),
+  so the first reply the run accepts is kept. A reply refused at this step
+  draws one notice to the ops agent with the refusal's code. The request stays
+  open for a corrected reply.
 - **No secrets in requests or receipts.** A receipt names references only:
   the host, the instance id, URLs, the path of a secret file the ops agent
   keeps, and secret names. These are refused with
@@ -298,8 +306,9 @@ FAILED, EXTENDED, RELEASED and KEPT come back as a `reply` to it.
 - **Diagnostics carry no untrusted values.** Refusals give a fixed code, this
   agent's own values (the request's correlation and `to`) and sanitized field
   paths. They never give a value from the reply, and never the `experiment`
-  program's output: a program failure names only the command and its exit
-  status.
+  program's output or arguments: a program failure names only the command and
+  its exit status, and a program that runs past 120 seconds is
+  `work_relay_experiment_program_timeout`.
 
 Other refusals are named too:
 - `work_relay_experiment_reply_not_a_reply`: the mail is not a reply;
@@ -311,8 +320,8 @@ Other refusals are named too:
   correlation;
 - `work_relay_experiment_reply_kind_invalid`: for example, `released` to a
   PROVISION;
-- `work_relay_experiment_reply_invalid`: no JSON attachment, no receipt or no
-  reason;
+- `work_relay_experiment_reply_invalid`: no JSON attachment, a receipt the
+  package would refuse (the field is named), or no reason;
 - `work_relay_experiment_request_invalid`: the request has an unknown schema or
   kind, a malformed correlation or `to`, or is addressed to another agent;
 - `work_relay_experiment_program_failed`: the package's `experiment` program

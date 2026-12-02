@@ -4755,6 +4755,9 @@ _ATTACHMENT_LIST_DEFAULT = 20
 _ATTACHMENT_LIST_MAXIMUM = 100
 
 
+EXPERIMENT_PROGRAM_TIMEOUT_SECONDS = 120
+
+
 def _experiment_program(root: str, by: str) -> Callable[[Sequence[str]], Any]:
     """Run the installed PB Knowledge ``experiment`` program on one run's artifact root (W1067 b).
 
@@ -4768,10 +4771,23 @@ def _experiment_program(root: str, by: str) -> Callable[[Sequence[str]], Any]:
 
     def run(arguments: Sequence[str]) -> Any:
         command = str(arguments[0]) if arguments else ""
-        completed = subprocess.run(
-            [install.experiment, "--root", root, "--package-root", install.package_root, "--by", by, *arguments],
-            capture_output=True, text=True, timeout=120, check=False,
-        )
+        try:
+            completed = subprocess.run(
+                [install.experiment, "--root", root, "--package-root", install.package_root, "--by", by, *arguments],
+                capture_output=True, text=True, timeout=EXPERIMENT_PROGRAM_TIMEOUT_SECONDS, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            # The exception's text carries the argument vector, which can hold a reply's free-text reason.
+            raise DomainError(
+                "work_relay_experiment_program_timeout",
+                f"experiment {command} did not finish within {EXPERIMENT_PROGRAM_TIMEOUT_SECONDS} seconds.",
+                status=504, details={"command": command, "timeout_seconds": EXPERIMENT_PROGRAM_TIMEOUT_SECONDS},
+            ) from None
+        except OSError as error:
+            raise DomainError(
+                "work_relay_experiment_program_failed", f"experiment {command} could not be started.", status=502,
+                details={"command": command, "error": type(error).__name__},
+            ) from None
         if completed.returncode != 0:
             raise DomainError(
                 "work_relay_experiment_program_failed",
@@ -4794,7 +4810,9 @@ def _leased_json_attachment(
     field: SharedFieldStore, project_id: str, identity: Any, message: Mapping[str, Any], message_ref: str,
     lease_id: str, *, what: str,
 ) -> Any:
-    files = [a for a in (message.get("attachments") or []) if str(a.get("filename") or "").endswith(".json")]
+    from .mail_attachments import stored_attachment_manifest
+
+    files = [a for a in stored_attachment_manifest(message) if str(a.get("filename") or "").endswith(".json")]
     if len(files) != 1:
         raise DomainError(
             "work_relay_experiment_reply_invalid" if what == "reply" else "work_relay_experiment_request_invalid",
@@ -4812,6 +4830,14 @@ def _leased_json_attachment(
             "work_relay_experiment_reply_invalid" if what == "reply" else "work_relay_experiment_request_invalid",
             f"The attached {what} is not JSON.", status=422,
         ) from None
+
+
+def _application_payload(message: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The sender's own payload of a delivered mail: ``materialize_control`` keeps it under ``payload.payload``."""
+
+    envelope = message.get("payload") if isinstance(message.get("payload"), Mapping) else {}
+    inner = envelope.get("payload")
+    return inner if isinstance(inner, Mapping) else {}
 
 
 def _source_ref(message: Mapping[str, Any]) -> str:
@@ -4865,10 +4891,9 @@ def _worker_experiment_relay(
         project_id, worker_name=me, message_ref=message_ref, lease_id=args.lease_id,
         lease_owner=identity.runtime_session_id,
     )
-    payload = message.get("payload") if isinstance(message.get("payload"), Mapping) else {}
     envelope = {"kind": message.get("kind"), "sender": message.get("sender"),
                 "correlation_id": message.get("correlation_id"),
-                "request_ref": payload.get(relay.REQUEST_REF_FIELD)}
+                "request_ref": _application_payload(message).get(relay.REQUEST_REF_FIELD)}
     # The envelope binds the reply to the request this agent sent before its attachment is read.
     request = relay.bind_reply(program, envelope, sent_ref=lambda r: str(admission(r).get("message_ref") or ""))
     if request is None:
@@ -4886,18 +4911,21 @@ def _worker_experiment_relay(
         try:
             result = relay.apply_reply(program, request, reply, write_receipt=write_receipt)
         except DomainError as refused:
-            if refused.code != relay.SECRET_CODE:
-                raise
-            # The ops agent is told which fields to remove (sanitized paths only), once per reply mail.
-            fields = list((refused.details or {}).get("fields") or [])
+            # The bound ops agent is told why (a fixed code, and sanitized paths for a secret), once per reply mail.
+            # The request stays open, so a corrected reply (a new send, by its content) can still be written.
+            fields = list((refused.details or {}).get("fields") or []) if refused.code == relay.SECRET_CODE else []
+            what = (
+                "these fields carry or name a secret: " + ", ".join(fields)
+                + ". A receipt names references only (the host, the instance id, URLs, the path of a secret file "
+                "you keep, secret names)"
+                if fields else f"it was refused with {refused.code}"
+            )
             told = field.enqueue_remote_mail(
                 project_id, sender=me, recipient=str(request["to"]).lower(), kind="reply",
-                subject=f"Refused: {relay.reply_subject(request, 'reply')} names a secret",
+                subject=f"Refused: {relay.reply_subject(request, 'reply')}",
                 body=(
-                    "Your reply was not written to the run: these fields carry or name a secret: "
-                    + ", ".join(fields)
-                    + ". A receipt names references only (the host, the instance id, URLs, the path of a secret "
-                    "file you keep, secret names). Send it again with pb worker experiment-reply, without them."
+                    f"Your reply was not written to the run: {what}. Send a corrected reply with "
+                    "pb worker experiment-reply; the request is still open."
                 ),
                 payload={}, correlation_id=str(request["correlation"]), reply_to=message_ref,
                 idempotency_key="exp-refused-" + hashlib.sha256(message_ref.encode("utf-8")).hexdigest()[:32],
@@ -4953,8 +4981,8 @@ def _worker_experiment_reply(
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         raise DomainError("work_relay_experiment_reply_invalid", "--reply-file is not a JSON file.",
                           status=422) from None
-    clean = relay.checked_reply(request, reply)  # secrets are refused here, before anything is queued
-    key = f"exp-reply-{request['correlation']}"
+    clean = relay.checked_reply(request, reply)  # secrets and bad receipts are refused here, before queueing
+    key = relay.reply_key(request, source_ref, clean)
     if channel is not None:
         _raise_if_channel_not_usable(path, channel, sending=True, idempotency_key=key)
         _raise_if_send_channel_reconnecting(path, me, idempotency_key=key)

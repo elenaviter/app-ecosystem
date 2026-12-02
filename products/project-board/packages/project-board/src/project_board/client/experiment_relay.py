@@ -24,6 +24,7 @@ design, ask 6), so the agent running the experiment carries them (design note po
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any, Callable, Mapping, Sequence
@@ -179,6 +180,43 @@ def send_pass(program: Program, send: Send, *, admitted: Callable[[str], bool],
     return {"open": len(rows), "sent": sent, "already_sent": already, "refused": refused, "deferred": deferred}
 
 
+def receipt_problem(receipt: Any) -> str:
+    """The first field of a READY receipt the package would refuse ('' when it would accept it).
+
+    The package's own check (``checkReceipt``, runner/opsagent.go): an instance id; the commits it was built from,
+    each with its commit; a location with a path or a URL; a path relative to the experiment agent's workspaces
+    folder, never absolute and never through ``..``.
+    """
+
+    if not isinstance(receipt, Mapping):
+        return "receipt"
+    if not isinstance(receipt.get("instance"), str) or not receipt["instance"].strip():
+        return "instance"
+    commits = receipt.get("commits")
+    if not isinstance(commits, Mapping) or not commits:
+        return "commits"
+    if any(not isinstance(commit, str) or not commit.strip() for commit in commits.values()):
+        return "commits"
+    location = receipt.get("location") if isinstance(receipt.get("location"), Mapping) else {}
+    path = location.get("path") if isinstance(location.get("path"), str) else ""
+    url = location.get("url") if isinstance(location.get("url"), str) else ""
+    if not path.strip() and not url.strip():
+        return "location"
+    if path and (path.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", path) or ".." in path):
+        return "location.path"
+    return ""
+
+
+def reply_key(request: Mapping[str, Any], request_ref: str, reply: Mapping[str, Any]) -> str:
+    """The ops agent's idempotency key for one reply: the request it answers (its correlation and the admitted
+    request's source ref) and the reply's own content. A retry of the same reply replays; a corrected reply is a new
+    send. The run takes only the first reply it accepts, so a reply already written is never replaced."""
+
+    ref = hashlib.sha256(str(request_ref).encode("utf-8")).hexdigest()[:16]
+    content = hashlib.sha256(json.dumps(reply, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return f"exp-reply-{request['correlation']}-{ref}-{content[:16]}"
+
+
 def checked_reply(request: Mapping[str, Any], reply: Any) -> dict[str, Any]:
     """The reply as it may travel: its kind fits the request, it carries what that kind needs, and no secret.
 
@@ -204,12 +242,14 @@ def checked_reply(request: Mapping[str, Any], reply: Any) -> dict[str, Any]:
     clean: dict[str, Any] = {"kind": kind, "correlation": correlation}
     if kind == "ready":
         receipt = reply.get("receipt")
-        if not (isinstance(receipt, Mapping) and str(receipt.get("instance") or "").strip()
-                and isinstance(receipt.get("commits"), Mapping) and receipt.get("commits")
-                and isinstance(receipt.get("location"), Mapping) and receipt.get("location")):
-            raise DomainError("work_relay_experiment_reply_invalid",
-                              "A ready reply carries its receipt: instance, commits and location.", status=422,
-                              details={"correlation": correlation})
+        problem = receipt_problem(receipt)
+        if problem:
+            raise DomainError(
+                "work_relay_experiment_reply_invalid",
+                "A ready receipt names its instance, each commit it was built from, and a location with a url or a "
+                "relative path, as the package requires.",
+                status=422, details={"correlation": correlation, "field": f"receipt.{problem}"},
+            )
         clean["receipt"] = dict(receipt)
     elif kind in {"failed", "kept"}:
         reason = reply.get("reason")
@@ -274,6 +314,6 @@ def reply_subject(request: Mapping[str, Any], kind: str) -> str:
 
 __all__ = [
     "MAX_REQUESTS_PER_PASS", "REPLY_KINDS", "REQUEST_REF_FIELD", "REQUEST_SCHEMA", "SECRET_CODE", "VERBS",
-    "apply_reply", "bind_reply", "body", "checked_reply", "idempotency_key", "open_requests", "reply_subject",
-    "request_problem", "secret_fields", "send_pass", "subject",
+    "apply_reply", "bind_reply", "body", "checked_reply", "idempotency_key", "open_requests", "receipt_problem",
+    "reply_key", "reply_subject", "request_problem", "secret_fields", "send_pass", "subject",
 ]
