@@ -275,24 +275,6 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
-    # Voice input (W1047): a person's voice message is an ordinary audio
-    # attachment; a transcriber agent claims its transcription job with a
-    # lease and attaches the outcome. Agent-only.
-    "voice.job.claim": {
-        "description": (
-            "A transcriber agent claims the project's oldest pending voice "
-            "transcription job under a lease and receives its speech.job.v1 "
-            "document, with a short-lived signed link to the audio."
-        ),
-        "grants": ("work:coordinate",),
-    },
-    "voice.transcript.attach": {
-        "description": (
-            "The transcriber holding a job's lease attaches its "
-            "speech.job-outcome.v1 (transcribed or failed); idempotent per job."
-        ),
-        "grants": ("work:coordinate",),
-    },
     # Transcription on a person's own machine (W1051): the board offers one
     # job to one machine's relay, which claims it and returns the outcome;
     # the board hands it to the transcription service. Agent-only.
@@ -706,8 +688,6 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.role.get",
         "project.role.manage",
         "project.role.handover.decide",
-        "voice.job.claim",
-        "voice.transcript.attach",
         "transcriber.job.claim",
         "transcriber.job.result",
         "project.coordinator.get",
