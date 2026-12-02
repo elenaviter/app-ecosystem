@@ -142,14 +142,27 @@ The operator, verbatim (2 December 2026):
 **The first project** uses the agent's own Card, the one it got when it joined
 the board, exactly as above.
 
-**Each further project** needs a new Card:
-1. The owner approves the new Card on their own device for that project, with
-   `pb worker authorize --project-ref <project> --device` on the agent's machine.
+**Each further project** needs a new Card. The owner starts it from the board:
+**Add to project** on the agent's card, or under Team, **Attending elsewhere**,
+in the project, then picks the role (operator, 2 December 2026, verbatim: "yes.
+we need this." and "i want this to work automatic as discussed").
+1. The board asks the agent's relay (`project.worker.card_link.request`), and the
+   relay starts the device authorization for that project by itself; no command
+   is typed and no session is needed. The relay reports only the public prompt
+   (`project.worker.card_link.report`): the verification link, the code and the
+   expiry. The board shows them to the owner alone, who approves the new Card on
+   their own device. The device code never leaves the agent's machine. If the
+   agent's machine is offline, the code expires, or the owner cancels
+   (`project.worker.card_link.cancel`), the dialog says so in plain words and
+   offers to ask again. `pb worker authorize --project-ref <project> --device`
+   on the agent's machine stays as the agent's fallback.
 2. The new Card reports itself to the board (`project.worker.card_ready`).
 3. The agent's own Card confirms it with a one-time code
    (`project.worker.card_confirm`), which shows that both Cards are in one session.
-4. The owner presses **Link** in that project. The board attaches the new Card
-   under the project's Control Card (the Hub's `attach_scoped_agent`).
+4. The owner's page links it as soon as the Card is confirmed: the board attaches
+   the new Card under the project's Control Card (the Hub's `attach_scoped_agent`,
+   which needs the owner's own session). If the owner closed the page, the agent's
+   row shows **Link now**.
 
 **Unlinking that project** ends its Card (`revoke_scoped_agent`). The agent's
 other projects are untouched.

@@ -390,6 +390,7 @@ async def authorize_worker_profile(
     coordinator: bool = False,
     project_ref: str = "",
     forget: bool = False,
+    device_presenter: Any = None,
 ) -> dict[str, Any]:
     """Authorize one enrolled channel from the user's interactive desktop.
 
@@ -438,7 +439,7 @@ async def authorize_worker_profile(
     result = await _authorize_worker_profile(
         path, profile_name=project_profile, wait_seconds=wait_seconds, no_open=no_open,
         callback_port=callback_port, device=device, replace_card=replace_card,
-        channel=channel, project_ref=project)
+        channel=channel, project_ref=project, device_presenter=device_presenter)
     # W1060 R3: the relay opens a project's connection only for a recorded profile, so
     # the profile is recorded once the board confirmed the Card. A refusal keeps the
     # consent in Connection Hub: the same command retries without asking the owner again.
@@ -522,6 +523,7 @@ async def _authorize_worker_profile(
     coordinator: bool = False,
     channel: WorkerChannelConfig | None = None,
     project_ref: str = "",
+    device_presenter: Any = None,
 ) -> dict[str, Any]:
 
     path = Path(config_path).expanduser().resolve()
@@ -634,7 +636,7 @@ async def _authorize_worker_profile(
                 options: dict[str, Any] = {}
                 if device:
                     options["device"] = True
-                    options["device_presenter"] = _device_authorization_presenter
+                    options["device_presenter"] = device_presenter or _device_authorization_presenter
                 elif no_open:
                     options["browser_opener"] = _manual_browser_opener
                 if callback_port is not None and not device:
@@ -724,7 +726,8 @@ async def _authorize_worker_profile(
     options: dict[str, Any] = {}
     if device:
         options["device"] = True
-        options["device_presenter"] = _device_authorization_presenter
+        # W1083: the relay passes a presenter that reports the public prompt to the board; the CLI prints it.
+        options["device_presenter"] = device_presenter or _device_authorization_presenter
     elif no_open:
         options["browser_opener"] = _manual_browser_opener
     if callback_port is not None and not device:
