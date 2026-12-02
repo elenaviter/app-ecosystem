@@ -53,6 +53,12 @@ INSTALL = SpeechInstall(
 )
 
 
+def _envelope(answer):
+    """What the board's worker dispatch returns for an applied operation (``dispatch_worker_operation``)."""
+
+    return {"ok": True, "operation": rt.CLAIM_ACTION, "object": answer}
+
+
 class FakeClient:
     def __init__(self, dispatches, refuse=None):
         self.dispatches = list(dispatches)
@@ -62,9 +68,10 @@ class FakeClient:
     async def action(self, *, object_ref, action, payload=None):
         self.calls.append((object_ref, action, payload))
         if action == rt.CLAIM_ACTION:
+            # W1086 (live 2 Dec 18:33Z): the board's operation envelope, exactly as client.action returns it.
             if self.dispatches:
-                return {"state": "applied", "dispatch": self.dispatches.pop(0)}
-            return dict(WITHOUT_DISPATCH)
+                return _envelope({"state": "applied", "dispatch": self.dispatches.pop(0)})
+            return _envelope(dict(WITHOUT_DISPATCH))
         if action == rt.RESULT_ACTION:
             code = self.refuse.get(payload["dispatch_id"])
             if code:
@@ -108,6 +115,10 @@ def _runner(*, ready=True, run=None, changes=None, resolve=None, ensure=None):
 def test_the_board_answers_parse_exactly():
     assert rt.claim_dispatch(WITH_DISPATCH) == WITH_DISPATCH["dispatch"]
     assert rt.claim_dispatch(WITHOUT_DISPATCH) is None
+    # W1086, live 2 Dec 18:33Z: client.action hands back the board's envelope; the claim is its object. The relay
+    # refused it (transcriber_claim_answer_invalid) while the board counted the job as claimed.
+    assert rt.claim_dispatch(_envelope(WITH_DISPATCH)) == WITH_DISPATCH["dispatch"]
+    assert rt.claim_dispatch(_envelope(WITHOUT_DISPATCH)) is None
 
 
 @pytest.mark.parametrize(
@@ -117,6 +128,7 @@ def test_the_board_answers_parse_exactly():
         {},
         {"state": "unchanged"},  # no dispatch field
         {"result": {"dispatch": None}},  # a wrapper the board does not send
+        {"ok": True, "operation": "transcriber.job.claim", "object": {"state": "unchanged"}},  # envelope, no field
         {"dispatch": {"dispatch_id": "d1"}},  # no schema
         {"dispatch": {**WITH_DISPATCH["dispatch"], "schema": "pb.transcriber.dispatch.v2"}},
         {"dispatch": {k: v for k, v in WITH_DISPATCH["dispatch"].items() if k != "lease_seconds_remaining"}},
