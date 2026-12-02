@@ -283,7 +283,17 @@ class CardLinks:
         outcome = "ended"
 
         if after:
-            await asyncio.gather(*after, return_exceptions=True)   # the replaced link's cleanup first
+            # The replaced link's cleanup first. asyncio.wait never cancels what it waits on, so cancelling this
+            # waiting link (its own cancel, or a further replacement) leaves the predecessor's cleanup running
+            # (review P1). Cancelled while waiting, this link took no consent: it ends with nothing to clean up.
+            try:
+                await asyncio.wait(after)
+            except asyncio.CancelledError:
+                if self.tasks.get(link.link_id) is me:
+                    self.tasks.pop(link.link_id, None)
+                self._end(link.link_id, "cancelled")
+                LOG.info("card link ended link=%s outcome=cancelled (before authorizing)", link.link_id)
+                raise
 
         def stop(code: str) -> None:
             if not stopped:
@@ -422,12 +432,18 @@ class CardLinks:
             reported.append(link_id)
         # Cleanups a previous relay left pending (interrupted, or the Hub failed): resume each, fenced as before.
         if discard is not None:
+            resumed = []
             for link_id, record in sorted(self._pending_cleanups().items()):
-                if link_id in self.tasks:
+                live = self.tasks.get(link_id)
+                if live is not None and not live.done():
                     continue
-                await self._cleanup(link_id, str(record.get("project_ref") or ""),
+                # Tracked like a cancel's cleanup: a notice for this link or a replacement for its project sees it.
+                self._track_cleanup(link_id, str(record.get("project_ref") or ""),
                                     access_id=str(record.get("access_id") or ""),
-                                    outcome=str(record.get("outcome") or "ended"), discard=discard)
+                                    outcome=str(record.get("outcome") or "ended"), discard=discard, begin=False)
+                resumed.append(self.tasks[link_id])
+            if resumed:
+                await asyncio.wait(resumed)
         return reported
 
 

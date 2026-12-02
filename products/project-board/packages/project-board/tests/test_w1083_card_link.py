@@ -255,6 +255,7 @@ def test_a_cancel_ends_its_own_link_and_a_late_cancel_after_replacement_changes_
         assert h.start(_link("link-1", action="cancel"), h.authorize()) == "ignored"
         assert not h.links.tasks["link-2"].done() and h.discarded == [B]
         second = h.links.tasks["link-2"]
+        await asyncio.sleep(0.01)   # link-2 is in its device wait now (a cancel before that takes no Card)
         assert h.start(_link("link-2", action="cancel"), h.authorize()) == "cancelled"
         await _settle(second)
 
@@ -903,3 +904,89 @@ def test_an_unconfirmed_links_failed_cleanup_is_durable(tmp_path, monkeypatch):
     restarted = card_link.CardLinks(tmp_path / "card-links" / f"{WORKER}.json")
     asyncio.run(restarted.sweep_after_restart(h.report, later))
     assert later.calls == [(B, "")]   # unconfirmed: discard's own fence keeps any recorded profile
+
+
+def test_the_supervisors_first_open_resumes_a_cleanup_only_record(tmp_path, monkeypatch):
+    """Review P1: with no running link, only a durable confirmed cleanup, the first open still resumes it, once,
+    with the exact access id; a cancel redelivered during that sweep starts no second discard."""
+
+    from project_board.client import authorization, cli
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    links = card_link.CardLinks(host.field_root / "card-links" / f"{channel.worker_name}.json")
+    links._begin_cleanup("link-7", B, access_id="aut-7", outcome="cancelled_after_confirm")
+    discarded, reported = [], []
+    gate = asyncio.Event()
+
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        reported.append(dict(payload))
+        return {"ok": True}
+
+    async def fake_discard(config_path, *, profile_name, project_ref, access_id=""):
+        discarded.append((project_ref, access_id))
+        await gate.wait()
+        return {}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    monkeypatch.setattr(authorization, "discard_project_card", fake_discard)
+    supervisor = make_supervisor(host)
+
+    async def scenario():
+        supervisor._sweep_card_links_once(host, channel)
+        await asyncio.sleep(0.01)
+        assert len(supervisor._card_link_sweeps) == 1
+        # A redelivered cancel while the resumed cleanup runs: no second discard.
+        handled, _summary, _reason = supervisor._card_link_notice(
+            channel.worker_name, card_link.notice(_board_notice({"link_id": "link-7", "project_ref": B, "action": "cancel"})))
+        assert handled
+        await asyncio.sleep(0.01)
+        gate.set()
+        await asyncio.gather(*supervisor._card_link_sweeps)
+
+    asyncio.run(scenario())
+    assert discarded == [(B, "aut-7")]
+    assert reported == []   # nothing was running, so nothing is reported expired
+    assert supervisor._card_links_for(host, channel.worker_name)._records()["link-7"]["state"] == "ended"
+
+
+def test_cancelling_a_waiting_replacement_never_cancels_the_predecessors_cleanup(tmp_path, monkeypatch):
+    """Review P1: A in cleanup (its discard held), B waiting for it; a cancel of B leaves A's cleanup to finish,
+    and B never authorizes and ends cancelled, touching no Card."""
+
+    monkeypatch.setattr(card_link, "CLEANUP_RETRY_SECONDS", (0.0,))
+    h = Harness(tmp_path)
+    gate = asyncio.Event()
+    discards: list[str] = []
+    authorized: list[str] = []
+
+    async def held_discard(project_ref, access_id=""):
+        discards.append(access_id)
+        await gate.wait()
+
+    async def authorize_b(**kwargs):
+        authorized.append(kwargs["card_link_id"])
+
+    async def scenario():
+        h.start(_link(), h.authorize())
+        await _settle(h.links.tasks["link-1"])
+        h.links.start(_link(action="cancel"), authorize=h.authorize(), report=h.report, discard=held_discard)
+        await asyncio.sleep(0.01)
+        cleanup = h.links.tasks["link-1"]
+        h.links.start(_link("link-2"), authorize=authorize_b, report=h.report, discard=held_discard)
+        await asyncio.sleep(0.01)
+        assert h.links.start(_link("link-2", action="cancel"), authorize=authorize_b, report=h.report,
+                             discard=held_discard) == "cancelled"
+        await asyncio.sleep(0.01)
+        assert not cleanup.done()          # A's cleanup is still running, not cancelled
+        gate.set()
+        await asyncio.gather(cleanup, h.links.tasks.get("link-2") or asyncio.sleep(0), return_exceptions=True)
+        return cleanup
+
+    cleanup = asyncio.run(scenario())
+    assert not cleanup.cancelled()
+    assert discards == ["aut-1"]           # only A's exact Card; B took none
+    assert authorized == []
+    records = h.links._records()
+    assert records["link-1"]["state"] == "ended" and records["link-1"]["outcome"] == "cancelled_after_confirm"
+    assert records["link-2"]["state"] == "ended" and records["link-2"]["outcome"] == "cancelled"

@@ -7916,14 +7916,15 @@ class ProblemBoardRelaySupervisor:
         return True, f"card link {link.action}: {state}", ""
 
     def _sweep_card_links_once(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> None:
-        """After the first open of a channel, report the links a previous relay left waiting as expired."""
+        """After the first open of a channel, report the links a previous relay left waiting as expired, and resume
+        the Card cleanups it left pending (review: a cleanup-only record must be resumed too)."""
 
         if channel.worker_name in self._card_links_swept:
             return
         self._card_links_swept.add(channel.worker_name)
         links = self._card_links_for(host, channel.worker_name)
         taken = links._taken()
-        if not taken:
+        if not taken and not links._pending_cleanups():
             return
 
         async def report_any(payload: Mapping[str, Any]) -> Any:
