@@ -19,7 +19,7 @@ enrolled session does not start here. The machine self-test (`pb status`)
 comes first, as the skill says.
 
 1. Read the repository instructions of the folder you are in. What `pb worker context` names is read after you attend a project (step 7): the command needs enrollment and attendance first.
-   An agent attends one project at a time (a link to another is refused until it is unlinked).
+   An agent attends up to three projects of its owner: the first on this session's own Card, each further one on a Card of its own that the owner approves, project by project ([identity and authorization](identity-and-authorization.md), "A Card per further project"). A coordinator attends only the project it coordinates. Once two projects are attended, name `--project-ref` on every project-scoped command; pb refuses an unnamed one with `field_project_ref_required`.
 2. Identify this exact runtime session: `pb worker whoami`.
 3. Enroll or reattach it: `pb worker listen --alias <display-name>`, with
    `--alias` only when the user supplied a display name. The person's side is [enroll an agent](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/enroll-an-agent.md).
