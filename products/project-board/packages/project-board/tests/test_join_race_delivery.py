@@ -98,6 +98,9 @@ def _adapter(field, client, clock):
     )
     adapter._attendance_cache = {"initialized": True, "items": []}
     adapter._heartbeat_sent_at = {}
+    # W1051: __init__ sets these; this fixture skips __init__, so it sets them as a host with no transcriber.
+    adapter._transcription_notice = None
+    adapter._extra_capabilities = None
     adapter._published_interval = 30
     adapter._monotonic = clock
     adapter.client = client
