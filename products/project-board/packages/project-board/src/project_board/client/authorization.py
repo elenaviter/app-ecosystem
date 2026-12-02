@@ -10,7 +10,13 @@ from ..contract.errors import PERMANENT_CREDENTIAL_CODES, DomainError
 from ..contract.runtime_account import normalize_runtime_account
 from .credential_refusal import RECONNECT_CODES, requires_browser_reconnect as _requires_browser_reconnect
 from .agent_session import project_profile_name
-from .host_config import HostRelayConfig, WorkerChannelConfig, remove_worker_project_profile, set_worker_project_profile
+from .host_config import (
+    MAX_PROJECT_PROFILES,
+    HostRelayConfig,
+    WorkerChannelConfig,
+    remove_worker_project_profile,
+    set_worker_project_profile,
+)
 from ..contract.worker_identity import WorkerSessionIdentity
 from .runtime_account import read_runtime_account
 
@@ -421,12 +427,23 @@ async def authorize_worker_profile(
                 else "This agent kept no profile for that project; nothing changed."}
     project_profile = channel.project_profiles.get(project) or project_profile_name(
         identity, config.profile_scope, project)
+    if project not in channel.project_profiles and len(channel.project_profiles) >= MAX_PROJECT_PROFILES:
+        # Before the owner is asked: a consent the channel cannot record would be wasted.
+        raise DomainError(
+            "work_relay_project_profile_limit",
+            "An agent attends at most 3 projects: its first on its own Card and two more on Cards of their own.",
+            status=409,
+            details={"projects": sorted(channel.project_profiles)},
+        )
     result = await _authorize_worker_profile(
         path, profile_name=project_profile, wait_seconds=wait_seconds, no_open=no_open,
         callback_port=callback_port, device=device, replace_card=replace_card,
         channel=channel, project_ref=project)
-    set_worker_project_profile(path, identity=identity, project_ref=project, profile=project_profile)
+    # W1060 R3: the relay opens a project's connection only for a recorded profile, so
+    # the profile is recorded once the board confirmed the Card. A refusal keeps the
+    # consent in Connection Hub: the same command retries without asking the owner again.
     confirmed = await _confirm_project_card(config, channel, project, project_profile)
+    set_worker_project_profile(path, identity=identity, project_ref=project, profile=project_profile)
     return {**result, "project_ref": project, "project_profile": project_profile, "project_card": confirmed}
 
 

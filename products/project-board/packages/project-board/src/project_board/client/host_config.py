@@ -5,7 +5,7 @@ import re
 import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from ..contract.errors import DomainError
@@ -44,6 +44,17 @@ def _project_profiles(value: Any, *, base: Any) -> dict[str, str]:
     if len(result) > MAX_PROJECT_PROFILES:
         raise DomainError("work_relay_config_invalid", "An agent attends at most 3 projects.")
     return result
+
+
+def _attended_projects(value: Any, profiles: Mapping[str, str]) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)) or any(str(item) not in profiles for item in value):
+        raise DomainError(
+            "work_relay_config_invalid",
+            "worker.project_profiles_attended lists only projects that have a profile.",
+        )
+    return tuple(sorted({str(item) for item in value}))
 
 
 def _message_timing_config(value: Any) -> MessageTimingConfig:
@@ -229,6 +240,9 @@ class WorkerChannelConfig:
     # The first project uses ``profile``; each further one has its own Card from
     # the owner's consent, so its bearer is presented for that project only.
     project_profiles: Mapping[str, str] = field(default_factory=dict)
+    # W1060 R1: the further projects the board has shown this agent attending. A
+    # project that leaves this set (the owner's unlink) has its profile removed.
+    project_profiles_attended: tuple[str, ...] = ()
 
     def all_profiles(self) -> tuple[str, ...]:
         return (self.profile, *self.project_profiles.values())
@@ -287,6 +301,8 @@ class WorkerChannelConfig:
             claude_profile=dict(value.get("claude_profile") or {}) if isinstance(value.get("claude_profile"), Mapping) else {},
             project_profiles=_project_profiles(value.get("project_profiles"), base=value.get("profile")),
         )
+        result = replace(result, project_profiles_attended=_attended_projects(
+            value.get("project_profiles_attended"), result.project_profiles))
         return result
 
     def to_mapping(self) -> dict[str, Any]:
@@ -307,6 +323,11 @@ class WorkerChannelConfig:
             **({"runtime_launch": dict(self.runtime_launch)} if self.runtime_launch else {}),
             **({"claude_profile": dict(self.claude_profile)} if self.claude_profile else {}),
             **({"project_profiles": dict(self.project_profiles)} if self.project_profiles else {}),
+            **(
+                {"project_profiles_attended": list(self.project_profiles_attended)}
+                if self.project_profiles_attended
+                else {}
+            ),
         }
 
 
@@ -1462,6 +1483,50 @@ def set_worker_project_profile(
         return updated
 
 
+def observe_worker_project_attendance(
+    config_path: str | Path,
+    *,
+    identity: WorkerSessionIdentity,
+    attending: Iterable[str],
+) -> list[str]:
+    """Follow the board's authoritative attendance for this session's further projects (W1060 R1).
+
+    A further project the board shows attending is marked attended. One that was
+    attended and is no longer (the owner unlinked the agent, which also revokes its
+    Card) has its profile forgotten, freeing the slot without anyone's step. A
+    project confirmed but not yet linked is not attended, so it is kept. Returns the
+    projects whose profile was removed.
+    """
+
+    path = Path(config_path).expanduser().resolve()
+    current = {str(item) for item in attending}
+    with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
+        value = read_json(path)
+        config = HostRelayConfig.from_mapping(value, path=path)
+        existing = config.worker(identity)
+        if existing is None or not existing.project_profiles:
+            return []
+        attended = set(existing.project_profiles_attended)
+        left = sorted(project for project in attended if project not in current)
+        now_attended = {project for project in existing.project_profiles if project in current}
+        new_attended = tuple(sorted((attended - set(left)) | now_attended))
+        if not left and new_attended == existing.project_profiles_attended:
+            return []
+        updated = replace(
+            existing,
+            project_profiles={key: item for key, item in existing.project_profiles.items() if key not in left},
+            project_profiles_attended=new_attended,
+        )
+        value["workers"] = [
+            updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
+            for worker in config.workers
+        ]
+        HostRelayConfig.from_mapping(value, path=path)
+        value["updated_at"] = utc_now()
+        atomic_write_json(path, value)
+        return left
+
+
 def remove_worker_project_profile(
     config_path: str | Path,
     *,
@@ -1493,6 +1558,7 @@ def remove_worker_project_profile(
         updated = replace(
             existing,
             project_profiles={key: item for key, item in existing.project_profiles.items() if key != project},
+            project_profiles_attended=tuple(item for item in existing.project_profiles_attended if item != project),
         )
         value["workers"] = [
             updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
@@ -1526,6 +1592,7 @@ __all__ = [
     "selection_arguments",
     "set_worker_channel_state",
     "set_worker_claude_profile",
+    "observe_worker_project_attendance",
     "remove_worker_project_profile",
     "set_worker_project_profile",
     "target_pointer_path",

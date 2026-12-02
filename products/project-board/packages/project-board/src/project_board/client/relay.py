@@ -82,6 +82,7 @@ from .host_config import (
     WorkerChannelConfig,
     agent_workspace,
     mailbox_reconcile_interval,
+    observe_worker_project_attendance,
     profile_name_of,
     set_worker_channel_state,
 )
@@ -1430,6 +1431,7 @@ class ProblemBoardHostRelayAdapter:
         team_snapshots: TeamSnapshots | None = None,
         reply_snapshots: ReplySnapshots | None = None,
         project_clients: Mapping[str, ControlClient] | None = None,
+        project_attendance: Callable[[Sequence[str]], list[str]] | None = None,
         transcription_notice: Callable[[str, str], tuple[bool, str, str]] | None = None,
         extra_capabilities: Callable[[], Iterable[str]] | None = None,
     ) -> None:
@@ -1438,6 +1440,8 @@ class ProblemBoardHostRelayAdapter:
         self.client = client
         # W1060: the client of each further project's own Card; the agent's own Card serves the rest.
         self.project_clients: dict[str, ControlClient] = dict(project_clients or {})
+        # W1060 R1: told the board's authoritative attendance, so a left project's profile is forgotten.
+        self._project_attendance = project_attendance
         # W1051: the machine's transcriber, owned by the supervisor. A
         # transcription_job_available notice goes to it and is settled here,
         # never written to the inbox; its readiness is published among this
@@ -5806,6 +5810,18 @@ class ProblemBoardHostRelayAdapter:
         ref = project if project.startswith(PROJECT_REF_PREFIX) else PROJECT_REF_PREFIX + project
         return self.project_clients.get(ref, self.client)
 
+    async def _report_project_attendance(self, observed: Sequence[Mapping[str, Any]]) -> None:
+        """Tell the supervisor the board's authoritative attendance (W1060 R1); a cached snapshot is not."""
+
+        project_attendance = getattr(self, "_project_attendance", None)
+        if project_attendance is None or not self._attendance_cache.get("initialized"):
+            return
+        await run_off_loop(
+            project_attendance,
+            [str(item["project_ref"]) for item in observed],
+            executor=self._store_thread(),
+        )
+
     async def poll_attendances_once(self) -> dict[str, Any]:
         """Discover and poll the current project of this session-bound worker."""
 
@@ -5886,6 +5902,7 @@ class ProblemBoardHostRelayAdapter:
             [str(item["project_ref"]) for item in observed_attendances],
             executor=self._store_thread(),
         )
+        await self._report_project_attendance(observed_attendances)
         worker_alias = str(
             self._attendance_cache.get("worker_alias")
             or discovery.get("worker_alias")
@@ -6112,8 +6129,47 @@ def _request_client(session: Any, request: Mapping[str, Any]) -> Any:
     own = session.adapter.client
     if str(request.get("action") or "") == CARD_CONFIRM_ACTION:
         return own
+    project = _request_project(request)
     project_clients = getattr(session, "project_clients", None) or {}
-    return project_clients.get(str(request.get("object_ref") or ""), own)
+    if project in project_clients:
+        return project_clients[project]
+    if project and project in (getattr(session, "project_profiles", None) or {}):
+        # W1060 R2: this project's Card could not be opened; never send its call with another Card.
+        raise DomainError(
+            "work_relay_project_card_unavailable",
+            "This project's own Card is not connected now; the call was not sent. Run it again later, "
+            "or authorize the project again if its Card ended.",
+            status=503,
+            details={"project_ref": project},
+        )
+    return own
+
+
+def _request_project(request: Mapping[str, Any]) -> str:
+    """The project a queued request names: its object when that is a project, else the payload's project_ref.
+
+    Both may name it; when they name different projects the request is refused,
+    since no one Card can carry it. A record's own ref (a control, an item, a
+    report) names no project here: such calls for a further project go through
+    that project's child adapter and outbox, which carry its Card, or name the
+    project beside the request (``card_project_ref``, ``pb coordinate --project-ref``).
+    """
+
+    object_ref = str(request.get("object_ref") or "")
+    from_object = object_ref if object_ref.startswith(PROJECT_REF_PREFIX) else ""
+    payload = request.get("payload")
+    from_payload = str(payload.get("project_ref") or "").strip() if isinstance(payload, Mapping) else ""
+    # A call on a record names its project beside the request (pb coordinate --project-ref).
+    from_request = str(request.get("card_project_ref") or "").strip()
+    named = {value for value in (from_object, from_payload, from_request) if value}
+    if len(named) > 1:
+        raise DomainError(
+            "work_relay_request_project_mismatch",
+            "The request names two different projects; no one Card can carry it.",
+            status=400,
+            details={"object_ref": from_object, "project_ref": from_payload, "card_project_ref": from_request},
+        )
+    return next(iter(named), "")
 
 
 @dataclass
@@ -7173,6 +7229,61 @@ class ProblemBoardRelaySupervisor:
             )
             return False
 
+    async def _open_project_clients(
+        self,
+        host: HostRelayConfig,
+        channel: WorkerChannelConfig,
+        stack: AsyncExitStack,
+        *,
+        replacement_epoch: int,
+    ) -> dict[str, Any]:
+        """One connection per further project's Card; one that fails is left out (W1060 R2).
+
+        A revoked, expired or unreachable project Card must not take down the
+        agent's own channel and inbox. Each opens in its own stack, entered into
+        the session's only once it is open; a failure is logged and that project's
+        calls are then refused locally, never sent with another Card.
+        """
+
+        clients: dict[str, Any] = {}
+        for project_ref, project_profile in sorted(channel.project_profiles.items()):
+            own_stack = AsyncExitStack()
+            try:
+                clients[project_ref] = await own_stack.enter_async_context(
+                    self.connector(
+                        host,
+                        replace(channel, profile=project_profile),
+                        replacement_epoch=replacement_epoch,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - one project's Card never fails the channel
+                await own_stack.aclose()
+                logger.warning(
+                    "Problem Board project Card unavailable worker=%s project=%s code=work_relay_project_card_unavailable "
+                    "cause=%s",
+                    channel.worker_name,
+                    project_ref,
+                    self._failure_code(exc),
+                )
+                continue
+            stack.push_async_callback(own_stack.aclose)
+        return clients
+
+    def _observe_project_attendance(self, channel: WorkerChannelConfig, attending: Sequence[str]) -> list[str]:
+        """Forget the profile of a further project the agent left (W1060 R1); the session then reopens."""
+
+        if not channel.project_profiles:
+            return []
+        identity = WorkerSessionIdentity.create(channel.runtime_kind, channel.runtime_session_id)
+        left = observe_worker_project_attendance(self.config_path, identity=identity, attending=attending)
+        for project_ref in left:
+            logger.info(
+                "Problem Board project left worker=%s project=%s: its profile was forgotten",
+                channel.worker_name,
+                project_ref,
+            )
+        return left
+
     def _session_matches(
         self,
         host: HostRelayConfig,
@@ -7416,15 +7527,8 @@ class ProblemBoardRelaySupervisor:
                     replacement_epoch=replacement_epoch,
                 )
             )
-            project_clients = {}
-            for project_ref, project_profile in sorted(channel.project_profiles.items()):
-                project_clients[project_ref] = await stack.enter_async_context(
-                    self.connector(
-                        host,
-                        replace(channel, profile=project_profile),
-                        replacement_epoch=replacement_epoch,
-                    )
-                )
+            project_clients = await self._open_project_clients(
+                host, channel, stack, replacement_epoch=replacement_epoch)
             adapter = ProblemBoardHostRelayAdapter(
                 config=RelayConfig.from_host_channel(
                     host, channel, project_id="attendance"
@@ -7445,6 +7549,11 @@ class ProblemBoardRelaySupervisor:
                 workspace_sizes=self._workspace_sizes,
                 store_executor=self._store_executors.for_channel(channel.worker_name),
                 project_clients=project_clients,
+                project_attendance=(
+                    (lambda attending, channel=channel: self._observe_project_attendance(channel, attending))
+                    if channel.project_profiles
+                    else None
+                ),
                 transcription_notice=self._transcriber.notice,
                 extra_capabilities=self._transcriber.capabilities,
             )
