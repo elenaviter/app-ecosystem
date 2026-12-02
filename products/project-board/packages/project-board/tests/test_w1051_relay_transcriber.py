@@ -294,6 +294,33 @@ def test_a_machine_side_failure_hands_the_job_back_and_a_speech_result_does_not(
     assert error_for(Silent()) == "no_speech: silence"  # the model's own result still fails the job
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "timeout",  # speech ran past the lease's run limit
+        b"",  # speech exited without an outcome
+        {"job_id": "another-job", "state": "transcribed", "transcript": {"text": "x"}},  # an outcome for another job
+        {"state": "queued"},  # an unknown state
+    ],
+)
+def test_every_run_speech_machine_failure_is_handed_back(answer):
+    # claude-ops' mutants on #1029: these four mappings were not pinned by any test.
+    class Answers(FakeSpeech):
+        def __call__(self, argv, *, input, capture_output, timeout, check):
+            job = json.loads(input)
+            if answer == "timeout":
+                raise subprocess.TimeoutExpired(argv, timeout)
+            if isinstance(answer, bytes):
+                return subprocess.CompletedProcess(argv, 1, answer, b"")
+            outcome = {"schema": rt.OUTCOME_SCHEMA, "job_id": job["id"], **answer}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(outcome).encode(), b"")
+
+    client = FakeClient([_dispatch(1)])
+    asyncio.run(_prepared(run=Answers()).drain(PROJECT, client))
+    outcome = [p for _, a, p in client.calls if a == rt.RESULT_ACTION][0]["outcome"]
+    assert outcome["state"] == "failed" and outcome["error"].startswith("machine_not_run: ")
+
+
 def test_a_malformed_claim_answer_stops_the_drain():
     class Drifted(FakeClient):
         async def action(self, *, object_ref, action, payload=None):
