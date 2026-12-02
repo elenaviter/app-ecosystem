@@ -41,7 +41,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import signal
 import subprocess
+import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -174,8 +177,72 @@ def _not_run(job_id: str, error: str) -> dict[str, Any]:
     return _failed(job_id, f"{NOT_RUN}: {error}")
 
 
+def _end_group(process: subprocess.Popen) -> None:
+    """End speech and everything it started (its whisper server, ffmpeg): they share its own process group."""
+
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    else:  # pragma: no cover - speech runs on macOS and Linux only (speech_install.SUPPORTED)
+        process.kill()
+
+
+def run_in_group(argv: list[str], *, input: bytes, capture_output: bool, timeout: float,
+                 check: bool) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for speech, in its own process group, which is ended when speech returns or times out.
+
+    W1086 live (2 Dec): ``subprocess.run(timeout=…)`` kills only speech itself. A whisper server or ffmpeg it started
+    lived on, could keep the GPU or its port, and make the next job hang too. Same signature and answers as
+    ``subprocess.run`` for the arguments speech uses.
+    """
+
+    pipe = subprocess.PIPE if capture_output else None
+    process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=pipe, stderr=pipe, start_new_session=True)
+    chunks: dict[str, bytes] = {"stdout": b"", "stderr": b""}
+
+    def drain(name: str, stream: Any) -> None:
+        try:
+            chunks[name] = stream.read()
+        finally:
+            stream.close()
+
+    readers = [threading.Thread(target=drain, args=(name, stream), daemon=True)
+               for name, stream in (("stdout", process.stdout), ("stderr", process.stderr)) if stream is not None]
+    for reader in readers:
+        reader.start()
+    try:
+        try:
+            if process.stdin is not None:
+                process.stdin.write(input or b"")
+                process.stdin.close()
+        except BrokenPipeError:
+            pass
+        # Wait for speech itself, not for its pipes: a child it left running (its whisper server) may still hold
+        # them, and waiting on that would turn a finished job into a timeout.
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _end_group(process)
+        process.wait()
+        for reader in readers:
+            reader.join(timeout=5)
+        raise subprocess.TimeoutExpired(argv, timeout, chunks["stdout"], chunks["stderr"]) from exc
+    except BaseException:
+        _end_group(process)
+        process.wait()
+        raise
+    _end_group(process)  # speech is done: nothing it started outlives the job, and its pipes close
+    for reader in readers:
+        reader.join(timeout=5)
+    completed = subprocess.CompletedProcess(argv, process.returncode, chunks["stdout"], chunks["stderr"])
+    if check:
+        completed.check_returncode()
+    return completed
+
+
 def run_speech(
-    argv: list[str], job: Mapping[str, Any], *, timeout: float, run: Callable[..., Any] = subprocess.run
+    argv: list[str], job: Mapping[str, Any], *, timeout: float, run: Callable[..., Any] = run_in_group
 ) -> dict[str, Any]:
     """Run ``speech transcribe-job -`` on one job; any failure becomes a failed outcome."""
 
@@ -226,7 +293,7 @@ class TranscriberRunner:
         resolve: Callable[[], speech_install.SpeechInstall] = speech_install.resolve,
         model_ready: Callable[[speech_install.SpeechInstall], bool] = speech_install.model_ready,
         ensure_model: Callable[[speech_install.SpeechInstall], None] = speech_install.ensure_model,
-        run: Callable[..., Any] = subprocess.run,
+        run: Callable[..., Any] = run_in_group,
         clock: Callable[[], float] = time.monotonic,
         on_capabilities_changed: Callable[[], Awaitable[None]] | None = None,
         enabled: Callable[[], bool] = lambda: True,

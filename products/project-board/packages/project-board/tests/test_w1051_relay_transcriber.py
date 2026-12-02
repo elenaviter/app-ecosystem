@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import subprocess
+import sys
 
 import pytest
 
@@ -379,3 +380,67 @@ def test_the_queue_collapses_repeats_and_runs_drains_one_at_a_time():
     asyncio.run(go())
     assert [run["job"]["id"] for run in speech.runs] == ["j1", "j2"]
     assert sum(1 for _, a, _ in clients["a"].calls if a == rt.CLAIM_ACTION) == 2  # one drain: claim, then none
+
+
+def _group_script(tmp_path, *, child_sleeps, parent_sleeps):
+    """A stand-in for speech: starts a long-lived child (its whisper server), records its pid, then sleeps."""
+
+    pid_file = tmp_path / "child.pid"
+    script = tmp_path / "speech.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({child_sleeps})'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "sys.stdin.read()\n"
+        f"time.sleep({parent_sleeps})\n"
+        "print('{}')\n"
+    )
+    return [sys.executable, str(script)], pid_file
+
+
+def _gone(pid, *, within=5.0):
+    import os
+    import time
+
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:  # reaped by init already, or a zombie of ours: either way not running
+            with open(f"/proc/{pid}/stat") as handle:
+                if handle.read().split()[2] == "Z":
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.05)
+    return False
+
+
+def test_a_speech_timeout_ends_what_speech_started(tmp_path):
+    """W1086 live (2 Dec, 108 s on a 6.5 s clip): a timeout ends speech's whole process group, its whisper server
+    included, so nothing it started holds the machine for the next job."""
+
+    argv, pid_file = _group_script(tmp_path, child_sleeps=60, parent_sleeps=60)
+    outcome = rt.run_speech(argv, {"id": "j1"}, timeout=1.0)
+    assert outcome["state"] == "failed" and outcome["error"].startswith("machine_not_run: speech timed out")
+    assert _gone(int(pid_file.read_text()))
+
+
+def test_after_speech_returns_nothing_it_started_lives_on_and_the_job_is_not_held(tmp_path):
+    """A child speech left running still holds its output pipes: the job ends when speech does, not at the timeout."""
+
+    import time
+
+    argv, pid_file = _group_script(tmp_path, child_sleeps=60, parent_sleeps=0)
+    started = time.monotonic()
+    completed = rt.run_in_group(argv, input=b"{}", capture_output=True, timeout=20.0, check=False)
+    assert time.monotonic() - started < 10.0
+    assert completed.returncode == 0 and completed.stdout.strip() == b"{}"
+    assert _gone(int(pid_file.read_text()))
+
+
+def test_the_runner_uses_the_group_runner_by_default():
+    assert rt.TranscriberRunner.__init__.__kwdefaults__["run"] is rt.run_in_group
+    assert rt.run_speech.__kwdefaults__["run"] is rt.run_in_group
