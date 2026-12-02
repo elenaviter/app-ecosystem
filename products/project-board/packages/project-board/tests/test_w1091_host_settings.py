@@ -24,7 +24,7 @@ PROJECT = "work:project:demo-project-0a1b2c3d"
 
 def _request(**fields):
     request = {"request_id": "req-1", "project_ref": PROJECT, "host_id": "host-one", "revision": 1,
-               "host_label": "Office Mac"}
+               "host_label": "Office Mac", "transcribe": True}
     request.update(fields)
     return {key: value for key, value in request.items() if value is not None}
 
@@ -49,8 +49,8 @@ def _board_notice(request=None, *, sender_identity=None, mail_kind="update"):
 def test_the_boards_request_is_read():
     assert host_settings.notice(_board_notice()) == host_settings.HostSettingsRequest(
         request_id="req-1", project_ref=PROJECT, host_id="host-one", revision=1, host_label="Office Mac",
-        transcribe=None)
-    assert host_settings.notice(_board_notice(_request(host_label=None, transcribe=False))).transcribe is False
+        transcribe=True)
+    assert host_settings.notice(_board_notice(_request(transcribe=False))).transcribe is False
 
 
 def test_a_control_without_the_key_is_not_a_request():
@@ -73,7 +73,8 @@ def test_only_the_board_asks_a_machine_to_change(forged):
     _request(host_label="x" * (host_settings.LABEL_MAX + 1)),  # too long
     _request(host_label="bad\x07name"),                       # not printable
     _request(transcribe="off"),                               # not a boolean
-    _request(host_label=None),                                # changes nothing
+    _request(host_label=None),                                # not the complete settings
+    _request(transcribe=None),                                # not the complete settings
     _request(request_id="bad id"),
     _request(project_ref="not-a-project"),
     _request(revision=None),                                  # no revision
@@ -165,11 +166,14 @@ def test_the_supervisor_applies_reports_with_its_own_card_and_republishes(tmp_pa
         def __init__(self):
             self.config = Config(host_label="Local machine")
             self._published_interval = 30
+            self.client = SimpleNamespace(connection_generation=1, connected=True)   # as a real adapter has
+            self._attendance_cache = {"items": []}
 
         async def _publish_worker(self, *, reconcile_ceiling_seconds):
             published.append(self.config.host_label)
 
     monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    supervisor._transcriber = SimpleNamespace(connected=lambda *_args: None)
     supervisor._sessions[channel.worker_name] = SimpleNamespace(closing=False, adapter=Adapter())
 
     async def scenario():
@@ -467,8 +471,127 @@ def test_switching_transcription_on_starts_preparation_on_a_live_connection(tmp_
 
     async def scenario():
         supervisor._host_settings_notice(
-            channel.worker_name, host_settings.notice(_board_notice(_request(host_label=None, transcribe=True))))
+            channel.worker_name, host_settings.notice(_board_notice(_request(host_label="Local machine",
+                                                                              transcribe=True))))
         await asyncio.gather(*list(supervisor._host_settings_tasks))
 
     asyncio.run(scenario())
     assert connected == [channel.worker_name]   # told again: it prepares and drains now
+
+
+
+# --- the receipt is closed only by the board (review P1) -----------------------------------------------------------
+
+@pytest.mark.parametrize("refusal, closed", [
+    (DomainError("work_worker_operation_withheld_by_control_card", "admission", status=403), False),
+    (DomainError("delegated_capability_not_granted", "hub", status=403), False),
+    (DomainError("work_machine_settings_request_closed", "closed", status=409), True),
+    (DomainError("work_machine_settings_request_unknown", "unknown", status=404), True),
+])
+def test_only_the_boards_closing_answer_ends_a_receipt(tmp_path, monkeypatch, refusal, closed):
+    from project_board.client import cli
+    from project_board.client import relay as relay_module
+    from relay_helpers import make_host, make_supervisor
+
+    monkeypatch.setattr(relay_module, "HOST_SETTINGS_REPORT_RETRY_SECONDS", (0.0,))
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+
+    async def refuse(**_kwargs):
+        raise refusal
+
+    monkeypatch.setattr(cli, "_coordinate_direct", refuse)
+
+    async def scenario():
+        supervisor._host_settings_notice(channel.worker_name, host_settings.notice(_board_notice()))
+        await asyncio.gather(*list(supervisor._host_settings_tasks))
+
+    asyncio.run(scenario())
+    ledger = supervisor._host_settings_ledger(host)
+    assert ledger.get("req-1")["state"] == ("reported" if closed else "applied")
+    assert bool(ledger.resumable()) is not closed
+
+
+# --- a stop between the write and its record (review P2) ---------------------------------------------------------
+
+def _stopped_mid_write(tmp_path, *, wrote, local_edit=None):
+    """The ledger says 'applying' (the write was about to happen); the config is as the stop left it."""
+
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+    request = host_settings.notice(_board_notice())
+    ledger = host_settings.HostSettingsLedger(host.field_root / "host-settings.json")
+    ledger.admit(request, channel.worker_name)
+    ledger.applying(request, host_settings.held(host.path))
+    if wrote:
+        host_config.update_host_config(host.path, host_label=request.host_label, transcribe=request.transcribe)
+    if local_edit:
+        host_config.update_host_config(host.path, host_label=local_edit)
+    return host, ledger
+
+
+def _resume(host, monkeypatch):
+    from project_board.client import cli
+    from relay_helpers import make_supervisor
+
+    reported = []
+
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        reported.append(dict(payload))
+        return {"ok": True}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    writes = _writes(monkeypatch)
+    restarted = make_supervisor(host)
+
+    async def run():
+        restarted._resume_host_settings_once(host)
+        await asyncio.gather(*list(restarted._host_settings_tasks))
+
+    asyncio.run(run())
+    return reported, writes
+
+
+def test_a_newer_local_edit_after_the_write_is_kept(tmp_path, monkeypatch):
+    host, ledger = _stopped_mid_write(tmp_path, wrote=True, local_edit="Renamed on the machine")
+    reported, writes = _resume(host, monkeypatch)
+    assert writes == []
+    assert host_config.HostRelayConfig.load(host.path).host_label == "Renamed on the machine"
+    assert reported[0]["state"] == "refused" and reported[0]["code"] == "work_relay_host_settings_changed_locally"
+    assert reported[0]["host_label"] == "Renamed on the machine"   # what the machine holds now, for the board
+
+
+def test_a_write_that_happened_is_recorded_not_repeated(tmp_path, monkeypatch):
+    host, ledger = _stopped_mid_write(tmp_path, wrote=True)
+    reported, writes = _resume(host, monkeypatch)
+    assert writes == [] and reported[0]["state"] == "applied"
+    assert ledger.get("req-1")["state"] == "reported"
+
+
+def test_a_write_that_never_happened_is_written_now(tmp_path, monkeypatch):
+    host, ledger = _stopped_mid_write(tmp_path, wrote=False)
+    reported, writes = _resume(host, monkeypatch)
+    assert len(writes) == 1 and reported[0]["state"] == "applied"
+    assert host_config.HostRelayConfig.load(host.path).host_label == "Office Mac"
+
+
+def test_the_relay_records_applying_before_it_writes(tmp_path, monkeypatch):
+    host, channel, supervisor, _reported = _supervisor_with_report(tmp_path, monkeypatch)
+    ledger = supervisor._host_settings_ledger(host)
+    seen = []
+    real = host_config.update_host_config
+
+    def watching(*args, **kwargs):
+        row = ledger.get("req-1")
+        seen.append((row["state"], row.get("before")))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(host_config, "update_host_config", watching)
+
+    async def scenario():
+        supervisor._host_settings_notice(channel.worker_name, host_settings.notice(_board_notice()))
+        await asyncio.gather(*list(supervisor._host_settings_tasks))
+
+    asyncio.run(scenario())
+    assert seen == [("applying", {"host_label": "Local machine", "transcribe": True})]

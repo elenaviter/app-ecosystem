@@ -8055,17 +8055,27 @@ class ProblemBoardRelaySupervisor:
             if row.get("state") == "reported":
                 return
             if row.get("state") != "applied":
-                if request.revision <= ledger.last_revision:
+                loop = asyncio.get_running_loop()
+                answer = None
+                if row.get("state") == "applying":
+                    # A stop may have come between the write and its record: reconcile with the config (review P2).
+                    answer = await loop.run_in_executor(None, host_settings.reconcile, self.config_path, request,
+                                                        dict(row.get("before") or {}))
+                elif request.revision <= ledger.last_revision:
                     answer = host_settings.refused(request, "work_relay_host_settings_stale")
-                else:
-                    answer = await asyncio.get_running_loop().run_in_executor(
-                        None, host_settings.apply, self.config_path, request)
+                if answer is None:
+                    before = await loop.run_in_executor(None, host_settings.held, self.config_path)
+                    if before is None:
+                        answer = host_settings.refused(request, "work_relay_host_config_unreadable")
+                    else:
+                        ledger.applying(request, before)   # durable before the write, with what it replaces
+                        answer = await loop.run_in_executor(None, host_settings.apply, self.config_path, request)
                 ledger.applied(request, answer)   # durable before the report: never applied twice
                 logger.info("Problem Board machine settings request=%s revision=%s state=%s code=%s",
                             request.request_id, request.revision, answer.get("state"), answer.get("code", ""))
                 if answer.get("state") == "applied":
                     await self._host_settings_changed(str(answer.get("host_label") or ""),
-                                                      enabled=request.transcribe is True)
+                                                      enabled=bool(answer.get("transcribe")))
             else:
                 answer = dict(row.get("answer") or {})
         worker_name = str(row.get("worker_name") or "")
@@ -8092,8 +8102,9 @@ class ProblemBoardRelaySupervisor:
         except DomainError as exc:
             logger.warning("Problem Board machine settings report refused request=%s code=%s",
                            request.request_id, exc.code)
-            # The board refused it outright (a closed or unknown request): nothing to resend.
-            return getattr(exc, "status", 500) < 500
+            # Only the board's answer that the request is closed on its side ends it (review P1); an admission
+            # refusal (403), a transport loss or anything else keeps it for a resend.
+            return exc.code in host_settings.REPORT_TERMINAL_CODES
         except Exception:  # noqa: BLE001 - lost: resent with the same answer
             logger.warning("Problem Board machine settings report failed request=%s", request.request_id,
                            exc_info=True)

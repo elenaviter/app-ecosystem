@@ -3,10 +3,11 @@
 The board sends a person's request to the machine's own relay as its quiet notice: a ``mail`` control from the
 service itself, ``mail.kind`` "update", with ``mail.payload["host_settings"]``:
 
-    {"request_id", "project_ref", "host_id", "revision", "host_label"?, "transcribe"?}
+    {"request_id", "project_ref", "host_id", "revision", "host_label", "transcribe"}
 
-``revision`` is the board's sequence for this machine's settings: a request older than one already applied here is
-refused as stale, never applied, so a late or replayed request cannot undo a newer one.
+Each request is the machine's **complete** desired settings (both fields), and ``revision`` is the board's sequence
+for this machine: a request older than one already applied here is refused as stale, never applied, so a late or
+replayed request cannot undo a newer one, and dropping it loses nothing the newer one does not carry.
 
 The relay checks that the request comes from the board and names this machine, applies it to the host config with
 the same writer as ``pb host configure --host-label`` / ``--transcribe`` (``update_host_config``), and reports
@@ -31,6 +32,9 @@ from .io import atomic_write_json, read_json
 
 PAYLOAD_KEY = "host_settings"
 REPORT_ACTION = "project.machine.settings.report"
+# The board's answers to a report that prove the request is closed on its side: the receipt is then done. Any other
+# refusal (an admission failure, a transport loss) keeps it for a resend.
+REPORT_TERMINAL_CODES = frozenset({"work_machine_settings_request_closed", "work_machine_settings_request_unknown"})
 # The board stores its own notices with this sender (W1083: the live descriptor says "control-plane").
 BOARD_SENDER_NAMES = frozenset({"", "control-plane"})
 LABEL_MAX = 64
@@ -49,8 +53,8 @@ class HostSettingsRequest:
     project_ref: str
     host_id: str
     revision: int = 0
-    host_label: str | None = None
-    transcribe: bool | None = None
+    host_label: str = ""
+    transcribe: bool = True
 
 
 def _label(value: Any) -> str:
@@ -106,12 +110,14 @@ def notice(item: Mapping[str, Any]) -> HostSettingsRequest | None:
     if isinstance(revision, bool) or not isinstance(revision, int) or not 1 <= revision <= REVISION_MAX:
         raise DomainError("work_relay_host_settings_invalid", "The settings request names no valid revision.",
                           status=422)
-    label = _label(raw["host_label"]) if raw.get("host_label") is not None else None
+    if raw.get("host_label") is None or "transcribe" not in raw:
+        raise DomainError("work_relay_host_settings_invalid",
+                          "A settings request carries the machine's complete settings: host_label and transcribe.",
+                          status=422)
+    label = _label(raw["host_label"])
     transcribe = raw.get("transcribe")
-    if transcribe is not None and not isinstance(transcribe, bool):
+    if not isinstance(transcribe, bool):
         raise DomainError("work_relay_host_settings_invalid", "transcribe is true or false.", status=422)
-    if label is None and transcribe is None:
-        raise DomainError("work_relay_host_settings_invalid", "The settings request changes nothing.", status=422)
     return HostSettingsRequest(request_id=request_id, project_ref=project_ref, host_id=host_id, revision=revision,
                                host_label=label, transcribe=transcribe)
 
@@ -119,6 +125,43 @@ def notice(item: Mapping[str, Any]) -> HostSettingsRequest | None:
 def _safe_code(code: Any) -> str:
     text = str(code or "")
     return text if _CODE.match(text) else "work_relay_host_settings_failed"
+
+
+def held(config_path: str | Path) -> dict[str, Any] | None:
+    """The settings this machine holds now ({host_label, transcribe}), or None when its config is unreadable."""
+
+    from .host_config import HostRelayConfig
+
+    try:
+        host = HostRelayConfig.load(config_path)
+    except Exception:  # noqa: BLE001
+        return None
+    return {"host_label": str(host.host_label or ""), "transcribe": bool(host.transcribe)}
+
+
+def reconcile(config_path: str | Path, request: HostSettingsRequest, before: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A request whose write may have happened before a stop (review P2): its answer, or None to write it now.
+
+    The rule: the config already holds the request's values, so it was applied; the config still holds the values
+    from just before the write, so it was not, and is written now; anything else is a newer local edit (CLI or PB
+    Console), which is kept and never overwritten.
+    """
+
+    now = held(config_path)
+    if now is None:
+        return refused(request, "work_relay_host_config_unreadable")
+    target = {"host_label": request.host_label, "transcribe": request.transcribe}
+    if now == target:
+        return _report(request, "applied", code="", held=_Held(**now))
+    if now == {"host_label": str(before.get("host_label") or ""), "transcribe": bool(before.get("transcribe"))}:
+        return None
+    return _report(request, "refused", code="work_relay_host_settings_changed_locally", held=_Held(**now))
+
+
+@dataclass(frozen=True)
+class _Held:
+    host_label: str
+    transcribe: bool
 
 
 def apply(config_path: str | Path, request: HostSettingsRequest) -> dict[str, Any]:
@@ -209,6 +252,14 @@ class HostSettingsLedger:
                                                  "worker_name": worker_name, "updated_at": _now()}
         self._write(state)
 
+    def applying(self, request: HostSettingsRequest, before: Mapping[str, Any]) -> None:
+        """Durable just before the config write, with the values it replaces (review P2)."""
+
+        state = self._read()
+        row = state["requests"].setdefault(request.request_id, {"request": asdict(request)})
+        row.update(state="applying", before=dict(before), updated_at=_now())
+        self._write(state)
+
     def applied(self, request: HostSettingsRequest, answer: Mapping[str, Any]) -> None:
         state = self._read()
         row = state["requests"].setdefault(request.request_id, {"request": asdict(request)})
@@ -229,7 +280,7 @@ class HostSettingsLedger:
 
         rows = []
         for row in self._read()["requests"].values():
-            if row.get("state") in {"pending", "applied"} and isinstance(row.get("request"), Mapping):
+            if row.get("state") in {"pending", "applying", "applied"} and isinstance(row.get("request"), Mapping):
                 try:
                     rows.append((HostSettingsRequest(**row["request"]), row))
                 except TypeError:
