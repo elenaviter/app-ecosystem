@@ -208,6 +208,7 @@ def inspect_workspace(
     generated: Mapping[str, Mapping[str, str]] | None = None,
     consumers: Callable[[str], Sequence[str] | None] | None = None,
     only_ended: bool = False,
+    project_folders: Sequence[Path | str] = (),
 ) -> list[Tree]:
     """Every tree in one agent's workspace, with its state and the decision.
 
@@ -234,7 +235,9 @@ def inspect_workspace(
     protected_roots = [Path(str(path)).expanduser() for path in protected if str(path)]
     trees: list[Tree] = []
     seen: set[str] = set()
-    for clone in _clones(root):
+    # W1060: a project in its own folder keeps its clones in <alias>/<project>/.
+    clones = _clones(root) + [clone for folder in project_folders for clone in _clones(Path(folder))]
+    for clone in clones:
         default = _default_branch(clone)
         trees.append(Tree(path=clone, clone=clone, kind="clone"))
         seen.add(str(clone.resolve()))
