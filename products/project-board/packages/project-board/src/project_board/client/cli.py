@@ -4759,7 +4759,7 @@ EXPERIMENT_PROGRAM_TIMEOUT_SECONDS = 120
 
 
 def _experiment_program(root: str, by: str) -> Callable[[Sequence[str]], Any]:
-    """Run the installed PB Knowledge ``experiment`` program on one run's artifact root (W1067 b).
+    """Run the installed Project Core ``experiment`` program (pb-knowledge-base) on one run's artifact root (W1067 b).
 
     Its output is untrusted for diagnostics: a failure is reported by command and exit status only, never by what
     the program printed.
