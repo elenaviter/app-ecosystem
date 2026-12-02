@@ -658,5 +658,15 @@ def test_an_oversized_or_non_regular_reply_record_is_no_proof(agents, tmp_path):
     (folder / "c-1.reply.json").mkdir()  # not a regular file
     assert cli._stored_ops_reply(str(root), request) is None
     (folder / "c-1.reply.json").rmdir()
+    import os
+    import threading
+
+    os.mkfifo(folder / "c-1.reply.json")  # a named pipe: opening it must not wait for a writer
+    found = {}
+    reader = threading.Thread(target=lambda: found.setdefault("value", cli._stored_ops_reply(str(root), request)))
+    reader.start()
+    reader.join(timeout=5)
+    assert not reader.is_alive() and found["value"] is None
+    (folder / "c-1.reply.json").unlink()
     (folder / "c-1.reply.json").write_text(json.dumps(record))
     assert cli._stored_ops_reply(str(root), request)["kind"] == "ready"

@@ -4992,7 +4992,10 @@ def _stored_ops_reply(root: str, request: Mapping[str, Any]) -> dict[str, Any] |
         folders.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
         for part in ("asks", scope, "provision"):
             folders.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folders[-1]))
-        handle = os.open(f"{correlation}.reply.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folders[-1])
+        # Non-blocking, so a named pipe in its place cannot hold the open before the regular-file check; for a
+        # regular file the flag changes nothing about the read.
+        handle = os.open(f"{correlation}.reply.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=folders[-1])
         try:
             if not stat_module.S_ISREG(os.fstat(handle).st_mode):
                 return None
