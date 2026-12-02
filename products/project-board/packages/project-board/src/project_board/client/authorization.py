@@ -394,6 +394,7 @@ async def authorize_worker_profile(
     card_link_id: str = "",
     before_card_ready: Any = None,
     own_card_call: Any = None,
+    new_card_call: Any = None,
 ) -> dict[str, Any]:
     """Authorize one enrolled channel from the user's interactive desktop.
 
@@ -454,7 +455,7 @@ async def authorize_worker_profile(
     # the profile is recorded once the board confirmed the Card. A refusal keeps the
     # consent in Connection Hub: the same command retries without asking the owner again.
     confirmed = await _confirm_project_card(config, channel, project, project_profile, card_link_id=card_link_id,
-                                            own_card_call=own_card_call)
+                                            own_card_call=own_card_call, new_card_call=new_card_call)
     set_worker_project_profile(path, identity=identity, project_ref=project, profile=project_profile)
     return {**result, "project_ref": project, "project_profile": project_profile, "project_card": confirmed}
 
@@ -476,6 +477,20 @@ def _answer_value(answer: Any, key: str, depth: int = 0) -> Any:
         if found is not None:
             return found
     return None
+
+
+async def _with_step(step: str, call: Any) -> Any:
+    """A Data Bus call raises the board's refusal as it is; name the step it came from, so the relay's log and the
+    link's report say where (the operator, 2 Dec: everything logged). The board's own code is kept."""
+
+    try:
+        return await call
+    except DomainError as exc:
+        details = dict(getattr(exc, "details", None) or {})
+        if details.get("step"):
+            raise
+        raise DomainError(exc.code, str(exc), status=getattr(exc, "status", 409),
+                          details={**details, "step": step}) from exc
 
 
 def _refused(answer: Any, step: str) -> DomainError | None:
@@ -543,8 +558,14 @@ async def discard_project_card(config_path: str | Path, *, profile_name: str, pr
 async def _confirm_project_card(
     config: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str, project_profile: str, *, card_link_id: str = "",
     own_card_call: Any = None,
+    new_card_call: Any = None,
 ) -> dict[str, Any]:
     """Tell the board about this session's new Card for ``project_ref``, and prove the session holds both.
+
+    ``new_card_call`` (the relay, W1083 live 2 Dec, try 4) sends ``card_ready`` with the **new** Card over a Data Bus
+    connection opened with it: the Card minted for the further project need not consent to ``card_ready`` (its
+    operations come from that project's preset), and Connection Hub's MCP guard refused it there; the Data Bus admits
+    any active Card for the board and leaves the decision to the board.
 
     ``own_card_call`` (the relay, W1083 live 2 Dec) sends ``card_confirm`` with the agent's own Card over its live
     Data Bus channel: Connection Hub's MCP guard checks an existing Card's own operation list, which predates
@@ -554,12 +575,16 @@ async def _confirm_project_card(
 
     from .cli import _coordinate_direct  # lazy: cli imports this module
 
-    ready = await _coordinate_direct(
-        config=config, channel=replace(channel, profile=project_profile), action=CARD_READY_ACTION,
-        object_ref=project_ref,
-        payload={"runtime_kind": channel.runtime_kind, "runtime_session_id": channel.runtime_session_id,
-                 # W1083: the board then accepts this Card only for that open link and moves exactly it.
-                 **({"link_id": card_link_id} if card_link_id else {})})
+    ready_payload = {"runtime_kind": channel.runtime_kind, "runtime_session_id": channel.runtime_session_id,
+                     # W1083: the board then accepts this Card only for that open link and moves exactly it.
+                     **({"link_id": card_link_id} if card_link_id else {})}
+    if new_card_call is not None:
+        ready = await _with_step(CARD_READY_ACTION, new_card_call(
+            project_profile=project_profile, action=CARD_READY_ACTION, object_ref=project_ref, payload=ready_payload))
+    else:
+        ready = await _coordinate_direct(
+            config=config, channel=replace(channel, profile=project_profile), action=CARD_READY_ACTION,
+            object_ref=project_ref, payload=ready_payload)
     refused = _refused(ready, CARD_READY_ACTION)
     if refused is not None:
         raise refused
@@ -568,8 +593,8 @@ async def _confirm_project_card(
         raise DomainError("work_relay_project_card_nonce_missing",
                           "The board answered card_ready without a confirmation nonce.", status=502)
     if own_card_call is not None:
-        confirmed = await own_card_call(action=CARD_CONFIRM_ACTION, object_ref=project_ref,
-                                        payload={"confirm_nonce": nonce})
+        confirmed = await _with_step(CARD_CONFIRM_ACTION, own_card_call(
+            action=CARD_CONFIRM_ACTION, object_ref=project_ref, payload={"confirm_nonce": nonce}))
     else:
         confirmed = await _coordinate_direct(
             config=config, channel=channel, action=CARD_CONFIRM_ACTION, object_ref=project_ref,
