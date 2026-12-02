@@ -123,6 +123,7 @@ from .github_key import (
 from .project_connect import Connector, Machine, connect_repositories, next_step
 from .runtime_launch import capture as capture_runtime_launch
 from .project_files import changed_files, files_context, files_fingerprint, missing_files
+from .knowledge_location import knowledge_context, parse_location, require_known_host
 from .workspace_report import build_workspace_report, commit_identity, report_signature
 from .limit_state import (
     limit_state_from_claude_statusline,
@@ -3018,7 +3019,43 @@ def _coordinate_command(args: Any) -> dict[str, Any]:
     refuse_unreadable_board_text(
         action, payload, argument="--payload-file" if getattr(args, "payload_file", "") else "--payload-json",
     )
+    if action == "project.knowledge.set":
+        _knowledge_set_preflight(args, str(args.object_ref or ""), payload)
     return _coordinate_invoke(args, action=action, object_ref=str(args.object_ref or ""), payload=payload)
+
+
+def _knowledge_set_preflight(args: Any, object_ref: str, payload: Mapping[str, Any]) -> None:
+    """Refuse a knowledge location pb can already tell is wrong, before the board is called (W1062, W1063).
+
+    The board checks the form only: it cannot read the project's hosts index,
+    which lives in the project's files. So a ``host:`` id is checked here
+    against ``hosts/hosts.yaml`` in this agent's clone, and nothing is sent
+    when it is not listed.
+    """
+
+    # The board takes the section nested: {"knowledge": {"location", "release"}, "expected_revision", ...}.
+    section = payload.get("knowledge") if isinstance(payload.get("knowledge"), Mapping) else {}
+    location = str(section.get("location") or "").strip()
+    if not location:
+        return
+    parsed_location = parse_location(location)
+    if parsed_location.kind != "host":
+        return
+    parsed = parse_ref(object_ref)
+    if parsed.kind != "project":
+        return  # require_coordinate_shape names the wrong object
+    identity = _identity(args)
+    config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
+    channel = config.worker(identity)
+    field = SharedFieldStore(config.field_root)
+    workspace, _, _ = agent_workspace(
+        config,
+        recorded=str(getattr(channel, "working_directory", "") or ""),
+        alias=str(getattr(channel, "worker_alias", "") or ""),
+        worker_name=str(getattr(channel, "worker_name", "") or ""),
+    )
+    files = field.read_project_files(parsed.object_id) if field._project_path(parsed.object_id).exists() else {}
+    require_known_host(workspace, {"files": files.get("files") or []}, parsed_location.host_id)
 
 
 def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -7459,6 +7496,18 @@ def _worker_project_context(
         else {"known": False}
     )
     files_fields: dict[str, Any] = files_context(workspace, files) if files.get("known") else {}
+    # W1063: the card's knowledge package section (W1062), as this agent sees it. Present only once
+    # the board has sent the section, so an older board reads as unknown, not as unset.
+    knowledge = field.read_project_knowledge(parsed.object_id) if on_host else {"known": False}
+    if knowledge.get("known"):
+        files_fields.update(
+            knowledge_context(
+                workspace,
+                {"files": files.get("files") or [], "knowledge": knowledge},
+                str(getattr(channel, "worker_alias", "") or ""),
+            )
+        )
+        files_fields["knowledge_revision"] = knowledge["knowledge_revision"]
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
     rules = _project_files_block(workspace, channel, parsed.object_id, files) if on_host else {}
     if files.get("known"):

@@ -10412,6 +10412,49 @@ class SharedFieldStore:
             atomic_write_json(path, record)
             return True
 
+    def sync_project_knowledge(self, project_id: str, *, knowledge: Any, revision: int) -> bool:
+        """Keep the card's knowledge package section as the board last sent it (W1062, W1063).
+
+        One location (``git:<repo-alias>/<path>`` or ``host:<host-id>:<path>``)
+        and one release, kept by ``knowledge_revision`` like the files list:
+        an older or equal revision never replaces a newer one. The board
+        checks the syntax; pb checks a host id against the project's hosts
+        index when it reads the section (``knowledge_location``).
+        """
+
+        clean_id = component(project_id, field="project_id")
+        path = self._project_dir(clean_id) / "knowledge.json"
+        section = knowledge if isinstance(knowledge, Mapping) else {}
+        stored = read_json(path, required=False) or {}
+        if stored and int(revision) <= int(stored.get("knowledge_revision") or 0):
+            return False
+        with exclusive_lock(self._project_lock(clean_id)):
+            self.read_project(clean_id)
+            current = read_json(path, required=False) or {}
+            if current and int(revision) <= int(current.get("knowledge_revision") or 0):
+                return False
+            atomic_write_json(
+                path,
+                {
+                    "location": str(section.get("location") or "").strip()[:512],
+                    "release": str(section.get("release") or "").strip()[:64],
+                    "knowledge_revision": int(revision),
+                    "updated_at": utc_now(),
+                },
+            )
+            return True
+
+    def read_project_knowledge(self, project_id: str) -> dict[str, Any]:
+        """The kept section; ``known`` is False until a board that sends it answered."""
+
+        record = read_json(self._project_dir(component(project_id, field="project_id")) / "knowledge.json", required=False) or {}
+        return {
+            "known": bool(record),
+            "location": str(record.get("location") or ""),
+            "release": str(record.get("release") or ""),
+            "knowledge_revision": int(record.get("knowledge_revision") or 0),
+        }
+
     def _project_files_access_path(self, clean_id: str, worker_name: str) -> Path:
         return (
             self._project_dir(clean_id)
