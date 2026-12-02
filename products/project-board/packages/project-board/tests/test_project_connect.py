@@ -322,13 +322,15 @@ PART_TWO_TITLES = [
     "Pick the project",
     "Add the agent",
     "Say to your agent",
-    "Add this machine's keys on GitHub",
-    "Tell your agent the keys are added",
+    "Grant this project's GitHub key",
+    "Tell your agent it is granted",
 ]
 PART_TWO_NOTES = [
-    "For each repository this machine cannot reach yet, your agent shows a page, a title and a key. "
-    "Open the page, choose Add deploy key, enter the title, paste the key, tick Allow write access, and choose Add key.",
-    "Your agent runs the setup again: it clones what it can now reach, and each repository shows as reachable here.",
+    "For each repository this project's GitHub key does not serve yet, your agent shows the grant step. In Connection "
+    "Hub, tick Use GitHub on this agent's Card for the project and on the project's Control Card; connect GitHub on "
+    "My Card and set a commit email there.",
+    "Your agent runs the setup again: it clones each repository over HTTPS with the key, and each repository shows as "
+    "reachable here.",
 ]
 WORKER_INTRO = (
     "At the machine, a terminal tab is enough: the agent runs while the tab stays open. "
@@ -351,13 +353,15 @@ def test_readme_and_first_run_carry_the_panels_words_for_part_2_and_both_start_l
         for piece in (PART_ONE_DONE, CONNECT_PROJECT_SENTENCE, *PART_TWO_TITLES, *PART_TWO_NOTES, WORKER_INTRO, WORKER_TAB,
                       "At the machine: a terminal tab", "Over ssh: in tmux"):
             assert piece in text, piece
-    assert project_connect.GRANT_STEPS in PART_TWO_NOTES[0]
+    assert "deploy key" not in PART_TWO_NOTES[0], "W1098: the panel offers no deploy key"
     assert "pb worker connect-project" in first_run and "local to another machine" in first_run
     # W304 finding 22: the second install comes before the bootstrap is deleted.
     assert "before the temporary bootstrap is deleted" in first_run and "claude_code_settings.changes" in first_run
     step7 = " ".join((source_package_path().parent / "add-a-worker-host.md").read_text(encoding="utf-8").split())
-    assert "pb worker connect-project" in step7 and "Revoking stays with the script below" in step7
-    assert 'GIT_SSH_COMMAND="ssh -T -F $SSH_CONFIG"' in step7
+    assert "pb worker connect-project" in step7 and "needs_github_grant" in step7
+    # W1098: step 7 makes no deploy key; old ones only have a cleanup section.
+    assert "### Remove old deploy keys" in step7.replace("  ", " ") or "Remove old deploy keys" in step7
+    assert "ssh-keygen -q -t ed25519" not in step7 and "Add deploy key" not in step7
 
 
 # --- W371: the owner's GitHub key comes first; the deploy key when it is refused ---

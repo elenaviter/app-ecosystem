@@ -3,7 +3,7 @@ id: project-board.skill-reference.project-workspace
 title: Set Up A Project Workspace
 summary: How a worker sets up its workspace for a project it attends, from the project's record on its host, the journal repository included, each repository at its declared branch in a folder named by its alias, and why every project page and journal entry is read from that clone and nowhere else.
 tags: [procedure, problem-board, worker, workspace, repositories, attendance]
-keywords: [project files, project_files, project_files_editable, project.files.edit, project.files.changed, project_goal, project_card, journal_state none, pb worker connect-project, needs_key, pull_requests, github_key, pb worker git-credential, pb worker gh, pb worker context, project_on_this_host, commit_identity, user.email, --set-identity, journal_clone, journal_home_commit, own clone, repositories, alias, branch, path, role journal, clone, fetch, fast-forward, deploy key, project card, attendance]
+keywords: [project files, project_files, project_files_editable, project.files.edit, project.files.changed, project_goal, project_card, journal_state none, pb worker connect-project, needs_github_grant, pull_requests, github_key, pb worker git-credential, pb worker gh, pb worker context, project_on_this_host, commit_identity, user.email, --set-identity, journal_clone, journal_home_commit, own clone, repositories, alias, branch, path, role journal, clone, fetch, fast-forward, deploy key, project card, attendance]
 see_also:
   - ./identity-and-authorization.md
   - ./collaboration.md
@@ -63,24 +63,24 @@ covers the repository, a new clone is made over HTTPS, an existing one's origin
 moves to HTTPS (`origin_switched: ssh_to_https`; fetch and push), and every clone gets
 `pb worker git-credential` as its credential helper for github.com, with your
 owner's commit email. Push with `pb worker push -- <git push arguments>`: it is
-`git push`, and when your owner's key is unavailable (Connection Hub cannot
-answer) it pushes the same branch through this machine's deploy key, the
-`deploykey` remote connect-project kept, and says so; after a refusal it never
-does. No token is stored: git asks the helper each time. The
+`git push` over HTTPS with that key only: a remote that does not push over HTTPS
+is refused, and a failed push is never retried through a deploy key or any other
+credential (W1098). No token is stored: git asks the helper each time. The
 row's `github_key` reads `ready` or the reason it is not (`github_not_linked`,
 `commit_email_not_set`, `card_denies`, `not_attending`,
 `repository_not_on_card`: tell your owner its words; [GitHub access for
 agents](repo:app-ecosystem/products/project-board/docs/github.md)). `pb worker
 context` names the email you commit with and its `source`: your owner's My Card
 email (`owner_github_key`) once the key has answered, else the project's. When the key is
-refused, and for a GitHub repository this machine does not reach yet, it
-makes this machine's deploy key and prints the grant for the person
-(add-a-worker-host step 7). It
+refused, the repository is `needs_github_grant`: nothing is cloned or fetched over
+SSH, no deploy key is made, and its reason is the grant step for the person. It
 then sets the commit identity and runs the workspace report. Run it again
-after the person adds a key. first-run's "Part 2: Connect To A Project" says
+after the person gives the grant. first-run's "Part 2: Connect To A Project" says
 what to tell the person for each state. The script below is what the command
-does for one repository, and it is what to run by hand when the command is
-not available:
+does for one repository that is **not on GitHub**, and it is what to run by hand
+when the command is not available. A GitHub repository is cloned only by
+`pb worker connect-project`, which gives the clone the owner key's credential
+helper; by hand it is never cloned over SSH (W1098):
 
 For each entry, with `WORKSPACE` from the output's `workspace`, and `ALIAS`,
 `URL` and `BRANCH` (empty when the entry has none) from the entry.
@@ -119,11 +119,11 @@ if [ -d "$dest/.git" ]; then
   fi
   git -C "$dest" fetch --prune origin
 else
-  clone_url="$URL"
-  if [ "$(resolve_host "github-$ALIAS")" = "${declared%%/*}" ]; then
-    clone_url="github-$ALIAS:${declared#*/}.git"
-  fi
-  git clone --quiet "$clone_url" "$dest"
+  case "$declared" in
+    github.com/*) echo "$ALIAS is on GitHub: run pb worker connect-project, which clones it over HTTPS with the key" >&2
+                  exit 5 ;;
+  esac
+  git clone --quiet "$URL" "$dest"
 fi
 if [ -z "$BRANCH" ]; then
   git -C "$dest" remote set-head origin --auto >/dev/null
@@ -137,13 +137,11 @@ git -C "$dest" merge --ff-only --quiet "origin/$BRANCH"
 Without a declared branch, the remote's default branch is the one you work
 on, read from the remote each time, whatever branch the folder was left on.
 
-Two remotes name the same repository when they reach the same host and path.
-A host with deploy keys (add-a-worker-host step 7) gives each repository its
-own SSH alias, `github-<alias>`, so a clone there has an origin such as
-`github-applications:kdcube/applications.git`. That matches the declared
-`git@github.com:kdcube/applications.git`, because the alias resolves to
-github.com in the SSH configuration. A new clone uses that alias whenever it
-exists, since the deploy key is what grants access on that host.
+Two remotes name the same repository when they reach the same host and path:
+the HTTPS address of `example-org/applications` on github.com matches
+the declared `git@github.com:example-org/applications.git`. A GitHub clone's origin is always the
+HTTPS one (W1098); an old clone through a `github-<alias>` SSH alias is reported
+and left as it is until the project's key serves it.
 
 The journal repository (role `journal`) is optional and cloned like any other.
 The project may assign that role to any repository and path; no common
@@ -177,9 +175,9 @@ project sets none; ask the coordinator before your first commit.
 
 ## 3. Report what you cannot reach
 
-A repository you cannot clone or fetch (no deploy key on this host, no
-access): tell the operator by name, with its alias and URL, and go on with the
-rest. The operator adds the key or the access, and you clone it then.
+A repository you cannot clone or fetch (the project's GitHub key does not serve
+it, or no access): tell the operator by name, with its alias and URL, and the
+grant step, and go on with the rest. Once the grant or access is given, you clone it.
 
 Then tell the board what your workspace holds, so the project card shows it
 next to your name:

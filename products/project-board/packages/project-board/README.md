@@ -220,29 +220,28 @@ project's repositories on its next check.
 
 *You, first:* link GitHub for this project (the **Set up GitHub** button on
 your card on the board, which opens your My Card in Connection Hub), so the
-setup below clones over HTTPS with your key and makes no deploy key it does
-not need. Then say:
+setup below clones over HTTPS with your key. Then say:
 
 > Use the problem-board-worker skill. Set up this project's repositories on this machine.
 
 *The agent.* It runs `pb worker connect-project`. That command clones each
-repository listed on the project's page on the board that this machine
-reaches, and makes this machine's deploy key for each GitHub repository it
-does not reach yet.
+repository listed on the project's page on the board over HTTPS with your
+GitHub key for this project. It never uses a deploy key, an SSH route or
+another credential: a GitHub repository the key does not serve yet is named
+with the grant to give, and is not cloned.
 
 With your GitHub linked, your agents push and open pull requests under your
-GitHub key and commit with your My Card email: the command clones over HTTPS
-with it and no deploy key is needed for those repositories. See [GitHub access for agents](https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/docs/github.md).
+GitHub key and commit with your My Card email. See [GitHub access for agents](https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/docs/github.md).
 
-**D. Add this machine's keys on GitHub**
+**D. Grant this project's GitHub key**
 
-*Only for a repository your GitHub key does not reach yet.*
+*Only for a repository your GitHub key does not serve yet.*
 
-*You.* For each repository this machine cannot reach yet, your agent shows a page, a title and a key. Open the page, choose Add deploy key, enter the title, paste the key, tick Allow write access, and choose Add key.
+*You.* For each repository this project's GitHub key does not serve yet, your agent shows the grant step. In Connection Hub, tick Use GitHub on this agent's Card for the project and on the project's Control Card; connect GitHub on My Card and set a commit email there.
 
-**E. Tell your agent the keys are added**
+**E. Tell your agent it is granted**
 
-*The agent.* Your agent runs the setup again: it clones what it can now reach, and each repository shows as reachable here.
+*The agent.* Your agent runs the setup again: it clones each repository over HTTPS with the key, and each repository shows as reachable here.
 
 Once the project is set up, the agent reads the project's files first: the
 instructions, facts and environment the project lists, and any further files
@@ -395,7 +394,7 @@ read their mail. `pb status` inside the agent's session says
   email (**Team > People**). Once you have joined, you can add your agents.
 
 The agent then sets up the project's repositories on its machine, and you
-add any deploy key it prints, as steps C to E of "Connect to a project" above
+give any GitHub grant it names, as steps C to E of "Connect to a project" above
 say.
 
 An agent can attend up to three projects of its owner: the first on its own
@@ -419,7 +418,7 @@ should look at.
 
 To put agents on another computer, usually a headless Linux machine reached
 over SSH, follow [Add a machine for your agents][add-a-machine]. It covers
-deploy keys, the password store, and keeping agents running after logout.
+GitHub access, the password store, and keeping agents running after logout.
 
 ## Update or roll back `pb`
 

@@ -101,7 +101,7 @@ def test_25_33_43_the_watch_and_its_guard_are_the_agent_s_own():
     assert "keeps its own inbox watch and the guard prompt that renews it" in HOST
 
 
-def test_15_repositories_and_deploy_keys_come_from_the_project_card():
+def test_15_repositories_come_from_the_project_card_and_only_the_owners_key_reaches_them():
     # W304 finding 15 (operator direction under finding 14): the repositories
     # are a project property, so step 0 no longer asks for them, and a host
     # gains keys and clones for exactly the project card's list.
@@ -111,15 +111,16 @@ def test_15_repositories_and_deploy_keys_come_from_the_project_card():
     assert "Repositories are not a host decision." in step0
     assert "repositories.tsv" not in HOST
     step7 = HOST[HOST.index("## 7. "):HOST.index("## 8. ")]
-    assert "**The project card decides, in both directions**" in step7
-    assert "named by the card's `alias`" in step7
-    assert "a **revoke** block for each key this procedure made whose alias is on no attended project's card" in step7
+    # W1098 (the operator, 2 Dec 2026: "ohh yes remove that backdoor"): the owners' GitHub keys only; old deploy
+    # keys have a cleanup section and no setup path.
+    assert "**The project card decides**" in step7 and "needs_github_grant" in step7
+    assert "### Remove old deploy keys" in step7 and "there is no setup path" in step7
+    assert "ssh-keygen -q -t ed25519" not in step7 and "### GRANT" not in step7
     step8 = HOST[HOST.index("## 8. "):HOST.index("## 9. ")]
     assert "git clone" not in step8
     step12 = HOST[HOST.index("## 12. "):HOST.index("## 13. ")]
-    # W304 finding 19: the agent makes its project's keys itself; step 7's script keeps the revokes.
-    assert "`pb worker connect-project` makes the key and prints its grant" in step12
-    assert "Step 7's reconciliation remains for revoking keys" in step12
+    # W1098: a repository the owner's key does not serve is named with its grant, never given a deploy key.
+    assert "`pb worker connect-project` names it `needs_github_grant` with the grant step" in step12
     assert "Repositories the agents may work in" not in GUIDE
     assert "Project the agents join: <project name>" in GUIDE
     assert "you make it on the project card, not per machine" in GUIDE
@@ -140,230 +141,37 @@ def test_every_step_has_an_owner_in_both_tables():
     assert "| 4. Keep the agents running after logout | **The machine's administrator** |" in guide
 
 
+def test_w1098_step_7_cleanup_prints_one_revoke_block_per_old_key_and_changes_nothing(tmp_path):
+    """The cleanup script is run as published: it only reads the old keys and prints the revoke sheet."""
+
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which("ssh-keygen"):
+        pytest.skip("needs ssh-keygen")
+    keys = tmp_path / "ssh"
+    keys.mkdir()
+    script = _step7_script()
+    env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path), "KEYS": str(keys), "HOST_ID": "host-two"}
+    empty = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True)
+    assert empty.stdout.strip() == "No old deploy keys on this host."
+    for name, repo in (("deploy_applications", "example-org/applications"), ("retired_kdcube_20261001T000000Z", "example-org/kdcube")):
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"host-two deploy key: x {repo}",
+                        "-f", str(keys / name)], check=True)
+    before = sorted(path.name for path in keys.iterdir())
+    sheet = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True).stdout
+    assert sheet.count("### REVOKE ") == 2
+    assert "Repository: example-org/applications" in sheet and "Repository: example-org/kdcube" in sheet
+    assert 'titled "host-two agents" with fingerprint SHA256:' in sheet
+    assert sorted(path.name for path in keys.iterdir()) == before, "the script only prints; it removes nothing"
+
+
 def _step7_script() -> str:
     text = (PROCEDURES / "add-a-worker-host.md").read_text(encoding="utf-8")
     step7 = text[text.index("## 7. "):text.index("## 8. ")]
     return step7[step7.index("```bash\n") + len("```bash\n"):step7.index("\n```", step7.index("```bash\n"))]
-
-
-def test_15_step_7_reconciles_keys_with_the_card_in_both_directions(tmp_path):
-    # ae#120 reviews (codex-ui): keys were only ever added, a removed
-    # repository kept its write key, an existing key skipped a lost SSH block
-    # forever, and reconciling one project revoked a key another attended
-    # project still needed (keys are shared by every agent of the user). The
-    # published script is run as written, with a fake pb (two attending
-    # agents, two cards) and a fake git (no network).
-    import shutil
-    import subprocess
-
-    import pytest
-
-    if not (shutil.which("ssh-keygen") and shutil.which("ssh") and shutil.which("bash")):
-        pytest.skip("needs ssh-keygen, ssh and bash")
-    keys = tmp_path / "keys"
-    keys.mkdir(mode=0o700)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (tmp_path / "list").write_text(
-        "OK\n--- a@host (claude-code-aaa)\nruntime claude-code · pool active\nattends: work:project:alpha\n"
-        "--- b@host (codex-bbb)\nruntime codex · pool active\nattends: work:project:beta\n"
-        "--- idle@host (claude-code-ccc)\nruntime claude-code · pool active\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "alpha").write_text(
-        "OK\nproject_on_this_host = True\nrepositories[0].alias = applications\nrepositories[0].url = git@github.com:kdcube/applications.git\n"
-        "repositories[1].alias = reachable\nrepositories[1].url = git@github.com:owner/reachable.git\n"
-        "repositories[2].alias = clash\nrepositories[2].url = git@github.com:owner/clash-a.git\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "beta").write_text(
-        "OK\nproject_on_this_host = True\nrepositories[0].alias = kdcube\nrepositories[0].url = https://github.com/kdcube/kdcube\n"
-        "repositories[1].alias = betaonly\nrepositories[1].url = git@github.com:owner/betaonly.git\n"
-        "repositories[2].alias = clash\nrepositories[2].url = git@github.com:owner/clash-b.git\n",
-        encoding="utf-8",
-    )
-    (bin_dir / "pb").write_text(
-        "#!/bin/sh\n"
-        f"case \"$2\" in list) cat {tmp_path / 'list'};; context) case \"$*\" in "
-        f"*work:project:alpha*) cat {tmp_path / 'alpha'};; *work:project:beta*) cat {tmp_path / 'beta'};; esac;; esac\n",
-        encoding="utf-8",
-    )
-    (bin_dir / "git").write_text(
-        "#!/bin/sh\n[ \"$1\" = ls-remote ] && case \"$2\" in github-reachable:*) exit 0;; esac\nexit 1\n",
-        encoding="utf-8",
-    )
-    # W346: macOS's realpath refuses GNU's -m, and the second run then
-    # reported every existing key block as a CONFLICT on the macOS host only.
-    # The script needs no realpath at all, so this one refuses every call, on
-    # every platform.
-    (bin_dir / "realpath").write_text(
-        "#!/bin/sh\necho \"realpath is not portable: $*\" >&2\nexit 64\n", encoding="utf-8"
-    )
-    for tool in ("pb", "git", "realpath"):
-        (bin_dir / tool).chmod(0o755)
-    keygen = lambda name, comment: subprocess.run(  # noqa: E731
-        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(keys / name)], check=True
-    )
-    keygen("deploy_removed", "host deploy key: removed owner/removed")  # on no attended card
-    keygen("deploy_betaonly", "host deploy key: betaonly owner/betaonly")  # only project beta needs it
-    keygen("deploy_applications", "old")  # the SSH block was lost
-    (keys / "deploy_applications.pub").unlink()  # and so was the public half
-    (keys / "config").write_text(
-        "Host github-kdcube\n  HostName example.com\n  IdentityFile /elsewhere\n"
-        # A hand-written block for this key, spelled with ~/ as ssh -G prints it (W346 review).
-        "Host github-reachable\n  HostName github.com\n  IdentityFile ~/keys/deploy_reachable\n",
-        encoding="utf-8",
-    )
-    env = {
-        "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-        "HOME": str(tmp_path), "KEYS": str(keys), "SSH_CONFIG": str(keys / "config"), "HOST_ID": "host",
-    }
-
-    def run() -> str:
-        done = subprocess.run(["bash", "-c", _step7_script()], env=env, capture_output=True, text=True, timeout=60)
-        return done.stdout + done.stderr
-
-    first = run()
-    assert "### GRANT applications" in first and "Page: https://github.com/kdcube/applications/settings/keys" in first
-    assert "ok reachable" in first and "CONFLICT github-reachable" not in first
-    assert "CONFLICT github-kdcube" in first and "Left unchanged." in first
-    assert "CONFLICT alias clash names different repositories" in first
-    assert "### REVOKE removed (on no attended project's card)" in first and "Repository: owner/removed" in first
-    # A key only the other attended project needs is kept.
-    assert "REVOKE betaonly" not in first and "### GRANT betaonly" in first
-    config = (keys / "config").read_text(encoding="utf-8")
-    assert config.count("Host github-applications") == 1 and "HostName example.com" in config
-    assert (keys / "deploy_applications.pub").read_text(encoding="utf-8").endswith("host deploy key: applications kdcube/applications\n")
-    second = run()
-    assert (keys / "config").read_text(encoding="utf-8").count("Host github-applications") == 1
-    assert "### GRANT applications" in second and "### REVOKE removed" in second and "REVOKE betaonly" not in second
-    # The block the first run wrote is recognised as this key's, not a conflict.
-    assert "CONFLICT github-applications" not in second and "CONFLICT github-betaonly" not in second
-    assert "ok reachable" in second
-    assert "realpath is not portable" not in first + second
-
-
-
-def _stopped_run(tmp_path, pb_script: str) -> tuple[int, str]:
-    import subprocess
-
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir(exist_ok=True)
-    keys = tmp_path / "keys"
-    keys.mkdir(exist_ok=True, mode=0o700)
-    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "host deploy key: needed owner/needed",
-                    "-f", str(keys / "deploy_needed")], check=True)
-    (bin_dir / "pb").write_text(pb_script, encoding="utf-8")
-    (bin_dir / "pb").chmod(0o755)
-    env = {"PATH": f"{bin_dir}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": str(tmp_path),
-           "KEYS": str(keys), "SSH_CONFIG": str(keys / "config"), "HOST_ID": "host"}
-    done = subprocess.run(["bash", "-c", _step7_script()], env=env, capture_output=True, text=True, timeout=60)
-    return done.returncode, done.stdout + done.stderr
-
-
-def test_15_step_7_stops_before_any_grant_or_revoke_when_collection_fails(tmp_path):
-    # ae#120 review (codex-ui): without fail-closed collection a failed list,
-    # or one failed context of two, left an empty or partial card and the
-    # script revoked keys valid projects still needed.
-    import shutil
-
-    import pytest
-
-    if not (shutil.which("ssh-keygen") and shutil.which("bash")):
-        pytest.skip("needs ssh-keygen and bash")
-    (tmp_path / "list").write_text(
-        "OK\n--- a@host (claude-code-aaa)\nruntime claude-code · pool active\nattends: work:project:alpha\n"
-        "--- b@host (codex-bbb)\nruntime codex · pool active\nattends: work:project:beta\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "card").write_text(
-        "OK\nproject_on_this_host = True\nrepositories[0].alias = needed\nrepositories[0].url = git@github.com:owner/needed.git\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "absent").write_text("OK\nproject_on_this_host = False\n", encoding="utf-8")
-    two = f"case \"$2\" in list) cat {tmp_path / 'list'};; context) case \"$*\" in *work:project:alpha*) cat {tmp_path / 'card'};; *) "
-    cases = {
-        "list fails": "#!/bin/sh\n[ \"$2\" = list ] && exit 1\nexit 0\n",
-        "one context of two fails": "#!/bin/sh\n" + two + "exit 3;; esac;; esac\n",
-        "a project not on the host yet": "#!/bin/sh\n" + two + f"cat {tmp_path / 'absent'};; esac;; esac\n",
-    }
-    for index, (name, script) in enumerate(cases.items()):
-        case_dir = tmp_path / f"case{index}"
-        case_dir.mkdir()
-        code, output = _stopped_run(case_dir, script)
-        assert code != 0, name
-        assert "STOP:" in output and "Nothing granted or revoked." in output, (name, output)
-        assert "REVOKE" not in output and "GRANT" not in output, (name, output)
-def test_15_step_7_retires_a_moved_alias_and_reads_host_blocks_through_ssh(tmp_path):
-    # ae#120 review (codex-ui): an alias retargeted to another repository left
-    # the old repository's key authorized, and an exact-line match missed a
-    # valid Host block written with several names or another case.
-    import shutil
-    import subprocess
-
-    import pytest
-
-    if not (shutil.which("ssh-keygen") and shutil.which("ssh") and shutil.which("bash")):
-        pytest.skip("needs ssh-keygen, ssh and bash")
-    keys = tmp_path / "keys"
-    keys.mkdir(mode=0o700)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (tmp_path / "list").write_text(
-        "OK\n--- a@host (claude-code-aaa)\nruntime claude-code · pool active\nattends: work:project:alpha\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "alpha").write_text(
-        "OK\nproject_on_this_host = True\n"
-        "repositories[0].alias = moved\nrepositories[0].url = git@github.com:owner/new-home.git\n"
-        "repositories[1].alias = multi\nrepositories[1].url = git@github.com:owner/multi.git\n"
-        "repositories[2].alias = bad\nrepositories[2].url = git@github.com:owner/bad.git\n",
-        encoding="utf-8",
-    )
-    (bin_dir / "pb").write_text(
-        f"#!/bin/sh\ncase \"$2\" in list) cat {tmp_path / 'list'};; context) cat {tmp_path / 'alpha'};; esac\n",
-        encoding="utf-8",
-    )
-    (bin_dir / "git").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    for tool in ("pb", "git"):
-        (bin_dir / tool).chmod(0o755)
-    for name, comment in (("deploy_moved", "host deploy key: moved owner/old-home"), ("deploy_multi", "host deploy key: multi owner/multi")):
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(keys / name)], check=True)
-    old_fingerprint = subprocess.run(
-        ["ssh-keygen", "-lf", str(keys / "deploy_moved.pub")], capture_output=True, text=True, check=True
-    ).stdout.split()[1]
-    (keys / "config").write_text(
-        f"host github-multi github-other\n    hostname github.com\n    identityfile {keys / 'deploy_multi'}\n\n"
-        "Host github-b*\n  HostName gitlab.com\n",
-        encoding="utf-8",
-    )
-    env = {
-        "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-        "HOME": str(tmp_path), "KEYS": str(keys), "SSH_CONFIG": str(keys / "config"), "HOST_ID": "host",
-    }
-
-    def run() -> str:
-        done = subprocess.run(["bash", "-c", _step7_script()], env=env, capture_output=True, text=True, timeout=60)
-        return done.stdout + done.stderr
-
-    first = run()
-    # The moved alias: the old pair is retired and revoked on the old repository,
-    # and a new pair is granted on the new one.
-    assert "### REVOKE moved (the card moved this alias to another repository)" in first
-    assert "Repository: owner/old-home" in first and old_fingerprint in first
-    assert "### GRANT moved" in first and "https://github.com/owner/new-home/settings/keys" in first
-    assert list(keys.glob("retired_moved_*.pub"))
-    new_fingerprint = subprocess.run(
-        ["ssh-keygen", "-lf", str(keys / "deploy_moved.pub")], capture_output=True, text=True, check=True
-    ).stdout.split()[1]
-    assert new_fingerprint != old_fingerprint
-    # A lower-case, several-name block is ours: nothing is appended for it.
-    config = (keys / "config").read_text(encoding="utf-8")
-    assert "Host github-multi\n" not in config
-    # A pattern block that sends the alias elsewhere is refused.
-    assert "CONFLICT github-bad" in first and "resolves to gitlab.com" in first
-    # The retired key keeps being named until its files are removed.
-    assert "### REVOKE moved (the card moved this alias to another repository)" in run()
 
 
 def test_u5_gh_is_signed_in_per_user_with_the_operators_chosen_identity():
@@ -488,67 +296,6 @@ def test_u4_move_keeps_conversation_memory_and_worktrees_and_rolls_back(tmp_path
     assert (projects / enc(old) / "memory" / "MEMORY.md").exists() and not (projects / enc(new)).exists()
     assert run("git", "-C", str(old / "repo"), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == "a"
     assert str(new) not in run("git", "-C", str(shared), "worktree", "list").stdout
-
-
-def test_15_step_7_matches_a_home_relative_identity_file_and_still_reports_another_key(tmp_path):
-    # W350: `ssh -G` prints IdentityFile as written, so a hand-written block
-    # spelled ~/, $HOME/ or ${HOME}/ never matched the absolute key path and was
-    # a CONFLICT on every run. The same block naming another key still is one.
-    import shutil
-    import subprocess
-
-    import pytest
-
-    if not (shutil.which("ssh-keygen") and shutil.which("ssh") and shutil.which("bash")):
-        pytest.skip("needs ssh-keygen, ssh and bash")
-    keys = tmp_path / "keys"
-    keys.mkdir(mode=0o700)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (tmp_path / "list").write_text(
-        "OK\n--- a@host (claude-code-aaa)\nruntime claude-code · pool active\nattends: work:project:alpha\n",
-        encoding="utf-8",
-    )
-    aliases = ("tilde", "home", "braced", "other")
-    (tmp_path / "alpha").write_text(
-        "OK\nproject_on_this_host = True\n"
-        + "".join(
-            f"repositories[{index}].alias = {alias}\nrepositories[{index}].url = git@github.com:owner/{alias}.git\n"
-            for index, alias in enumerate(aliases)
-        ),
-        encoding="utf-8",
-    )
-    (bin_dir / "pb").write_text(
-        f"#!/bin/sh\ncase \"$2\" in list) cat {tmp_path / 'list'};; context) cat {tmp_path / 'alpha'};; esac\n",
-        encoding="utf-8",
-    )
-    (bin_dir / "git").write_text("#!/bin/sh\n[ \"$1\" = ls-remote ] && exit 0\nexit 1\n", encoding="utf-8")
-    (bin_dir / "realpath").write_text("#!/bin/sh\nexit 64\n", encoding="utf-8")
-    for tool in ("pb", "git", "realpath"):
-        (bin_dir / tool).chmod(0o755)
-    spelled = {
-        "tilde": "~/keys/deploy_tilde",
-        "home": "$HOME/keys/deploy_home",
-        "braced": "${HOME}/keys/deploy_braced",
-        "other": "~/keys/some_other_key",
-    }
-    (keys / "config").write_text(
-        "".join(f"Host github-{alias}\n  HostName github.com\n  IdentityFile {path}\n" for alias, path in spelled.items()),
-        encoding="utf-8",
-    )
-    env = {
-        "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-        "HOME": str(tmp_path), "KEYS": str(keys), "SSH_CONFIG": str(keys / "config"), "HOST_ID": "host",
-    }
-    done = subprocess.run(["bash", "-c", _step7_script()], env=env, capture_output=True, text=True, timeout=60)
-    output = done.stdout + done.stderr
-
-    for alias in ("tilde", "home", "braced"):
-        assert f"ok {alias}" in output, (alias, output)
-        assert f"CONFLICT github-{alias}" not in output, (alias, output)
-    assert "CONFLICT github-other" in output and "ok other" not in output
-    config = (keys / "config").read_text(encoding="utf-8")
-    assert all(config.count(f"Host github-{alias}") == 1 for alias in aliases)
 
 
 def test_u2_a_new_host_can_install_a_published_release():

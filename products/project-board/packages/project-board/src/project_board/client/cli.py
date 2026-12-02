@@ -1372,7 +1372,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--owner-key-only",
         action="store_true",
         help=(
-            "Kept for old scripts; every push now checks this (W1098): the named remote pushes over HTTPS "
+            "Kept for old scripts; every push now checks this: the named remote pushes over HTTPS "
             "with the owner's key only, never SSH or a deploy key."
         ),
     )

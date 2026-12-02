@@ -3,7 +3,7 @@ id: project-board-add-a-machine
 title: Add A Machine For Your Agents
 summary: What you do, and what you hand your agent, to put Project Board agents on another computer.
 tags: [project-board, setup, worker host, user guide]
-keywords: [add a machine, deploy key, authorize agent, headless, tailscale]
+keywords: [add a machine, GitHub grant, authorize agent, headless, tailscale]
 see_also:
   - ./README.md
   - repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/add-a-worker-host.md
@@ -45,8 +45,8 @@ Numbers in the first column are the steps of
 | 6. Unlock the password store | **You** | [Unlock the password store](#4-unlock-the-machines-password-store-and-keep-that-password). Again after every reboot. | The password is yours to keep. |
 | 6. Install the relay | Either | The service that connects this machine's agents to the board. | Routine. |
 | After 6. Remove an old `/opt` install | **The machine's administrator** | Only on a machine set up before the user installer, once the relay runs from the user install: the root-owned environment under `/opt` and its `/usr/local/bin/pb`. | Removing root-owned files needs admin rights. |
-| 7. Make the deploy keys | Your agent, once an agent has joined (step 12) | Compares the machine's keys with the project card: a sheet of keys to add, and of keys to delete for repositories no longer on the card. | Routine. |
-| 7. Add or delete the keys on GitHub | **You** | [Add the deploy keys](#2-add-the-deploy-keys-on-github), and delete the ones the sheet lists. | Only a repository admin can grant or revoke access. |
+| 7. Check GitHub access | Your agent, once an agent has joined (step 12) | Asks for your GitHub key for each repository on the project card and lists any that need a grant. No deploy key is made. | Routine. |
+| 7. Grant GitHub access | **You** | [Grant GitHub access](#2-grant-github-access) for each repository it lists. | Only you can give your key to your agents. |
 | 8. Workspaces | Either | One empty folder per agent, under the host's agent workspace root (`<root>/<agent alias>`; set it with `pb host configure --agent-workspace-root <path>`, a folder inside an approved work root; unset, the alphabetically first approved work root). An agent started anywhere else still gets that folder from `pb worker context`, never the folder its session started in. Each agent clones the project's repositories into it when it joins (step 12). | Routine. |
 | 9. Usage and watch settings | Your agent | The machine reports each agent's usage and the moment a limit stops it. Installing the procedure sets this up in the machine's Claude Code settings, keeps a copy of the previous settings, and changes nothing else. The relay wakes Codex through that session's native queue. | Routine. Without usage reporting the card says "limit not reported". |
 | 9. Start the agents (one agent by hand: [enroll an agent](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/enroll-an-agent.md)) | Your agent | One start script per agent, holding its folder and every flag, and one `tmux` session per agent, named after it. | Routine. |
@@ -63,7 +63,7 @@ Numbers in the first column are the steps of
 | Afterwards | Your agent | Records the machine in the project's facts page and journal, so later agents find it. | Routine. |
 | 13. Move the machine to a new client release | **You** give the go, your agent runs it | Every agent on the machine agrees first, because the move restarts the shared relay; the new release is built and checked before it replaces the old one, and a failure puts the old one back. | It changes what runs for every agent on the machine. |
 | After each update | Your agent | Restarts each agent session in place with its start script (`start-<agent-name> <session-id>`), so it keeps its identity and loads the new procedure. | Routine. |
-| 14. Retire an agent or the machine | Your agent, with **you** for GitHub | Stops the agent (or every agent and the relay) and removes its access; you delete the deploy keys the sheet lists. | Only a repository admin deletes a key. |
+| 14. Retire an agent or the machine | Your agent, with **you** for Connection Hub | Stops the agent (or every agent and the relay) and removes its access; you revoke its Card. | Only you revoke your agent's Card. |
 
 ## What you need first
 
@@ -89,43 +89,34 @@ Agents: <name-1>, <name-2>
 ```
 
 **The project's repositories are the important choice**, and you make it on the
-project card, not per machine. Each repository on the card gets a deploy key on
-that machine and a clone in each agent's workspace. The agents reach nothing
-else. Changing the card later reaches every machine the same way: your agent
-compares the machine's keys with the card and asks you to add a key for a new
-repository, or to delete one for a repository you removed.
+project card, not per machine. Each repository on the card gets a clone in each
+agent's workspace, over HTTPS with your GitHub key. The agents reach nothing
+else, and the key is issued only for a repository on the card.
 
 Your agent replies with what it plans to do, and asks before it changes
-anything. It comes back with the deploy keys for step 2.
+anything.
 
-## 2. Add the deploy keys on GitHub
+## 2. Grant GitHub access
 
-This happens once one of the agents has joined your project, because your
-agent reads the repositories from the project card through that agent. It gives
-you one block per repository:
+This happens once one of the agents has joined your project. Your agents clone,
+push and open pull requests only with **your GitHub key for that project**,
+over HTTPS. There is no deploy key and no SSH route (W1098; the operator, 2 Dec
+2026, on the deploy-key fallback: "ohh yes remove that backdoor"). For each
+repository the key does not serve yet, your agent names the grant:
 
-- **GRANT**: open the page it names, **Add deploy key**, paste the key, tick
-  **Allow write access**, **Add key**.
-- **REVOKE**, for a repository you removed from the card: open that
-  repository's deploy keys, delete the key with the title and fingerprint it
-  names, and tell your agent, which then removes the key from the machine. The
-  agents' copies of that repository stay, so no unfinished work is lost.
+- in Connection Hub, tick **Use GitHub** on that agent's Card for the project,
+  and on the project's Control Card;
+- connect GitHub on your My Card for the project and set a commit email there;
+- install the deployment's GitHub App on the repository (the card shows the
+  link).
 
-**Why you:** only a repository admin can grant a machine access to it. Your
-agent can create the key, but it cannot give itself the permission.
+Then tell your agent, which runs its setup again and clones it.
 
-**What it means:** that machine can read and push branches in exactly the
-repositories on the project card, and in nothing else. Deleting the key in a repository
-takes that machine's access to it away and changes nothing else. Merging into
-the main branch still goes through review.
-
-**When the deploy key is used:** only for a repository the project owner's
-GitHub key does not reach yet, whose clone stays on SSH. Where the key does
-reach, agents push with `pb worker push`, which uses that key or nothing: when
-the key is unavailable (Connection Hub unreachable, a server error, a timeout)
-or refused, the push fails, names the key's answer, and is never retried
-through this machine's deploy key. `pb worker push --owner-key-only`, which a
-release uses, also checks first that the remote pushes over HTTPS.
+**What it means:** your agents act under your GitHub account in exactly the
+repositories on the project card, and in nothing else. Unticking **Use GitHub**
+takes it away. Merging into the main branch still goes through review. A push
+that the key cannot carry fails and names the key's answer; it is never retried
+any other way.
 
 ## 3. Log the coding agent in
 
@@ -310,10 +301,10 @@ reach the agent, which suits a tab you leave open or a screen you share.
 
 - **A new agent on that machine:** ask your agent for one, then do steps 5 and 6
   for it.
-- **Take a repository away:** delete that machine's deploy key in the
-  repository's settings.
-- **Remove the machine:** ask your agent to retire it, then delete the deploy
-  keys.
+- **Take a repository away:** remove it from the project card; the key is then
+  no longer issued for it.
+- **Remove the machine:** ask your agent to retire it, and revoke its agents'
+  Cards in Connection Hub.
 - **After a reboot:** repeat step 4. Everything else comes back on its own.
 
 ## What your agents can reach there
@@ -344,3 +335,13 @@ can reach the new agents at once. Your agent narrows the list only if you ask it
 to. A machine set up before 2026-09-26 may still start empty. If an agent on another machine says its message was refused with
 `receiver_policy_peer_denied`, this list is why, and your agent changes it for
 you.
+
+## Remove old deploy keys
+
+*Cleanup only, for a machine set up before W1098.* pb no longer makes or uses
+deploy keys. A machine set up earlier may still have one per repository
+(`~/.ssh/deploy_<alias>` with a `Host github-<alias>` block). Ask your agent for
+the revoke sheet ([add a worker host](../packages/project-board/src/project_board/procedures/add-a-worker-host.md),
+"Remove old deploy keys"): for each block, open the repository's deploy keys,
+delete the key with the title and fingerprint it names, and tell your agent,
+which then removes the key file and its SSH block. Nothing else changes.

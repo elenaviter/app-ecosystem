@@ -27,7 +27,7 @@ def test_part_2_steps_are_lettered_and_say_who_and_what_you_see():
     text = _readme()
     for letter, title in zip("ABCDE", (
         "Pick the project", "Add the agent", "Say to your agent",
-        "Add this machine's keys on GitHub", "Tell your agent the keys are added",
+        "Grant this project's GitHub key", "Tell your agent it is granted",
     )):
         assert f"**{letter}. {title}**" in text, title
     assert "*You, in the board's **Connect a machine** dialog.* Choose one of the projects you administer. You should see" in text
