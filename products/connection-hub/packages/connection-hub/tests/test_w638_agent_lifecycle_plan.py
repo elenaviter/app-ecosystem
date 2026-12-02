@@ -71,6 +71,10 @@ class _Cards:
     def __init__(self, *cards):
         self.current = {(subject_hash_for(card.grantor_subject), card.access_id): card for card in cards}
 
+    async def list_current(self, *, subject_hash: str):
+        # The persistence read a removal uses to find the person's own scoped agent Cards.
+        return [card for (owner, _), card in self.current.items() if owner == subject_hash]
+
     async def load_current(self, access_id, *, subject_hash):
         card = self.current.get((subject_hash, access_id))
         return (card, object()) if card is not None else None

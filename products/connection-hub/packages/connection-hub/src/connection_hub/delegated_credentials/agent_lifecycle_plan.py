@@ -21,8 +21,9 @@ from .catalog.descriptors import next_resource_acceptance
 from .controls.model import control_card_id_for_issuer
 from .oauth.consent import requested_card_selection
 from .project_authorization import (
-    PROJECT_AGENT_CARD_APPLY_PROFILE, PROJECT_AGENT_CARD_ATTACH,
-    PROJECT_AGENT_CARD_DETACH, PROJECT_AGENT_CARD_REVOKE_REPLACED, ProjectAuthorizationDecision,
+    PROJECT_AGENT_CARD_APPLY_PROFILE, PROJECT_AGENT_CARD_ATTACH, PROJECT_AGENT_CARD_ATTACH_SCOPED,
+    PROJECT_AGENT_CARD_DETACH, PROJECT_AGENT_CARD_REVOKE_REPLACED, PROJECT_AGENT_CARD_REVOKE_SCOPED,
+    ProjectAuthorizationDecision,
 )
 
 ATTACH_AGENT = "attach_agent"
@@ -30,15 +31,24 @@ DETACH_AGENT = "detach_agent"
 APPLY_AGENT_PROFILE = "apply_agent_profile"
 # W1055: an agent moved to a new Card X ends its replaced Card Y in the same plan.
 REVOKE_REPLACED_AGENT = "revoke_replaced_agent"
+# W1060: an agent that attends several projects keeps its own Card for the first and gets a new
+# Card, by its owner's consent, for each further one. The owner's link binds that new Card under
+# the project's Control and stamps the project as its scope; leaving that project ends the Card.
+ATTACH_SCOPED_AGENT = "attach_scoped_agent"
+REVOKE_SCOPED_AGENT = "revoke_scoped_agent"
 AGENT_ATTACH_OPERATION = PROJECT_AGENT_CARD_ATTACH
 AGENT_DETACH_OPERATION = PROJECT_AGENT_CARD_DETACH
 AGENT_PROFILE_OPERATION = PROJECT_AGENT_CARD_APPLY_PROFILE
 AGENT_REVOKE_REPLACED_OPERATION = PROJECT_AGENT_CARD_REVOKE_REPLACED
+AGENT_ATTACH_SCOPED_OPERATION = PROJECT_AGENT_CARD_ATTACH_SCOPED
+AGENT_REVOKE_SCOPED_OPERATION = PROJECT_AGENT_CARD_REVOKE_SCOPED
 AGENT_UPDATE_STEPS = {
     ATTACH_AGENT: AGENT_ATTACH_OPERATION,
     DETACH_AGENT: AGENT_DETACH_OPERATION,
     APPLY_AGENT_PROFILE: AGENT_PROFILE_OPERATION,
     REVOKE_REPLACED_AGENT: AGENT_REVOKE_REPLACED_OPERATION,
+    ATTACH_SCOPED_AGENT: AGENT_ATTACH_SCOPED_OPERATION,
+    REVOKE_SCOPED_AGENT: AGENT_REVOKE_SCOPED_OPERATION,
 }
 AUDIT_KEY = "project_agent_lifecycle_plan_audit"
 AUDIT_SCHEMA = "connection_hub.project_agent_lifecycle_plan_audit.v1"
@@ -49,6 +59,8 @@ _FIELDS = {
     DETACH_AGENT: _COMMON,
     APPLY_AGENT_PROFILE: _COMMON | {"profile", "resource"},
     REVOKE_REPLACED_AGENT: _COMMON,
+    ATTACH_SCOPED_AGENT: _COMMON | {"parent"},
+    REVOKE_SCOPED_AGENT: _COMMON,
 }
 
 
@@ -204,7 +216,8 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
     # W776: Problem Board names an agent by its Card, card:<access id> (its worker
     # registry principal); the Card's own delegate subject stays accepted.
     # W1055: a replaced Card that already ended is checked as this agent's own, then replayed below.
-    if (original.state != CARD_STATE_ACTIVE and kind != REVOKE_REPLACED_AGENT
+    # W1060: so is a scoped Card that already ended (an earlier commit of the same unlink).
+    if (original.state != CARD_STATE_ACTIVE and kind not in {REVOKE_REPLACED_AGENT, REVOKE_SCOPED_AGENT}
             or original.card_kind not in {CARD_KIND_AGENT, CARD_KIND_AUTOMATION}
             or not original.delegate_subject.startswith("integration:")
             or original.delegate_subject == original.grantor_subject
@@ -215,7 +228,31 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
             or type(update["original_revision"]) is not int
             or update["original_revision"] != original.card_revision or original.card_revision < 1):
         raise _refuse("agent_plan_target_invalid")
-    if kind == ATTACH_AGENT:
+    if kind in {ATTACH_AGENT, DETACH_AGENT, REVOKE_REPLACED_AGENT} and original.scope_ref:
+        # A scoped Card is linked and ended only by its own steps; it is never merely unlinked.
+        raise _refuse("agent_plan_scoped_card_step_invalid")
+    if kind == ATTACH_SCOPED_AGENT:
+        # Only the Card's owner links a further project, with a new Card of its own consent:
+        # unbound, unscoped and never stamped by a project lifecycle step.
+        if actor_subject != original.grantor_subject:
+            raise _refuse("agent_plan_scoped_actor_not_owner")
+        if (original.control_card is not None or original.scope_ref
+                or AUDIT_KEY in (original.provenance or {})):
+            raise _refuse("agent_plan_scoped_card_not_new")
+        binding = _project_parent(parent, project_ref=project_ref, decision=decision)
+        candidate = dataclasses.replace(original, card_revision=original.card_revision + 1,
+                                        control_card=binding, scope_ref=project_ref)
+        action = "attach"
+    elif kind == REVOKE_SCOPED_AGENT:
+        if original.scope_ref != project_ref:
+            raise _refuse("agent_plan_scoped_card_scope_mismatch")
+        if original.state != CARD_STATE_ACTIVE:
+            return None  # already ended (an earlier commit of this unlink): a replay
+        _existing_binding(original, project_ref=project_ref, decision=decision)
+        candidate = dataclasses.replace(original, card_revision=original.card_revision + 1,
+                                        control_card=None, state=CARD_STATE_REVOKED)
+        action = "revoke"
+    elif kind == ATTACH_AGENT:
         if original.control_card is not None:
             raise _refuse("agent_plan_already_bound")
         binding = _project_parent(parent, project_ref=project_ref, decision=decision)
@@ -251,6 +288,7 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
     return {"member": group_member(original=original, candidate=candidate, action=action)}
 
 
-__all__ = ["AGENT_ATTACH_OPERATION", "AGENT_DETACH_OPERATION", "AGENT_PROFILE_OPERATION",
-    "AGENT_REVOKE_REPLACED_OPERATION", "AGENT_UPDATE_STEPS", "APPLY_AGENT_PROFILE", "ATTACH_AGENT",
-    "DETACH_AGENT", "REVOKE_REPLACED_AGENT", "build_agent_lifecycle_update"]
+__all__ = ["AGENT_ATTACH_OPERATION", "AGENT_ATTACH_SCOPED_OPERATION", "AGENT_DETACH_OPERATION",
+    "AGENT_PROFILE_OPERATION", "AGENT_REVOKE_REPLACED_OPERATION", "AGENT_REVOKE_SCOPED_OPERATION",
+    "AGENT_UPDATE_STEPS", "APPLY_AGENT_PROFILE", "ATTACH_AGENT", "ATTACH_SCOPED_AGENT", "DETACH_AGENT",
+    "REVOKE_REPLACED_AGENT", "REVOKE_SCOPED_AGENT", "build_agent_lifecycle_update"]
