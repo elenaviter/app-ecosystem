@@ -53,7 +53,8 @@ async def test_a_dry_run_lists_each_copy_and_changes_nothing(tmp_path):
     assert report["administrator_edited_copies"] == 1
     [row] = report["copies"]
     assert row == {"agent": RESOURCE, "owner": OWNER, "control_id": copy.access_id, "administrator_edited": True,
-                   "differs_from_shared": [], "bound_agent_cards": 1, "own_connectors_lost": []}
+                   "differs_from_shared": [], "bound_agent_cards": 1, "expired_agent_cards": 0,
+                   "own_connectors_lost": []}
     assert await _current(store, card) == card and await _current(store, copy) == copy
 
 
@@ -265,3 +266,71 @@ async def test_a_card_unreadable_after_publication_is_counted(tmp_path):
     report = await migrate_descriptor_controls(service, store, apply=True, publish_shared=publish)
 
     assert report["counts"]["read_error_after_publication_OSError"] == 1
+
+
+async def _expire(service, store, card):
+    current = await _current(store, card)
+    expired = replace(current, card_revision=current.card_revision + 1, expires_at=int(time.time()) - 5)
+    await card_service_of(service).commit(expired, subject_hash=subject_hash_for(OWNER),
+                                          expected_revision=current.card_revision, now=int(time.time()))
+    return expired
+
+
+@pytest.mark.asyncio
+async def test_an_expired_card_is_left_unrenewed_and_its_copy_is_revoked(tmp_path):
+    # A Card transaction never writes an expired Card; the owner's next sync
+    # renews it onto the shared Control, even with the copy revoked.
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+    expired = await _expire(service, store, card)
+    edits, revoked = [], []
+
+    async def edit(*args, **kwargs):
+        edits.append(args)
+
+    async def revoke(user, *, control_id):
+        revoked.append(control_id)
+        return {"ok": True}
+
+    service._persist_descriptor_agent_edit = edit
+    service.control_card_revoke = revoke
+
+    dry = await migrate_descriptor_controls(service, store, apply=False)
+    [row] = dry["copies"]
+    assert (row["bound_agent_cards"], row["expired_agent_cards"]) == (1, 1)
+
+    report = await migrate_descriptor_controls(service, store, apply=True)
+
+    assert edits == [] and revoked == [copy.access_id]
+    assert report["counts"] == {"agent_cards_left_expired": 1, "copies_revoked": 1,
+                                "copies_revoked_with_expired_cards": 1}, report
+    [row] = report["copies"]
+    assert row["rebind_failed"] == [] and "revoke_failed" not in row
+    assert await _current(store, card) == expired
+
+
+@pytest.mark.asyncio
+async def test_a_card_whose_expiry_cannot_be_read_is_still_rebound(tmp_path):
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+
+    class Unreadable:
+        def __init__(self, cards):
+            self._cards = cards
+
+        async def load(self, access_id, *, subject_hash):
+            raise OSError("handles unavailable")
+
+        def __getattr__(self, name):
+            return getattr(self._cards, name)
+
+    cards = service._cards
+    service._cards = lambda: Unreadable(cards())
+
+    async def revoke(user, *, control_id):
+        return {"ok": True}
+
+    service.control_card_revoke = revoke
+
+    report = await migrate_descriptor_controls(service, store, apply=False)
+    assert report["counts"] == {"expiry_read_error_OSError": 1}
+    [row] = report["copies"]
+    assert row["expired_agent_cards"] == 0
