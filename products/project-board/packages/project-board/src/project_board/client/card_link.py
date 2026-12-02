@@ -36,6 +36,9 @@ from .io import atomic_write_json, read_json
 LOG = logging.getLogger(__name__)
 
 PAYLOAD_KEY = "card_link"
+# The board stores its own notices with sender_kind "service" and sender_worker_name "control-plane" (no worker
+# can hold that name); the kind is what a worker's mail can never carry.
+BOARD_SENDER_NAMES = frozenset({"", "control-plane"})
 REPORT_ACTION = "project.worker.card_link.report"
 ACTIONS = ("authorize", "cancel")
 EXPIRED_CODES = frozenset({"oauth_device_expired"})
@@ -63,7 +66,7 @@ def notice(item: Mapping[str, Any]) -> CardLinkNotice | None:
     """The card link a board control carries, or None when it is not one.
 
     The board sends it as its own quiet notice (W1051's path): a ``mail`` control whose ``sender_identity`` is the
-    service itself (``kind`` "service", no worker name), carrying ``mail.kind`` "update" and
+    service itself (``kind`` "service", worker name "control-plane"), carrying ``mail.kind`` "update" and
     ``mail.payload["card_link"]``. The display ``sender`` is not trusted: the board fills it with "control-plane"
     for any sender without a worker name (review P1). A control that carries the key anywhere but does not come
     from the board this way is refused, never run; a malformed card link (null included) is refused too, rather
@@ -81,7 +84,7 @@ def notice(item: Mapping[str, Any]) -> CardLinkNotice | None:
         str(item.get("kind") or "") == "mail"
         and isinstance(identity, Mapping)
         and str(identity.get("kind") or "") == "service"
-        and not str(identity.get("worker_name") or "")
+        and str(identity.get("worker_name") or "") in BOARD_SENDER_NAMES
         and isinstance(mail, Mapping)
         and str(mail.get("kind") or "") == "update"
         and isinstance(inner, Mapping)

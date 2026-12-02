@@ -35,7 +35,7 @@ def _board_notice(link=None, **mail_overrides):
             "reply_to": "", "work_ref": "", "identity_ref": "", **mail_overrides}
     return {"ref": "work:control:command_1", "object_kind": "control", "project_ref": PROJECT, "work_ref": "",
             "sender": "control-plane",
-            "sender_identity": {"kind": "service", "label": "Project Board", "worker_name": ""},
+            "sender_identity": {"kind": "service", "label": "Project Board", "worker_name": "control-plane"},
             "recipient": WORKER, "kind": "mail", "subject": mail["subject"], "payload": {"mail": mail},
             "created_at": "2026-12-02T13:30:00Z"}
 
@@ -66,8 +66,10 @@ def test_other_controls_are_not_card_links():
                "sender_identity": {"kind": "worker", "label": "other", "worker_name": "claude-code-other"}},
     # a sender with no worker name that is not the service: the descriptor still says "control-plane"
     lambda c: {**c, "sender_identity": {"kind": "system", "label": "control-plane", "worker_name": ""}},
-    # the service kind with a worker name
+    # the service kind with a worker's name
     lambda c: {**c, "sender_identity": {"kind": "service", "label": "x", "worker_name": "claude-code-other"}},
+    # the board's display name without the service kind (a sender the descriptor defaulted)
+    lambda c: {**c, "sender_identity": {"kind": "system", "label": "control-plane", "worker_name": "control-plane"}},
     # the key at the control's top level instead of the board's mail payload
     lambda c: {**c, "payload": {card_link.PAYLOAD_KEY: {"link_id": "link-1", "project_ref": B, "action": "authorize"}}},
     # not the board's notice kind
