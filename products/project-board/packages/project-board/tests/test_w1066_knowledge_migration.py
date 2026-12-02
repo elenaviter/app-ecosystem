@@ -62,9 +62,10 @@ def _world(tmp_path: Path, *, skill: bool = False) -> tuple[Path, dict, dict]:
     (proj / "runbook.md").write_text("# Runbook\n\nRestart the relay.\n", encoding="utf-8")
     (proj / "hosts" / "hosts.yaml").write_text(INDEX, encoding="utf-8")
     (proj / "hosts" / "build-1.md").write_text("# build-1\n\nThe build machine.\n", encoding="utf-8")
-    data = repo / "projects" / "demo"
+    # The data location is the project root (project.yaml); the knowledge is under data/ (W1082 finding 1).
+    data = repo / "projects" / "demo" / "data"
     (data / "ontology" / "product-tree").mkdir(parents=True)
-    (data / "project.yaml").write_text("knowledge:\n  namespace: demo\n", encoding="utf-8")
+    (data.parent / "project.yaml").write_text("knowledge:\n  namespace: demo\n", encoding="utf-8")
     (data / "ontology" / "product-tree" / "node.md").write_text(
         "---\nid: demo:ontology:product-tree\ntitle: Demo\nsummary: The product.\nstatus: draft\n---\n# Demo\n",
         encoding="utf-8")
@@ -110,7 +111,7 @@ def test_the_plan_maps_every_file_to_the_adopting_layout_and_writes_nothing(tmp_
     assert report["nodes"] == ["ontology/product-tree/project/node.md", "ontology/product-tree/project/environment/node.md",
                                "ontology/product-tree/project/facts/node.md",
                                "ontology/product-tree/project/environment/hosts/node.md"]
-    assert not (workspace / "apps" / "projects" / "demo" / "wiki").exists()
+    assert not (workspace / "apps" / "projects" / "demo" / "data" / "wiki").exists()
     assert km.verify(plan) == []
 
 
@@ -129,9 +130,9 @@ def test_links_follow_their_files_and_turn_back_exactly(tmp_path):
     ("dirty", "package_tree_dirty"), ("exists", "target_exists"), ("missing", "listed_file_missing")])
 def test_what_cannot_move_whole_is_refused_by_name(tmp_path, change, reason):
     workspace, files, knowledge = _world(tmp_path)
-    data = workspace / "apps" / "projects" / "demo"
+    data = workspace / "apps" / "projects" / "demo" / "data"
     if change == "dirty":
-        (data / "project.yaml").write_text("knowledge:\n  namespace: other\n", encoding="utf-8")
+        (data.parent / "project.yaml").write_text("knowledge:\n  namespace: other\n", encoding="utf-8")
     elif change == "exists":
         (data / "wiki" / "project").mkdir(parents=True)
         (data / "wiki" / "project" / "runbook.md").write_text("x", encoding="utf-8")
@@ -171,7 +172,7 @@ def test_apply_commits_on_a_branch_and_pb_then_reads_the_package(tmp_path):
     repo = workspace / "apps"
     assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip() == "knowledge-migrate/demo"
     assert _git(repo, "status", "--porcelain").strip() == ""
-    data = repo / "projects" / "demo"
+    data = repo / "projects" / "demo" / "data"
     page = (data / "wiki" / "project" / "facts" / "deploy-windows.md").read_text(encoding="utf-8")
     meta = yaml.safe_load(page.split("---\n")[1])
     assert meta["id"] == "demo:wiki:project/facts/deploy-windows" and meta["status"] == "draft"
@@ -204,7 +205,7 @@ def test_generated_front_matter_matches_the_package_article_schema(tmp_path):
     workspace, files, knowledge = _world(tmp_path)
     plan = km.plan_migration(str(workspace), files, knowledge)
     km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY, base="main")
-    for page in (workspace / "apps/projects/demo/wiki/project").rglob("*.md"):
+    for page in (workspace / "apps/projects/demo/data/wiki/project").rglob("*.md"):
         meta = yaml.safe_load(page.read_text(encoding="utf-8").split("---\n")[1])
         jsonschema.validate(meta, {**schema, "$ref": "#/$defs/wiki"})
 
@@ -213,7 +214,7 @@ def test_scheme_links_stay_byte_for_byte_and_other_repositories_get_repo_links_r
     workspace, files, knowledge = _world(tmp_path)
     plan = km.plan_migration(str(workspace), files, knowledge)
     km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY, base="main")
-    data = workspace / "apps" / "projects" / "demo"
+    data = workspace / "apps" / "projects" / "demo" / "data"
     instructions = (data / "wiki/project/instructions.md").read_text(encoding="utf-8")
     assert "[rules](repo:apps/playground/AGENTS.md)" in instructions and "[web](https://example.test/a.md)" in instructions
     env = (data / "wiki/project/env.md").read_text(encoding="utf-8")
@@ -225,7 +226,7 @@ def test_the_moved_index_names_each_host_page_from_its_new_place_review_f3(tmp_p
     workspace, files, knowledge = _world(tmp_path)
     plan = km.plan_migration(str(workspace), files, knowledge)
     km.apply_migration(plan, branch="knowledge-migrate/demo", today=TODAY, base="main")
-    index_path = workspace / "apps/projects/demo/wiki/project/environment/hosts/hosts.yaml"
+    index_path = workspace / "apps/projects/demo/data/wiki/project/environment/hosts/hosts.yaml"
     for host in yaml.safe_load(index_path.read_text(encoding="utf-8"))["hosts"]:
         assert (index_path.parent / host["page"]).resolve().is_file(), host
     assert km.verify(plan) == []

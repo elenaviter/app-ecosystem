@@ -34,7 +34,8 @@ def _page(summary: str, body: str = "Text.") -> str:
 
 
 def _package(workspace: Path, *, instructions: bool = True, index: bool = False) -> Path:
-    root = workspace / "apps" / "projects" / "demo"
+    # The data location is the project root; the knowledge is under data/ (W1082 finding 1).
+    root = workspace / "apps" / "projects" / "demo" / "data"
     (root / "wiki" / "project" / "facts").mkdir(parents=True)
     (root / "wiki" / "project" / "environment").mkdir(parents=True)
     if instructions:
@@ -79,7 +80,7 @@ def test_the_read_first_set_is_instructions_and_the_pages_its_first_section_link
     further = {str(item.path): item.summary for item in area.further}
     assert further == {"wiki/project/environment/build-1.md": "How to work on build-1",
                        "skills/coordinator/project/route-work/SKILL.md": "How the coordinator routes work"}
-    assert str(area.local_root) == "apps/projects/demo"
+    assert str(area.local_root) == "apps/projects/demo/data"   # the knowledge root (W1082 finding 1)
 
 
 @pytest.mark.parametrize("location", ["host:build-1:~/k", "", "git:apps"])
@@ -124,13 +125,13 @@ def test_once_the_card_lists_none_the_block_comes_from_the_package(tmp_path):
     assert state["source"] == "package" and state["state"] == "written"
     text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
     assert "knowledge_revision=7" in text
-    assert "@apps/projects/demo/wiki/project/instructions.md" in text
-    assert "@apps/projects/demo/wiki/project/facts/ruling.md" in text
-    assert "- `apps/projects/demo/wiki/project/environment/build-1.md`: How to work on build-1" in text
+    assert "@apps/projects/demo/data/wiki/project/instructions.md" in text
+    assert "@apps/projects/demo/data/wiki/project/facts/ruling.md" in text
+    assert "- `apps/projects/demo/data/wiki/project/environment/build-1.md`: How to work on build-1" in text
     assert "@AGENTS.md" in (workspace / "CLAUDE.md").read_text(encoding="utf-8")
     _project_files_block(str(workspace), CODEX, "demo", _files(), knowledge=_knowledge())
     codex = (workspace / "AGENTS.md").read_text(encoding="utf-8")
-    assert "Read `apps/projects/demo/wiki/project/instructions.md` at the start of every session." in codex
+    assert "Read `apps/projects/demo/data/wiki/project/instructions.md` at the start of every session." in codex
 
 
 @pytest.mark.parametrize(("state", "words"), [("not_cloned", "clone it"), ("elsewhere", "another host"),
@@ -198,3 +199,21 @@ def test_after_retiring_the_keeper_and_host_checks_still_resolve(tmp_path):
     with pytest.raises(DomainError) as refused:
         kl.require_known_host(str(workspace), record, "nowhere")
     assert refused.value.code == "knowledge_host_unknown"
+
+
+def test_the_knowledge_is_read_under_data_never_at_the_project_root(tmp_path):
+    # W1082 finding 1: the card's location is the package's project root (project.yaml beside data/); the knowledge,
+    # and so the project area and the package's hosts index, live under data/. A page at the project root is not
+    # the package's and is never read as its project area.
+    workspace = tmp_path / "ws"
+    stray = workspace / "apps" / "projects" / "demo" / "wiki" / "project"
+    stray.mkdir(parents=True)
+    (stray / "instructions.md").write_text(_page("Not the package's"), encoding="utf-8")
+    knowledge = {"known": True, "location": "git:apps/projects/demo", "release": "0.2.0"}
+    assert read_project_area(str(workspace), knowledge) is None
+    root = _package(workspace, index=True)
+    assert root == workspace / "apps" / "projects" / "demo" / "data"
+    area = read_project_area(str(workspace), knowledge)
+    assert area is not None and area.root == root
+    retired = {"files": [], "knowledge": knowledge}
+    assert kl.hosts_index_path(str(workspace), retired) == root / "wiki/project/environment/hosts/hosts.yaml"
