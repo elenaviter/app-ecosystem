@@ -189,7 +189,45 @@ def test_a_text_file_within_the_ceiling_is_queued(field, tmp_path):
     assert queued["mime"] == "text/markdown"
 
 
-# At upload: permanent refusals are not retried ----------------------------------
+# Signed upload transport and refusals ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "mime", "transport_mime"),
+    [
+        ("points.json", b'[{"x": 1, "y": 2}]', "application/json", "application/octet-stream"),
+        (
+            "chart.json",
+            b'{"data": [{"x": [1], "y": [2], "type": "scatter"}]}',
+            "application/vnd.example.chart+json; charset=UTF-8",
+            "application/octet-stream",
+        ),
+        ("photo.png", b"\x89PNG\r\n", "image/png", "image/png"),
+    ],
+)
+def test_signed_upload_preserves_file_bytes(tmp_path, filename, content, mime, transport_mime):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    path = tmp_path / filename
+    path.write_bytes(content)
+    staged_ref = f"staged:test:{filename}"
+    received = []
+
+    async def upload(request):
+        received.append((request.query["object_ref"], request.content_type, await request.read()))
+        return web.Response(status=200)
+
+    async def run():
+        app = web.Application()
+        app.router.add_post("/inbox_file_upload", upload)
+        async with TestServer(app) as server:
+            url = server.make_url("/inbox_file_upload").with_query(object_ref=staged_ref)
+            await relay._http_upload(str(url), path.read_bytes(), mime)
+
+    asyncio.run(run())
+
+    assert received == [(staged_ref, transport_mime, content)]
 
 
 class _Response:

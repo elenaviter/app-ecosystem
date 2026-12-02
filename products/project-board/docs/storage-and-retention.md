@@ -279,6 +279,11 @@ reuses the committed control and links instead of creating another message.
 Staged mail inputs remain subject to staging expiry so an outcome-unknown
 retry can use the same upload or an identical newly staged file.
 
+The signed upload slot carries the filename. The client sends the original
+bytes as `application/octet-stream` when the file's media type would invoke
+KDCube's JSON or multipart operation parser. The signed upload handler still
+checks and stages the file.
+
 `worker forward` requires the original message's exact unexpired session
 lease and verifies its local file manifest before creating a new outbox
 snapshot. It records the original message, sender and kind as provenance,

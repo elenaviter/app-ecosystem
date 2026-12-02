@@ -450,6 +450,12 @@ def _upload_refusal(status: int, body: bytes) -> tuple[str, list[str]]:
 async def _http_upload(url: str, data: bytes, mime: str) -> None:
     import aiohttp
 
+    # The signed slot already carries the filename. Keep the file body out of
+    # KDCube's operation-envelope parser so the upload handler gets the bytes.
+    media_type = mime.partition(";")[0].strip().lower()
+    if "application/json" in media_type or media_type.endswith("+json") or media_type == "multipart/form-data":
+        mime = "application/octet-stream"
+
     async with aiohttp.ClientSession() as session:
         async with session.post(url, data=data, headers={"Content-Type": mime}) as response:
             if response.status < 300:
