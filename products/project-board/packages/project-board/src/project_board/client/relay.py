@@ -78,6 +78,7 @@ from ..contract.plan_host import NOTE_VIEW_KIND, PLAN_HOST_CONTROL_KINDS
 from .host_config import (
     DEFAULT_ALLOWED_PEER_WORKERS,
     DEFAULT_MAILBOX_RECONCILE_INTERVAL_SECONDS,
+    TRANSCRIBE_DEFAULT,
     HostRelayConfig,
     WorkerChannelConfig,
     agent_workspace,
@@ -6444,7 +6445,9 @@ class ProblemBoardRelaySupervisor:
         # generation), and a readiness change re-publishes every channel.
         self._transcriber = relay_transcriber.TranscriberRunner(
             on_capabilities_changed=self._transcriber_capabilities_changed,
+            enabled=self._transcribe_enabled,  # W1086: the machine's switch, on by default
         )
+        self._transcribe_setting: tuple[float, bool] | None = None
         self._transcriber_connections: dict[str, tuple[int, int]] = {}
         # W1083: each channel's card links (one task per link) and the channels already swept after a start.
         self._card_links: dict[str, card_link.CardLinks] = {}
@@ -9191,6 +9194,24 @@ class ProblemBoardRelaySupervisor:
             self._trace.accounting.announce_process_start()
 
     # --- W1051: the machine's transcriber ------------------------------
+
+    def _transcribe_enabled(self) -> bool:
+        """W1086: this machine's transcription switch from its host config (``pb host configure --transcribe``),
+        re-read only when the file changed. An unreadable config keeps the last value, or the default."""
+
+        try:
+            mtime = Path(self.config_path).stat().st_mtime
+        except OSError:
+            mtime = -1.0
+        cached = self._transcribe_setting
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+        try:
+            enabled = HostRelayConfig.load(self.config_path).transcribe
+        except (OSError, DomainError, ValueError):
+            enabled = cached[1] if cached is not None else TRANSCRIBE_DEFAULT
+        self._transcribe_setting = (mtime, enabled)
+        return enabled
 
     def _transcriber_client(self, worker_name: str) -> ControlClient | None:
         """A worker's live channel client for the transcriber; None while closing or reconnecting."""

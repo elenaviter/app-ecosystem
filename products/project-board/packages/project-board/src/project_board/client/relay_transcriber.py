@@ -1,7 +1,9 @@
 """Transcription in the relay: one machine runs the jobs the board sends it.
 
-The relay of a machine whose agents hold the Transcriber role turns recordings
-into text with no agent session woken and no model usage. The board's
+The relay of a machine turns its person's recordings into text with no agent
+session woken and no model usage. W1086: this is the machine's capability, on
+by default, with no role: ``pb host configure --transcribe off`` switches it
+off on a machine (``transcription.enabled`` in its host config). The board's
 contract (its slice 2, W1051):
 
 1. The relay publishes ``transcriber`` among its capabilities once the
@@ -9,7 +11,7 @@ contract (its slice 2, W1051):
    while the model downloads. Only ``transcriber`` machines get jobs. A change
    of state is published again at once.
 2. For a job, the board sends a quiet ``transcription_job_available`` notice
-   in a project where the agent holds the role. The relay drains that project:
+   in a project the person's agent attends. The relay drains that project:
    ``transcriber.job.claim`` answers ``{"state", "dispatch": {...}}`` with a
    ``pb.transcriber.dispatch.v1`` dispatch, or ``{"dispatch": null}``. Any
    other shape is an error, never "no dispatch", so contract drift is loud.
@@ -26,8 +28,8 @@ contract (its slice 2, W1051):
    (its lease expired, or the service gave up): the result is dropped, with no
    retry.
 
-On connect and every reconnect, the relay drains each project where the agent
-holds the role, so a notice missed while offline is covered. Nothing here
+On connect and every reconnect, the relay drains each project the agent attends
+(when transcription is on), so a notice missed while offline is covered. Nothing here
 polls: a drain runs only on a notice or a connect.
 
 Logs name dispatch and job ids and states only, never a URL or a transcript.
@@ -51,8 +53,6 @@ from .url_redaction import redact
 LOGGER = logging.getLogger("project_board.relay.transcriber")
 
 NOTICE_KEY = "transcription_job_available"
-ROLE = "transcriber"
-ROLE_ACTION = "project.role.get"
 CLAIM_ACTION = "transcriber.job.claim"
 RESULT_ACTION = "transcriber.job.result"
 CAPABILITY_READY = "transcriber"
@@ -129,20 +129,6 @@ def notice_project(control: Mapping[str, Any], default_project_ref: str = "") ->
     notice = mail_payload.get(NOTICE_KEY)
     project_ref = str(notice.get("project_ref") or "") if isinstance(notice, Mapping) else ""
     return project_ref or str(control.get("project_ref") or "") or default_project_ref
-
-
-def holds_role(answer: Mapping[str, Any] | None, worker_name: str) -> bool:
-    """Whether ``project.role.get`` names this worker among the Transcriber holders."""
-
-    if not isinstance(answer, Mapping) or not worker_name:
-        return False
-    holders = answer.get("holders")
-    if not isinstance(holders, list):
-        return False
-    return any(
-        isinstance(holder, Mapping) and worker_name in {str(holder.get("worker_name") or ""), str(holder.get("worker_id") or "")}
-        for holder in holders
-    )
 
 
 def speech_job(dispatch: Mapping[str, Any]) -> dict[str, Any]:
@@ -224,6 +210,7 @@ class TranscriberRunner:
         run: Callable[..., Any] = subprocess.run,
         clock: Callable[[], float] = time.monotonic,
         on_capabilities_changed: Callable[[], Awaitable[None]] | None = None,
+        enabled: Callable[[], bool] = lambda: True,
         logger: logging.Logger = LOGGER,
     ) -> None:
         self._resolve = resolve
@@ -232,6 +219,7 @@ class TranscriberRunner:
         self._run = run
         self._clock = clock
         self._on_change = on_capabilities_changed
+        self._enabled = enabled  # W1086: the host's transcription switch (on by default), read when it matters
         self._log = logger
         self.state = STATE_UNAVAILABLE
         self.reason = "not_prepared"
@@ -248,6 +236,8 @@ class TranscriberRunner:
     # --- readiness -------------------------------------------------------
 
     def capabilities(self) -> tuple[str, ...]:
+        if not self._enabled():
+            return ()  # switched off on this machine: it offers nothing, so the board offers it nothing
         if self.state == STATE_READY:
             return (CAPABILITY_READY,)
         if self.state == STATE_PREPARING:
@@ -263,7 +253,8 @@ class TranscriberRunner:
                 await self._on_change()
 
     async def prepare(self) -> None:
-        """Resolve the programs and make the model ready; single-flight. Call when the agent holds the role."""
+        """Resolve the programs and make the model ready; single-flight. Called when a channel connects while
+        transcription is on, so the model is prepared in the background before the first job."""
 
         if self._closed or self.state == STATE_READY:
             return
@@ -349,8 +340,10 @@ class TranscriberRunner:
           re-admits the recording over its other providers.
         """
 
-        if self._closed or self.state != STATE_READY or not project_ref:
-            reason = "closed" if self._closed else (self.reason if project_ref else "no_project")
+        switched_off = not self._enabled()
+        if self._closed or switched_off or self.state != STATE_READY or not project_ref:
+            reason = ("closed" if self._closed else "switched_off" if switched_off
+                      else (self.reason if project_ref else "no_project"))
             self._log.info(
                 "Problem Board transcriber notice declined worker=%s project=%s reason=%s",
                 worker_name, project_ref, reason,
@@ -360,10 +353,11 @@ class TranscriberRunner:
         return True, "handled by the relay", ""
 
     def connected(self, worker_name: str, project_refs: list[str], client: ActionClient) -> None:
-        """A worker's channel (re)connected: for each project where it holds the role, prepare and drain.
+        """A worker's channel (re)connected: when transcription is on, prepare and drain each project it attends.
 
-        Runs in its own task, so the channel's turn never waits on the role
-        checks, a model download or a drain.
+        Runs in its own task, so the channel's turn never waits on a model
+        download or a drain. W1086: no role is checked; the board offers a
+        recording only to its own person's machines.
         """
 
         if self._closed or not project_refs:
@@ -373,22 +367,11 @@ class TranscriberRunner:
         task.add_done_callback(self._connect_tasks.discard)
 
     async def _on_connect(self, worker_name: str, project_refs: list[str], client: ActionClient) -> None:
-        held: list[str] = []
-        for project_ref in project_refs:
-            try:
-                answer = await client.action(object_ref=project_ref, action=ROLE_ACTION, payload={"role": ROLE})
-            except DomainError as exc:
-                self._log.info(
-                    "Problem Board transcriber role check failed worker=%s project=%s error=%s",
-                    worker_name, project_ref, exc.code,
-                )
-                continue
-            if holds_role(answer, worker_name):
-                held.append(project_ref)
-        if not held:
+        if not self._enabled():
+            self._log.info("Problem Board transcriber off on this machine worker=%s", worker_name)
             return
         await self.prepare()
-        for project_ref in held:
+        for project_ref in project_refs:
             self.request_drain(worker_name, project_ref)
 
     async def close(self) -> None:

@@ -20,7 +20,7 @@ keywords:
   - project Control Card
   - voice
   - transcription
-  - Transcriber role
+  - transcription switch
 see_also:
   - ./README.md
   - ./concepts.md
@@ -304,7 +304,7 @@ browser --upload--> transcription service --admit--> (1) the person's machines, 
                                                      (3) a paid endpoint (off unless configured)
                     none can take it --> 503 "cannot handle now" (Try again)
 
-(1) service --transcriber_machines--> board                      the person's own Transcriber agents, online
+(1) service --transcriber_machines--> board                      the person's own agents whose machine transcribes, online
     service --transcriber_execute--> board --notice--> relay      claim within 30 s, or refuse
     relay --transcriber.job.claim--> board                        lease + one-time download link
     relay --GET recording--> service                              once; 404 after
@@ -323,9 +323,11 @@ browser --transcribe_get--> text --> message box (unsent)
    the first that can run the recording now. When none can, it answers 503
    with Retry-After, and the chip offers Try again.
 3. **The person's machines.** The board offers the job to one of the person's
-   own agents that holds the project's **Transcriber** role (Team > Roles; the
-   role has several holders and grants no permission) and whose relay
-   publishes the `transcriber` capability. The board waits up to 30 seconds
+   own online agents, in any project they attend, whose relay publishes the
+   `transcriber` capability. There is no role: the agent's channel is only the
+   way to its machine (W1086). A machine transcribes by default;
+   `pb host configure --transcribe off` takes it out. Another person's machine
+   is never used. The board waits up to 30 seconds
    for that machine's relay to claim it or refuse it; then the next machine
    is tried. The relay downloads the recording once, transcribes it with
    `speech`, and returns the outcome; the board hands it to the service with
