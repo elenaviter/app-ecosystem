@@ -32,6 +32,7 @@ from typing import Any, Callable, Mapping, Sequence
 from ..contract.errors import DomainError
 
 REQUEST_SCHEMA = "project-mgmt.provision-request/v1"  # runner/opsagent.go opsRequestSchema
+REPLY_SCHEMA = "project-mgmt.provision-reply/v1"  # runner/opsagent.go opsReplySchema
 VERBS = {"provision": "PROVISION", "extend": "EXTEND", "release": "RELEASE"}
 REPLY_KINDS = {
     "provision": ("ready", "failed"),

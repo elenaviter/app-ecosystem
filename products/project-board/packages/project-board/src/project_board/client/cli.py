@@ -4925,7 +4925,7 @@ def _worker_experiment_relay(
                 # The request leaving the open list is not proof: another valid reply may have won. Only the
                 # package's stored reply decides: this reply (written), another one (already answered), or none
                 # readable (the original error stands).
-                stored = _stored_ops_reply(root, str(request["correlation"]))
+                stored = _stored_ops_reply(root, request)
                 if stored is None:
                     raise refused from None
                 clean = relay.checked_reply(request, reply)
@@ -4966,23 +4966,47 @@ def _worker_experiment_relay(
             "instruction": "Settle this lease now; the run holds the reply."}
 
 
-def _stored_ops_reply(root: str, correlation: str) -> dict[str, Any] | None:
-    """The reply the package stored for one request (``asks/<plan>/provision/<correlation>.reply.json``), or None.
+def _stored_ops_reply(root: str, request: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The reply the package stored for this request, validated as the package itself would, or None.
 
-    Read only to reconcile an uncertain package write; the package's own record is the proof (runner/opsagent.go
-    ``HandProvision``)."""
+    Read only to reconcile an uncertain package write. Only the exact scoped record counts: the runner keeps a
+    request's reply at ``asks/<its experiment, the plan scope>/provision/<correlation>.reply.json``
+    (runner/opsagent.go, ``StoreRelay.Reply``). Every path part must be a real folder or file (no symlink), the file
+    regular and at most 1 MiB, the record of schema ``project-mgmt.provision-reply/v1`` with this exact correlation,
+    and a kind and body valid for this request. Anything else is no proof (None), so the original error stands.
+    """
 
-    base = Path(root) / "asks"
-    if not base.is_dir():
+    import stat as stat_module
+
+    from . import experiment_relay as relay
+
+    scope = str(request.get("experiment") or "")
+    correlation = str(request.get("correlation") or "")
+    if not relay._SAFE_ID.match(scope) or not relay._SAFE_ID.match(correlation):
         return None
-    for path in sorted(base.glob(f"*/provision/{correlation}.reply.json")):
+    current = Path(root)
+    for part in ("asks", scope, "provision", f"{correlation}.reply.json"):
+        current = current / part
         try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            info = current.lstat()
+        except OSError:
             return None
-        if isinstance(value, dict) and str(value.get("correlation") or "") == correlation:
-            return value
-    return None
+        if stat_module.S_ISLNK(info.st_mode):
+            return None
+    if not stat_module.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
+        return None
+    try:
+        value = json.loads(current.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(value, dict) or value.get("schema") != relay.REPLY_SCHEMA:
+        return None
+    if str(value.get("correlation") or "") != correlation:
+        return None
+    try:
+        return relay.checked_reply(request, value)  # the kind and its body, as this request allows them
+    except DomainError:
+        return None
 
 
 class _ExperimentSends:

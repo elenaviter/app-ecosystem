@@ -66,7 +66,8 @@ class FakeExperiment:
     def _store_reply(self, correlation: str, reply: dict[str, Any]) -> None:
         if self.root is None:
             return
-        folder = self.root / "asks" / "plan-1" / "provision"
+        scope = next(r["experiment"] for r in self.requests if r["correlation"] == correlation)
+        folder = self.root / "asks" / scope / "provision"  # the plan scope is the request's experiment
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{correlation}.reply.json").write_text(json.dumps(
             {"schema": "project-mgmt.provision-reply/v1", "correlation": correlation, **reply}))
@@ -606,3 +607,38 @@ def test_the_refusal_hold_is_kept_per_sender_and_survives_concurrent_updates(tmp
     for thread in threads:
         thread.join(timeout=30)
     assert len(a._load()) == 1 + 45  # no update lost
+
+
+@pytest.mark.parametrize("evidence", ["other_plan", "wrong_schema", "invalid_kind", "symlink"])
+def test_unusable_reply_evidence_keeps_the_original_failure(agents, tmp_path, evidence):
+    """codex-app@e-home (a8dba735) P1: only the exact scoped, valid record is proof; anything else leaves the
+    original sanitized failure, with no notice."""
+
+    me, ops = agents
+    root = tmp_path / "run"
+    program = FakeExperiment([_request("c-1")], root=None, timeout="before_write")
+    program.root = root  # the write-back reads here; the fake itself stores nothing
+    _request_mail, leased_request = _request_at_ops(me, ops, program)
+    _reply_mail, leased_reply = _reply_at_me(me, ops, leased_request, {"kind": "ready", "receipt": RECEIPT}, tmp_path)
+    record = {"schema": "project-mgmt.provision-reply/v1", "correlation": "c-1", "kind": "ready", "receipt": RECEIPT}
+    scoped = root / "asks" / "headings" / "provision"
+    if evidence == "other_plan":
+        target = root / "asks" / "another-plan" / "provision" / "c-1.reply.json"
+    else:
+        target = scoped / "c-1.reply.json"
+        record = {**record, "schema": "something-else"} if evidence == "wrong_schema" else record
+        record = {**record, "kind": "released"} if evidence == "invalid_kind" else record
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if evidence == "symlink":  # a symlinked folder on the way: the package store refuses any symlink part
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "c-1.reply.json").write_text(json.dumps(record))
+        target.parent.rmdir()
+        target.parent.symlink_to(elsewhere, target_is_directory=True)
+    else:
+        target.write_text(json.dumps(record))
+
+    with pytest.raises(DomainError) as failed:
+        _relay(me, program, leased_reply)
+    assert failed.value.code == "work_relay_experiment_program_timeout"
+    assert [row for row in _queued(me) if row["kind"] == "reply"] == []

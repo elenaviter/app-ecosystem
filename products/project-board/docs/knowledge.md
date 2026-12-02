@@ -298,7 +298,8 @@ FAILED, EXTENDED, RELEASED and KEPT come back as a `reply` to it.
   correlation the run already holds a reply for is skipped (`state: skipped`),
   so the first reply the run accepts is kept. When the package itself fails,
   times out or cannot start, that proves nothing about the reply: the relay
-  reads the reply the run stored for that request. If it is this reply, the
+  reads the reply the run stored for that request (only its exact record under
+  the request's plan, with the reply schema and a kind valid for it). If it is this reply, the
   state is `written` (`reconciled: true`). If it is another one (a second valid
   reply won), the state is `already_answered`. If there is none, the error
   stands, the ops agent is told nothing, and the same lease can be written back
