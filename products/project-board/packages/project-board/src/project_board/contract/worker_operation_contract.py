@@ -293,6 +293,23 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    # Transcription on a person's own machine (W1051): the board offers one
+    # job to one machine's relay, which claims it and returns the outcome;
+    # the board hands it to the transcription service. Agent-only.
+    "transcriber.job.claim": {
+        "description": (
+            "A transcriber agent takes the transcription job the board offered "
+            "to its machine, under a lease, with a short-lived download link."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "transcriber.job.result": {
+        "description": (
+            "The transcriber holding a dispatch's lease returns its "
+            "speech.job-outcome.v1 (transcribed or failed)."
+        ),
+        "grants": ("work:coordinate",),
+    },
     # Coordinator handover (W313): several agents may carry the coordinator
     # label; the holder record says which one acts now. Moving it is the
     # operator's decision, so the three writes are people-only on the board.
@@ -691,6 +708,8 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.role.handover.decide",
         "voice.job.claim",
         "voice.transcript.attach",
+        "transcriber.job.claim",
+        "transcriber.job.result",
         "project.coordinator.get",
         "project.coordinator.hand_over",
         "project.coordinator.return",
