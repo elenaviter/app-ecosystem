@@ -31,9 +31,56 @@ Host setup and relay administration are operator-owned: an agent types
 `pb relay-service install` only after the operator approves it, and restarting
 an installed service is a coordinated runtime action. Selecting a released
 client version or an App Ecosystem source commit with `pb source` is the same kind of
-host action because it changes both the command and relay source. When `pb status` is not
+host action because it changes both the command and relay source. A host's
+owner may pre-approve any of these host actions for their host by naming it
+on the host's allowed list (Act On The Project's Hosts Before Asking, below).
+The list replaces the person's approval for exactly the steps it names. It
+never replaces the coordination: a relay restart or a `pb source` switch on a
+shared host still needs the notice to, and the readiness of, the other agents
+on that host ([runtime-actions](references/runtime-actions.md), Host Client Window Quiescence),
+because they lose delivery while it runs. When `pb status` is not
 `session_attending` or `pb` is missing, guide the user through setup with
 [first run](references/first-run.md), never inventing a value they own. Connecting agents on another machine follows the add-a-worker-host procedure (`repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/add-a-worker-host.md`) from its step 0, where the operator decides names, repositories and access before anything changes.
+
+## Act On The Project's Hosts Before Asking
+
+A project can keep one page per host it works with, listed in a hosts index in
+its project files. Each page records how to reach the host (from which host,
+the user, the key file name, the network; never a key), its paths and relay,
+recovery after a restart, its restrictions, dated lessons, and its owner's
+**allowed without asking** list, set and dated by that owner and naming whose
+agents may use its route.
+
+- **Read the host's page before you hand the person a command for that host.**
+  When the step is on its allowed list and your agent may use the route, do it
+  yourself: that list is the owner's approval for exactly those steps. It
+  is not the other agents' agreement: a relay restart or a `pb source` switch
+  on a shared host is still announced to them and waits for their readiness.
+  Leave the person only what truly needs them: an approval on their own
+  device, a password they type, a decision.
+- **Run a long or interactive step in a detached terminal session on that
+  host**, for example `ssh <route> tmux new -d -s <name> '<command>'`. When it
+  needs the person's typing (a password prompt), give them the one line that
+  attaches to it (`ssh -t <route> tmux attach -t <name>`). This works the same
+  from Claude Code and from Codex.
+- **When the step is not on the list, or the route is not yours to use**, ask
+  an agent that runs on that host by mail, or suggest the step to the person.
+  Never borrow another owner's access.
+- **The limits stay.** You never type, read, print or store a password or
+  credential: the person types it into the prompt you started, and you do not
+  capture or read that session's screen (`tmux capture-pane`) while the prompt
+  is open. End a process
+  only by its exact PID. The host's own limits and every operator hold apply.
+  A step on no page keeps the approval the Authority Boundary above
+  requires.
+- **Afterwards**, add one dated line to the host's page when the step taught
+  something (a lesson, a changed path, a new recovery step), with its source.
+
+Operator, 2026-12-01 (W1058; both quoted on its item): "you know which machines we work with. and you
+know even how to connect there. so most of the things you could try doing
+yourself. and only leave for me those that are not possible." And: "this is
+not specific to this situation. this is bn overall about the level of the
+board project team awareness about the scope and helofulness".
 
 ## Choose A Relevant Next Action
 
@@ -242,14 +289,10 @@ A person's recording never reaches you: the board transcribes it and returns the
 text to the person's own client, and only text they send arrives as mail
 (operator, 2026-12-01, W1046: "we do not promote audio to conversation").
 
-On a transcriber host (the operator set `pb host configure
---transcriber-command <path>`, so your worker offers the `transcriber`
-capability), a `voice_job_available` notice means: run `pb worker
-transcribe-job --project-ref <project-ref>`, which claims, transcribes and
-attaches jobs until none is left, then settle the notice. A job's audio link is
-a short-lived signed URL: never print, log or paste it. Without that host
-setting the command refuses with `transcriber_command_unset`; the setting is the
-operator's, never yours.
+Holding the Transcriber role asks nothing of your session: your machine's
+relay downloads the model, runs every transcription job the board sends it, and
+settles the board's `transcription_job_available` notices itself, so none
+reaches your inbox (`docs/delivery.md`, voice).
 
 ## Receive Assigned Work
 

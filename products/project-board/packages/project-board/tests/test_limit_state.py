@@ -181,7 +181,7 @@ def test_pb_worker_limit_state_records_what_claude_code_said_and_prints_one_line
     # An unreadable payload never breaks the status line.
     assert cli._limit_state_command(args, stdin=io.StringIO("not json")) == 0
     out = capsys.readouterr()
-    assert out.out.strip() == "limit unknown" and "payload unreadable" in out.err
+    assert out.out.strip() == "usage unknown" and "payload unreadable" in out.err
     # The stop-failure hook is the hit itself, without a reset time.
     stop_args = argparse.Namespace(**{**vars(args), "source": "stop-failure"})
     assert cli._limit_state_command(stop_args, stdin=io.StringIO(json.dumps({"error": "rate_limit"}))) == 0
@@ -240,7 +240,7 @@ def test_limit_state_takes_its_identity_from_the_payload_and_is_silent_for_a_ses
     # No session id anywhere: still one line, nothing said.
     assert cli._limit_state_command(bare, stdin=io.StringIO(_json.dumps({"rate_limits": {}}))) == 0
     out = capsys.readouterr()
-    assert out.out.strip() == "limit unknown" and out.err == ""
+    assert out.out.strip() == "usage unknown" and out.err == ""
 
 
 def test_an_unchanged_limit_state_is_not_rewritten_and_never_counts_as_activity(tmp_path):
