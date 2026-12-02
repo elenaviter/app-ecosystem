@@ -686,7 +686,9 @@ in `scope_ref`:
   the binding of a Card scoped to this project and ends it, in one `revoke`
   candidate (`agent_plan_scoped_card_scope_mismatch` for any other Card). A
   repeat of a committed unlink answers `card_plan_already_applied`. The Card's
-  credentials end with it, as for W1055's Y.
+  credentials end at once, not at token expiry: the refresh grant and the
+  bearer guard both resolve the caller's live Card, and a revoked Card serves
+  neither, as for W1055's Y.
 - **Never by the other steps.** `attach_agent`, `detach_agent` and
   `revoke_replaced_agent` refuse a scoped Card
   (`agent_plan_scoped_card_step_invalid`): it is linked and ended only by its
