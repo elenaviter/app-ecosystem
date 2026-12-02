@@ -1578,3 +1578,31 @@ def test_the_relay_hands_its_new_card_call_to_the_authorization(tmp_path, monkey
 
     asyncio.run(scenario())
     assert callable(seen.get("new_card_call"))
+
+
+@pytest.mark.parametrize("ending, expected", [
+    ("confirmed", "card link confirmed link=link-1 card_returned=True"),
+    ("closed", "card link closed link=link-1 code=work_card_link_closed step=project.worker.card_ready"),
+    ("cancelled", "card link cancelled link=link-1 code="),
+])
+def test_every_way_a_link_ends_is_logged(tmp_path, caplog, ending, expected):
+    """The operator, 2 Dec ~20:46Z: "all muyst be always logged. wr cannot have non logged scenarios." A link that
+    is confirmed, closed by the board or cancelled leaves its line, with its code and step."""
+
+    import logging
+
+    h = Harness(tmp_path)
+    gate = asyncio.Event()
+    outcome = {"closed": DomainError("work_card_link_closed", "closed", status=409,
+                                     details={"step": "project.worker.card_ready"})}.get(ending)
+
+    async def scenario():
+        h.start(_link(), h.authorize(outcome, wait=gate if ending == "cancelled" else None))
+        if ending == "cancelled":
+            await asyncio.sleep(0.01)
+            h.start(_link(action="cancel"), h.authorize())
+        await _settle(h.links.tasks["link-1"])
+
+    with caplog.at_level(logging.INFO, logger="project_board.client.card_link"):
+        asyncio.run(scenario())
+    assert expected in caplog.text

@@ -441,8 +441,11 @@ class CardLinks:
             card = result.get("project_card") if isinstance(result, Mapping) else None
             access_id = str((card or {}).get("access_id") or "") if isinstance(card, Mapping) else ""
             self._set(link.link_id, confirmed=True, access_id=access_id)
+            LOG.info("card link confirmed link=%s card_returned=%s", link.link_id, bool(access_id))
         except asyncio.CancelledError:
             outcome = "closed" if stopped else "cancelled"
+            # The board closed the link (a stop code), or the owner cancelled it, or the relay is stopping.
+            LOG.info("card link %s link=%s code=%s", outcome, link.link_id, stopped[0] if stopped else "")
             for task, _payload in pending:
                 task.cancel()
             if not stopped:
@@ -452,6 +455,9 @@ class CardLinks:
             if exc.code in STOP_CODES:
                 stop(exc.code)
                 outcome = "closed"
+                LOG.warning("card link closed link=%s code=%s step=%s status=%s", link.link_id, exc.code,
+                            str((getattr(exc, "details", None) or {}).get("step") or ""),
+                            getattr(exc, "status", ""))
             else:
                 state = "expired" if exc.code in EXPIRED_CODES else "refused"
                 outcome = state
