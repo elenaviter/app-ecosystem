@@ -299,7 +299,10 @@ Otherwise different content is refused as a conflict before anything is
 published. The row's settled record decides even while a stale in-flight copy
 of it remains (a stop inside settlement), and releasing a key removes a receipt
 only when that receipt names the row being settled, so an old row settled late
-never releases a newer delivery under the same key.
+never releases a newer delivery under the same key. The outbox never puts a
+row with a settled record back on the wire: lease recovery, claiming, releasing
+a claim and retrying all look for the row's settled record first and remove a
+stale in-flight copy instead (W1087), so a sent row is never sent again.
 
 **A send names exactly one recipient.** `pb worker send --recipient` takes
 one value. Giving it twice with different values is refused before anything is
@@ -435,16 +438,22 @@ mean if audio is sent that is alwaus should result in the transcript response
 to a client from whre it came".
 
 Transcription runs in the relay, never in an agent session. The pb install
-brings the transcription programs (the `kdcube-speech` package). When an agent
-on the machine holds the project's Transcriber role, the relay downloads the
-model once, checking it by SHA-256, and publishes the worker's `transcriber`
-capability (`transcriber-preparing` while the model downloads). For a recording,
+brings the transcription programs (the `kdcube-speech` package). Transcribing
+is the machine's capability, with no role (W1086). It is on by default, and
+`pb host configure --transcribe off` switches it off on a machine (operator,
+2026-12-02: "transcription capability is on by default and can be off"). While
+it is on, the relay downloads the model (`large-v3-turbo`, about 1.6 GB) once
+in the background on its first connect, checking it by SHA-256, and publishes
+the `transcriber` capability on its channels (`transcriber-preparing` while the
+model downloads). On a machine short of disk, switch it off before its relay
+connects. For a recording,
 the board sends that worker a quiet `transcription_job_available` notice. The
 relay settles it itself, with no inbox file and no wake. It then claims the job
 (`transcriber.job.claim`), runs `speech` with a time limit from the lease's
 remaining seconds, and returns the outcome (`transcriber.job.result`). On every
-connect and reconnect, the relay drains each project where the agent holds the
-role, so a notice missed while offline is covered without polling. One job runs
+connect and reconnect, the relay drains each project the agent attends, so a
+notice missed while offline is covered without polling. Switched off, the relay
+publishes nothing, drains nothing, and refuses a notice as `switched_off`. One job runs
 at a time per machine. The recording's short-lived link reaches only `speech`,
 on its stdin. A job that ended elsewhere (`work_transcriber_dispatch_mismatch`)
 is dropped, with no retry. The notice never reaches an inbox. While the machine

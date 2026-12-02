@@ -319,15 +319,26 @@ class OutboxStore:
         return first
 
     def find_settled(
-        self, outbox_id: str, *, worker_name: str = "", project_ref: str = ""
+        self, outbox_id: str, *, worker_name: str = "", project_ref: str = "", row: Mapping[str, Any] | None = None
     ) -> tuple[Path, str] | None:
         """``(path, state)`` of one row's settled record (``sent``, ``ignored``, ``refused``), else None.
 
         A bounded lookup by id in the agents' settled partitions, never the in-flight folders. Settlement writes this
         record before it removes the in-flight copy, so after a stop between the two both exist, and the settled
         record is the outcome (review of app-ecosystem#1020).
+
+        With the in-flight ``row``, its exact settled paths are tried first: settlement names the file by the row's
+        creation time, id, outcome and kind, under the row's own worker, so a stat finds it even when the stop came
+        after the file was written and before its day index was appended (review of W1087). The index lookup follows.
         """
 
+        if row is not None:
+            exact = self._settled_by_path(outbox_id, row)
+            if exact is not None:
+                # A stop between writing the settled file and its day index left it unfindable by id; repair the
+                # index now, so it stays discoverable once the stale in-flight copy is gone (W1087 review).
+                self.partitioned(str(row.get("project_ref") or "")).ensure_indexed(outbox_id, exact[0])
+                return exact
         roots = self.agent_roots(worker_name=worker_name, project_ref=project_ref)
         by_project: dict[str, list[str]] = {}
         for ref, root in roots:
@@ -341,6 +352,21 @@ class OutboxStore:
                     state = str((row or {}).get("state") or "")
                 if state:
                     return path, state
+        return None
+
+    def _settled_by_path(self, outbox_id: str, row: Mapping[str, Any]) -> tuple[Path, str] | None:
+        """The settled record at the exact path settlement gives this row, by stat only (no index read)."""
+
+        if not str(row.get("created_at") or "").strip():
+            return None
+        created = _created(row)
+        agent = str(row.get("worker_name") or "")
+        store = self.partitioned(str(row.get("project_ref") or ""))
+        kind = str(row.get("kind") or "")
+        for state in ("sent", "ignored", "refused"):
+            path = store.record_path(agent, created, outbox_id, slug=f"{state}-{slug_component(kind)}")
+            if path.is_file():
+                return path, state
         return None
 
     def find(self, outbox_id: str, *, worker_name: str = "", project_ref: str = "") -> tuple[Path, str] | None:

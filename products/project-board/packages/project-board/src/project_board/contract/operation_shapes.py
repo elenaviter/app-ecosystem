@@ -165,12 +165,41 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                     'one-time confirm_nonce for project.worker.card_confirm.',
                                      'object_ref': 'work:project:<project_id>',
                                      'payload': {   'runtime_kind': "the agent's runtime: codex or claude-code",
-                                                    'runtime_session_id': "the agent's native session id"}},
+                                                    'runtime_session_id': "the agent's native session id",
+                                                    'link_id': 'optional: the card link the board sent, when this '
+                                                               'Card answers a board-driven Add to project (W1083)'}},
     'project.worker.card_confirm': {   'description': "Confirm a further project's consent Card (W1070) with "
                                                       "the agent's own Card's bearer and the nonce card_ready "
                                                       'answered; the owner can then link the project.',
                                        'object_ref': 'work:project:<project_id>',
                                        'payload': {   'confirm_nonce': 'the one-time nonce card_ready answered'}},
+    'project.worker.card_link.request': {   'description': "Start a board-driven card link (W1083): the agent's "
+                                                           'owner asks it to take a Card for this project, with '
+                                                           'the role to link it as. Only the owner, at least a '
+                                                           'member here; the existing link rules apply.',
+                                            'object_ref': 'work:project:<project_id>',
+                                            'payload': {   'agent': "the agent's stable worker name",
+                                                           'role': 'the role to link it as'}},
+    'project.worker.card_link.get': {   'description': 'Read one card link (W1083), the public device prompt '
+                                                       'included. The owner only.',
+                                        'object_ref': 'work:project:<project_id>',
+                                        'payload': {   'link_id': 'the card link'}},
+    'project.worker.card_link.cancel': {   'description': 'Cancel an open card link (W1083); the agent forgets '
+                                                          'the pending Card. The owner only.',
+                                           'object_ref': 'work:project:<project_id>',
+                                           'payload': {   'link_id': 'the card link'}},
+    'project.worker.card_link.report': {   'description': "Report a card link the owner started from the board "
+                                                          "(W1083), with the agent's own Card: the public device "
+                                                          'prompt (prompted), or that the authorization was refused '
+                                                          'or expired. Never the device code.',
+                                           'object_ref': 'work:project:<project_id>',
+                                           'payload': {   'link_id': 'the card link the board sent',
+                                                          'state': 'prompted|refused|expired',
+                                                          'verification_uri': 'https URL (prompted)',
+                                                          'verification_uri_complete': 'https URL (prompted, optional)',
+                                                          'user_code': 'the code the owner enters (prompted)',
+                                                          'expires_at': 'UTC instant the code expires (prompted)',
+                                                          'code': 'the refusal code (refused)'}},
     'project.knowledge.set': {   'description': "Set the project's Knowledge package section (W1062): "
                                                 "where its knowledge package lives and the release it "
                                                 'pins. The board checks the form only; pb checks a host '
