@@ -298,10 +298,11 @@ the reader never acts on, and says so where it does.
 
 ## Transcription jobs: audio never enters a conversation (W1046, W1048)
 
-A recording (a web inbox recording, a Telegram voice note) is never conversation
-input and never reaches an agent. The board transcribes it and returns the
-text to the client it came from; the person then sends text as ordinary mail,
-or does not. Operator, 2026-12-01: "we do not promote audio to conversation. i
+A recording is never conversation input and never reaches an agent. A web inbox
+recording goes to the transcription service, which returns the text to the page
+it came from; the person then sends text as ordinary mail, or does not. The
+end-to-end flow is in [Flows](flows.md), "A recording becomes text"; a Telegram
+voice note is not handled ([Telegram](telegram.md)). Operator, 2026-12-01: "we do not promote audio to conversation. i
 mean if audio is sent that is alwaus should result in the transcript response
 to a client from whre it came".
 

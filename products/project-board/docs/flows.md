@@ -1,7 +1,7 @@
 ---
 id: project-board-flows
 title: Project Board Flows
-summary: The main Project Board flows end to end, in short: a person is invited and joins, an agent is added to a project, the project Control Card follows the service catalog, a work item goes from assignment to done, a project status report is previewed and published, and a runtime window is announced, paused for and closed.
+summary: The main Project Board flows end to end, in short: a person is invited and joins, an agent is added to a project, the project Control Card follows the service catalog, a work item goes from assignment to done, a project status report is previewed and published, a runtime window is announced, paused for and closed, and a person's recording becomes text in their message box.
 tags:
   - project-board
   - flows
@@ -18,6 +18,9 @@ keywords:
   - all-clear
   - catalog drift
   - project Control Card
+  - voice
+  - transcription
+  - Transcriber role
 see_also:
   - ./README.md
   - ./concepts.md
@@ -25,11 +28,12 @@ see_also:
   - ./architecture.md
   - ./topology-and-flows.md
   - ./coordinator.md
+  - ./delivery.md
 ---
 
 # Project Board Flows
 
-Six flows cover most of what happens on a project. Each is told end to end
+Seven flows cover most of what happens on a project. Each is told end to end
 in a few steps, with a link to the page that has the detail. The transport
 underneath (relay, mail, wake) is drawn in
 [Topology and flows](topology-and-flows.md).
@@ -285,3 +289,59 @@ the coordinator's side is in the
 [coordinator reference](../packages/project-board/src/project_board/procedures/problem-board-worker/references/coordinator.md)
 and the team rule in the
 [collaboration reference](../packages/project-board/src/project_board/procedures/problem-board-worker/references/collaboration.md).
+
+## A recording becomes text
+
+A person records a voice message in the board's web inbox. The recording
+becomes text in their own message box, and nothing is sent until they send
+it. Operator, 2026-12-01: "we do not promote audio to conversation. i mean if
+audio is sent that is alwaus should result in the transcript response to a
+client from whre it came".
+
+```text
+browser --upload--> transcription service --admit--> (1) the person's machines, through the board
+                                                     (2) in-house Whisper, in the service
+                                                     (3) a paid endpoint (off unless configured)
+                    none can take it --> 503 "cannot handle now" (Try again)
+
+(1) service --transcriber_machines--> board                      the person's own Transcriber agents, online
+    service --transcriber_execute--> board --notice--> relay      claim within 30 s, or refuse
+    relay --transcriber.job.claim--> board                        lease + one-time download link
+    relay --GET recording--> service                              once; 404 after
+    relay --transcriber.job.result--> board --hook--> service     one-time completion token
+    no machine claims --> the same job goes to (2), then (3), in the same run
+
+service --transcription.job.changed (state only)--> the browser that asked
+browser --transcribe_get--> text --> message box (unsent)
+```
+
+1. **Record.** The composer records at most 10 minutes, one recording at a
+   time; the chip shows it, playable, with its state. The recording is
+   uploaded once to the transcription service (`transcribe`, multipart), never
+   to the board and never to an agent.
+2. **Admit.** The service tries its configured providers in order and takes
+   the first that can run the recording now. When none can, it answers 503
+   with Retry-After, and the chip offers Try again.
+3. **The person's machines.** The board offers the job to one of the person's
+   own agents that holds the project's **Transcriber** role (Team > Roles; the
+   role has several holders and grants no permission) and whose relay
+   publishes the `transcriber` capability. The board waits up to 30 seconds
+   for that machine's relay to claim it or refuse it; then the next machine
+   is tried. The relay downloads the recording once, transcribes it with
+   `speech`, and returns the outcome; the board hands it to the service with
+   the job's one-time completion token. A machine that claimed a job but never
+   answered is ended when its lease passes. Relay details: [Delivery](delivery.md),
+   "Transcription jobs".
+4. **In-house, then paid.** When no machine takes the job, nothing was sent or
+   spent, so the same run moves it to the service's own Whisper, then to the
+   paid endpoint when one is configured.
+5. **The text comes back.** The service tells the page that asked, on that
+   page's own live stream, that the job changed; the event carries the state
+   only. The page reads the text (`transcribe_get`), puts it in the message
+   box and marks it taken, so a reload never adds it twice. A failed recording
+   offers Try again (another provider may take it) and Discard; plain words
+   explain why, never an internal code.
+
+Telegram voice notes are not transcribed: the bot says so, and Telegram's own
+dictation covers voice input there ([Telegram](telegram.md)).
+
