@@ -1577,6 +1577,26 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--apply", action="store_true", help="Move now, as the plan shows.")
 
     command = worker_commands.add_parser(
+        "knowledge-migrate",
+        help=(
+            "Move the project card's files into its knowledge package's project area. Shows the plan "
+            "unless --apply; --apply commits on a new branch of the package's repository and prints the push and "
+            "pull-request commands, never touching the card; --retire-card-files, after that merged, empties the "
+            "card's files so agents read the package. A host: location is not migrated."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--apply", action="store_true", help="Write and commit the planned pages on a new branch.")
+    command.add_argument("--branch", default="", help="The branch --apply creates (default knowledge-migrate/<project>-<date>).")
+    command.add_argument("--retire-card-files", action="store_true",
+                         help="After the change request merged: check every page is on --merged-ref, then empty the card's files.")
+    command.add_argument("--merged-ref", default="origin/HEAD",
+                         help="The repository's merged branch, fetched: --apply starts there, --retire-card-files "
+                              "looks for the pages there.")
+
+    command = worker_commands.add_parser(
         "context",
         help=(
             "The project's team across hosts (--routing: roles and one row per teammate; "
@@ -3118,6 +3138,73 @@ def _knowledge_set_preflight(args: Any, object_ref: str, payload: Mapping[str, A
     for host_id in dict.fromkeys(host_ids):
         require_known_host(workspace, {"files": files.get("files") or [],
                                        "knowledge": field.read_project_knowledge(parsed.object_id)}, host_id)
+
+
+def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dict[str, Any]:
+    """W1066 part 2: plan, apply or retire the move of the card's files into the knowledge package."""
+
+    import datetime as _datetime
+
+    from .knowledge_location import hosts_index_path
+    from .knowledge_migration import (
+        PACKAGE_HOSTS_INDEX, apply_migration, merged_targets_missing, plan_migration, plan_report, slug,
+    )
+
+    channel = config.worker(identity)
+    if channel is None:
+        raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.", status=404)
+    project_ref = str(args.project_ref)
+    parsed = parse_ref(project_ref)
+    if parsed.kind != "project":
+        raise DomainError("work_project_ref_invalid", "Expected a work:project reference.", status=400)
+    common, _source, _note = agent_workspace(
+        config, recorded=channel.working_directory, alias=channel.worker_alias, worker_name=channel.worker_name)
+    workspace = _project_folder(common, channel, project_ref)
+    files = field.read_project_files(parsed.object_id, worker_name=str(channel.worker_name or ""))
+    knowledge = field.read_project_knowledge(parsed.object_id)
+    if not files.get("known") or not knowledge.get("known"):
+        raise DomainError("work_relay_knowledge_migration_unknown",
+                          "This host has not received the project's files and knowledge section yet; "
+                          "run pb worker receive or wait for the next heartbeat.", status=409)
+    plan = plan_migration(workspace, files, knowledge)
+    if getattr(args, "retire_card_files", False):
+        # After the merge the pages exist and the tree may hold the merge: only those two refusals are expected.
+        blocking = [r for r in plan.refusals if r["reason"] not in {"target_exists", "package_tree_dirty"}]
+        if blocking:
+            raise DomainError("work_relay_knowledge_migration_refused", "The card's files do not map whole.",
+                              status=409, details={"refusals": blocking})
+        missing = merged_targets_missing(plan, str(args.merged_ref or "origin/HEAD"))
+        if missing:
+            raise DomainError("work_relay_knowledge_migration_not_merged",
+                              f"These pages are not on {args.merged_ref} yet; merge the change request and fetch.",
+                              status=409, details={"missing": missing})
+        moves_index = any(t.path == PACKAGE_HOSTS_INDEX for t in plan.targets)
+        if moves_index and hosts_index_path(workspace, {"files": [], "knowledge": knowledge}) is None:
+            # Amendment 1, F2: the hosts index must resolve through the package before the card lets go of it.
+            raise DomainError("work_relay_knowledge_migration_hosts_index",
+                              "The package's hosts index is not readable in this clone; pull the merged branch.",
+                              status=409)
+        result = _coordinate_invoke(args, action="project.set_files", object_ref=project_ref,
+                                    payload={"files": [], "expected_revision": int(files.get("files_revision") or 0)})
+        return {"retired": True, "previous_files": files.get("files") or [], "board": result}
+    report = plan_report(plan)
+    if not getattr(args, "apply", False):
+        return {"applied": False, **report}
+    today = _datetime.datetime.now(_datetime.timezone.utc).date().isoformat()
+    branch = str(args.branch or f"knowledge-migrate/{slug(parsed.object_id)}-{today}")
+    result = apply_migration(plan, branch=branch, today=today, base=str(args.merged_ref or "origin/HEAD"))
+    alias = str(knowledge.get("location") or "")[4:].split("/", 1)[0]
+    return {
+        "applied": True, **report, **result,
+        "next": [
+            f"cd {plan.clone} && pb worker push --owner-key-only -- origin {branch}",
+            f"pb worker gh -- pr create --head {branch} --title 'Move the project card files into the knowledge "
+            f"package (W1066)' --body-file <the manifest above, as the PR body>",
+            f"after it merges and is fetched: pb worker knowledge-migrate --project-ref {project_ref} "
+            "--retire-card-files",
+        ],
+        "repository_alias": alias,
+    }
 
 
 def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -6835,6 +6922,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 config.path, identity=identity, layout=WORKSPACE_LAYOUT_PER_PROJECT),
         )
         return {**result, "workspace_layout": WORKSPACE_LAYOUT_PER_PROJECT}
+    if args.worker_command == "knowledge-migrate":
+        return _knowledge_migrate(args, config, field, identity)
     if args.worker_command == "context":
         context = _worker_project_context(
             config, field, str(args.project_ref), channel=config.worker(identity)
