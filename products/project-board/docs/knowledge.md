@@ -139,7 +139,11 @@ by name otherwise:
 
 The project's files (its instructions, facts, environment and further files)
 can move from the card into the package's **project area**, the `project` node
-of its tree. `pb worker context` then writes the workspace's AGENTS.md (and a
+of its tree. The card's location names the package's **project root**: the folder
+holding `project.yaml` and `data/`. The knowledge, and with it the project
+area, is under `data/`, so every package path below (`wiki/project/…`,
+`ontology/product-tree/…`, the hosts index) is relative to
+`<location>/data/`, as the package's own model has it. `pb worker context` then writes the workspace's AGENTS.md (and a
 Claude Code workspace's CLAUDE.md) from the package:
 
 - **While the card lists any project files,** they make the block, as before.
