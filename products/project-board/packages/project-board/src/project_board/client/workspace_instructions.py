@@ -139,7 +139,8 @@ def ensure_project_files_block(
     """Write, refresh or remove the workspace's managed block from the project's files; report what changed."""
 
     root = Path(workspace)
-    if not alias or root.name != alias:
+    # W1060: the agent's own folder, or one project's folder directly inside it.
+    if not alias or (root.name != alias and root.parent.name != alias):
         return {"workspace": str(root), "state": "workspace_is_not_an_alias_folder", "written": []}
     refusal = _git_refusal(root)
     if refusal:

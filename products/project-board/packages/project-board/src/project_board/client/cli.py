@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import argparse
 import asyncio
 import hashlib
@@ -29,6 +30,7 @@ from ..contract.reference_artifacts import (
 from ..contract.refs import normalize_reference_mapping, parse_ref
 from .agent_session import resolve_agent_session
 from .authorization import (
+    CARD_CONFIRM_ACTION,
     PROFILE_METADATA_ABSENT,
     authorization_command,
     authorize_worker_profile,
@@ -614,6 +616,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_COORDINATE_TIMEOUT_SECONDS,
         help="Maximum time to wait for the worker relay response (1..600 seconds).",
+    )
+    coordinate.add_argument(
+        "--project-ref",
+        dest="card_project_ref",
+        default="",
+        help=(
+            "The project the call is for, when the object is one of its records: "
+            "the call then carries that project's own Card if this agent has one."
+        ),
     )
     _agent_identity(coordinate)
     _host_config(coordinate)
@@ -1231,6 +1242,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     command.add_argument("--note", default="", help="One line naming the work, required with a time.")
     command.add_argument("--clear", action="store_true", help="Clear the estimate: the work is done.")
+    command.add_argument(
+        "--project-ref",
+        default="",
+        help="State the estimate for one project this agent attends; without it, the agent-level estimate.",
+    )
 
     command = worker_commands.add_parser(
         "info",
@@ -1536,6 +1552,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _host_config(command)
     _agent_identity(command)
+
+    command = worker_commands.add_parser(
+        "workspace-migrate",
+        help=(
+            "Move this agent's first project into its own folder, <alias>/<project>/ "
+            "(clones, wt/, rv/, scratch/; worktree links repaired). Shows the plan "
+            "unless --apply; moves nothing while a worktree has uncommitted changes."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--apply", action="store_true", help="Move now, as the plan shows.")
 
     command = worker_commands.add_parser(
         "context",
@@ -3092,11 +3121,15 @@ def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict
             details={"worker_name": identity.worker_name},
         )
     _raise_if_channel_not_usable(path, channel)
+    # W1060 R4: the project a record-kind call is for, so it carries that project's Card.
+    card_project_ref = str(getattr(args, "card_project_ref", "") or "").strip()
     if str(getattr(args, "route", "relay") or "relay") == "direct":
+        named = card_project_ref or (object_ref if object_ref.startswith("work:project:") else "")
         return asyncio.run(
             _coordinate_direct(
                 config=config,
-                channel=channel,
+                channel=channel if action == CARD_CONFIRM_ACTION else replace(
+                    channel, profile=channel.profile_for(named)),
                 action=action,
                 object_ref=object_ref,
                 payload=payload,
@@ -3184,6 +3217,7 @@ def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict
             payload=payload,
             timeout_seconds=timeout_seconds,
             request_id=request_id,
+            card_project_ref=card_project_ref,
         )
     except BaseException:
         if recovery is not None:
@@ -5339,6 +5373,7 @@ def _project_workspace(args: Any, config: Any, field: Any, identity: Any) -> tup
             "The host approves no work root, so this agent has no workspace: ask the operator to add one "
             "(`pb host configure --add-allow-root <path>`).",
         )
+    workspace = _project_folder(workspace, recorded, project_ref)
     # W368: the project's commit identity, the agent's alias and the project's email.
     # W371: the owner's My Card email when their GitHub key has answered; the
     # project's email stays the deploy-key fallback.
@@ -6018,14 +6053,34 @@ def _connect_project_command(args: Any, config: Any, field: Any, identity: Any) 
     }
 
 
-def _agent_workspace_for(config: Any, identity: Any) -> str:
+def _project_folder(workspace: str, channel: Any, project_ref: str) -> str:
+    """Where ``project_ref``'s clones, files block, wt/, rv/ and scratch/ live for this agent (W1060).
+
+    Every further project, and the first once migrated, has ``<alias>/<project>/``;
+    otherwise the agent's own folder. Every command that acts for a project resolves
+    its folder here, so connect-project, context, the files signals, the journal
+    and the sweep agree.
+    """
+
+    uses_project_folder = getattr(channel, "uses_project_folder", None)
+    if not (workspace and project_ref and callable(uses_project_folder) and uses_project_folder(project_ref)):
+        return workspace
+    from .host_config import project_workspace_folder
+
+    folder = project_workspace_folder(workspace, project_ref)
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _agent_workspace_for(config: Any, identity: Any, project_ref: str = "") -> str:
     recorded = config.worker(identity)
-    return agent_workspace(
+    workspace = agent_workspace(
         config,
         recorded=str(getattr(recorded, "working_directory", "") or ""),
         alias=str(getattr(recorded, "worker_alias", "") or ""),
         worker_name=identity.worker_name,
     )[0]
+    return _project_folder(workspace, recorded, project_ref)
 
 
 def _record_project_files_seen(config: Any, field: Any, identity: Any, project_ref: str) -> None:
@@ -6040,7 +6095,7 @@ def _record_project_files_seen(config: Any, field: Any, identity: Any, project_r
         identity.worker_name,
         project_id,
         files_revision=int(record.get("files_revision") or 0),
-        files=files_fingerprint(_agent_workspace_for(config, identity), record),
+        files=files_fingerprint(_agent_workspace_for(config, identity, project_ref), record),
     )
 
 
@@ -6083,7 +6138,8 @@ def _with_project_files_signals(received: dict[str, Any], config: Any, field: An
                 }
             )
         seen = field.read_project_files_seen(identity.worker_name, project_id)
-        changes = changed_files(seen, record, files_fingerprint(workspace, record))
+        project_workspace = _project_folder(workspace, config.worker(identity), project_ref)
+        changes = changed_files(seen, record, files_fingerprint(project_workspace, record))
         if changes:
             signals.append(
                 {
@@ -6175,14 +6231,17 @@ def _busy_until_payload(args: Any) -> dict[str, Any]:
             "work_worker_estimate_arguments",
             "Give the UTC time you expect to finish by, with --note, or --clear.",
         )
+    # W1060: an estimate may name one attended project; the relay then sends it with that
+    # project's own Card, which the board requires for a further project.
+    project = {"project_ref": str(args.project_ref).strip()} if str(getattr(args, "project_ref", "") or "").strip() else {}
     if args.clear:
-        return {"busy_until": ""}
+        return {"busy_until": "", **project}
     if not str(args.note or "").strip():
         raise DomainError(
             "work_worker_estimate_note_required",
             "An estimate names the work in one line: pass --note.",
         )
-    return {"busy_until": args.until, "note": _prose_from(args.note, None)}
+    return {"busy_until": args.until, "note": _prose_from(args.note, None), **project}
 
 
 def _worker_command(args: Any) -> dict[str, Any]:
@@ -6736,6 +6795,28 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "active_leases": active_leases,
             },
         }
+    if args.worker_command == "workspace-migrate":
+        from .host_config import WORKSPACE_LAYOUT_PER_PROJECT, set_worker_workspace_layout
+        from .workspace_migration import apply_migration, migration_plan
+
+        channel = config.worker(identity)
+        if channel is None:
+            raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.",
+                              status=404)
+        common, _source, _note = agent_workspace(
+            config, recorded=channel.working_directory, alias=channel.worker_alias,
+            worker_name=channel.worker_name)
+        project_ref = str(args.project_ref)
+        aliases = [str(entry.get("alias") or "") for entry in
+                   field.read_project_repositories(parse_ref(project_ref).object_id)["repositories"]]
+        if not getattr(args, "apply", False):
+            return {"applied": False, **migration_plan(common, project_ref, aliases)}
+        result = apply_migration(
+            common, project_ref, aliases,
+            record_layout=lambda: set_worker_workspace_layout(
+                config.path, identity=identity, layout=WORKSPACE_LAYOUT_PER_PROJECT),
+        )
+        return {**result, "workspace_layout": WORKSPACE_LAYOUT_PER_PROJECT}
     if args.worker_command == "context":
         context = _worker_project_context(
             config, field, str(args.project_ref), channel=config.worker(identity)
@@ -7114,6 +7195,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
                         "payload_file": None,
                         "route": "relay",
                         "timeout_seconds": DEFAULT_COORDINATE_TIMEOUT_SECONDS,
+                        # A report is a record of this project: it goes with this project's Card (W1060).
+                        "card_project_ref": f"work:project:{project_id}",
                     }
                 )
             )
@@ -7384,6 +7467,14 @@ def _worker_journals(config: HostRelayConfig, args: Any) -> JournalWorkspace:
         alias=str(getattr(channel, "worker_alias", "") or ""),
         worker_name=identity.worker_name,
     )
+    # W1060: the journal clone of the project named, or of the one attended, in its folder.
+    project_ref = str(getattr(args, "project_ref", "") or "").strip()
+    if not project_ref and getattr(channel, "workspace_layout", ""):
+        try:
+            project_ref = _attended_project_ref(SharedFieldStore(config.field_root), identity.worker_name)
+        except DomainError:
+            project_ref = ""
+    workspace = _project_folder(workspace, channel, project_ref)
     return _journals_in(config, worker_name=identity.worker_name, workspace=workspace)
 
 
@@ -7447,6 +7538,10 @@ def _worker_project_context(
         alias=str(getattr(channel, "worker_alias", "") or ""),
         worker_name=str(getattr(channel, "worker_name", "") or ""),
     )
+    # W1060: a project in its own folder (every further project, and the first once
+    # migrated) keeps its clones, files block, wt/, rv/ and scratch/ in <alias>/<project>/.
+    common_workspace = workspace
+    workspace = _project_folder(workspace, channel, project_ref)
     # W343: the journal and the project's pages are read from this worker's
     # own clone of the journal repository, never from a host checkout.
     journal_branch = next(
@@ -7530,6 +7625,7 @@ def _worker_project_context(
         "project_on_this_host": on_host,
         **card_fields,
         "workspace": workspace,
+        **({"common_workspace": common_workspace} if common_workspace != workspace else {}),
         "workspace_source": workspace_source,
         **({"workspace_instructions": rules} if rules else {}),
         **(
@@ -8657,6 +8753,24 @@ def _sweep_host(args: argparse.Namespace) -> tuple[Path | None, Any]:
     return (Path(directory) if directory else None), config
 
 
+def _sweep_project_folders(workspace: Path, config: Any, field: Any, identity: Any) -> list[Path]:
+    """The agent's project folders the sweep also inspects (W1060): each further project's, and the
+    first project's once migrated."""
+
+    worker_of = getattr(config, "worker", None)
+    channel = worker_of(identity) if callable(worker_of) else None
+    if channel is None:
+        return []  # no channel names a project folder; the agent's own folder is still swept
+    refs = set(getattr(channel, "project_profiles", {}) or {})
+    try:
+        worker = field.read_worker(identity.worker_name)
+    except DomainError:
+        worker = {}
+    refs |= {str(ref) for ref in worker.get("attended_project_refs") or [] if str(ref or "").strip()}
+    folders = {_project_folder(str(workspace), channel, ref) for ref in sorted(refs)}
+    return sorted(Path(folder) for folder in folders if folder and Path(folder) != Path(workspace))
+
+
 def _sweep_own_folder(config: Any, args: argparse.Namespace) -> str:
     """This agent's own folder under the agent workspace root, or empty.
 
@@ -8762,6 +8876,7 @@ def _workspace_sweep(field: Any, identity: Any, args: argparse.Namespace, *, app
     consumers = _sweep_item_consumers(field, identity, args)
     trees = workspace_sweep.inspect_workspace(
         workspace, registrations, protected=protected, measure=not only_ended, pins=pins,
+        project_folders=_sweep_project_folders(workspace, config, field, identity),
         generated=generated, consumers=consumers, only_ended=only_ended,
     )
     # W547: the published counts come from the whole inventory, before an

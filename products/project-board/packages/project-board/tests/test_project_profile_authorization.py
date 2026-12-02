@@ -108,6 +108,9 @@ async def test_a_further_project_is_a_new_card_the_owner_consents_to_by_device(m
         probe=SimpleNamespace(to_dict=lambda: {"reachable": True}))
     oauth = SimpleNamespace(authorize=AsyncMock(return_value=result))
     _services(monkeypatch, oauth=oauth)
+    # The board's card_ready/card_confirm exchange is covered in test_project_card_relay.py.
+    monkeypatch.setattr(authorization, "_confirm_project_card",
+                        AsyncMock(return_value={"state": "confirmed", "access_id": "aut_new", "expires_at": ""}))
 
     response = await authorization.authorize_worker_profile(
         host.path, profile_name=channel.profile, device=True, project_ref=PROJECT_B)
