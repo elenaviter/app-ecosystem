@@ -1127,3 +1127,71 @@ def test_a_link_cancelled_before_its_first_step_does_not_stay_running(tmp_path):
     record = h.links._records()["link-1"]
     assert record["state"] == "ended" and record["outcome"] == "cancelled"
     assert h.discarded == [B] and h.reports == []
+
+
+@pytest.mark.parametrize("arrival", ["replacement", "redelivery"])
+def test_a_control_in_the_done_before_callback_window_waits_for_the_handover(tmp_path, arrival):
+    """Review P1, deterministic: link-1 is cancelled before its first step; one tick later its task is done and its
+    done callback is queued but has not run. A replacement (link-2) or a redelivered authorize for link-1 arriving
+    exactly then: link-1 gets one cleanup, nothing authorizes twice, and link-2 authorizes only after that cleanup."""
+
+    links = card_link.CardLinks(tmp_path / "links.json")
+    order: list[str] = []
+
+    async def report(payload):
+        order.append(f"report:{payload['link_id']}:{payload['state']}")
+
+    async def discard(project_ref, access_id=""):
+        await asyncio.sleep(0.01)
+        order.append("discard")
+
+    async def authorize(**kwargs):
+        order.append(f"authorize:{kwargs['card_link_id']}")
+        return {"project_card": {"state": "confirmed", "access_id": "aut-2"}}
+
+    async def scenario():
+        links.start(_link("link-1"), authorize=authorize, report=report, discard=discard)
+        assert links.start(_link("link-1", action="cancel"), authorize=authorize, report=report,
+                           discard=discard) == "cancelled"
+        first = links.tasks["link-1"]
+        await asyncio.sleep(0)   # link-1's task is now done; its done callback is queued, not run
+        assert first.done() and first.cancelled() and links.tasks.get("link-1") is first
+        assert links._records()["link-1"]["state"] == "running"
+        if arrival == "replacement":
+            assert links.start(_link("link-2"), authorize=authorize, report=report, discard=discard) == "started"
+        else:
+            assert links.start(_link("link-1"), authorize=authorize, report=report, discard=discard) == "running"
+        for _ in range(5):
+            await asyncio.sleep(0.02)
+            await asyncio.gather(*list(links.tasks.values()), return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert order.count("discard") == 1
+    records = links._records()
+    assert records["link-1"]["state"] == "ended" and records["link-1"]["outcome"] == "cancelled"
+    assert "authorize:link-1" not in order
+    if arrival == "replacement":
+        assert order.count("authorize:link-2") == 1
+        assert order.index("discard") < order.index("authorize:link-2")
+        assert records["link-2"]["outcome"] == "confirmed"
+
+
+def test_a_superseded_tasks_callback_never_touches_the_record(tmp_path):
+    """The done callback is fenced on the slot: a task no longer in its link's slot changes nothing."""
+
+    links = card_link.CardLinks(tmp_path / "links.json")
+    links._set("link-1", project_ref=B, state="running")
+    calls: list[str] = []
+
+    async def discard(project_ref, access_id=""):
+        calls.append("discard")
+
+    async def scenario():
+        old = asyncio.get_running_loop().create_task(asyncio.sleep(1))
+        links._register("link-1", B, old, discard)
+        links.tasks["link-1"] = asyncio.get_running_loop().create_task(asyncio.sleep(0))   # a newer owner
+        old.cancel()
+        await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+    assert calls == [] and links._records()["link-1"]["state"] == "running"
