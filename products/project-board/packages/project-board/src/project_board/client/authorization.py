@@ -479,6 +479,20 @@ def _answer_value(answer: Any, key: str, depth: int = 0) -> Any:
     return None
 
 
+async def _with_step(step: str, call: Any) -> Any:
+    """A Data Bus call raises the board's refusal as it is; name the step it came from, so the relay's log and the
+    link's report say where (the operator, 2 Dec: everything logged). The board's own code is kept."""
+
+    try:
+        return await call
+    except DomainError as exc:
+        details = dict(getattr(exc, "details", None) or {})
+        if details.get("step"):
+            raise
+        raise DomainError(exc.code, str(exc), status=getattr(exc, "status", 409),
+                          details={**details, "step": step}) from exc
+
+
 def _refused(answer: Any, step: str) -> DomainError | None:
     if isinstance(answer, Mapping) and answer.get("ok") is False:
         error = answer.get("error")
@@ -565,8 +579,8 @@ async def _confirm_project_card(
                      # W1083: the board then accepts this Card only for that open link and moves exactly it.
                      **({"link_id": card_link_id} if card_link_id else {})}
     if new_card_call is not None:
-        ready = await new_card_call(project_profile=project_profile, action=CARD_READY_ACTION,
-                                    object_ref=project_ref, payload=ready_payload)
+        ready = await _with_step(CARD_READY_ACTION, new_card_call(
+            project_profile=project_profile, action=CARD_READY_ACTION, object_ref=project_ref, payload=ready_payload))
     else:
         ready = await _coordinate_direct(
             config=config, channel=replace(channel, profile=project_profile), action=CARD_READY_ACTION,
@@ -579,8 +593,8 @@ async def _confirm_project_card(
         raise DomainError("work_relay_project_card_nonce_missing",
                           "The board answered card_ready without a confirmation nonce.", status=502)
     if own_card_call is not None:
-        confirmed = await own_card_call(action=CARD_CONFIRM_ACTION, object_ref=project_ref,
-                                        payload={"confirm_nonce": nonce})
+        confirmed = await _with_step(CARD_CONFIRM_ACTION, own_card_call(
+            action=CARD_CONFIRM_ACTION, object_ref=project_ref, payload={"confirm_nonce": nonce}))
     else:
         confirmed = await _coordinate_direct(
             config=config, channel=channel, action=CARD_CONFIRM_ACTION, object_ref=project_ref,

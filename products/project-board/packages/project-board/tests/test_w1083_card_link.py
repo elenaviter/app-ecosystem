@@ -1606,3 +1606,26 @@ def test_every_way_a_link_ends_is_logged(tmp_path, caplog, ending, expected):
     with caplog.at_level(logging.INFO, logger="project_board.client.card_link"):
         asyncio.run(scenario())
     assert expected in caplog.text
+
+
+@pytest.mark.parametrize("failing", ["ready", "confirm"])
+def test_a_data_bus_refusal_names_its_step_and_keeps_the_boards_code(tmp_path, failing):
+    from project_board.client import authorization
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+
+    async def new_card_call(*, project_profile, action, object_ref, payload):
+        if failing == "ready":
+            raise DomainError("work_card_link_closed", "closed", status=409)
+        return {"ok": True, "operation": action, "object": {"confirm_nonce": "n-1", "access_id": "aut-2"}}
+
+    async def own_card_call(*, action, object_ref, payload, transport_request_id=""):
+        raise DomainError("work_worker_card_confirm_invalid", "bad nonce", status=409)
+
+    with pytest.raises(DomainError) as caught:
+        asyncio.run(authorization._confirm_project_card(host, channel, B, "p-beta", card_link_id="link-1",
+                                                        own_card_call=own_card_call, new_card_call=new_card_call))
+    step = authorization.CARD_READY_ACTION if failing == "ready" else authorization.CARD_CONFIRM_ACTION
+    code = "work_card_link_closed" if failing == "ready" else "work_worker_card_confirm_invalid"
+    assert caught.value.code == code and caught.value.details["step"] == step
