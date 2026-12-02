@@ -391,6 +391,7 @@ async def authorize_worker_profile(
     project_ref: str = "",
     forget: bool = False,
     device_presenter: Any = None,
+    card_link_id: str = "",
 ) -> dict[str, Any]:
     """Authorize one enrolled channel from the user's interactive desktop.
 
@@ -443,7 +444,7 @@ async def authorize_worker_profile(
     # W1060 R3: the relay opens a project's connection only for a recorded profile, so
     # the profile is recorded once the board confirmed the Card. A refusal keeps the
     # consent in Connection Hub: the same command retries without asking the owner again.
-    confirmed = await _confirm_project_card(config, channel, project, project_profile)
+    confirmed = await _confirm_project_card(config, channel, project, project_profile, card_link_id=card_link_id)
     set_worker_project_profile(path, identity=identity, project_ref=project, profile=project_profile)
     return {**result, "project_ref": project, "project_profile": project_profile, "project_card": confirmed}
 
@@ -482,7 +483,7 @@ def _refused(answer: Any, step: str) -> DomainError | None:
 
 
 async def _confirm_project_card(
-    config: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str, project_profile: str,
+    config: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str, project_profile: str, *, card_link_id: str = "",
 ) -> dict[str, Any]:
     """Tell the board about this session's new Card for ``project_ref``, and prove the session holds both."""
 
@@ -491,7 +492,9 @@ async def _confirm_project_card(
     ready = await _coordinate_direct(
         config=config, channel=replace(channel, profile=project_profile), action=CARD_READY_ACTION,
         object_ref=project_ref,
-        payload={"runtime_kind": channel.runtime_kind, "runtime_session_id": channel.runtime_session_id})
+        payload={"runtime_kind": channel.runtime_kind, "runtime_session_id": channel.runtime_session_id,
+                 # W1083: the board then accepts this Card only for that open link and moves exactly it.
+                 **({"link_id": card_link_id} if card_link_id else {})})
     refused = _refused(ready, CARD_READY_ACTION)
     if refused is not None:
         raise refused

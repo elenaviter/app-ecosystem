@@ -85,7 +85,7 @@ def test_only_the_public_prompt_fields_are_reported():
 
 @pytest.mark.parametrize("bad", [dict(verification_uri="http://hub.example/device"),
                                  dict(verification_uri_complete="http://x"), dict(user_code=""),
-                                 dict(user_code="X" * 40)])
+                                 dict(user_code="X" * 40), dict(user_code="AB 12"), dict(user_code="<b>")])
 def test_an_unsafe_prompt_is_never_reported(bad):
     with pytest.raises(DomainError):
         card_link.prompt_report("link-1", _prompt(**bad))
@@ -104,8 +104,8 @@ def _run(coro):
 def _authorize(outcome):
     """A fake device authorization: shows the prompt, then ends as ``outcome`` (None, an exception, or a gate)."""
 
-    async def authorize(*, project_ref, device_presenter):
-        assert project_ref.startswith("work:project:")
+    async def authorize(*, project_ref, device_presenter, card_link_id=""):
+        assert project_ref.startswith("work:project:") and card_link_id
         device_presenter(_prompt())
         if isinstance(outcome, asyncio.Event):
             await outcome.wait()
@@ -269,8 +269,9 @@ def test_the_supervisor_authorizes_with_the_channel_and_reports_with_its_own_car
     supervisor = make_supervisor(host)
     authorized, reported = [], []
 
-    async def fake_authorize(config_path, *, profile_name, device, project_ref, device_presenter):
-        authorized.append({"profile": profile_name, "device": device, "project_ref": project_ref})
+    async def fake_authorize(config_path, *, profile_name, device, project_ref, device_presenter, card_link_id):
+        authorized.append({"profile": profile_name, "device": device, "project_ref": project_ref,
+                           "card_link_id": card_link_id})
         device_presenter(_prompt())
         return {"state": "authorized"}
 
@@ -289,7 +290,7 @@ def test_the_supervisor_authorizes_with_the_channel_and_reports_with_its_own_car
         await supervisor._card_links[channel.worker_name].tasks["link-1"]
 
     asyncio.run(scenario())
-    assert authorized == [{"profile": channel.profile, "device": True, "project_ref": B}]
+    assert authorized == [{"profile": channel.profile, "device": True, "project_ref": B, "card_link_id": "link-1"}]
     [report] = reported
     assert report["action"] == card_link.REPORT_ACTION and report["object_ref"] == B
     assert report["profile"] == channel.profile  # the agent's own Card: B's does not exist yet
@@ -384,3 +385,72 @@ def test_a_new_request_for_the_same_project_replaces_the_waiting_one(tmp_path):
         await asyncio.gather(*links.tasks.values())
 
     asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize("where", ["report", "card_ready"])
+def test_when_the_board_closes_the_link_the_relay_stops_and_forgets(tmp_path, where):
+    """A report or card_ready answered work_card_link_closed (cancelled, replaced, expired): stop the poll, forget."""
+
+    reports, forgotten = [], []
+    closed = DomainError("work_card_link_closed", "closed", status=409)
+
+    async def report(payload):
+        reports.append(dict(payload))
+        if where == "report":
+            raise closed
+
+    async def authorize(*, project_ref, device_presenter, card_link_id=""):
+        device_presenter(_prompt())
+        if where == "card_ready":
+            raise closed
+        await asyncio.sleep(30)  # the device poll; the closed report must stop it
+
+    async def scenario():
+        links = _links(tmp_path)
+        links.start(card_link.notice(_control()), authorize=authorize, report=report, forget=forgotten.append)
+        await asyncio.wait_for(asyncio.gather(links.tasks["link-1"], return_exceptions=True), timeout=5)
+        assert links.tasks == {}
+
+    asyncio.run(scenario())
+    assert [r["state"] for r in reports] == ["prompted"]  # nothing after the board closed it
+    assert forgotten == [B]
+    assert json.loads((tmp_path / "card-links" / f"{WORKER}.json").read_text())["links"] == {}
+
+
+def test_a_refusal_code_the_board_would_not_accept_is_sent_as_the_generic_failure(tmp_path):
+    reports = []
+
+    async def report(payload):
+        reports.append(dict(payload))
+
+    async def scenario():
+        links = _links(tmp_path)
+        links.start(card_link.notice(_control()), authorize=_authorize(DomainError("Bad Code!", "x")),
+                    report=report, forget=lambda r: None)
+        await asyncio.gather(links.tasks["link-1"], return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert reports[-1] == {"link_id": "link-1", "state": "refused", "code": "work_relay_card_link_failed"}
+
+
+@pytest.mark.asyncio
+async def test_card_ready_names_the_card_link_it_answers(monkeypatch, tmp_path):
+    from project_board.client import authorization, cli
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+
+    calls = []
+
+    async def direct(*, config, channel, action, object_ref, payload):
+        calls.append((action, dict(payload)))
+        if action == authorization.CARD_READY_ACTION:
+            return {"ok": True, "object": {"confirm_nonce": "n-1", "access_id": "aut_new"}}
+        return {"ok": True, "object": {"state": "confirmed"}}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", direct)
+    await authorization._confirm_project_card(host, channel, B, "p-b", card_link_id="link-1")
+    await authorization._confirm_project_card(host, channel, B, "p-b")
+    ready = [payload for action, payload in calls if action == authorization.CARD_READY_ACTION]
+    assert ready[0]["link_id"] == "link-1" and "link_id" not in ready[1]  # the manual flow is unchanged

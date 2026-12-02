@@ -41,6 +41,10 @@ REPORT_ACTION = "project.worker.card_link.report"
 ACTIONS = ("authorize", "cancel")
 EXPIRED_CODES = frozenset({"oauth_device_expired"})
 _LINK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}\Z")
+_USER_CODE = re.compile(r"[A-Za-z0-9-]{1,32}\Z")
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,95}\Z")
+# The board answers these to a report or card_ready for a link it no longer holds open (W1083): stop and forget.
+STOP_CODES = frozenset({"work_card_link_not_hub_link", "work_card_link_prompt_invalid", "work_card_link_closed"})
 _PROJECT = re.compile(r"work:project:[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z")
 MAX_USER_CODE = 32
 
@@ -90,6 +94,12 @@ def notice(item: Mapping[str, Any]) -> CardLinkNotice | None:
     return CardLinkNotice(link_id=link_id, project_ref=project_ref, action=action)
 
 
+def _safe_code(code: str) -> str:
+    """A refusal code the board accepts (``[a-z][a-z0-9_]{0,95}``); anything else is the generic failure."""
+
+    return code if _CODE.match(code or "") else "work_relay_card_link_failed"
+
+
 def prompt_report(link_id: str, prompt: Any, *, now: datetime | None = None) -> dict[str, Any]:
     """The public part of an RFC 8628 prompt, as the report payload; never the device code."""
 
@@ -99,7 +109,7 @@ def prompt_report(link_id: str, prompt: Any, *, now: datetime | None = None) -> 
     expires_in = int(getattr(prompt, "expires_in", 0) or 0)
     if not uri.startswith("https://") or (complete and not complete.startswith("https://")):
         raise DomainError("work_relay_card_link_prompt_invalid", "The verification link is not https.", status=502)
-    if not user_code or len(user_code) > MAX_USER_CODE:
+    if not _USER_CODE.match(user_code):
         raise DomainError("work_relay_card_link_prompt_invalid", "The user code is missing or too long.", status=502)
     expires_at = (now or datetime.now(timezone.utc)) + timedelta(seconds=max(0, expires_in))
     report = {"link_id": link_id, "state": "prompted", "verification_uri": uri, "user_code": user_code,
@@ -161,20 +171,38 @@ class CardLinks:
                 self._release(other_id)
         self._take(link)
         self.tasks[link.link_id] = asyncio.get_running_loop().create_task(
-            self._run(link, authorize=authorize, report=report))
+            self._run(link, authorize=authorize, report=report, forget=forget))
         return "started"
 
-    async def _run(self, link: CardLinkNotice, *, authorize: Authorize, report: Report) -> None:
+    async def _run(self, link: CardLinkNotice, *, authorize: Authorize, report: Report, forget: Forget) -> None:
         loop = asyncio.get_running_loop()
+        me = asyncio.current_task()
         pending: list[asyncio.Task] = []
+        stopped: list[str] = []
+
+        def stop(code: str) -> None:
+            # The board no longer holds this link open: stop the device poll; nothing more is reported.
+            if not stopped:
+                stopped.append(code)
+                if me is not None:
+                    me.cancel()
+
+        async def guarded(payload: Mapping[str, Any]) -> Any:
+            try:
+                return await report(payload)
+            except DomainError as refused:
+                if refused.code in STOP_CODES:
+                    stop(refused.code)
+                    return None
+                raise
 
         def present(prompt: Any) -> None:
             # Called inside the authorization, before it polls; the report goes out at once.
             try:
-                pending.append(loop.create_task(report(prompt_report(link.link_id, prompt))))
+                pending.append(loop.create_task(guarded(prompt_report(link.link_id, prompt))))
             except DomainError as refused:
-                pending.append(loop.create_task(report({"link_id": link.link_id, "state": "refused",
-                                                        "code": refused.code})))
+                pending.append(loop.create_task(guarded({"link_id": link.link_id, "state": "refused",
+                                                         "code": refused.code})))
                 raise
 
         async def drain() -> None:
@@ -188,25 +216,40 @@ class CardLinks:
 
         end: dict[str, Any] | None = None
         try:
-            await authorize(project_ref=link.project_ref, device_presenter=present)
+            await authorize(project_ref=link.project_ref, device_presenter=present, card_link_id=link.link_id)
         except asyncio.CancelledError:
             for task in pending:
                 task.cancel()
-            raise
+            if not stopped:
+                if self.tasks.get(link.link_id) is me:
+                    self.tasks.pop(link.link_id, None)
+                raise
         except DomainError as exc:
-            state = "expired" if exc.code in EXPIRED_CODES else "refused"
-            end = {"link_id": link.link_id, "state": state, **({"code": exc.code} if state == "refused" else {})}
+            if exc.code in STOP_CODES:
+                stop(exc.code)  # card_ready for a link the board closed
+            else:
+                state = "expired" if exc.code in EXPIRED_CODES else "refused"
+                end = {"link_id": link.link_id, "state": state,
+                       **({"code": _safe_code(exc.code)} if state == "refused" else {})}
         except Exception as exc:  # noqa: BLE001 - the board must hear the end, never the text
             end = {"link_id": link.link_id, "state": "refused",
-                   "code": str(getattr(exc, "code", "") or "work_relay_card_link_failed")}
+                   "code": _safe_code(str(getattr(exc, "code", "") or ""))}
         try:
-            await drain()
-            if end is not None:
-                await report(end)
+            if not stopped:
+                await drain()
+                if end is not None and not stopped:
+                    await guarded(end)
         except Exception:  # noqa: BLE001 - a lost end report leaves the link for its expiry
             LOG.warning("card link end not reported link=%s", link.link_id)
         finally:
-            self.tasks.pop(link.link_id, None)
+            if stopped:
+                try:
+                    forget(link.project_ref)
+                except Exception:  # noqa: BLE001 - nothing recorded yet is fine
+                    LOG.debug("card link stop: no project profile to forget", exc_info=True)
+                LOG.info("card link stopped by the board link=%s code=%s", link.link_id, stopped[0])
+            if self.tasks.get(link.link_id) is me:
+                self.tasks.pop(link.link_id, None)
             self._release(link.link_id)
 
     async def sweep_after_restart(self, report: Report) -> list[str]:

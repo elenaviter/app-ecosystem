@@ -7888,12 +7888,12 @@ class ProblemBoardRelaySupervisor:
             return False, "card link refused: no channel for this worker here", "work_relay_worker_not_enrolled"
         identity = WorkerSessionIdentity.create(channel.runtime_kind, channel.runtime_session_id)
 
-        async def authorize(*, project_ref: str, device_presenter: Any) -> Any:
+        async def authorize(*, project_ref: str, device_presenter: Any, card_link_id: str = "") -> Any:
             from .authorization import authorize_worker_profile
 
             return await authorize_worker_profile(
                 self.config_path, profile_name=channel.profile, device=True, project_ref=project_ref,
-                device_presenter=device_presenter)
+                device_presenter=device_presenter, card_link_id=card_link_id)
 
         def forget(project_ref: str) -> Any:
             from .host_config import remove_worker_project_profile
