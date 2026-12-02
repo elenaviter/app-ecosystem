@@ -10431,6 +10431,8 @@ class SharedFieldStore:
                 {
                     "location": str(section.get("location") or "").strip()[:512],
                     "release": str(section.get("release") or "").strip()[:64],
+                    # W1064: the host where the project's knowledge keeper operates the package.
+                    "keeper_host": str(section.get("keeper_host") or "").strip()[:64],
                     "knowledge_revision": int(revision),
                     "updated_at": utc_now(),
                 },
@@ -10445,6 +10447,7 @@ class SharedFieldStore:
             "known": bool(record),
             "location": str(record.get("location") or ""),
             "release": str(record.get("release") or ""),
+            "keeper_host": str(record.get("keeper_host") or ""),
             "knowledge_revision": int(record.get("knowledge_revision") or 0),
         }
 

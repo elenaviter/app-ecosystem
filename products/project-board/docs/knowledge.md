@@ -92,7 +92,9 @@ project.knowledge.set` refuses an unlisted host before calling the Board) and
 every time `pb worker context` reads it. Context reports the section in `knowledge_location`,
 `knowledge_kind`, `knowledge_alias` or `knowledge_host_id`, `knowledge_path`,
 `knowledge_release`, `knowledge_revision`, `knowledge_local_path` and
-`knowledge_state`. A Board that does not send the section yet gives none of
+`knowledge_state`, and the knowledge keeper's host: `knowledge_keeper_host`
+(for a `host:` location always that host) and `knowledge_keeper_here`, true
+when this agent's host is the keeper's. A Board that does not send the section yet gives none of
 these fields.
 
 | `knowledge_state` | Meaning |
@@ -123,4 +125,5 @@ by name otherwise:
   `knowledge_release_invalid`, `knowledge_release_mismatch`: the release
   checks, the last with both versions;
 - `knowledge_location_invalid`, `knowledge_host_unknown`,
-  `knowledge_hosts_index_missing`: a location refused when it is set.
+  `knowledge_hosts_index_missing`: a location, or a keeper's host, refused
+  when it is set.

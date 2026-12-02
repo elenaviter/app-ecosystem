@@ -179,7 +179,15 @@ def knowledge_context(
         "knowledge_release": str(section.get("release") or "").strip(),
         "knowledge_local_path": "",
         "knowledge_state": "unset",
+        # W1064: where the project's knowledge keeper operates the package, and whether that is this agent's host.
+        "knowledge_keeper_host": str(section.get("keeper_host") or "").strip(),
+        "knowledge_keeper_here": False,
     }
+    index = hosts_index_path(workspace, record)
+    hosts = read_hosts(index) if index else {}
+    here = this_agents_host(hosts, alias) if hosts else ""
+    if fields["knowledge_keeper_host"]:
+        fields["knowledge_keeper_here"] = bool(here) and here == fields["knowledge_keeper_host"]
     if not uri:
         return fields
     try:
@@ -199,14 +207,14 @@ def knowledge_context(
         fields["knowledge_state"] = "present" if local.is_dir() else "missing"
         return fields
     fields["knowledge_host_id"] = location.host_id
-    index = hosts_index_path(workspace, record)
-    hosts = read_hosts(index) if index else {}
+    # A folder on a host is operated by a keeper on that host (W1064).
+    fields["knowledge_keeper_host"] = location.host_id
+    fields["knowledge_keeper_here"] = bool(here) and here == location.host_id
     if not hosts:
         fields["knowledge_state"] = "hosts_index_missing"
     elif location.host_id not in hosts:
         fields["knowledge_state"] = "host_unknown"
     else:
-        here = this_agents_host(hosts, alias)
         if not here:
             fields["knowledge_state"] = "host_unmatched"
         elif here != location.host_id:
