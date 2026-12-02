@@ -925,6 +925,15 @@ def build_parser() -> argparse.ArgumentParser:
             "replacement Card."
         ),
     )
+    command.add_argument(
+        "--project-ref",
+        default="",
+        help=(
+            "Authorize this session's own Card for a further project: the "
+            "owner consents to a new Card that acts in that project only. The first "
+            "project uses the agent's own Card."
+        ),
+    )
 
     command = worker_commands.add_parser(
         "forget-card",
@@ -6210,6 +6219,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 device=args.device,
                 replace_card=args.replace_card,
                 coordinator=args.coordinator,
+                project_ref=getattr(args, "project_ref", "") or "",
             )
         )
     if args.worker_command == "forget-card":
