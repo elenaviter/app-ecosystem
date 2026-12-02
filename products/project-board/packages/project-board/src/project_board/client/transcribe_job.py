@@ -24,37 +24,21 @@ retries the job elsewhere (up to its attempt limit).
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from typing import Any, Callable, Mapping
 
 from ..contract.errors import DomainError
+from .url_redaction import MAX_ERROR_CHARS, redact  # noqa: F401 - re-exported
 
 JOB_SCHEMA = "speech.job.v1"
 OUTCOME_SCHEMA = "speech.job-outcome.v1"
 DEFAULT_MAX_JOBS = 20
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 900
 MAX_OUTCOME_BYTES = 4 * 1024 * 1024
-MAX_ERROR_CHARS = 400
 MAX_LEASE_SECONDS = 3600  # the board's ceiling for voice.job.claim
 LEASE_MARGIN_SECONDS = 120  # time to attach after the command's timeout
 # Attach refusals that concern one job only: the run goes on with the next job.
 JOB_LOCAL_ATTACH_REFUSALS = frozenset({"work_voice_lease_mismatch", "work_voice_transcript_conflict"})
-
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+")
-
-
-def redact(text: str) -> str:
-    """Every URL reduced to scheme and host, then bounded."""
-
-    def short(match: re.Match[str]) -> str:
-        value = match.group(0)
-        scheme, _, rest = value.partition("://")
-        host = rest.split("/", 1)[0].split("?", 1)[0]
-        return f"{scheme}://{host}/…"
-
-    cleaned = _URL.sub(short, str(text or "")).strip()
-    return cleaned[:MAX_ERROR_CHARS]
 
 
 def claim_lease_seconds(command_timeout: float, lease_seconds: int | None = None) -> int:
