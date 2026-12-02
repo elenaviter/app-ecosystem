@@ -4500,9 +4500,7 @@ class SharedFieldStore:
 
         worker = self.read_worker(sender)
         clean = str(worker.get("worker_name") or "")
-        receipt = self._read_mail_idempotency("", clean, idempotency_key)
-        # An unfinished admission (W1067) is not yet sent: sending again finishes it with the same row.
-        return bool(receipt) and receipt.get("admission") != "admitting"
+        return bool(self._read_mail_idempotency("", clean, idempotency_key))
 
     def record_relay_transport_state(
         self,
@@ -7173,37 +7171,6 @@ class SharedFieldStore:
             record_id=self._mail_idempotency_token(clean_sender, key),
         )
 
-    def _finish_remote_admission(
-        self, project_id: str, sender: str, key: str, receipt: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        """Complete an admission that stopped between its receipt and its outbox row: same row, same ref."""
-
-        row = dict(receipt.get("row") or {})
-        outbox_id = str(row.get("outbox_id") or receipt.get("outbox_id") or "")
-        if row and self._outbox.find(outbox_id, worker_name=sender, project_ref=str(row.get("project_ref") or "")) is None:
-            self._outbox.write_pending(row)
-        result = {
-            "message_id": str(receipt.get("message_id") or ""),
-            "message_ref": str(receipt.get("message_ref") or ""),
-            "outbox_id": outbox_id,
-            "delivery_route": "remote",
-            "delivery_status": "queued",
-            "content_hash": str(row.get("content_hash") or ""),
-            "request_hash": str(receipt.get("request_hash") or ""),
-            "created_at": str(receipt.get("created_at") or ""),
-        }
-        self._write_mail_idempotency(project_id, sender, key, result)
-        return result
-
-    def mail_admission(self, project_id: str, *, sender: str, idempotency_key: str) -> dict[str, Any] | None:
-        """The receipt of mail this sender queued under ``idempotency_key``, or None (W1067: send each once)."""
-
-        clean_project = component(project_id, field="project_id") if str(project_id or "").strip() else ""
-        receipt = self._read_mail_idempotency(clean_project, sender, str(idempotency_key))
-        if not receipt or receipt.get("admission") == "admitting":
-            return None  # an unfinished admission: sending again finishes it with the same row
-        return dict(receipt)
-
     def _write_mail_idempotency(
         self,
         project_id: str,
@@ -7943,8 +7910,6 @@ class SharedFieldStore:
                         "The mail idempotency key was already used for different content.",
                         status=409,
                     )
-                if receipt.get("admission") == "admitting":
-                    receipt = self._finish_remote_admission(clean_project, clean_sender, key, receipt)
                 return {**receipt, "replayed": True}
             message_id = new_id("mail")
             message_created_at = utc_now()
@@ -8004,15 +7969,6 @@ class SharedFieldStore:
                 "state": "pending",
                 "created_at": message_created_at,
             }
-            # Admission is two writes, the outbox row and then the receipt. A stop between them let a retry mint
-            # a fresh source ref, which the board deduplicates separately (W1067 review of #1018). So the receipt
-            # is written first as "admitting" and holds the row: a retry republishes this same row, or finds it.
-            self._write_mail_idempotency(
-                clean_project, clean_sender, key,
-                {"admission": "admitting", "message_id": message_id, "message_ref": message_ref,
-                 "outbox_id": outbox_id, "request_hash": request_hash, "created_at": message_created_at,
-                 "row": row},
-            )
             self._outbox.write_pending(row)
             if (
                 clean_recipient in {"operator", "owner"}
