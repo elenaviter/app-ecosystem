@@ -299,7 +299,10 @@ Otherwise different content is refused as a conflict before anything is
 published. The row's settled record decides even while a stale in-flight copy
 of it remains (a stop inside settlement), and releasing a key removes a receipt
 only when that receipt names the row being settled, so an old row settled late
-never releases a newer delivery under the same key.
+never releases a newer delivery under the same key. The outbox never puts a
+row with a settled record back on the wire: lease recovery, claiming, releasing
+a claim and retrying all look for the row's settled record first and remove a
+stale in-flight copy instead (W1087), so a sent row is never sent again.
 
 **A send names exactly one recipient.** `pb worker send --recipient` takes
 one value. Giving it twice with different values is refused before anything is

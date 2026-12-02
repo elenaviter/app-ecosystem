@@ -13759,6 +13759,8 @@ class SharedFieldStore:
                 lease = row.get("lease") if isinstance(row.get("lease"), Mapping) else {}
                 expires_at = str(lease.get("expires_at") or "")
                 if not expires_at or parse_utc(expires_at) <= now_dt:
+                    if self._drop_settled_copy(path, row):
+                        continue  # W1087: settled already; the copy left by a stop inside settlement goes
                     row.update(state="pending", updated_at=utc_now())
                     row.pop("lease", None)
                     outbox.move_in_flight(path, row, "pending")
@@ -13793,6 +13795,8 @@ class SharedFieldStore:
                 next_attempt_at = str(candidate.get("next_attempt_at") or "")
                 if next_attempt_at and parse_utc(next_attempt_at) > now_dt:
                     continue
+                if self._drop_settled_copy(source, candidate):
+                    continue  # W1087: a row with a settled record is never sent again
                 destination = outbox.in_flight_path(candidate, "leased")
                 destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 try:
@@ -13808,6 +13812,31 @@ class SharedFieldStore:
                 atomic_write_json(destination, row)
                 claimed.append(row)
         return claimed
+
+    def _drop_settled_copy(self, path: Path, row: Mapping[str, Any]) -> bool:
+        """W1087: whether this in-flight row already has a settled record, removing the in-flight copy if so.
+
+        Settlement writes the settled record (``sent``, ``ignored``, ``refused``) before it removes the in-flight
+        copy, so a stop between the two leaves both. Recovering, claiming, releasing or retrying that copy would put
+        an already-settled row back on the wire: a sent row would be sent again, a refused one could release the key
+        of a newer delivery. The settled record is the outcome; the copy is removed instead. A bounded lookup by
+        the row's id; the caller holds the outbox lock.
+        """
+
+        outbox_id = str(row.get("outbox_id") or "")
+        if not outbox_id:
+            return False
+        settled = self._outbox.find_settled(
+            outbox_id, worker_name=str(row.get("worker_name") or ""), project_ref=str(row.get("project_ref") or "")
+        )
+        if settled is None:
+            return False
+        try:
+            Path(path).unlink()
+        except FileNotFoundError:
+            pass
+        _LOGGER.info("Problem Board outbox stale in-flight copy removed outbox_id=%s settled=%s", outbox_id, settled[1])
+        return True
 
     def release_outbox_claims(
         self,
@@ -13838,6 +13867,8 @@ class SharedFieldStore:
                 lease = row.get("lease") if isinstance(row.get("lease"), Mapping) else {}
                 if str(lease.get("relay_id") or "") != str(relay_id):
                     continue
+                if self._drop_settled_copy(source, row):
+                    continue  # W1087: settled already; nothing to release back
                 row.update(state="pending", updated_at=utc_now())
                 row.pop("lease", None)
                 self._outbox.move_in_flight(source, row, "pending")
@@ -13875,6 +13906,8 @@ class SharedFieldStore:
                 OUTBOX_RETRY_BASE_SECONDS * (2 ** min(retry_count - 1, 8)),
                 OUTBOX_RETRY_MAX_SECONDS,
             )
+            if self._drop_settled_copy(source, row):
+                return {**row, "state": "settled", "settled_elsewhere": True}  # W1087: never back to pending
             row.update(
                 state="pending",
                 retry_count=retry_count,
