@@ -256,10 +256,15 @@ def test_a_left_project_frees_its_slot_but_a_confirmed_unlinked_one_is_kept(tmp_
     assert observe(host.path, identity=identity, attending=["work:project:first", B]) == []
     worker = host_config.HostRelayConfig.load(host.path).worker(identity)
     assert worker.project_profiles_attended == (B,)
-    # The owner unlinks B: its profile is forgotten; C, never attended, stays.
+    # The owner unlinks B: one read without B only marks it; the second consecutive one
+    # forgets it. C, never attended, stays.
+    assert observe(host.path, identity=identity, attending=["work:project:first"]) == []
+    worker = host_config.HostRelayConfig.load(host.path).worker(identity)
+    assert worker.project_profiles_absent == (B,) and B in worker.project_profiles
     assert observe(host.path, identity=identity, attending=["work:project:first"]) == [B]
     worker = host_config.HostRelayConfig.load(host.path).worker(identity)
     assert worker.project_profiles == {C_: "p-c"} and worker.project_profiles_attended == ()
+    assert worker.project_profiles_absent == ()
     # The freed slot takes a third further project.
     host_config.set_worker_project_profile(host.path, identity=identity, project_ref="work:project:delta",
                                            profile="p-d")
@@ -274,6 +279,7 @@ def test_the_supervisor_forgets_a_left_project_from_the_attendance(tmp_path):
     supervisor = make_supervisor(host)
     channel = host.worker(identity)
     supervisor._observe_project_attendance(channel, [B])
+    assert supervisor._observe_project_attendance(channel, []) == []
     assert supervisor._observe_project_attendance(channel, []) == [B]
     assert host_config.HostRelayConfig.load(host.path).worker(identity).project_profiles == {}
 
@@ -354,3 +360,26 @@ def test_a_direct_call_for_a_project_carries_that_projects_card(monkeypatch, tmp
     cli._coordinate_command(argparse.Namespace(**base, action=relay.CARD_CONFIRM_ACTION, object_ref=B))
     cli._coordinate_command(argparse.Namespace(**base, action="project.plan.item", object_ref="work:project:first"))
     assert used == ["p-b", "p-b", channel.profile, channel.profile]
+
+
+def test_one_partial_read_forgets_nothing_and_a_read_with_the_project_clears_the_mark(tmp_path):
+    from relay_helpers import make_host
+
+    host, identity, _channel = make_host(tmp_path)
+    C_ = "work:project:gamma"
+    for project, profile in ((B, "p-b"), (C_, "p-c")):
+        host_config.set_worker_project_profile(host.path, identity=identity, project_ref=project, profile=profile)
+    observe = host_config.observe_worker_project_attendance
+    observe(host.path, identity=identity, attending=[B, C_])
+    # An empty answer (partial, or a board not warm yet) marks both, forgets neither.
+    assert observe(host.path, identity=identity, attending=[]) == []
+    worker = host_config.HostRelayConfig.load(host.path).worker(identity)
+    assert worker.project_profiles == {B: "p-b", C_: "p-c"} and worker.project_profiles_absent == (B, C_)
+    # The next read shows C again and still lacks B: only B is forgotten, C's mark clears.
+    assert observe(host.path, identity=identity, attending=[C_]) == [B]
+    worker = host_config.HostRelayConfig.load(host.path).worker(identity)
+    assert worker.project_profiles == {C_: "p-c"} and worker.project_profiles_absent == ()
+    # A read without C, then one with it: C stays.
+    observe(host.path, identity=identity, attending=[])
+    assert observe(host.path, identity=identity, attending=[C_]) == []
+    assert host_config.HostRelayConfig.load(host.path).worker(identity).project_profiles == {C_: "p-c"}
