@@ -1430,10 +1430,13 @@ class ProblemBoardHostRelayAdapter:
         store_executor: Executor | None = None,
         team_snapshots: TeamSnapshots | None = None,
         reply_snapshots: ReplySnapshots | None = None,
+        project_clients: Mapping[str, ControlClient] | None = None,
     ) -> None:
         self.config = config
         self.field = field
         self.client = client
+        # W1060: the client of each further project's own Card; the agent's own Card serves the rest.
+        self.project_clients: dict[str, ControlClient] = dict(project_clients or {})
         # Children share one process-memory pair owner across attendance cycles.
         self._team_snapshots = team_snapshots if team_snapshots is not None else TeamSnapshots()
         self._reply_snapshots = reply_snapshots if reply_snapshots is not None else ReplySnapshots()
@@ -5734,7 +5737,8 @@ class ProblemBoardHostRelayAdapter:
                 }
             ),
             field=self.field,
-            client=self.client,
+            client=self._project_client(project_id),
+            project_clients=self.project_clients,
             session_report_signatures=self._session_report_signatures,
             assignment_files_signatures=self._assignment_files_signatures,
             store_reads_signatures=self._store_reads_signatures,
@@ -5753,6 +5757,17 @@ class ProblemBoardHostRelayAdapter:
             team_snapshots=self._heartbeat_teams(),
             reply_snapshots=self._heartbeat_replies(),
         )
+
+    def _project_client(self, project_id: str) -> ControlClient:
+        """The client of this project's own Card, else the agent's own (W1060).
+
+        Children are built from the bare project id; project profiles are keyed
+        by the full project ref the board uses (``work:project:<id>``).
+        """
+
+        project = str(project_id or "")
+        ref = project if project.startswith(PROJECT_REF_PREFIX) else PROJECT_REF_PREFIX + project
+        return self.project_clients.get(ref, self.client)
 
     async def poll_attendances_once(self) -> dict[str, Any]:
         """Discover and poll the current project of this session-bound worker."""
@@ -6044,6 +6059,26 @@ def transient_failure(error: BaseException) -> bool:
     return False
 
 
+PROJECT_REF_PREFIX = "work:project:"
+# W1060: the one call that proves the agent's own Card is held; it never uses a project's Card.
+CARD_CONFIRM_ACTION = "project.worker.card_confirm"
+
+
+def _request_client(session: Any, request: Mapping[str, Any]) -> Any:
+    """The client whose Card a queued worker request must carry.
+
+    A request for a further project goes out with that project's own Card, so the
+    board can check the Card is bound to the project the call names. Everything
+    else, and ``card_confirm`` always, uses the agent's own Card.
+    """
+
+    own = session.adapter.client
+    if str(request.get("action") or "") == CARD_CONFIRM_ACTION:
+        return own
+    project_clients = getattr(session, "project_clients", None) or {}
+    return project_clients.get(str(request.get("object_ref") or ""), own)
+
+
 @dataclass
 class _ChannelSession:
     """One worker's Data Bus connection kept open across relay cycles."""
@@ -6057,6 +6092,10 @@ class _ChannelSession:
     card_fingerprint: str = ""
     closing: bool = False
     close_failure: Exception | None = None
+    # W1060: this session's own Card per further project, each on its own connection, so a
+    # call or heartbeat for project B carries B's bearer and never the agent's own Card.
+    project_profiles: Mapping[str, str] = field(default_factory=dict)
+    project_clients: Mapping[str, Any] = field(default_factory=dict)
 
     async def aclose(self) -> None:
         try:
@@ -7117,6 +7156,7 @@ class ProblemBoardRelaySupervisor:
         if (
             session.closing
             or session.profile != channel.profile
+            or dict(getattr(session, "project_profiles", None) or {}) != dict(channel.project_profiles)
             or session.channel_identity != channel.worker_identity
         ):
             return False
@@ -7331,6 +7371,15 @@ class ProblemBoardRelaySupervisor:
                     replacement_epoch=replacement_epoch,
                 )
             )
+            project_clients = {}
+            for project_ref, project_profile in sorted(channel.project_profiles.items()):
+                project_clients[project_ref] = await stack.enter_async_context(
+                    self.connector(
+                        host,
+                        replace(channel, profile=project_profile),
+                        replacement_epoch=replacement_epoch,
+                    )
+                )
             adapter = ProblemBoardHostRelayAdapter(
                 config=RelayConfig.from_host_channel(
                     host, channel, project_id="attendance"
@@ -7350,6 +7399,7 @@ class ProblemBoardRelaySupervisor:
                 ),
                 workspace_sizes=self._workspace_sizes,
                 store_executor=self._store_executors.for_channel(channel.worker_name),
+                project_clients=project_clients,
             )
         except BaseException as exc:
             self._pacing.record_attempt_ended(channel.worker_name)
@@ -7405,6 +7455,8 @@ class ProblemBoardRelaySupervisor:
             stack=stack,
             adapter=adapter,
             card_fingerprint=card_fingerprint,
+            project_profiles=dict(channel.project_profiles),
+            project_clients=project_clients,
         )
         logger.info(
             "Problem Board relay channel lifecycle event=opened worker_name=%s "
@@ -7733,7 +7785,7 @@ class ProblemBoardRelaySupervisor:
                         governed_action_seconds = time.monotonic() - action_started
                 else:
                     stable_action = getattr(
-                        session.adapter.client,
+                        _request_client(session, request),
                         "action_with_transport_identity",
                         None,
                     )
