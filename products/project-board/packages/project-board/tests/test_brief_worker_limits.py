@@ -59,7 +59,7 @@ def test_a_reached_limit_names_the_window_and_its_reset():
 def test_a_state_without_windows_is_unknown_not_fine():
     assert _listed(
         {"kind": "unknown", "source": "claude-code-statusline", "windows": [], "observed_at": ""}
-    ) == ["limits: limit unknown"]
+    ) == ["limits: usage unknown"]
 
 
 def test_a_worker_that_reported_nothing_says_so():
