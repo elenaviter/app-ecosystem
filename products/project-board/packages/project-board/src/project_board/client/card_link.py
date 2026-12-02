@@ -36,7 +36,6 @@ from .io import atomic_write_json, read_json
 LOG = logging.getLogger(__name__)
 
 PAYLOAD_KEY = "card_link"
-BOARD_SENDER = "control-plane"
 REPORT_ACTION = "project.worker.card_link.report"
 ACTIONS = ("authorize", "cancel")
 EXPIRED_CODES = frozenset({"oauth_device_expired"})
@@ -50,7 +49,7 @@ MAX_USER_CODE = 32
 
 Report = Callable[[Mapping[str, Any]], Awaitable[Any]]
 Authorize = Callable[..., Awaitable[Any]]  # authorize(project_ref=..., device_presenter=...)
-Forget = Callable[[str], Any]              # forget(project_ref): remove a recorded project profile
+Discard = Callable[[str], Awaitable[Any]]  # discard(project_ref): end this link's pending project Card
 
 
 @dataclass(frozen=True)
@@ -63,22 +62,34 @@ class CardLinkNotice:
 def notice(item: Mapping[str, Any]) -> CardLinkNotice | None:
     """The card link a board control carries, or None when it is not one.
 
-    A control that names a card link but is malformed raises, so the relay refuses it rather than delivering it
-    to the agent's inbox as ordinary mail.
+    The board sends it as its own quiet notice (W1051's path): a ``mail`` control whose ``sender_identity`` is the
+    service itself (``kind`` "service", no worker name), carrying ``mail.kind`` "update" and
+    ``mail.payload["card_link"]``. The display ``sender`` is not trusted: the board fills it with "control-plane"
+    for any sender without a worker name (review P1). A control that carries the key anywhere but does not come
+    from the board this way is refused, never run; a malformed card link (null included) is refused too, rather
+    than delivered to the inbox as mail.
     """
 
     payload = item.get("payload")
     mail = payload.get("mail") if isinstance(payload, Mapping) else None
     inner = mail.get("payload") if isinstance(mail, Mapping) else None
-    candidates = [value for value in (payload, inner) if isinstance(value, Mapping)]
-    raw = next((value[PAYLOAD_KEY] for value in candidates if PAYLOAD_KEY in value), None)
-    if raw is None:
+    carriers = [value for value in (payload, inner) if isinstance(value, Mapping)]
+    if not any(PAYLOAD_KEY in value for value in carriers):
         return None
-    # Only the board starts a card link: a peer's mail carrying the key is refused, never run.
-    senders = {str(item.get("sender") or "")} | (
-        {str(mail.get("sender") or "")} if isinstance(mail, Mapping) and mail.get("sender") else set())
-    if senders - {BOARD_SENDER} or BOARD_SENDER not in senders:
+    identity = item.get("sender_identity")
+    from_board = (
+        str(item.get("kind") or "") == "mail"
+        and isinstance(identity, Mapping)
+        and str(identity.get("kind") or "") == "service"
+        and not str(identity.get("worker_name") or "")
+        and isinstance(mail, Mapping)
+        and str(mail.get("kind") or "") == "update"
+        and isinstance(inner, Mapping)
+        and PAYLOAD_KEY in inner
+    )
+    if not from_board:
         raise DomainError("work_relay_card_link_not_from_board", "Only the board starts a card link.", status=403)
+    raw = inner[PAYLOAD_KEY]
     if not isinstance(raw, Mapping):
         raise DomainError("work_relay_card_link_invalid", "The card link request is not an object.", status=422)
     link_id = str(raw.get("link_id") or "")
@@ -119,73 +130,105 @@ def prompt_report(link_id: str, prompt: Any, *, now: datetime | None = None) -> 
     return report
 
 
-class CardLinks:
-    """One host channel's running card links: one task per ``link_id``, and the record a restart reads."""
+ENDED_KEEP = 50                 # ended links kept, so a redelivered control never runs one again
+ENDED_KEEP_SECONDS = 24 * 3600
 
-    def __init__(self, state_path: Path | str) -> None:
+
+class CardLinks:
+    """One host channel's card links: one task per ``link_id``, and a record that survives a restart.
+
+    The record holds every running link and, bounded, the links that ended, so a control redelivered after a lost
+    acknowledgement is answered from the record instead of starting the same link again (review P1). Every action
+    is scoped to its own link: a cancel of an ended or unknown link changes nothing, and a link's cleanup ends only
+    the pending project Card that link took (``discard``), never a newer link's or a confirmed one's.
+    """
+
+    def __init__(self, state_path: Path | str, *, clock: Callable[[], datetime] | None = None) -> None:
         self.state_path = Path(state_path)
         self.tasks: dict[str, asyncio.Task] = {}
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
 
-    # The links this relay has taken and not finished, kept on disk for the restart sweep.
-    def _taken(self) -> dict[str, str]:
+    # --- the record --------------------------------------------------------------------------------------------
+    def _records(self) -> dict[str, dict[str, Any]]:
         value = read_json(self.state_path, required=False) or {}
         links = value.get("links") if isinstance(value, Mapping) else None
-        return {str(k): str(v) for k, v in (links or {}).items()} if isinstance(links, Mapping) else {}
+        records: dict[str, dict[str, Any]] = {}
+        for link_id, row in (links or {}).items() if isinstance(links, Mapping) else ():
+            if isinstance(row, Mapping):
+                records[str(link_id)] = dict(row)
+            elif isinstance(row, str):   # the first record shape: {link_id: project_ref}, all running
+                records[str(link_id)] = {"project_ref": row, "state": "running"}
+        return records
 
-    def _write(self, links: Mapping[str, str]) -> None:
+    def _write(self, records: Mapping[str, Mapping[str, Any]]) -> None:
+        now = self._clock()
+        ended = sorted(((k, v) for k, v in records.items() if v.get("state") == "ended"),
+                       key=lambda kv: str(kv[1].get("ended_at") or ""), reverse=True)
+        keep = {k for k, v in ended[:ENDED_KEEP]
+                if (now - (_parse(v.get("ended_at")) or now)).total_seconds() <= ENDED_KEEP_SECONDS}
+        kept = {k: dict(v) for k, v in records.items() if v.get("state") != "ended" or k in keep}
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(self.state_path, {"schema": "problem-board.card-links.v1", "links": dict(links)})
+        atomic_write_json(self.state_path, {"schema": "problem-board.card-links.v2", "links": kept})
 
-    def _take(self, link: CardLinkNotice) -> None:
-        self._write({**self._taken(), link.link_id: link.project_ref})
+    def _set(self, link_id: str, **fields: Any) -> None:
+        records = self._records()
+        records[link_id] = {**records.get(link_id, {}), **fields}
+        self._write(records)
 
-    def _release(self, link_id: str) -> None:
-        taken = self._taken()
-        if taken.pop(link_id, None) is not None:
-            self._write(taken)
+    def _end(self, link_id: str, outcome: str) -> None:
+        self._set(link_id, state="ended", outcome=outcome,
+                  ended_at=self._clock().isoformat(timespec="seconds").replace("+00:00", "Z"))
 
-    def start(self, link: CardLinkNotice, *, authorize: Authorize, report: Report, forget: Forget) -> str:
-        """Start (or keep) the link's authorization; returns "started", "running" or "cancelled"."""
+    def _taken(self) -> dict[str, str]:
+        """Running links and their project (the restart sweep's input)."""
+        return {k: str(v.get("project_ref") or "") for k, v in self._records().items() if v.get("state") == "running"}
 
-        if link.action == "cancel":
-            task = self.tasks.pop(link.link_id, None)
-            if task is not None and not task.done():
-                task.cancel()
-            self._release(link.link_id)
-            try:
-                forget(link.project_ref)
-            except Exception:  # noqa: BLE001 - nothing to forget is fine
-                LOG.debug("card link cancel: no project profile to forget", exc_info=True)
-            return "cancelled"
+    # --- actions -----------------------------------------------------------------------------------------------
+    def start(self, link: CardLinkNotice, *, authorize: Authorize, report: Report, discard: Discard) -> str:
+        """Start, keep or cancel a link: "started", "running", "done" (it ended already), "cancelled" or "ignored"."""
+
+        records = self._records()
+        record = records.get(link.link_id)
         running = self.tasks.get(link.link_id)
+        if link.action == "cancel":
+            if running is not None and not running.done():
+                running.cancel()   # its own cleanup runs in _run
+                return "cancelled"
+            if record is not None and record.get("state") == "running":
+                # Taken before a restart and not resumed: end it here, with its own cleanup.
+                self._end(link.link_id, "cancelled")
+                asyncio.get_running_loop().create_task(_quiet(discard(link.project_ref)))
+                return "cancelled"
+            return "ignored"   # an ended or unknown link: nothing of this link is left to stop
+        if record is not None and record.get("state") == "ended":
+            return "done"
         if running is not None and not running.done():
             return "running"
-        # A new request for the same project replaces an older one still waiting (single-use): the old prompt
-        # stops polling and is never confirmed.
-        taken = self._taken()
-        for other_id, other_project in list(taken.items()):
-            if other_id != link.link_id and other_project == link.project_ref:
-                task = self.tasks.pop(other_id, None)
-                if task is not None and not task.done():
-                    task.cancel()
-                self._release(other_id)
-        self._take(link)
+        # A new request for the same project replaces a waiting one; it starts only after that link's cleanup.
+        previous = [task for other_id, task in self.tasks.items()
+                    if other_id != link.link_id and not task.done()
+                    and records.get(other_id, {}).get("project_ref") == link.project_ref]
+        for task in previous:
+            task.cancel()
+        self._set(link.link_id, project_ref=link.project_ref, state="running", confirmed=False)
         self.tasks[link.link_id] = asyncio.get_running_loop().create_task(
-            self._run(link, authorize=authorize, report=report, forget=forget))
+            self._run(link, authorize=authorize, report=report, discard=discard, after=previous))
         return "started"
 
-    async def _run(self, link: CardLinkNotice, *, authorize: Authorize, report: Report, forget: Forget) -> None:
+    async def _run(self, link: CardLinkNotice, *, authorize: Authorize, report: Report, discard: Discard,
+                   after: list[asyncio.Task]) -> None:
         loop = asyncio.get_running_loop()
         me = asyncio.current_task()
-        pending: list[asyncio.Task] = []
+        pending: list[tuple[asyncio.Task, Mapping[str, Any]]] = []
         stopped: list[str] = []
+        outcome = "ended"
+
+        if after:
+            await asyncio.gather(*after, return_exceptions=True)   # the replaced link's cleanup first
 
         def stop(code: str) -> None:
-            # The board no longer holds this link open: stop the device poll; nothing more is reported.
             if not stopped:
                 stopped.append(code)
-                if me is not None:
-                    me.cancel()
 
         async def guarded(payload: Mapping[str, Any]) -> Any:
             try:
@@ -193,81 +236,118 @@ class CardLinks:
             except DomainError as refused:
                 if refused.code in STOP_CODES:
                     stop(refused.code)
+                    if me is not None:
+                        me.cancel()
                     return None
                 raise
 
         def present(prompt: Any) -> None:
-            # Called inside the authorization, before it polls; the report goes out at once.
-            try:
-                pending.append(loop.create_task(guarded(prompt_report(link.link_id, prompt))))
-            except DomainError as refused:
-                pending.append(loop.create_task(guarded({"link_id": link.link_id, "state": "refused",
-                                                         "code": refused.code})))
-                raise
+            # Called inside the authorization before it polls; the report goes out at once.
+            payload = prompt_report(link.link_id, prompt)
+            pending.append((loop.create_task(guarded(payload)), payload))
 
-        async def drain() -> None:
-            # The prompt goes out before any end state, so the board never sees "expired" before "prompted".
-            while pending:
-                task = pending.pop(0)
+        async def before_card_ready() -> None:
+            # The board accepts card_ready only once it holds this link's prompt (review P1): every prompt report
+            # must have landed. A report whose outcome is unknown is sent once more; still unknown stops the link.
+            for task, payload in list(pending):
+                try:
+                    await task
+                except DomainError:
+                    raise
+                except Exception:  # noqa: BLE001 - unknown outcome: one resend under the same payload
+                    try:
+                        await guarded(payload)
+                    except Exception as again:  # noqa: BLE001
+                        raise DomainError("work_relay_card_link_report_uncertain",
+                                          "The board did not confirm the prompt; the link stops.") from again
+            pending.clear()
+            if stopped:
+                raise DomainError(stopped[0], "The board closed this link.", status=409)
+
+        end: dict[str, Any] | None = None
+        try:
+            await authorize(project_ref=link.project_ref, device_presenter=present, card_link_id=link.link_id,
+                            before_card_ready=before_card_ready)
+            outcome = "confirmed"
+            self._set(link.link_id, confirmed=True)
+        except asyncio.CancelledError:
+            outcome = "closed" if stopped else "cancelled"
+            for task, _payload in pending:
+                task.cancel()
+            if not stopped:
+                await self._finish(link, outcome, discard)
+                raise
+        except DomainError as exc:
+            if exc.code in STOP_CODES:
+                stop(exc.code)
+                outcome = "closed"
+            else:
+                state = "expired" if exc.code in EXPIRED_CODES else "refused"
+                outcome = state
+                end = {"link_id": link.link_id, "state": state,
+                       **({"code": _safe_code(exc.code)} if state == "refused" else {})}
+        except Exception as exc:  # noqa: BLE001 - the board must hear the end, never the text
+            outcome = "refused"
+            end = {"link_id": link.link_id, "state": "refused", "code": _safe_code(str(getattr(exc, "code", "") or ""))}
+        if end is not None and not stopped:
+            for task, _payload in pending:   # the prompt before any end state
                 try:
                     await task
                 except Exception:  # noqa: BLE001 - a lost report leaves the link for its expiry
                     LOG.warning("card link report not delivered link=%s", link.link_id)
-
-        end: dict[str, Any] | None = None
-        try:
-            await authorize(project_ref=link.project_ref, device_presenter=present, card_link_id=link.link_id)
-        except asyncio.CancelledError:
-            for task in pending:
-                task.cancel()
             if not stopped:
-                if self.tasks.get(link.link_id) is me:
-                    self.tasks.pop(link.link_id, None)
-                raise
-        except DomainError as exc:
-            if exc.code in STOP_CODES:
-                stop(exc.code)  # card_ready for a link the board closed
-            else:
-                state = "expired" if exc.code in EXPIRED_CODES else "refused"
-                end = {"link_id": link.link_id, "state": state,
-                       **({"code": _safe_code(exc.code)} if state == "refused" else {})}
-        except Exception as exc:  # noqa: BLE001 - the board must hear the end, never the text
-            end = {"link_id": link.link_id, "state": "refused",
-                   "code": _safe_code(str(getattr(exc, "code", "") or ""))}
-        try:
-            if not stopped:
-                await drain()
-                if end is not None and not stopped:
-                    await guarded(end)
-        except Exception:  # noqa: BLE001 - a lost end report leaves the link for its expiry
-            LOG.warning("card link end not reported link=%s", link.link_id)
-        finally:
-            if stopped:
                 try:
-                    forget(link.project_ref)
-                except Exception:  # noqa: BLE001 - nothing recorded yet is fine
-                    LOG.debug("card link stop: no project profile to forget", exc_info=True)
-                LOG.info("card link stopped by the board link=%s code=%s", link.link_id, stopped[0])
-            if self.tasks.get(link.link_id) is me:
-                self.tasks.pop(link.link_id, None)
-            self._release(link.link_id)
+                    await guarded(end)
+                except Exception:  # noqa: BLE001 - a lost end report leaves the link for its expiry
+                    LOG.warning("card link end not reported link=%s", link.link_id)
+        await self._finish(link, outcome, discard)
 
-    async def sweep_after_restart(self, report: Report) -> list[str]:
-        """Report every link this relay had taken before it stopped as expired; the device poll cannot resume."""
+    async def _finish(self, link: CardLinkNotice, outcome: str, discard: Discard) -> None:
+        if outcome != "confirmed":
+            # Only this link's pending Card: the project is not linked, so nothing else holds it.
+            await _quiet(discard(link.project_ref))
+        if self.tasks.get(link.link_id) is asyncio.current_task():
+            self.tasks.pop(link.link_id, None)
+        self._end(link.link_id, outcome)
+        LOG.info("card link ended link=%s outcome=%s", link.link_id, outcome)
 
-        taken = self._taken()
+    async def sweep_after_restart(self, report: Report, discard: Discard | None = None) -> list[str]:
+        """Report every link a previous relay left running as expired and end its pending Card; the device poll
+        cannot resume. Runs before any new control for those links is taken."""
+
         reported: list[str] = []
-        for link_id in sorted(taken):
+        for link_id, project_ref in sorted(self._taken().items()):
             if link_id in self.tasks:
                 continue
             try:
                 await report({"link_id": link_id, "state": "expired"})
-                reported.append(link_id)
+            except DomainError as exc:
+                if exc.code not in STOP_CODES:
+                    LOG.warning("card link expiry not reported link=%s", link_id)
+                    continue
             except Exception:  # noqa: BLE001 - try again on the next start
                 LOG.warning("card link expiry not reported link=%s", link_id)
                 continue
-            self._release(link_id)
+            if discard is not None:
+                await _quiet(discard(project_ref))
+            self._end(link_id, "expired")
+            reported.append(link_id)
         return reported
 
 
-__all__ = ["ACTIONS", "PAYLOAD_KEY", "REPORT_ACTION", "CardLinkNotice", "CardLinks", "notice", "prompt_report"]
+def _parse(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+async def _quiet(awaitable: Awaitable[Any]) -> None:
+    try:
+        await awaitable
+    except Exception:  # noqa: BLE001 - nothing to end is fine; a failure is logged, never raised into the relay
+        LOG.warning("card link cleanup failed", exc_info=True)
+
+
+__all__ = ["ACTIONS", "PAYLOAD_KEY", "REPORT_ACTION", "STOP_CODES", "CardLinkNotice", "CardLinks", "notice", "prompt_report"]

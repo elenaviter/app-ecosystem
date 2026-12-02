@@ -1,9 +1,10 @@
 """W1083: a card link the owner starts from the board, carried out by the agent's relay.
 
-The board sends a ``request`` control carrying ``{"card_link": {link_id, project_ref, action}}``. The relay takes
-it (no inbox file, no session needed), starts the device authorization for that project with a presenter that
-reports only the public prompt, and reports ``refused`` or ``expired`` when it ends that way. A cancel stops it and
-forgets the pending profile. A restart reports every link left waiting as expired.
+The board sends its own quiet notice (a ``mail`` control from the service identity, ``mail.kind`` "update",
+``mail.payload["card_link"] = {link_id, project_ref, action}``). The relay takes it (no inbox file, no session
+needed), starts the device authorization for that project with a presenter that reports only the public prompt,
+confirms that prompt reached the board before ``card_ready``, and ends exactly that link's pending Card when the
+link ends without one. A cancel, a replacement, a redelivery and a restart each act on their own link only.
 """
 
 from __future__ import annotations
@@ -20,22 +21,28 @@ from project_board.client import relay as relay_module
 from project_board.contract.errors import DomainError
 
 WORKER = "claude-code-a7b7935d-a064-43ec-937e-2b94f1660b68"
-BOARD = "control-plane"
 PROJECT = "work:project:demo-project-0a1b2c3d"
 B = "work:project:beta-project-1a2b3c4d"
+GAMMA = "work:project:gamma-project-2b3c4d5e"
 
 
-def _control(sender=BOARD, *, link=None, where="mail"):
+def _board_notice(link=None, **mail_overrides):
+    """The control exactly as the board serializes it (_enqueue_board_notice, then the control descriptor)."""
+
     link = link if link is not None else {"link_id": "link-1", "project_ref": B, "action": "authorize"}
-    inner = {card_link.PAYLOAD_KEY: link}
-    payload = ({"subject": "Card link", "body": "x", "mail": {"kind": "request", "sender": sender, "payload": inner}}
-               if where == "mail" else {"subject": "Card link", **inner})
-    return {"ref": "work:control:command_1", "kind": "request", "sender": sender, "payload": payload,
+    mail = {"kind": "update", "subject": "Card for a further project", "body": "x",
+            "payload": {card_link.PAYLOAD_KEY: link}, "source_message_ref": "work:mail:x", "correlation_id": "x",
+            "reply_to": "", "work_ref": "", "identity_ref": "", **mail_overrides}
+    return {"ref": "work:control:command_1", "object_kind": "control", "project_ref": PROJECT, "work_ref": "",
+            "sender": "control-plane",
+            "sender_identity": {"kind": "service", "label": "Project Board", "worker_name": ""},
+            "recipient": WORKER, "kind": "mail", "subject": mail["subject"], "payload": {"mail": mail},
             "created_at": "2026-12-02T13:30:00Z"}
 
 
 def _prompt(**overrides):
-    values = dict(verification_uri="https://hub.example/device", verification_uri_complete="https://hub.example/device?c=AB-12",
+    values = dict(verification_uri="https://hub.example/oauth/device",
+                  verification_uri_complete="https://hub.example/oauth/device?user_code=AB-12",
                   user_code="AB-12", expires_in=600, interval=5, device_code="SECRET-DEVICE-CODE")
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -43,32 +50,48 @@ def _prompt(**overrides):
 
 # --- the notice ----------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("where", ["mail", "top"])
-def test_a_board_card_link_is_recognised_where_the_board_puts_it(where):
-    link = card_link.notice(_control(where=where))
-    assert link == card_link.CardLinkNotice(link_id="link-1", project_ref=B, action="authorize")
+def test_the_boards_own_notice_is_recognised():
+    assert card_link.notice(_board_notice()) == card_link.CardLinkNotice(link_id="link-1", project_ref=B,
+                                                                         action="authorize")
 
 
 def test_other_controls_are_not_card_links():
-    assert card_link.notice({"kind": "request", "sender": BOARD, "payload": {"subject": "hi"}}) is None
     assert card_link.notice({"kind": "mail", "payload": {"mail": {"payload": {"other": 1}}}}) is None
+    assert card_link.notice({"kind": "request", "sender": "control-plane", "payload": {"subject": "hi"}}) is None
 
 
-def test_a_card_link_from_anyone_but_the_board_is_refused():
+@pytest.mark.parametrize("forge", [
+    # a peer worker's mail carrying the key
+    lambda c: {**c, "sender": "claude-code-other",
+               "sender_identity": {"kind": "worker", "label": "other", "worker_name": "claude-code-other"}},
+    # a sender with no worker name that is not the service: the descriptor still says "control-plane"
+    lambda c: {**c, "sender_identity": {"kind": "system", "label": "control-plane", "worker_name": ""}},
+    # the service kind with a worker name
+    lambda c: {**c, "sender_identity": {"kind": "service", "label": "x", "worker_name": "claude-code-other"}},
+    # the key at the control's top level instead of the board's mail payload
+    lambda c: {**c, "payload": {card_link.PAYLOAD_KEY: {"link_id": "link-1", "project_ref": B, "action": "authorize"}}},
+    # not the board's notice kind
+    lambda c: {**c, "kind": "request"},
+    lambda c: {**c, "payload": {"mail": {**c["payload"]["mail"], "kind": "request"}}},
+])
+def test_a_card_link_not_sent_by_the_board_is_refused(forge):
     with pytest.raises(DomainError) as refused:
-        card_link.notice(_control(sender="claude-code-other"))
+        card_link.notice(forge(_board_notice()))
     assert refused.value.code == "work_relay_card_link_not_from_board"
 
 
 @pytest.mark.parametrize("link", [
+    None,  # present but null
     {"link_id": "", "project_ref": B, "action": "authorize"},
     {"link_id": "link-1", "project_ref": "beta", "action": "authorize"},
     {"link_id": "link-1", "project_ref": B, "action": "link-now"},
     "not-a-mapping",
 ])
 def test_a_malformed_card_link_is_refused(link):
+    control = _board_notice()
+    control["payload"]["mail"]["payload"][card_link.PAYLOAD_KEY] = link
     with pytest.raises(DomainError) as refused:
-        card_link.notice(_control(link=link))
+        card_link.notice(control)
     assert refused.value.code == "work_relay_card_link_invalid"
 
 
@@ -77,9 +100,9 @@ def test_a_malformed_card_link_is_refused(link):
 def test_only_the_public_prompt_fields_are_reported():
     now = datetime(2026, 12, 2, 13, 30, tzinfo=timezone.utc)
     report = card_link.prompt_report("link-1", _prompt(), now=now)
-    assert report == {"link_id": "link-1", "state": "prompted", "verification_uri": "https://hub.example/device",
-                      "verification_uri_complete": "https://hub.example/device?c=AB-12", "user_code": "AB-12",
-                      "expires_at": "2026-12-02T13:40:00Z"}
+    assert report == {"link_id": "link-1", "state": "prompted", "verification_uri": "https://hub.example/oauth/device",
+                      "verification_uri_complete": "https://hub.example/oauth/device?user_code=AB-12",
+                      "user_code": "AB-12", "expires_at": "2026-12-02T13:40:00Z"}
     assert "SECRET-DEVICE-CODE" not in json.dumps(report)
 
 
@@ -93,107 +116,228 @@ def test_an_unsafe_prompt_is_never_reported(bad):
 
 # --- running a link ------------------------------------------------------------------------------------------
 
-def _links(tmp_path):
-    return card_link.CardLinks(tmp_path / "card-links" / f"{WORKER}.json")
+class Harness:
+    def __init__(self, tmp_path):
+        self.links = card_link.CardLinks(tmp_path / "card-links" / f"{WORKER}.json")
+        self.reports: list[dict] = []
+        self.discarded: list[str] = []
+        self.report_error = None      # an exception the reports raise
+        self.ready_seen: list[list[str]] = []
+
+    async def report(self, payload):
+        self.reports.append(dict(payload))
+        if self.report_error is not None:
+            raise self.report_error
+
+    async def discard(self, project_ref):
+        self.discarded.append(project_ref)
+
+    def authorize(self, outcome=None, *, wait=None):
+        """A fake device authorization: shows the prompt, waits (a gate) if given, calls before_card_ready, then
+        ends as ``outcome`` (None for success, or an exception)."""
+
+        async def run(*, project_ref, device_presenter, card_link_id="", before_card_ready=None):
+            assert project_ref.startswith("work:project:") and card_link_id
+            device_presenter(_prompt())
+            if wait is not None:
+                await wait.wait()
+            if before_card_ready is not None:
+                await before_card_ready()
+                self.ready_seen.append([r["state"] for r in self.reports])
+            if outcome is not None:
+                raise outcome
+            return {"state": "authorized"}
+
+        return run
+
+    def start(self, link, authorize):
+        return self.links.start(link, authorize=authorize, report=self.report, discard=self.discard)
 
 
-def _run(coro):
-    return asyncio.run(coro)
+def _link(link_id="link-1", project=B, action="authorize"):
+    return card_link.CardLinkNotice(link_id=link_id, project_ref=project, action=action)
 
 
-def _authorize(outcome):
-    """A fake device authorization: shows the prompt, then ends as ``outcome`` (None, an exception, or a gate)."""
-
-    async def authorize(*, project_ref, device_presenter, card_link_id=""):
-        assert project_ref.startswith("work:project:") and card_link_id
-        device_presenter(_prompt())
-        if isinstance(outcome, asyncio.Event):
-            await outcome.wait()
-        elif isinstance(outcome, BaseException):
-            raise outcome
-        return {"state": "authorized"}
-
-    return authorize
+def _settle(*tasks):
+    return asyncio.gather(*tasks, return_exceptions=True)
 
 
-def test_a_link_reports_its_prompt_and_then_nothing_once_the_card_is_confirmed(tmp_path):
-    reports = []
-
-    async def report(payload):
-        reports.append(dict(payload))
+def test_the_prompt_reaches_the_board_before_card_ready_and_a_confirmed_link_keeps_its_card(tmp_path):
+    h = Harness(tmp_path)
 
     async def scenario():
-        links = _links(tmp_path)
-        link = card_link.notice(_control())
-        assert links.start(link, authorize=_authorize(None), report=report, forget=lambda ref: None) == "started"
-        await links.tasks["link-1"]
+        assert h.start(_link(), h.authorize()) == "started"
+        await _settle(h.links.tasks["link-1"])
 
-    _run(scenario())
-    assert [r["state"] for r in reports] == ["prompted"]
-    assert reports[0]["user_code"] == "AB-12" and "device_code" not in reports[0]
-    assert json.loads((tmp_path / "card-links" / f"{WORKER}.json").read_text())["links"] == {}
+    asyncio.run(scenario())
+    assert h.ready_seen == [["prompted"]]           # card_ready ran only after the prompt report landed
+    assert [r["state"] for r in h.reports] == ["prompted"]
+    assert h.discarded == []                        # confirmed: its Card stays for the owner's link
+    assert h.links._records()["link-1"]["outcome"] == "confirmed"
+
+
+def test_an_unknown_prompt_outcome_is_retried_once_then_stops_the_link_before_card_ready(tmp_path):
+    h = Harness(tmp_path)
+    h.report_error = RuntimeError("socket closed")
+
+    async def scenario():
+        h.start(_link(), h.authorize())
+        await _settle(h.links.tasks["link-1"])
+
+    asyncio.run(scenario())
+    assert h.ready_seen == []                       # card_ready never ran
+    assert [r["state"] for r in h.reports][:2] == ["prompted", "prompted"]  # one resend
+    assert h.discarded == [B]
+    assert h.links._records()["link-1"]["outcome"] == "refused"
+    assert "socket closed" not in json.dumps(h.reports)
 
 
 @pytest.mark.parametrize("error, state, code", [
     (DomainError("oauth_device_expired", "expired"), "expired", None),
     (DomainError("work_worker_card_already_bound", "bound"), "refused", "work_worker_card_already_bound"),
+    (DomainError("Bad Code!", "x"), "refused", "work_relay_card_link_failed"),
     (RuntimeError("socket closed"), "refused", "work_relay_card_link_failed"),
 ])
-def test_a_link_that_ends_badly_reports_how(tmp_path, error, state, code):
-    reports = []
-
-    async def report(payload):
-        reports.append(dict(payload))
+def test_a_link_that_ends_badly_reports_how_and_ends_its_pending_card(tmp_path, error, state, code):
+    h = Harness(tmp_path)
 
     async def scenario():
-        links = _links(tmp_path)
-        links.start(card_link.notice(_control()), authorize=_authorize(error), report=report, forget=lambda r: None)
-        await asyncio.gather(links.tasks["link-1"], return_exceptions=True)
+        h.start(_link(), h.authorize(error))
+        await _settle(h.links.tasks["link-1"])
 
-    _run(scenario())
-    assert [r["state"] for r in reports] == ["prompted", state]
-    assert reports[-1].get("code") == code
-    assert "socket closed" not in json.dumps(reports)  # never an exception's text
+    asyncio.run(scenario())
+    assert [r["state"] for r in h.reports] == ["prompted", state]
+    assert h.reports[-1].get("code") == code
+    assert h.discarded == [B]
+    assert "socket closed" not in json.dumps(h.reports)
 
 
-def test_a_repeated_control_runs_the_link_once_and_a_cancel_stops_it_and_forgets(tmp_path):
-    reports, forgotten = [], []
-
-    async def report(payload):
-        reports.append(dict(payload))
+@pytest.mark.parametrize("where", ["report", "card_ready"])
+def test_when_the_board_closes_the_link_the_relay_stops_and_ends_only_its_card(tmp_path, where):
+    h = Harness(tmp_path)
+    closed = DomainError("work_card_link_closed", "closed", status=409)
+    if where == "report":
+        h.report_error = closed
 
     async def scenario():
-        links = _links(tmp_path)
+        gate = asyncio.Event()   # the device poll; the closed answer must stop it
+        authorize = h.authorize(closed if where == "card_ready" else None, wait=gate if where == "report" else None)
+        h.start(_link(), authorize)
+        await asyncio.wait_for(_settle(h.links.tasks["link-1"]), timeout=5)
+
+    asyncio.run(scenario())
+    assert [r["state"] for r in h.reports] == ["prompted"]  # nothing after the board closed it
+    assert h.discarded == [B]
+    assert h.links._records()["link-1"]["outcome"] == "closed"
+
+
+def test_a_cancel_ends_its_own_link_and_a_late_cancel_after_replacement_changes_nothing(tmp_path):
+    h = Harness(tmp_path)
+
+    async def scenario():
         gate = asyncio.Event()
-        link = card_link.notice(_control())
-        assert links.start(link, authorize=_authorize(gate), report=report, forget=forgotten.append) == "started"
+        h.start(_link("link-1"), h.authorize(wait=gate))
         await asyncio.sleep(0)
-        assert links.start(link, authorize=_authorize(gate), report=report, forget=forgotten.append) == "running"
-        task = links.tasks["link-1"]
-        cancel = card_link.CardLinkNotice(link_id="link-1", project_ref=B, action="cancel")
-        assert links.start(cancel, authorize=_authorize(gate), report=report, forget=forgotten.append) == "cancelled"
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        assert h.start(_link("link-1"), h.authorize(wait=gate)) == "running"   # a repeated control runs once
+        first = h.links.tasks["link-1"]
+        h.start(_link("link-2"), h.authorize(wait=gate))                       # replaces link-1
+        await _settle(first)
+        assert h.links._records()["link-1"]["outcome"] == "cancelled"
+        assert h.discarded == [B]                                              # link-1's pending Card, once
+        # The board's cancel for link-1 arrives late, after link-2 started: link-2 and its Card are untouched.
+        assert h.start(_link("link-1", action="cancel"), h.authorize()) == "ignored"
+        assert not h.links.tasks["link-2"].done() and h.discarded == [B]
+        second = h.links.tasks["link-2"]
+        assert h.start(_link("link-2", action="cancel"), h.authorize()) == "cancelled"
+        await _settle(second)
 
-    _run(scenario())
-    assert [r["state"] for r in reports] == ["prompted"]  # the cancel reports nothing: the board cancelled it
-    assert forgotten == [B]
-    assert json.loads((tmp_path / "card-links" / f"{WORKER}.json").read_text())["links"] == {}
+    asyncio.run(scenario())
+    assert h.links._records()["link-2"]["outcome"] == "cancelled"
+    assert h.discarded == [B, B]
 
 
-def test_after_a_restart_every_link_left_waiting_is_reported_expired(tmp_path):
-    reports = []
+def test_a_replacement_starts_only_after_the_replaced_links_cleanup(tmp_path):
+    h = Harness(tmp_path)
+    order = []
 
-    async def report(payload):
-        reports.append(dict(payload))
+    async def slow_discard(project_ref):
+        order.append("discard-start")
+        await asyncio.sleep(0.05)
+        order.append("discard-end")
 
+    def authorize(label, gate):
+        async def run(*, project_ref, device_presenter, card_link_id="", before_card_ready=None):
+            order.append(f"authorize-{label}")
+            device_presenter(_prompt())
+            await gate.wait()
+        return run
+
+    async def scenario():
+        gate = asyncio.Event()
+        h.links.start(_link("link-1"), authorize=authorize("1", gate), report=h.report, discard=slow_discard)
+        await asyncio.sleep(0)
+        h.links.start(_link("link-2"), authorize=authorize("2", gate), report=h.report, discard=slow_discard)
+        await asyncio.sleep(0.2)
+        h.links.tasks["link-2"].cancel()
+        await _settle(*h.links.tasks.values())
+
+    asyncio.run(scenario())
+    assert order[:4] == ["authorize-1", "discard-start", "discard-end", "authorize-2"]
+
+
+def test_another_projects_link_is_untouched_by_a_replacement(tmp_path):
+    h = Harness(tmp_path)
+
+    async def scenario():
+        gate = asyncio.Event()
+        h.start(_link("link-1"), h.authorize(wait=gate))
+        h.start(_link("link-3", GAMMA), h.authorize(wait=gate))
+        await asyncio.sleep(0)
+        h.start(_link("link-2"), h.authorize(wait=gate))
+        await asyncio.sleep(0.05)
+        assert not h.links.tasks["link-3"].done()
+        gate.set()
+        await _settle(*h.links.tasks.values())
+
+    asyncio.run(scenario())
+    assert h.discarded == [B]   # only link-1's
+
+
+def test_a_redelivered_control_after_the_link_ended_does_not_run_it_again(tmp_path):
+    h = Harness(tmp_path)
+
+    async def scenario():
+        h.start(_link(), h.authorize(DomainError("oauth_device_expired", "x")))
+        await _settle(h.links.tasks["link-1"])
+        assert h.start(_link(), h.authorize()) == "done"   # the acknowledgement was lost; the board resends it
+
+    asyncio.run(scenario())
+    assert [r["state"] for r in h.reports] == ["prompted", "expired"]
+
+
+def test_after_a_restart_running_links_are_reported_expired_and_their_cards_ended_once(tmp_path):
     path = tmp_path / "card-links" / f"{WORKER}.json"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"schema": "problem-board.card-links.v1", "links": {"link-1": B, "link-2": B}}))
-    swept = _run(_links(tmp_path).sweep_after_restart(report))
-    assert swept == ["link-1", "link-2"]
-    assert reports == [{"link_id": "link-1", "state": "expired"}, {"link_id": "link-2", "state": "expired"}]
-    assert json.loads(path.read_text())["links"] == {}
+    path.write_text(json.dumps({"schema": "problem-board.card-links.v1", "links": {"link-1": B, "link-2": GAMMA}}))
+    h = Harness(tmp_path)
+
+    async def scenario():
+        assert await h.links.sweep_after_restart(h.report, h.discard) == ["link-1", "link-2"]
+        assert await h.links.sweep_after_restart(h.report, h.discard) == []
+        assert h.start(_link("link-1"), h.authorize()) == "done"   # a redelivery after the restart
+
+    asyncio.run(scenario())
+    assert h.reports == [{"link_id": "link-1", "state": "expired"}, {"link_id": "link-2", "state": "expired"}]
+    assert h.discarded == [B, GAMMA]
+
+
+def test_ended_links_are_kept_bounded(tmp_path, monkeypatch):
+    monkeypatch.setattr(card_link, "ENDED_KEEP", 3)
+    links = card_link.CardLinks(tmp_path / "links.json")
+    for number in range(6):
+        links._set(f"link-{number}", project_ref=B, state="running")
+        links._end(f"link-{number}", "expired")
+    assert len(links._records()) == 3
 
 
 # --- the relay takes it --------------------------------------------------------------------------------------
@@ -217,7 +361,7 @@ def _adapter(client, handler):
     adapter.config = SimpleNamespace(
         project_id="demo-project-0a1b2c3d", relay_id="relay-dev-main", worker_name=WORKER,
         reconcile_ceiling_seconds=30, allow_session_resume_view=False, allowed_control_kinds=("request", "mail"),
-        max_control_bytes=65536, allowed_peer_workers=(BOARD, "claude-code-other"))
+        max_control_bytes=65536, allowed_peer_workers=("control-plane", "claude-code-other"))
     adapter.client = client
     adapter._transcription_notice = None
     adapter._card_link_notice = handler
@@ -229,19 +373,22 @@ def _settles(client):
     return [c for c in client.calls if c["action"] in {"control.acknowledge", "control.refuse"}]
 
 
-def test_the_relay_runs_a_board_card_link_and_writes_no_inbox_file():
+def test_the_relay_runs_the_boards_card_link_and_writes_no_inbox_file():
     seen = []
-    client = Client([_control()])
+    client = Client([_board_notice()])
     adapter = _adapter(client, lambda worker, link: seen.append((worker, link)) or (True, "card link authorize: started", ""))
     asyncio.run(adapter._pull_controls())  # no field store: an inbox write would raise
+    # The control arrives in a project the agent's own Card serves; the link acts on the payload's B.
     assert seen == [(WORKER, card_link.CardLinkNotice(link_id="link-1", project_ref=B, action="authorize"))]
     [settle] = _settles(client)
     assert settle["action"] == "control.acknowledge"
 
 
-def test_a_card_link_from_a_peer_is_refused_and_never_run():
+def test_a_forged_card_link_is_refused_and_never_run():
     seen = []
-    client = Client([_control(sender="claude-code-other")])
+    forged = {**_board_notice(), "sender": "claude-code-other",
+              "sender_identity": {"kind": "worker", "label": "other", "worker_name": "claude-code-other"}}
+    client = Client([forged])
     adapter = _adapter(client, lambda worker, link: seen.append(link) or (True, "x", ""))
     asyncio.run(adapter._pull_controls())
     assert seen == []
@@ -251,7 +398,7 @@ def test_a_card_link_from_a_peer_is_refused_and_never_run():
 
 
 def test_a_relay_without_the_handler_refuses_rather_than_delivering():
-    client = Client([_control()])
+    client = Client([_board_notice()])
     adapter = _adapter(client, None)
     asyncio.run(adapter._pull_controls())
     [settle] = _settles(client)
@@ -261,40 +408,46 @@ def test_a_relay_without_the_handler_refuses_rather_than_delivering():
 
 # --- the supervisor wires it to this machine's channel ----------------------------------------------------
 
-def test_the_supervisor_authorizes_with_the_channel_and_reports_with_its_own_card(tmp_path, monkeypatch):
+def test_the_supervisor_authorizes_reports_with_its_own_card_and_discards_on_failure(tmp_path, monkeypatch):
     from project_board.client import authorization, cli
     from relay_helpers import make_host, make_supervisor
 
-    host, identity, channel = make_host(tmp_path)
+    host, _identity, channel = make_host(tmp_path)
     supervisor = make_supervisor(host)
-    authorized, reported = [], []
+    authorized, reported, discarded = [], [], []
 
-    async def fake_authorize(config_path, *, profile_name, device, project_ref, device_presenter, card_link_id):
+    async def fake_authorize(config_path, *, profile_name, device, project_ref, device_presenter, card_link_id,
+                             before_card_ready):
         authorized.append({"profile": profile_name, "device": device, "project_ref": project_ref,
                            "card_link_id": card_link_id})
         device_presenter(_prompt())
-        return {"state": "authorized"}
+        await before_card_ready()
+        raise DomainError("work_worker_owner_not_member", "x")
 
     async def fake_direct(*, config, channel, action, object_ref, payload):
-        reported.append({"action": action, "object_ref": object_ref, "payload": payload,
-                         "profile": channel.profile})
+        reported.append({"action": action, "object_ref": object_ref, "payload": payload, "profile": channel.profile})
         return {"ok": True}
 
+    async def fake_discard(config_path, *, profile_name, project_ref):
+        discarded.append((profile_name, project_ref))
+        return {}
+
     monkeypatch.setattr(authorization, "authorize_worker_profile", fake_authorize)
+    monkeypatch.setattr(authorization, "discard_project_card", fake_discard)
     monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
 
     async def scenario():
-        link = card_link.notice(_control())
-        handled, summary, reason = supervisor._card_link_notice(channel.worker_name, link)
+        handled, summary, reason = supervisor._card_link_notice(channel.worker_name, card_link.notice(_board_notice()))
         assert handled and reason == "" and summary == "card link authorize: started"
-        await supervisor._card_links[channel.worker_name].tasks["link-1"]
+        await _settle(supervisor._card_links[channel.worker_name].tasks["link-1"])
 
     asyncio.run(scenario())
     assert authorized == [{"profile": channel.profile, "device": True, "project_ref": B, "card_link_id": "link-1"}]
-    [report] = reported
-    assert report["action"] == card_link.REPORT_ACTION and report["object_ref"] == B
-    assert report["profile"] == channel.profile  # the agent's own Card: B's does not exist yet
-    assert report["payload"]["state"] == "prompted" and "device_code" not in json.dumps(report)
+    assert [r["payload"]["state"] for r in reported] == ["prompted", "refused"]
+    assert all(r["action"] == card_link.REPORT_ACTION and r["object_ref"] == B for r in reported)
+    assert all(r["profile"] == channel.profile for r in reported)   # the agent's own Card: B's does not exist yet
+    assert discarded == [(channel.profile, B)]
+    assert "device_code" not in json.dumps(reported)
 
 
 def test_the_supervisor_refuses_a_link_for_a_worker_not_on_this_host(tmp_path):
@@ -302,24 +455,28 @@ def test_the_supervisor_refuses_a_link_for_a_worker_not_on_this_host(tmp_path):
 
     host, _identity, _channel = make_host(tmp_path)
     handled, _summary, reason = make_supervisor(host)._card_link_notice(
-        "claude-code-not-here", card_link.notice(_control()))
+        "claude-code-not-here", card_link.notice(_board_notice()))
     assert not handled and reason == "work_relay_worker_not_enrolled"
 
 
 def test_the_restart_sweep_runs_once_per_channel(tmp_path, monkeypatch):
-    from project_board.client import cli
+    from project_board.client import authorization, cli
     from relay_helpers import make_host, make_supervisor
 
     host, _identity, channel = make_host(tmp_path)
-    links_file = card_link.CardLinks(host.field_root / "card-links" / f"{channel.worker_name}.json")
-    links_file._write({"link-9": B})
-    reported = []
+    links = card_link.CardLinks(host.field_root / "card-links" / f"{channel.worker_name}.json")
+    links._set("link-9", project_ref=B, state="running")
+    reported, discarded = [], []
 
     async def fake_direct(*, config, channel, action, object_ref, payload):
         reported.append((object_ref, dict(payload)))
         return {"ok": True}
 
+    async def fake_discard(config_path, *, profile_name, project_ref):
+        discarded.append(project_ref)
+
     monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    monkeypatch.setattr(authorization, "discard_project_card", fake_discard)
     supervisor = make_supervisor(host)
 
     async def scenario():
@@ -329,17 +486,17 @@ def test_the_restart_sweep_runs_once_per_channel(tmp_path, monkeypatch):
 
     asyncio.run(scenario())
     assert reported == [(B, {"link_id": "link-9", "state": "expired"})]
+    assert discarded == [B]
 
 
-@pytest.mark.asyncio
-async def test_authorize_hands_the_relays_presenter_to_connection_hub(monkeypatch, tmp_path):
+# --- authorization -----------------------------------------------------------------------------------------
+
+def _oauth(monkeypatch):
     from unittest.mock import AsyncMock
 
     from project_board.client import authorization
-    from relay_helpers import make_host
     from test_project_profile_authorization import _services
 
-    host, _identity, channel = make_host(tmp_path)
     result = SimpleNamespace(
         profile=SimpleNamespace(name="ignored", endpoint="https://runtime.example/mcp", access_id="aut_new",
                                 auth_type="oauth"),
@@ -348,90 +505,53 @@ async def test_authorize_hands_the_relays_presenter_to_connection_hub(monkeypatc
     _services(monkeypatch, oauth=oauth)
     monkeypatch.setattr(authorization, "_confirm_project_card",
                         AsyncMock(return_value={"state": "confirmed", "access_id": "aut_new", "expires_at": ""}))
+    return oauth
+
+
+@pytest.mark.asyncio
+async def test_authorize_hands_over_the_presenter_and_runs_the_hook_before_card_ready(monkeypatch, tmp_path):
+    from project_board.client import authorization
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+    oauth = _oauth(monkeypatch)
+    calls = []
+
+    async def hook():
+        calls.append("before_card_ready")
+        assert authorization._confirm_project_card.await_count == 0   # card_ready has not run yet
+
     present = lambda prompt: None  # noqa: E731
     await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, device=True,
-                                                 project_ref=B, device_presenter=present)
+                                                 project_ref=B, device_presenter=present, card_link_id="link-1",
+                                                 before_card_ready=hook)
     assert oauth.authorize.await_args.kwargs["device_presenter"] is present
-    # Without one, the terminal's printing presenter stays the default.
+    assert calls == ["before_card_ready"]
+    assert authorization._confirm_project_card.await_args.kwargs["card_link_id"] == "link-1"
+    # Without a presenter, the terminal's printing presenter stays the default.
     oauth.authorize.reset_mock()
     await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, device=True,
-                                                 project_ref="work:project:gamma-project-2b3c4d5e")
+                                                 project_ref=GAMMA)
     assert oauth.authorize.await_args.kwargs["device_presenter"] is authorization._device_authorization_presenter
 
 
-def test_a_new_request_for_the_same_project_replaces_the_waiting_one(tmp_path):
-    reports = []
+@pytest.mark.asyncio
+async def test_a_board_link_always_takes_a_fresh_consent_for_an_unrecorded_project(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
 
-    async def report(payload):
-        reports.append(dict(payload))
+    from project_board.client import authorization
+    from relay_helpers import make_host
 
-    async def scenario():
-        links = _links(tmp_path)
-        gate = asyncio.Event()
-        first = card_link.CardLinkNotice(link_id="link-1", project_ref=B, action="authorize")
-        second = card_link.CardLinkNotice(link_id="link-2", project_ref=B, action="authorize")
-        other = card_link.CardLinkNotice(link_id="link-3", project_ref="work:project:gamma-project-2b3c4d5e",
-                                         action="authorize")
-        links.start(first, authorize=_authorize(gate), report=report, forget=lambda r: None)
-        links.start(other, authorize=_authorize(gate), report=report, forget=lambda r: None)
-        await asyncio.sleep(0)
-        old = links.tasks["link-1"]
-        links.start(second, authorize=_authorize(gate), report=report, forget=lambda r: None)
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(old, timeout=2)
-        assert set(links.tasks) == {"link-2", "link-3"}  # another project's link is untouched
-        assert links._taken() == {"link-2": B, "link-3": "work:project:gamma-project-2b3c4d5e"}
-        gate.set()
-        await asyncio.gather(*links.tasks.values())
-
-    asyncio.run(scenario())
-
-
-
-@pytest.mark.parametrize("where", ["report", "card_ready"])
-def test_when_the_board_closes_the_link_the_relay_stops_and_forgets(tmp_path, where):
-    """A report or card_ready answered work_card_link_closed (cancelled, replaced, expired): stop the poll, forget."""
-
-    reports, forgotten = [], []
-    closed = DomainError("work_card_link_closed", "closed", status=409)
-
-    async def report(payload):
-        reports.append(dict(payload))
-        if where == "report":
-            raise closed
-
-    async def authorize(*, project_ref, device_presenter, card_link_id=""):
-        device_presenter(_prompt())
-        if where == "card_ready":
-            raise closed
-        await asyncio.sleep(30)  # the device poll; the closed report must stop it
-
-    async def scenario():
-        links = _links(tmp_path)
-        links.start(card_link.notice(_control()), authorize=authorize, report=report, forget=forgotten.append)
-        await asyncio.wait_for(asyncio.gather(links.tasks["link-1"], return_exceptions=True), timeout=5)
-        assert links.tasks == {}
-
-    asyncio.run(scenario())
-    assert [r["state"] for r in reports] == ["prompted"]  # nothing after the board closed it
-    assert forgotten == [B]
-    assert json.loads((tmp_path / "card-links" / f"{WORKER}.json").read_text())["links"] == {}
-
-
-def test_a_refusal_code_the_board_would_not_accept_is_sent_as_the_generic_failure(tmp_path):
-    reports = []
-
-    async def report(payload):
-        reports.append(dict(payload))
-
-    async def scenario():
-        links = _links(tmp_path)
-        links.start(card_link.notice(_control()), authorize=_authorize(DomainError("Bad Code!", "x")),
-                    report=report, forget=lambda r: None)
-        await asyncio.gather(links.tasks["link-1"], return_exceptions=True)
-
-    asyncio.run(scenario())
-    assert reports[-1] == {"link_id": "link-1", "state": "refused", "code": "work_relay_card_link_failed"}
+    host, _identity, channel = make_host(tmp_path)
+    inner = AsyncMock(return_value={"state": "authorized"})
+    monkeypatch.setattr(authorization, "_authorize_worker_profile", inner)
+    monkeypatch.setattr(authorization, "_confirm_project_card", AsyncMock(return_value={"state": "confirmed"}))
+    await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, device=True,
+                                                 project_ref=B, card_link_id="link-1")
+    assert inner.await_args.kwargs["replace_card"] is True   # a left-over consent is never reused
+    await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, device=True,
+                                                 project_ref=GAMMA)
+    assert inner.await_args.kwargs["replace_card"] is False  # the typed authorize keeps its consent for a retry
 
 
 @pytest.mark.asyncio
@@ -440,7 +560,6 @@ async def test_card_ready_names_the_card_link_it_answers(monkeypatch, tmp_path):
     from relay_helpers import make_host
 
     host, _identity, channel = make_host(tmp_path)
-
     calls = []
 
     async def direct(*, config, channel, action, object_ref, payload):
@@ -454,3 +573,27 @@ async def test_card_ready_names_the_card_link_it_answers(monkeypatch, tmp_path):
     await authorization._confirm_project_card(host, channel, B, "p-b")
     ready = [payload for action, payload in calls if action == authorization.CARD_READY_ACTION]
     assert ready[0]["link_id"] == "link-1" and "link_id" not in ready[1]  # the manual flow is unchanged
+
+
+@pytest.mark.asyncio
+async def test_discard_ends_only_the_projects_pending_card(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from project_board.client import agent_session, authorization, host_config
+    from relay_helpers import make_host
+    import connection_hub.caller.services as caller_services
+
+    host, identity, channel = make_host(tmp_path)
+    host_config.set_worker_project_profile(host.path, identity=identity, project_ref=GAMMA, profile="p-gamma")
+    b_profile = agent_session.project_profile_name(identity, host.profile_scope, B)
+    profiles = {b_profile: SimpleNamespace(name=b_profile), channel.profile: SimpleNamespace(name=channel.profile)}
+    disconnect = AsyncMock()
+    services = SimpleNamespace(profiles=SimpleNamespace(get=profiles.get),
+                               profile_service=SimpleNamespace(disconnect=disconnect))
+    monkeypatch.setattr(caller_services, "build_caller_services", lambda **_kwargs: services)
+    done = await authorization.discard_project_card(host.path, profile_name=channel.profile, project_ref=B)
+    assert done == {"project_ref": B, "profile": b_profile, "forgotten": False, "disconnected": True}
+    disconnect.assert_awaited_once_with(b_profile)
+    # The agent's own profile and another project's record are untouched.
+    worker = host_config.HostRelayConfig.load(host.path).worker(identity)
+    assert worker.profile == channel.profile and worker.project_profiles == {GAMMA: "p-gamma"}

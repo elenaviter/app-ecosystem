@@ -392,6 +392,7 @@ async def authorize_worker_profile(
     forget: bool = False,
     device_presenter: Any = None,
     card_link_id: str = "",
+    before_card_ready: Any = None,
 ) -> dict[str, Any]:
     """Authorize one enrolled channel from the user's interactive desktop.
 
@@ -437,10 +438,16 @@ async def authorize_worker_profile(
             status=409,
             details={"projects": sorted(channel.project_profiles)},
         )
+    # W1083 (review P1): a board-driven link always takes a fresh consent for a project this channel has not
+    # recorded, so a Card left by an earlier, cancelled or closed link is never reused without the owner's approval.
+    fresh = bool(card_link_id) and project not in channel.project_profiles
     result = await _authorize_worker_profile(
         path, profile_name=project_profile, wait_seconds=wait_seconds, no_open=no_open,
-        callback_port=callback_port, device=device, replace_card=replace_card,
+        callback_port=callback_port, device=device, replace_card=replace_card or fresh,
         channel=channel, project_ref=project, device_presenter=device_presenter)
+    if before_card_ready is not None:
+        # W1083 (review P1): the board accepts card_ready only once it holds this link's prompt.
+        await before_card_ready()
     # W1060 R3: the relay opens a project's connection only for a recorded profile, so
     # the profile is recorded once the board confirmed the Card. A refusal keeps the
     # consent in Connection Hub: the same command retries without asking the owner again.
@@ -480,6 +487,39 @@ def _refused(answer: Any, step: str) -> DomainError | None:
             details={"step": step},
         )
     return None
+
+
+async def discard_project_card(config_path: str | Path, *, profile_name: str, project_ref: str) -> dict[str, Any]:
+    """W1083 (review P1): end the Card a board-driven link took for ``project_ref`` when the link ends without one.
+
+    The channel's record of that project is removed (it exists only once card_confirm succeeded), and the
+    project profile in Connection Hub is disconnected, which revokes its Card, so a later link cannot reuse it.
+    The agent's own profile and every other project's are untouched. Returns what was done.
+    """
+
+    path = Path(config_path).expanduser().resolve()
+    config = HostRelayConfig.load(path)
+    channel = _matching_channel(config, profile_name)
+    identity = WorkerSessionIdentity.create(channel.runtime_kind, channel.runtime_session_id)
+    project = str(project_ref or "").strip()
+    project_profile = channel.project_profiles.get(project) or project_profile_name(
+        identity, config.profile_scope, project)
+    if project_profile == channel.profile:
+        raise DomainError("work_relay_project_profile_invalid", "A project profile is never the agent's own.",
+                          status=409)
+    _updated, forgotten = remove_worker_project_profile(path, identity=identity, project_ref=project)
+    from connection_hub.caller.paths import StatePaths
+    from connection_hub.caller.services import build_caller_services
+
+    paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
+             else StatePaths.default())
+    services = build_caller_services(paths=paths)
+    disconnected = False
+    if services.profiles.get(project_profile) is not None:
+        await services.profile_service.disconnect(project_profile)
+        disconnected = True
+    return {"project_ref": project, "profile": project_profile, "forgotten": bool(forgotten),
+            "disconnected": disconnected}
 
 
 async def _confirm_project_card(

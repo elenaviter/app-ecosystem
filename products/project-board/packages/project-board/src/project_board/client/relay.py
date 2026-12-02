@@ -7879,6 +7879,16 @@ class ProblemBoardRelaySupervisor:
 
         return report
 
+    def _card_link_discard(self, channel: WorkerChannelConfig):
+        """End the pending project Card a link took (review P1): its channel record and its Connection Hub profile."""
+
+        async def discard(project_ref: str) -> Any:
+            from .authorization import discard_project_card
+
+            return await discard_project_card(self.config_path, profile_name=channel.profile, project_ref=project_ref)
+
+        return discard
+
     def _card_link_notice(self, worker_name: str, link: Any) -> tuple[bool, str, str]:
         """W1083: run (or cancel) a card link the owner started from the board, on this machine."""
 
@@ -7886,22 +7896,17 @@ class ProblemBoardRelaySupervisor:
         channel = next((item for item in host.workers if item.worker_name == worker_name), None)
         if channel is None:
             return False, "card link refused: no channel for this worker here", "work_relay_worker_not_enrolled"
-        identity = WorkerSessionIdentity.create(channel.runtime_kind, channel.runtime_session_id)
-
-        async def authorize(*, project_ref: str, device_presenter: Any, card_link_id: str = "") -> Any:
+        async def authorize(*, project_ref: str, device_presenter: Any, card_link_id: str = "",
+                            before_card_ready: Any = None) -> Any:
             from .authorization import authorize_worker_profile
 
             return await authorize_worker_profile(
                 self.config_path, profile_name=channel.profile, device=True, project_ref=project_ref,
-                device_presenter=device_presenter, card_link_id=card_link_id)
-
-        def forget(project_ref: str) -> Any:
-            from .host_config import remove_worker_project_profile
-
-            return remove_worker_project_profile(self.config_path, identity=identity, project_ref=project_ref)
+                device_presenter=device_presenter, card_link_id=card_link_id, before_card_ready=before_card_ready)
 
         state = self._card_links_for(host, worker_name).start(
-            link, authorize=authorize, report=self._card_link_report(host, channel, link.project_ref), forget=forget)
+            link, authorize=authorize, report=self._card_link_report(host, channel, link.project_ref),
+            discard=self._card_link_discard(channel))
         logger.info("Problem Board card link worker=%s link=%s action=%s state=%s",
                     worker_name, link.link_id, link.action, state)
         return True, f"card link {link.action}: {state}", ""
@@ -7921,7 +7926,8 @@ class ProblemBoardRelaySupervisor:
             project_ref = taken.get(str(payload.get("link_id") or ""), "")
             return await self._card_link_report(host, channel, project_ref)(payload)
 
-        task = asyncio.get_running_loop().create_task(links.sweep_after_restart(report_any))
+        task = asyncio.get_running_loop().create_task(
+            links.sweep_after_restart(report_any, self._card_link_discard(channel)))
         self._card_link_sweeps.add(task)
         task.add_done_callback(self._card_link_sweeps.discard)
 
