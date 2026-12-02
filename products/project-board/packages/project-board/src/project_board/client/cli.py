@@ -3061,7 +3061,9 @@ def _knowledge_set_preflight(args: Any, object_ref: str, payload: Mapping[str, A
     when it is not listed.
     """
 
-    location = str(payload.get("location") or "").strip()
+    # The board takes the section nested: {"knowledge": {"location", "release"}, "expected_revision", ...}.
+    section = payload.get("knowledge") if isinstance(payload.get("knowledge"), Mapping) else {}
+    location = str(section.get("location") or "").strip()
     if not location:
         return
     parsed_location = parse_location(location)

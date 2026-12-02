@@ -204,7 +204,7 @@ def test_coordinate_refuses_an_unknown_host_before_calling_the_board(tmp_path, m
     (workspace / "applications" / "docs" / "hosts" / "hosts.yaml").write_text(INDEX, encoding="utf-8")
 
     def preflight(location):
-        payload = {"location": location, "release": "0.2.0", "expected_revision": 0, "idempotency_key": "k"}
+        payload = {"knowledge": {"location": location, "release": "0.2.0"}, "expected_revision": 0, "idempotency_key": "k"}
         args = cli.build_parser().parse_args([
             "coordinate", "project.knowledge.set", "--object-ref", PROJECT_REF, "--payload-json", _json.dumps(payload),
             "--runtime-kind", identity.runtime_kind, "--runtime-session-id", identity.runtime_session_id,
@@ -220,3 +220,4 @@ def test_coordinate_refuses_an_unknown_host_before_calling_the_board(tmp_path, m
     with pytest.raises(DomainError) as caught:
         preflight("host:build-1/~/k")
     assert caught.value.code == "knowledge_location_invalid"
+    preflight("")  # clearing the location is the board's to decide
