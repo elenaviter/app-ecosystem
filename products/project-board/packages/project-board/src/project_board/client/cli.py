@@ -1556,8 +1556,8 @@ def build_parser() -> argparse.ArgumentParser:
     command = worker_commands.add_parser(
         "knowledge-projects",
         help=(
-            "List the projects this agent attends with their knowledge package's state on this machine "
-            "(W1065): which ones a viewer here can serve (state present), and where."
+            "List the projects this agent attends with their knowledge package's state on this machine: "
+            "which ones a viewer here can serve (state present), and where."
         ),
     )
     _host_config(command)

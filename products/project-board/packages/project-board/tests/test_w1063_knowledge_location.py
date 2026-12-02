@@ -309,3 +309,37 @@ def test_knowledge_projects_lists_what_a_viewer_here_can_serve(tmp_path, monkeyp
     assert row["project_ref"] == PROJECT_REF and row["knowledge_state"] == "present"
     assert row["knowledge_local_path"] == str(workspace / "applications" / "docs")
     assert row["knowledge_release"] == "0.2.0"
+
+
+def test_knowledge_projects_reads_a_further_project_in_its_own_folder(tmp_path):
+    # W1065 review F2: a further project's package is found in <alias>/<project>/, not the common folder.
+    from types import SimpleNamespace
+
+    from project_board.client import cli, host_config
+    from relay_helpers import make_host
+
+    first, further = "work:project:alpha", "work:project:beta"
+    host, identity, _channel = make_host(tmp_path)
+    host_config.set_worker_project_profile(host.path, identity=identity, project_ref=further, profile="p-beta")
+    host = host_config.HostRelayConfig.load(host.path)
+    common = Path(cli._agent_workspace_for(host, identity))
+    folder = Path(host_config.project_workspace_folder(str(common), further))
+    (folder / "applications" / "docs").mkdir(parents=True)
+    (common / "applications" / "docs").mkdir(parents=True)  # the first project's clone, in the common folder
+    for clone in (folder / "applications", common / "applications"):
+        (clone / ".git").mkdir()
+    section = {"known": True, "location": "git:applications/docs", "release": "0.2.0",
+               "keeper_host": "", "knowledge_revision": 1}
+    field = SimpleNamespace(
+        read_worker=lambda _name: {"attended_project_refs": [further, first]},
+        _project_path=lambda _id: SimpleNamespace(exists=lambda: True),
+        read_project_knowledge=lambda _id: section,
+        read_project=lambda project_id: {"title": project_id},
+        read_project_files=lambda _id: {"files": []},
+    )
+    listed = cli._knowledge_projects(host, field, identity)
+    rows = {row["project_ref"]: row for row in listed["projects"]}
+    assert rows[further]["knowledge_state"] == "present"
+    assert rows[further]["knowledge_local_path"] == str(folder / "applications" / "docs")
+    assert rows[first]["knowledge_local_path"] == str(common / "applications" / "docs")
+    assert listed["servable"] == [first, further]
