@@ -425,7 +425,7 @@ def test_the_supervisor_authorizes_reports_with_its_own_card_and_discards_on_fai
     authorized, reported, discarded = [], [], []
 
     async def fake_authorize(config_path, *, profile_name, device, project_ref, device_presenter, card_link_id,
-                             before_card_ready):
+                             before_card_ready, own_card_call=None):
         authorized.append({"profile": profile_name, "device": device, "project_ref": project_ref,
                            "card_link_id": card_link_id})
         device_presenter(_prompt())
@@ -1359,3 +1359,121 @@ async def test_a_direct_report_goes_through_the_real_mcp_client(monkeypatch, tmp
                                           transport_request_id="card-link-link-1-prompted")
     assert calls == [(card_link.REPORT_ACTION, {"object_ref": B, "payload": {"link_id": "link-1", "state": "prompted"}})]
     assert answer["object"]["card_link"]["state"] == "prompted"
+
+
+# --- W1083 live (2 Dec, try 3): the agent's own Card calls go over the Data Bus, not the MCP guard ----------------
+
+class _Bus:
+    """The Data Bus under the real ProblemBoardDataBusClient: it records each request and answers the board's
+    success envelope."""
+
+    connected = True
+    connection_generation = 1
+
+    def __init__(self):
+        self.requests = []
+
+    async def request(self, *, subject, object_ref, payload, idempotency_key, message_id, **_options):
+        self.requests.append({"object_ref": object_ref, "payload": payload, "message_id": message_id,
+                              "idempotency_key": idempotency_key})
+        operation = payload["operation"]
+        answer = {"card_link": {"state": "prompted"}} if operation == card_link.REPORT_ACTION else {"state": "applied"}
+        return SimpleNamespace(status="ok", error=None,
+                               data={"ok": True, "operation": operation, "object": answer})
+
+
+def _live_session(supervisor, channel, bus):
+    from project_board.client.mcp_client import ProblemBoardDataBusClient
+
+    client = ProblemBoardDataBusClient(bus, partition_ref="work:project:own")
+    supervisor._sessions[channel.worker_name] = SimpleNamespace(closing=False, adapter=SimpleNamespace(client=client))
+
+
+def test_a_report_goes_over_the_channels_data_bus_with_its_transport_identity(tmp_path, monkeypatch):
+    """The MCP guard refused the report (operation_not_consented) for a Card older than the operation; the Data Bus
+    admits the active Card and the board decides. The real Data Bus client keeps the report's transport identity."""
+
+    import uuid
+
+    from project_board.client import cli
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    bus = _Bus()
+    _live_session(supervisor, channel, bus)
+
+    async def no_direct(**_kwargs):
+        raise AssertionError("the MCP path was used while the channel is live")
+
+    monkeypatch.setattr(cli, "_coordinate_direct", no_direct)
+    report = supervisor._card_link_report(host, channel, B)
+    answer = asyncio.run(report({"link_id": "link-1", "state": "prompted", "user_code": "AB-12"}))
+    assert answer["object"]["card_link"]["state"] == "prompted"
+    [sent] = bus.requests
+    assert sent["payload"]["operation"] == card_link.REPORT_ACTION and sent["payload"]["object_ref"] == B
+    assert sent["message_id"] == str(uuid.uuid5(uuid.NAMESPACE_URL,
+                                                "problem-board-coordinate:card-link-link-1-prompted"))
+
+
+def test_without_a_live_channel_the_report_falls_back_to_the_direct_path(tmp_path, monkeypatch):
+    from project_board.client import cli
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    sent = []
+
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        sent.append((action, object_ref, transport_request_id))
+        return {"ok": True}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    asyncio.run(supervisor._card_link_report(host, channel, B)({"link_id": "link-1", "state": "refused"}))
+    assert sent == [(card_link.REPORT_ACTION, B, "card-link-link-1-refused")]
+
+
+def test_card_confirm_goes_through_the_own_card_call_and_card_ready_keeps_the_new_card(tmp_path, monkeypatch):
+    from project_board.client import authorization, cli
+    from relay_helpers import make_host
+
+    host, _identity, channel = make_host(tmp_path)
+    direct, own = [], []
+
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        direct.append((action, channel.profile))
+        return {"ok": True, "operation": action, "object": {"confirm_nonce": "n-1", "access_id": "aut-2"}}
+
+    async def own_card_call(*, action, object_ref, payload, transport_request_id=""):
+        own.append((action, object_ref, dict(payload)))
+        return {"ok": True, "operation": action, "object": {"state": "applied", "expires_at": "2026-12-03T00:00:00Z"}}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    confirmed = asyncio.run(authorization._confirm_project_card(host, channel, B, "p-beta", card_link_id="link-1",
+                                                                own_card_call=own_card_call))
+    assert direct == [(authorization.CARD_READY_ACTION, "p-beta")]   # the new Card: approved with today's catalogue
+    assert own == [(authorization.CARD_CONFIRM_ACTION, B, {"confirm_nonce": "n-1"})]
+    assert confirmed["state"] == "applied" and confirmed["access_id"] == "aut-2"
+
+
+def test_the_relay_hands_its_own_card_call_to_the_authorization(tmp_path, monkeypatch):
+    from project_board.client import authorization
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    seen = {}
+
+    async def fake_authorize(config_path, **kwargs):
+        seen.update(kwargs)
+        raise DomainError("work_worker_owner_not_member", "x")
+
+    monkeypatch.setattr(authorization, "authorize_worker_profile", fake_authorize)
+    monkeypatch.setattr(supervisor, "_card_link_report", lambda *_a: (lambda payload: asyncio.sleep(0)))
+
+    async def scenario():
+        supervisor._card_link_notice(channel.worker_name, card_link.notice(_board_notice()))
+        await _settle(supervisor._card_links[channel.worker_name].tasks["link-1"])
+
+    asyncio.run(scenario())
+    assert callable(seen.get("own_card_call"))

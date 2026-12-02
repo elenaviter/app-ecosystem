@@ -7871,17 +7871,43 @@ class ProblemBoardRelaySupervisor:
             self._card_links[worker_name] = links
         return links
 
+    def _own_card_call(self, host: HostRelayConfig, channel: WorkerChannelConfig):
+        """A call with the agent's own Card over its live Data Bus channel (W1083 live, 2 Dec).
+
+        Connection Hub's MCP guard, which ``_coordinate_direct`` goes through, checks the Card's own operation list;
+        an agent whose Card predates the card link operations is refused there (``operation_not_consented``) before
+        the board sees the call. The Data Bus admits any active Card for the board and leaves the decision to the
+        board, as for every other relay call (transcription included), and keeps one transport identity across a
+        resend. Without a live channel the call falls back to the direct path.
+        """
+
+        async def call(*, action: str, object_ref: str, payload: Mapping[str, Any],
+                       transport_request_id: str = "") -> Any:
+            session = self._sessions.get(channel.worker_name)
+            client = None if session is None or session.closing else session.adapter.client
+            if client is not None and getattr(client, "connected", True):
+                with_identity = getattr(client, "action_with_transport_identity", None)
+                if transport_request_id and callable(with_identity):
+                    return await with_identity(object_ref=object_ref, action=action, payload=dict(payload),
+                                               transport_request_id=transport_request_id)
+                return await client.action(object_ref=object_ref, action=action, payload=dict(payload))
+            from .cli import _coordinate_direct  # lazy: cli imports this module
+
+            return await _coordinate_direct(config=host, channel=channel, action=action, object_ref=object_ref,
+                                            payload=dict(payload), transport_request_id=transport_request_id)
+
+        return call
+
     def _card_link_report(self, host: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str):
         """The report callable for one link: the agent's own Card, object the project being linked."""
 
-        async def report(payload: Mapping[str, Any]) -> Any:
-            from .cli import _coordinate_direct  # lazy: cli imports this module
+        call = self._own_card_call(host, channel)
 
+        async def report(payload: Mapping[str, Any]) -> Any:
             # One transport identity per link and state: a resend after a lost outcome replays the stored answer.
             identity = f"card-link-{payload.get('link_id')}-{payload.get('state')}"
-            return await _coordinate_direct(config=host, channel=channel, action=card_link.REPORT_ACTION,
-                                            object_ref=project_ref, payload=dict(payload),
-                                            transport_request_id=identity)
+            return await call(action=card_link.REPORT_ACTION, object_ref=project_ref, payload=dict(payload),
+                              transport_request_id=identity)
 
         return report
 
@@ -7909,7 +7935,8 @@ class ProblemBoardRelaySupervisor:
 
             return await authorize_worker_profile(
                 self.config_path, profile_name=channel.profile, device=True, project_ref=project_ref,
-                device_presenter=device_presenter, card_link_id=card_link_id, before_card_ready=before_card_ready)
+                device_presenter=device_presenter, card_link_id=card_link_id, before_card_ready=before_card_ready,
+                own_card_call=self._own_card_call(host, channel))
 
         state = self._card_links_for(host, worker_name).start(
             link, authorize=authorize, report=self._card_link_report(host, channel, link.project_ref),
