@@ -24,7 +24,7 @@ Keep these values separate:
 | Alias | Mutable operator-readable label | Display only |
 | Logical host and relay | The configured receiving machine and transport | Delivery path, not model identity |
 | Connection Hub profile | Non-secret metadata locating one worker Card | Credential binding metadata |
-| Project Board project attendance | The one current project, or none | Project mail and context |
+| Project Board project attendance | Up to three projects of the same owner; one for a coordinator | Project-scoped mail, Cards and context |
 | Assignment | Fenced ownership of one work item | Work mutation/report authority |
 
 The alias changes without touching anything else. `pb worker listen --alias
@@ -215,9 +215,10 @@ Read the current item before acting on any notice: when its status is no longer
 the one the notice names, the current item decides, and a later edit always wins
 over an earlier notice.
 
-A worker has direct owner conversation independently of projects. It attends
-zero or one current project. Attendance adds project mail and bounded project
-context; it does not create an assignment. An assignment has its own ref and
+A worker has direct owner conversation independently of projects. It may
+attend up to three projects of its owner, with a separate Card for each;
+a coordinator attends only one. Attendance adds project-scoped mail and
+bounded project context; it does not create an assignment. An assignment has its own ref and
 ownership version and can be withdrawn or reassigned without changing worker
 identity.
 
