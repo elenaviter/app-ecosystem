@@ -86,3 +86,68 @@ def test_a_name_already_in_the_project_folder_refuses(common):
     (common / "alpha" / "scratch").mkdir(parents=True)
     plan = migration_plan(common, PROJECT, ["app"])
     assert {"path": "scratch", "reason": "exists_in_project_folder"} in plan["refusals"]
+
+
+def test_a_failed_repair_records_the_layout_and_a_rerun_completes_it(common, monkeypatch):
+    """Review F2: everything moved, a repair failed; the same command run again repairs it."""
+
+    from project_board.client import workspace_migration
+
+    real = workspace_migration._git
+    calls = {"fail": True}
+
+    def flaky(*args, cwd):
+        if args[:2] == ("worktree", "repair") and calls["fail"]:
+            raise subprocess.CalledProcessError(1, ["git", *args], stderr="fatal: simulated")
+        return real(*args, cwd=cwd)
+
+    monkeypatch.setattr(workspace_migration, "_git", flaky)
+    recorded = []
+    with pytest.raises(DomainError) as incomplete:
+        apply_migration(common, PROJECT, ["app"], record_layout=lambda: recorded.append("per_project"))
+    assert incomplete.value.code == "work_relay_workspace_migration_incomplete"
+    assert recorded == ["per_project"]  # context follows the clones already
+    folder = common / "alpha"
+    assert (folder / "app").is_dir() and (folder / "wt" / "w1").is_dir()
+    assert str(folder / "wt" / "w1") not in _git(folder / "app", "worktree", "list")  # still the old link
+    # The rerun finds nothing to move and repairs the clones already in the project folder.
+    calls["fail"] = False
+    rerun = apply_migration(common, PROJECT, ["app"], record_layout=lambda: recorded.append("per_project"))
+    assert rerun["moves"] == []
+    assert str(folder / "wt" / "w1") in _git(folder / "app", "worktree", "list")
+    assert _git(folder / "wt" / "w1", "rev-parse", "--abbrev-ref", "HEAD").strip() == "w1"
+    assert str(folder / "wt" / "o1") in _git(common / "other", "worktree", "list")
+
+
+def test_a_failed_move_puts_back_what_moved(common, monkeypatch):
+    from project_board.client import workspace_migration
+
+    real = workspace_migration.os.replace
+
+    def failing(src, dst):
+        if Path(src).name == "scratch":
+            raise OSError(13, "denied", str(src))
+        return real(src, dst)
+
+    monkeypatch.setattr(workspace_migration.os, "replace", failing)
+    recorded = []
+    with pytest.raises(DomainError) as refused:
+        apply_migration(common, PROJECT, ["app"], record_layout=lambda: recorded.append("x"))
+    assert refused.value.code == "work_relay_workspace_migration_refused"
+    assert (common / "app").is_dir() and (common / "wt" / "w1").is_dir() and (common / "scratch").is_dir()
+    assert not (common / "alpha" / "app").exists() and recorded == []
+
+
+@pytest.mark.skipif(not Path("/proc/self/cwd").exists(), reason="reads /proc")
+def test_a_live_process_in_a_moved_path_refuses(common):
+    process = subprocess.Popen(["sleep", "30"], cwd=str(common / "wt" / "w1"))
+    try:
+        plan = migration_plan(common, PROJECT, ["app"])
+        live = [item for item in plan["refusals"] if item["reason"] == "live_process_inside"]
+        assert live and live[0]["path"] == f"pid {process.pid} (sleep)"
+        with pytest.raises(DomainError):
+            apply_migration(common, PROJECT, ["app"])
+        assert (common / "app").is_dir()
+    finally:
+        process.kill()
+        process.wait()

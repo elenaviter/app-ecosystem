@@ -6763,8 +6763,11 @@ def _worker_command(args: Any) -> dict[str, Any]:
                    field.read_project_repositories(parse_ref(project_ref).object_id)["repositories"]]
         if not getattr(args, "apply", False):
             return {"applied": False, **migration_plan(common, project_ref, aliases)}
-        result = apply_migration(common, project_ref, aliases)
-        set_worker_workspace_layout(config.path, identity=identity, layout=WORKSPACE_LAYOUT_PER_PROJECT)
+        result = apply_migration(
+            common, project_ref, aliases,
+            record_layout=lambda: set_worker_workspace_layout(
+                config.path, identity=identity, layout=WORKSPACE_LAYOUT_PER_PROJECT),
+        )
         return {**result, "workspace_layout": WORKSPACE_LAYOUT_PER_PROJECT}
     if args.worker_command == "context":
         context = _worker_project_context(
