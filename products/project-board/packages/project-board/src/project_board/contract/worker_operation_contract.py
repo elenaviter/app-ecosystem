@@ -84,6 +84,17 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    # W1062: the card's Knowledge package section, where the project's knowledge
+    # package lives and the release it pins; the board keeps those two values,
+    # never the package's content.
+    "project.knowledge.set": {
+        "description": (
+            "Set the project's Knowledge package section: its location "
+            "(git:<repo-alias>/<path> or host:<host-id>:<path>) and the package "
+            "release it pins, compare-and-set."
+        ),
+        "grants": ("work:coordinate",),
+    },
     "project.files.edit": {
         "description": (
             "May edit the project's files in its repositories. A read-only "
@@ -665,6 +676,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.set_repositories",
         "project.set_commit_identity",
         "project.set_files",
+        "project.knowledge.set",
         "project.files.edit",
         "project.github.use",
         "project.plan.index",

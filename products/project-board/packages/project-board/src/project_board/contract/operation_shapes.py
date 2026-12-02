@@ -159,6 +159,18 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                      'description?}]',
                                             'expected_revision': "integer; the file list's current "
                                                                  'revision (files_revision)'}},
+    'project.knowledge.set': {   'description': "Set the project's Knowledge package section (W1062): "
+                                                "where its knowledge package lives and the release it "
+                                                'pins. The board checks the form only; pb checks a host '
+                                                "id against the project's hosts/hosts.yaml.",
+                                 'object_ref': 'work:project:<project_id>',
+                                 'payload': {   'knowledge': '{location: git:<repo-alias>/<path> | '
+                                                             'host:<host-id>:<path> | "", release: '
+                                                             '<bundle.ref, e.g. 0.2.0> | ""}',
+                                                'expected_revision': "integer; the section's current "
+                                                                     'revision (knowledge_revision)',
+                                                'idempotency_key': 'optional; the same key with the '
+                                                                   'same values replays'}},
     'project.files.edit': {   'description': "Check that this agent may edit the project's files "
                                              'in its repositories. It is refused without the Card '
                                              'operation; the edit itself is a commit in the '

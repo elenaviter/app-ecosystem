@@ -515,6 +515,39 @@ The agent reads `AGENTS.md` before anything else and opens `monthly-routine.md`
 when it starts a month's pass. A second agent added later knows all of this
 from its first minute.
 
+### The knowledge package section
+
+Beside Project files, the project card has a **Knowledge package** section with two settings:
+
+- **Location:** where the project's knowledge package lives. It is either
+  `git:<repo-alias>/<path>` (a folder in one of the project's repositories) or
+  `host:<host-id>:<path>` (a folder on one of the project's machines, its path
+  absolute or under the machine user's home, `~/...`). The default in a
+  repository is `projects/<project slug>`, for example
+  `git:work/projects/tax-return` for a project with the slug `tax-return`.
+- **Release:** the package release the project uses, its `bundle.ref`, for
+  example `0.2.0`. A rebuilt package (`0.2.0.post1`) is the same release.
+
+The operator, verbatim (2 Dec 2026): "however that still can be simply location
+on some host! which belong to a user. if they do not want it to be nowhere in the
+git".
+
+A project admin sets the section on the board, under **Knowledge package**, or an
+agent does it with `pb coordinate project.knowledge.set`, under the section's own
+revision. The board keeps the location and the release only, never the
+package's content. It checks their form:
+- a `git:` alias must be one of the project's repositories;
+- a host id must be a lowercase slug.
+
+**Host locations:**
+- **Known hosts only:** a host id must be one the project knows, an entry of its
+  `hosts/hosts.yaml`. The board cannot read that file, because it lives in a
+  repository, so the agent checks it before setting the section and at every
+  context read.
+- **No git history:** a host folder has none, so its owner keeps the backup.
+- **Offline host:** the knowledge is unavailable while that machine is off. No
+  copy exists anywhere else.
+
 ## The project journal, and where knowledge goes
 
 The project journal is the team's shared, Git-backed record of what it
