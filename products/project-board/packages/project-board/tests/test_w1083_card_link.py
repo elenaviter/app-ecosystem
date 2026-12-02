@@ -1195,3 +1195,67 @@ def test_a_superseded_tasks_callback_never_touches_the_record(tmp_path):
 
     asyncio.run(scenario())
     assert calls == [] and links._records()["link-1"]["state"] == "running"
+
+
+def test_an_exhausted_unscoped_cleanup_fences_the_projects_next_consent(tmp_path, monkeypatch):
+    """Review P1: link-1 never confirmed and its cleanup exhausted its retries (no access id to fence on).
+    - link-2 for the project, while the Hub still fails: the cleanup is resumed once, still fails, and link-2 is
+      refused before taking any consent (no authorize).
+    - link-3 once the Hub is back: link-1's cleanup completes first; then link-3 takes its consent, and an old
+      cancel for link-1 replayed while that consent is held before confirmation discards nothing."""
+
+    monkeypatch.setattr(card_link, "CLEANUP_RETRY_SECONDS", (0.0,))
+    links = card_link.CardLinks(tmp_path / "links.json")
+    hub = {"up": False}
+    discards: list[str] = []
+    authorized: list[str] = []
+    reports: list[dict] = []
+    held = asyncio.Event()
+    holding = asyncio.Event()
+
+    async def report(payload):
+        reports.append(dict(payload))
+
+    async def discard(project_ref, access_id=""):
+        if not hub["up"]:
+            raise RuntimeError("hub unavailable")
+        discards.append(f"{project_ref}|{access_id}")
+
+    def authorize(outcome=None):
+        async def run(*, project_ref, device_presenter, card_link_id="", before_card_ready=None):
+            authorized.append(card_link_id)
+            if outcome is not None:
+                raise outcome
+            holding.set()
+            await held.wait()   # the fresh consent is held, before card_ready / card_confirm
+            return {"project_card": {"state": "confirmed", "access_id": "aut-3"}}
+        return run
+
+    async def scenario():
+        links.start(_link("link-1"), authorize=authorize(DomainError("work_card_limit", "no", status=409)),
+                    report=report, discard=discard)
+        await asyncio.gather(*list(links.tasks.values()), return_exceptions=True)
+        assert links._records()["link-1"]["state"] == "cleanup" and links._records()["link-1"]["access_id"] == ""
+        links.start(_link("link-2"), authorize=authorize(), report=report, discard=discard)
+        for _ in range(3):
+            await asyncio.sleep(0.01)
+            await asyncio.gather(*list(links.tasks.values()), return_exceptions=True)
+        assert "link-2" not in authorized
+        assert links._records()["link-2"]["outcome"] == "refused"
+        hub["up"] = True
+        links.start(_link("link-3"), authorize=authorize(), report=report, discard=discard)
+        await asyncio.wait_for(holding.wait(), 1)
+        assert discards == [f"{B}|"]            # link-1's own cleanup, before link-3's consent
+        assert links._records()["link-1"]["state"] == "ended"
+        replay = links.start(_link("link-1", action="cancel"), authorize=authorize(), report=report,
+                             discard=discard)
+        assert replay == "ignored"
+        await asyncio.sleep(0.01)
+        assert discards == [f"{B}|"]            # nothing touched link-3's held consent
+        held.set()
+        await asyncio.gather(*list(links.tasks.values()), return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert authorized == ["link-1", "link-3"]
+    assert {"link_id": "link-2", "state": "refused", "code": card_link.CLEANUP_PENDING} in reports
+    assert links._records()["link-3"]["outcome"] == "confirmed"

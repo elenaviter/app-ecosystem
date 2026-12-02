@@ -45,6 +45,8 @@ EXPIRED_CODES = frozenset({"oauth_device_expired"})
 _LINK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}\Z")
 _USER_CODE = re.compile(r"[A-Za-z0-9-]{1,32}\Z")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,95}\Z")
+# A replacement refused because an earlier link's unscoped Card cleanup is still pending (the Hub is failing).
+CLEANUP_PENDING = "work_relay_card_link_cleanup_pending"
 # A lost Data Bus outcome (ProblemBoardMcpClient: DomainError status 504): resent once under the same identity.
 UNKNOWN_STATUS = 504
 # The board answers these to a report or card_ready for a link it no longer holds open (W1083): stop and forget.
@@ -312,13 +314,14 @@ class CardLinks:
         stopped: list[str] = []
         outcome = "ended"
 
-        if after:
+        if True:   # always: a pending cleanup may have no predecessor task at all
             # The replaced link's cleanup first. asyncio.wait never cancels what it waits on, so cancelling this
             # waiting link (its own cancel, or a further replacement) leaves the predecessor's cleanup running
             # (review P1). Cancelled while waiting, this link took no consent: it ends with nothing to clean up.
             try:
                 # Waits again while any task of the project is live: a predecessor cancelled before its first step
                 # hands over to a cleanup task registered by its done callback (review P1).
+                # (start() has already resumed any cleanup of the project left pending with no task.)
                 while True:
                     records = self._records()
                     live, handover = [], False
@@ -342,6 +345,24 @@ class CardLinks:
                 self._end(link.link_id, "cancelled")
                 LOG.info("card link ended link=%s outcome=cancelled (before authorizing)", link.link_id)
                 raise
+
+        # Still unresolved after that attempt (the Hub is failing): this link must not take a consent that the old
+        # link's unscoped discard could later remove. It is refused before authorizing, with nothing to clean up.
+        unresolved = sorted(
+            other_id for other_id, other in self._records().items()
+            if other_id != link.link_id and other.get("project_ref") == link.project_ref
+            and other.get("state") == "cleanup" and not other.get("access_id"))
+        if unresolved:
+            LOG.warning("card link refused link=%s: an earlier link's cleanup is pending (%s)",
+                        link.link_id, ",".join(unresolved))
+            try:
+                await report({"link_id": link.link_id, "state": "refused", "code": CLEANUP_PENDING})
+            except Exception:  # noqa: BLE001 - a lost end report leaves the link for its expiry
+                LOG.warning("card link end not reported link=%s", link.link_id)
+            self._end(link.link_id, "refused")
+            if self.tasks.get(link.link_id) is me:
+                self.tasks.pop(link.link_id, None)
+            return
 
         def stop(code: str) -> None:
             if not stopped:
