@@ -166,7 +166,9 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                  'object_ref': 'work:project:<project_id>',
                                  'payload': {   'knowledge': '{location: git:<repo-alias>/<path> | '
                                                              'host:<host-id>:<path> | "", release: '
-                                                             '<bundle.ref, e.g. 0.2.0> | ""}',
+                                                             '<bundle.ref, e.g. 0.2.0> | "", '
+                                                             'keeper_host: <host id; for a host: '
+                                                             'location, that host> | ""}',
                                                 'expected_revision': "integer; the section's current "
                                                                      'revision (knowledge_revision)',
                                                 'idempotency_key': 'optional; the same key with the '

@@ -127,6 +127,10 @@ and the person said yes:
 - **Release:** the release the installed pb-knowledge-base names. When this
   machine has none, the person names the release or leaves it unset. Project
   creation never waits on it.
+- **Keeper's host:** the machine where the person wants the project's knowledge
+  keeper to work, a host id from `hosts/hosts.yaml`. For a host location it is
+  that location's host, so the board fills it in; for a git location the person
+  picks one of the project's machines, or leaves it unset.
 
 A journal is optional. A project without one works fully. When the
 project keeps one, its repository is one of these, with role `journal` and

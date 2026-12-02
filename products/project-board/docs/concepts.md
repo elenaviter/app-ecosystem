@@ -517,7 +517,7 @@ from its first minute.
 
 ### The knowledge package section
 
-Beside Project files, the project card has a **Knowledge package** section with two settings:
+Beside Project files, the project card has a **Knowledge package** section with three settings:
 
 - **Location:** where the project's knowledge package lives. It is either
   `git:<repo-alias>/<path>` (a folder in one of the project's repositories) or
@@ -527,6 +527,12 @@ Beside Project files, the project card has a **Knowledge package** section with 
   `git:work/projects/tax-return` for a project with the slug `tax-return`.
 - **Release:** the package release the project uses, its `bundle.ref`, for
   example `0.2.0`. A rebuilt package (`0.2.0.post1`) is the same release.
+- **Keeper's host:** the machine where the project's knowledge keeper operates
+  the package, by its host id. For a `host:` location it is that location's
+  machine, since the folder can only be worked on there: the board refuses any
+  other host (`work_project_knowledge_keeper_host_invalid`) and, left empty,
+  pb reads the location's host. For a `git:` location it is any of the
+  project's machines, or empty.
 
 The operator, verbatim (2 Dec 2026): "however that still can be simply location
 on some host! which belong to a user. if they do not want it to be nowhere in the
@@ -534,10 +540,11 @@ git".
 
 A project admin sets the section on the board, under **Knowledge package**, or an
 agent does it with `pb coordinate project.knowledge.set`, under the section's own
-revision. The board keeps the location and the release only, never the
+revision. The board keeps these three values only, never the
 package's content. It checks their form:
 - a `git:` alias must be one of the project's repositories;
-- a host id must be a lowercase slug.
+- a host id, in the location or as the keeper's host, must be a lowercase slug;
+- for a `host:` location the keeper's host is that host, or empty.
 
 **Host locations:**
 - **Known hosts only:** a host id must be one the project knows, an entry of its
