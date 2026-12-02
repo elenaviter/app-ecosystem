@@ -8,6 +8,8 @@ from concurrent.futures import Future
 from time import monotonic
 from types import SimpleNamespace
 
+import pytest
+
 from project_board.client import relay
 from project_board.contract.errors import DomainError
 from relay_helpers import make_supervisor
@@ -119,6 +121,39 @@ def test_long_notify_lock_wait_survives_short_sample_and_joins_its_check(tmp_pat
     beside = next(row for row in events(lines, "notify_lock") if row["reason"] == "beside_turn")
     peer_decision = next(row for row in decisions if row["worker"] == peer.worker_name)
     assert beside["check_id"] == peer_decision["check_id"]
+
+
+def test_cancelled_notify_check_records_the_outcome_and_propagates(tmp_path, monkeypatch):
+    lines = capture(monkeypatch)
+    host, _field, worker, _peer = _two_codex_channels(tmp_path)
+    supervisor = make_supervisor(host)
+
+    async def scenario():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blocked_notify(_host, _channel):
+            entered.set()
+            await release.wait()
+
+        monkeypatch.setattr(supervisor, "_notify_available_input_body", blocked_notify)
+        task = asyncio.create_task(
+            supervisor._notify_available_input(host, worker, lock_wait=("normal", 0.1))
+        )
+        try:
+            await entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            await supervisor.aclose()
+
+    asyncio.run(scenario())
+    [lock_wait] = events(lines, "notify_lock")
+    [finished] = events(lines, "check_finished")
+    assert finished["reason"] == "cancelled"
+    assert finished["worker"] == worker.worker_name
+    assert finished["check_id"] == lock_wait["check_id"]
 
 
 def test_materialization_and_replay_keep_the_original_receipt_and_hash_only_locators(monkeypatch):

@@ -80,6 +80,38 @@ def test_byte_budget_line_and_signature_limits_report_loss_after_window():
     assert len(trace._seen) == module.MAX_SIGNATURES
 
 
+def test_oversize_check_record_is_dropped_and_counted_on_the_next_record():
+    lines = []
+
+    def submit(line):
+        lines.append(line)
+        return True
+
+    # Inside a check, the process ID appears in both process_id and check_id.
+    trace = WakeTrace(submit=submit, process_id="p" * 1024)
+    with trace.check(WORKER):
+        assert not trace.emit("decision", WORKER, reason="eligible")
+    assert lines == []
+
+    assert trace.emit("decision", WORKER, reason="eligible")
+    assert len(lines[0].encode("utf-8")) + module.PREFIX_RESERVE_BYTES <= 2048
+    assert rows(lines)[0]["prior_losses"]["oversize"] == 1
+
+
+def test_board_timestamps_require_the_canonical_utc_format():
+    trace, lines, _ = observer()
+    valid = "2026-11-10T00:00:00.123Z"
+    assert trace.emit("mail_materialized", WORKER,
+                      remote_created_at="2026-11-10T00:00:00+00:00",
+                      recorded_at="2026-11-10 00:00:00Z")
+    assert trace.emit("mail_materialized", WORKER, remote_created_at=valid, recorded_at=valid)
+
+    noncanonical, canonical = rows(lines)
+    assert "remote_created_at" not in noncanonical
+    assert "recorded_at" not in noncanonical
+    assert canonical["remote_created_at"] == canonical["recorded_at"] == valid
+
+
 def test_owner_refusal_failure_and_disabled_observation_do_not_escape():
     trace = WakeTrace(submit=lambda _: None, process_id="test")
     assert not trace.emit("decision", WORKER, reason="empty")
