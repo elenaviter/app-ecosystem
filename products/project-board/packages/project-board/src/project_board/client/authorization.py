@@ -393,6 +393,7 @@ async def authorize_worker_profile(
     device_presenter: Any = None,
     card_link_id: str = "",
     before_card_ready: Any = None,
+    own_card_call: Any = None,
 ) -> dict[str, Any]:
     """Authorize one enrolled channel from the user's interactive desktop.
 
@@ -452,7 +453,8 @@ async def authorize_worker_profile(
     # W1060 R3: the relay opens a project's connection only for a recorded profile, so
     # the profile is recorded once the board confirmed the Card. A refusal keeps the
     # consent in Connection Hub: the same command retries without asking the owner again.
-    confirmed = await _confirm_project_card(config, channel, project, project_profile, card_link_id=card_link_id)
+    confirmed = await _confirm_project_card(config, channel, project, project_profile, card_link_id=card_link_id,
+                                            own_card_call=own_card_call)
     set_worker_project_profile(path, identity=identity, project_ref=project, profile=project_profile)
     return {**result, "project_ref": project, "project_profile": project_profile, "project_card": confirmed}
 
@@ -540,8 +542,15 @@ async def discard_project_card(config_path: str | Path, *, profile_name: str, pr
 
 async def _confirm_project_card(
     config: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str, project_profile: str, *, card_link_id: str = "",
+    own_card_call: Any = None,
 ) -> dict[str, Any]:
-    """Tell the board about this session's new Card for ``project_ref``, and prove the session holds both."""
+    """Tell the board about this session's new Card for ``project_ref``, and prove the session holds both.
+
+    ``own_card_call`` (the relay, W1083 live 2 Dec) sends ``card_confirm`` with the agent's own Card over its live
+    Data Bus channel: Connection Hub's MCP guard checks an existing Card's own operation list, which predates
+    ``card_confirm`` on many Cards, while the Data Bus admits any active Card for the board and leaves the decision
+    to the board.
+    """
 
     from .cli import _coordinate_direct  # lazy: cli imports this module
 
@@ -558,9 +567,13 @@ async def _confirm_project_card(
     if type(nonce) is not str or not nonce:
         raise DomainError("work_relay_project_card_nonce_missing",
                           "The board answered card_ready without a confirmation nonce.", status=502)
-    confirmed = await _coordinate_direct(
-        config=config, channel=channel, action=CARD_CONFIRM_ACTION, object_ref=project_ref,
-        payload={"confirm_nonce": nonce})
+    if own_card_call is not None:
+        confirmed = await own_card_call(action=CARD_CONFIRM_ACTION, object_ref=project_ref,
+                                        payload={"confirm_nonce": nonce})
+    else:
+        confirmed = await _coordinate_direct(
+            config=config, channel=channel, action=CARD_CONFIRM_ACTION, object_ref=project_ref,
+            payload={"confirm_nonce": nonce})
     refused = _refused(confirmed, CARD_CONFIRM_ACTION)
     if refused is not None:
         raise refused
