@@ -251,7 +251,8 @@ def test_a_recording_that_cannot_be_downloaded_fails_as_recording_unavailable_wi
     assert speech.runs == ["j1"]  # run once, never retried
     outcome = [p for _, a, p in client.calls if a == rt.RESULT_ACTION][0]["outcome"]
     assert outcome["state"] == "failed"
-    assert outcome["error"].startswith("recording_unavailable: fetch audio from https://service.example/")
+    # W1086: the service keeps the recording itself, so the job is handed back to it (not run), not failed.
+    assert outcome["error"].startswith("machine_not_run: recording_unavailable: fetch audio from https://service.example/")
     assert "one-time-secret" not in outcome["error"]
 
 
@@ -263,6 +264,34 @@ def test_a_lease_too_short_fails_the_job_without_running_speech():
     assert speech.runs == []
     outcome = [p for _, a, p in client.calls if a == rt.RESULT_ACTION][0]["outcome"]
     assert (outcome["job_id"], outcome["state"]) == ("j1", "failed")
+    assert outcome["error"].startswith("machine_not_run: ")  # W1086: handed back at once, not left to its lease
+
+
+def test_a_machine_side_failure_hands_the_job_back_and_a_speech_result_does_not():
+    # W1086, live 2 Dec: a claimed job the machine could not run sat as "transcribing" until its lease ended. Every
+    # failure of the machine itself now reports machine_not_run, so the service gives the job to its next provider.
+    class Crashes(FakeSpeech):
+        def __call__(self, argv, *, input, capture_output, timeout, check):
+            raise RuntimeError("the executor broke")
+
+    class Missing(FakeSpeech):
+        def __call__(self, argv, *, input, capture_output, timeout, check):
+            raise FileNotFoundError(2, "No such file or directory")
+
+    class Silent(FakeSpeech):
+        def __call__(self, argv, *, input, capture_output, timeout, check):
+            job = json.loads(input)
+            outcome = {"schema": rt.OUTCOME_SCHEMA, "job_id": job["id"], "state": "failed", "error": "no_speech: silence"}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(outcome).encode(), b"")
+
+    def error_for(speech):
+        client = FakeClient([_dispatch(1)])
+        asyncio.run(_prepared(run=speech).drain(PROJECT, client))
+        return [p for _, a, p in client.calls if a == rt.RESULT_ACTION][0]["outcome"]["error"]
+
+    assert error_for(Crashes()) == "machine_not_run: the machine could not run speech: RuntimeError"
+    assert error_for(Missing()).startswith("machine_not_run: speech could not start")
+    assert error_for(Silent()) == "no_speech: silence"  # the model's own result still fails the job
 
 
 def test_a_malformed_claim_answer_stops_the_drain():
