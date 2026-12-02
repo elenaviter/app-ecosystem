@@ -1,15 +1,18 @@
 """W1067 PR (b): an experiment's requests to ops agents go as board mail; their replies are written back once.
 
-Design note point 3 and amendment 1 (GO by claude-ops@spark1): PROVISION, EXTEND and RELEASE go as ``request`` with
-the request's correlation and its JSON attached; the idempotency key ``exp-<verb>-<correlation>`` makes a second pass,
-or one after a restart, replay the first send; a reply is written back once; a request or reply that names a secret
-(a secret-named field, or a URL carrying a password) is refused with ``work_relay_experiment_secret_in_receipt``,
-naming the field and never its value.
+Design note point 3 and amendment 1, with the reviews of #1018 (claude-ops@spark1 R1/R2, codex-app@e-home 1-4):
+- each open request is mailed once (``exp-<verb>-<correlation>``), and admitted ones never hold back later ones;
+- the ops agent answers through ``experiment-reply``, checked against its leased request and for secrets before
+  anything is queued, carrying the request's source ref;
+- a leased reply is bound to the request this agent sent (mail kind, sender, correlation, source ref) before its
+  attachment is read, checked again, and written once;
+- diagnostics carry fixed codes and sanitized paths, never a secret or a value from the reply or the program.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Sequence
@@ -22,8 +25,11 @@ from project_board.client.store import SharedFieldStore
 from project_board.contract.errors import DomainError
 
 PROJECT = "experiments-demo-0a1b2c3d"
-WORKER = "claude-code-experimenter"
+ME = "claude-code-experimenter"
 OPS = "claude-code-ops"
+SECRET = "hunter2-do-not-leak"
+RECEIPT = {"instance": "kdcube-7", "commits": {"kdcube": "b" * 40},
+           "location": {"url": "http://build-1:5173", "secret_file": "~/.kd/env", "secret_names": ["OPENAI_API_KEY"]}}
 
 
 def _request(correlation: str, kind: str = "provision", **extra: Any) -> dict[str, Any]:
@@ -46,205 +52,325 @@ class FakeExperiment:
 
     def __call__(self, args: Sequence[str]) -> Any:
         if list(args) == ["provisions"]:
-            return {"provisions": [r for r in self.requests if r["correlation"] not in self.replies]}
+            return {"provisions": [r for r in self.requests if r.get("correlation") not in self.replies]}
         assert args[0] == "provision"
         correlation = args[1]
-        if correlation in self.replies:
-            raise AssertionError(f"{correlation} answered twice")
+        assert correlation not in self.replies, f"{correlation} answered twice"
         self.replies[correlation] = list(args[2:])
         if args[2] == "ready":
             self.receipts[correlation] = json.loads(Path(args[3]).read_text(encoding="utf-8"))
         return {"correlation": correlation, "kind": args[2]}
 
 
-@pytest.fixture
-def field(tmp_path: Path) -> SharedFieldStore:
-    return _store(tmp_path)
-
-
-def _store(tmp_path: Path) -> SharedFieldStore:
-    store = SharedFieldStore(tmp_path / "shared-field")
-    if not (tmp_path / "shared-field" / ".initialized").exists():
-        store.initialize(field_id="test-field")
-        store.register_worker(worker_name=WORKER, runtime_kind="claude-code", capabilities=[],
+def _store(root: Path, worker: str) -> SharedFieldStore:
+    store = SharedFieldStore(root)
+    if not (root / ".initialized").exists():
+        store.initialize(field_id=f"field-{worker}")
+        store.register_worker(worker_name=worker, runtime_kind="claude-code", capabilities=[],
                               authority_label="authority:claude-code")
         store.create_project(project_id=PROJECT, title="Experiments", goal="Relay.", owner="operator")
-        (tmp_path / "shared-field" / ".initialized").write_text("1")
+        (root / ".initialized").write_text("1")
     store.resolve_mail_recipient = lambda project_id, recipient: {"worker_name": recipient, "route": "remote"}
     return store
 
 
-def _args(root: Path, **extra: Any) -> SimpleNamespace:
-    return SimpleNamespace(root=str(root), message_ref=extra.get("message_ref", ""),
+class Leased:
+    """A real store whose one leased message is ``message`` (as the board delivered it), attachment included."""
+
+    def __init__(self, store: SharedFieldStore, message: dict[str, Any], *, attachment_read: bool = True) -> None:
+        self._store, self._message, self._attachment_read = store, message, attachment_read
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._store, name)
+
+    def read_worker_mail_lease(self, project_id, **kwargs):
+        return dict(self._message)
+
+    def read_worker_mail_attachment(self, project_id, **kwargs):
+        assert self._attachment_read, "the attachment was read before the envelope was bound"
+        [attached] = self._message["attachments"]
+        return {"attachment": {"local_path": attached["path"]}}
+
+
+def _queued(store: SharedFieldStore) -> list[dict[str, Any]]:
+    return [row["payload"] for row in store.pull_outbox(relay_id="relay-01", kinds={"mail.route"})]
+
+
+def _delivered(payload: dict[str, Any]) -> dict[str, Any]:
+    """The message the recipient leases for a queued mail: the board keeps the sender's source ref in its payload."""
+
+    files = payload.get("attachment_files") or []
+    return {"kind": payload["kind"], "sender": payload["sender"], "correlation_id": payload.get("correlation_id"),
+            "payload": {**(payload.get("payload") or {}), "source_message_ref": payload["source_message_ref"]},
+            "attachments": [{"filename": f["filename"], "file_ref": f"f-{i}", "path": f["path"]}
+                            for i, f in enumerate(files)]}
+
+
+def _identity(worker: str) -> SimpleNamespace:
+    return SimpleNamespace(worker_name=worker, runtime_session_id=f"session-{worker}")
+
+
+def _relay(field, program, **extra):
+    args = SimpleNamespace(root="/runs/r1", message_ref=extra.get("message_ref", ""),
                            lease_id=extra.get("lease_id", ""))
+    return cli._worker_experiment_relay(args, path=None, channel=None, field=field, identity=_identity(ME),
+                                        project_id=PROJECT, program=program)
 
 
-def _relay(field, program, tmp_path, **extra):
-    identity = SimpleNamespace(worker_name=WORKER, runtime_session_id="session-1")
-    return cli._worker_experiment_relay(_args(tmp_path / "run", **extra), path=None, channel=None, field=field,
-                                        identity=identity, project_id=PROJECT, program=program)
+def _reply(field, reply: Any, tmp_path: Path):
+    file = tmp_path / "reply-file.json"
+    file.write_text(json.dumps(reply), encoding="utf-8")
+    args = SimpleNamespace(message_ref="work:mail:delivered-request", lease_id="lease-ops", reply_file=str(file))
+    return cli._worker_experiment_reply(args, path=None, channel=None, field=field, identity=_identity(OPS),
+                                        project_id=PROJECT)
 
 
-def _queued(field: SharedFieldStore) -> list[dict[str, Any]]:
-    return field.pull_outbox(relay_id="relay-01", kinds={"mail.route"})
+@pytest.fixture
+def agents(tmp_path):
+    return _store(tmp_path / "me", ME), _store(tmp_path / "ops", OPS)
 
 
-def test_each_open_request_is_mailed_once_across_passes_and_a_restart(field, tmp_path):
+def _sent_request(me, program):
+    _relay(me, program)
+    [request_mail] = _queued(me)
+    return request_mail
+
+
+# Sending ---------------------------------------------------------------------------------------------------
+
+
+def test_each_open_request_is_mailed_once_across_passes_and_a_restart(tmp_path):
+    me = _store(tmp_path / "me", ME)
     program = FakeExperiment([_request("c-1"), _request("c-2", kind="release")])
 
-    first = _relay(field, program, tmp_path)
+    first = _relay(me, program)
     assert [(s["correlation"], s["idempotency_key"]) for s in first["sent"]] == [
         ("c-1", "exp-provision-c-1"), ("c-2", "exp-release-c-2")]
-    _relay(field, program, tmp_path)  # a second pass
-    _relay(_store(tmp_path), program, tmp_path)  # a pass after the relay restarted: a new store on the same root
+    second = _relay(me, program)
+    assert (second["sent"], second["already_sent"]) == ([], ["c-1", "c-2"])
+    _relay(_store(tmp_path / "me", ME), program)  # after a restart: a new store on the same root
 
-    rows = _queued(field)
-    assert len(rows) == 2
-    by_correlation = {row["payload"]["correlation_id"]: row["payload"] for row in rows}
-    provision = by_correlation["c-1"]
-    assert provision["kind"] == "request" and provision["recipient"] == OPS
-    assert provision["subject"] == "PROVISION headings/candidate"
-    assert by_correlation["c-2"]["subject"] == "RELEASE headings/candidate kdcube-7"
-    [attached] = provision["attachment_files"]
-    assert attached["filename"] == "provision-c-1.json"
+    rows = {row["correlation_id"]: row for row in _queued(me)}
+    assert sorted(rows) == ["c-1", "c-2"]
+    assert (rows["c-1"]["kind"], rows["c-1"]["recipient"]) == ("request", OPS)
+    assert rows["c-1"]["subject"] == "PROVISION headings/candidate"
+    assert rows["c-2"]["subject"] == "RELEASE headings/candidate kdcube-7"
+    [attached] = rows["c-1"]["attachment_files"]
+    assert json.loads(Path(attached["path"]).read_text()) == _request("c-1")
 
 
-def test_a_request_naming_a_secret_is_refused_by_field_and_never_sent(field, tmp_path):
-    leaky = _request("c-3", refs={"kdcube": "main"}, env={"API_TOKEN": "abc", "db_url": "postgres://u:hunter2@db/x"})
-    result = _relay(field, FakeExperiment([leaky]), tmp_path)
+def test_admitted_pending_and_refused_requests_never_hold_back_later_ones():
+    rows = [_request("c-1"), _request("c-2", schema="other"), _request("c-3", env={"API_TOKEN": SECRET}),
+            _request("c-4"), _request("c-5")]
+    program = FakeExperiment(rows)
+    admitted = {"exp-provision-c-1"}
+    sends = []
+
+    def send(request, subject, body, key, attachment):
+        sends.append(key)
+        admitted.add(key)
+        return {"message_ref": f"work:mail:{key}"}
+
+    first = relay.send_pass(program, send, admitted=admitted.__contains__, limit=1)
+    assert [s["correlation"] for s in first["sent"]] == ["c-4"]
+    assert first["already_sent"] == ["c-1"] and first["deferred"] == 1
+    assert [(r["code"], r["correlation"]) for r in first["refused"]] == [
+        ("work_relay_experiment_request_invalid", "c-2"), (relay.SECRET_CODE, "c-3")]
+    second = relay.send_pass(program, send, admitted=admitted.__contains__, limit=1)
+    assert [s["correlation"] for s in second["sent"]] == ["c-5"]
+    assert sends == ["exp-provision-c-4", "exp-provision-c-5"]
+
+
+def test_a_request_naming_a_secret_is_refused_by_field_and_never_sent(tmp_path, caplog):
+    me = _store(tmp_path / "me", ME)
+    leaky = _request("c-3", env={"API_TOKEN": SECRET, "db": f"psql postgres://u:{SECRET}@db/x"})
+    with caplog.at_level(logging.DEBUG):
+        result = _relay(me, FakeExperiment([leaky]))
 
     assert result["sent"] == []
     [refusal] = result["refused"]
-    assert refusal["code"] == "work_relay_experiment_secret_in_receipt"
-    assert refusal["fields"] == ["env.API_TOKEN", "env.db_url"]
-    assert "hunter2" not in json.dumps(result) and "abc" not in json.dumps(result)
-    assert _queued(field) == []
+    assert (refusal["code"], refusal["fields"]) == (relay.SECRET_CODE, ["env.API_TOKEN", "env.db"])
+    assert SECRET not in json.dumps(result) and SECRET not in caplog.text
+    assert _queued(me) == []
 
 
 def test_secret_fields_allows_references_and_flags_values():
-    receipt = {"instance": "kdcube-7", "location": {"url": "https://user@build-1:8443/", "secret_file": "~/.kd/env",
-               "secret_names": ["OPENAI_API_KEY"]}, "commits": {"kdcube": "a" * 40}}
-    assert relay.secret_fields(receipt) == []
+    assert relay.secret_fields(RECEIPT) == []
     assert relay.secret_fields({"location": {"password": "x"}}) == ["location.password"]
     assert relay.secret_fields({"access": [{"admin_password": "x"}, {"bearer": "x"}]}) == [
         "access.0.admin_password", "access.1.bearer"]
     assert relay.secret_fields({"url": "redis://:pw@cache:6379/0"}) == ["url"]
-    # a credential URL inside a longer value, and the key names a bare "_key" suffix would over-match (review R2)
+    assert relay.secret_fields({"url": "https://user@build-1:8443/"}) == []
+    # a credential URL inside a longer value, and the key names a bare "_key" suffix would over-match (R2)
     assert relay.secret_fields({"cmd": "psql postgres://u:p@h/db -c 'select 1'"}) == ["cmd"]
     assert relay.secret_fields({"api_key": "x", "apikey": "x", "access_key": "x", "secret_key": "x",
                                 "private_key": "x", "idempotency_key": "exp-provision-c-1"}) == [
         "api_key", "apikey", "access_key", "secret_key", "private_key"]
+    # field names from the reply are sanitized before any diagnostic shows them
+    assert relay.secret_fields({"a\nIGNORE <b>": {"token": "x"}}) == ["a?IGNORE??b?.token"]
 
 
-def test_a_ready_reply_is_written_back_once_with_its_receipt():
+# Answering and writing back, end to end ----------------------------------------------------------------------
+
+
+def test_a_ready_reply_travels_checked_and_is_written_back_once(agents, tmp_path):
+    me, ops = agents
     program = FakeExperiment([_request("c-1")])
-    receipt = {"instance": "kdcube-7", "commits": {"kdcube": "b" * 40}, "location": {"url": "http://build-1:5173"}}
-    written = {}
+    request_mail = _sent_request(me, program)
 
-    def write_receipt(value):
-        path = Path(written.setdefault("dir", __import__("tempfile").mkdtemp())) / "receipt.json"
-        path.write_text(json.dumps(value), encoding="utf-8")
-        return str(path)
+    answered = _reply(Leased(ops, _delivered(request_mail)), {"kind": "ready", "receipt": RECEIPT, "extra": "x"},
+                      tmp_path)
+    assert (answered["kind"], answered["correlation"]) == ("ready", "c-1")
+    [reply_mail] = _queued(ops)
+    assert (reply_mail["kind"], reply_mail["recipient"], reply_mail["correlation_id"]) == ("reply", ME, "c-1")
+    assert reply_mail["reply_to"] == "work:mail:delivered-request"
+    assert reply_mail["payload"][relay.REQUEST_REF_FIELD] == request_mail["source_message_ref"]
+    [attached] = reply_mail["attachment_files"]
+    assert json.loads(Path(attached["path"]).read_text()) == {"kind": "ready", "correlation": "c-1",
+                                                               "receipt": RECEIPT}
 
-    result = relay.write_back(program, {"kind": "ready", "correlation": "c-1", "receipt": receipt},
-                              sender=OPS.upper(), correlation="c-1", write_receipt=write_receipt)
-    assert result["state"] == "written" and program.receipts["c-1"] == receipt
-    again = relay.write_back(program, {"kind": "ready", "receipt": receipt}, sender=OPS, correlation="c-1",
-                             write_receipt=write_receipt)
+    written = _relay(Leased(me, _delivered(reply_mail)), program, message_ref="work:mail:r", lease_id="l")
+    assert (written["pass"], written["state"], written["kind"]) == ("write-back", "written", "ready")
+    assert program.receipts["c-1"] == RECEIPT
+    again = _relay(Leased(me, _delivered(reply_mail), attachment_read=False), program,
+                   message_ref="work:mail:r", lease_id="l")
     assert again["state"] == "skipped"
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({"kind": "update"}, "work_relay_experiment_reply_not_a_reply"),
+        ({"sender": "claude-code-someone-else"}, "work_relay_experiment_reply_sender_mismatch"),
+        ({"sender": ""}, "work_relay_experiment_reply_sender_mismatch"),
+        ({"payload": {relay.REQUEST_REF_FIELD: "work:mail:another-request"}},
+         "work_relay_experiment_reply_request_mismatch"),
+        ({"payload": {}}, "work_relay_experiment_reply_request_mismatch"),
+        ({"correlation_id": "bad correlation\n"}, "work_relay_experiment_reply_invalid"),
+    ],
+)
+def test_a_reply_not_bound_to_the_sent_request_is_refused_before_its_attachment_is_read(agents, tmp_path, change,
+                                                                                        code):
+    me, ops = agents
+    program = FakeExperiment([_request("c-1")])
+    request_mail = _sent_request(me, program)
+    _reply(Leased(ops, _delivered(request_mail)), {"kind": "ready", "receipt": RECEIPT}, tmp_path)
+    [reply_mail] = _queued(ops)
+
+    with pytest.raises(DomainError) as refused:
+        _relay(Leased(me, {**_delivered(reply_mail), **change}, attachment_read=False), program,
+               message_ref="work:mail:r", lease_id="l")
+    assert refused.value.code == code
+    assert program.replies == {}
+    assert "someone-else" not in json.dumps(refused.value.details)
+
+
+def test_the_ops_agent_cannot_queue_a_reply_naming_a_secret(agents, tmp_path, caplog):
+    me, ops = agents
+    request_mail = _sent_request(me, FakeExperiment([_request("c-1")]))
+    receipt = {**RECEIPT, "location": {"url": f"https://admin:{SECRET}@build-1/"}}
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(DomainError) as refused:
+        _reply(Leased(ops, _delivered(request_mail)), {"kind": "ready", "receipt": receipt}, tmp_path)
+    assert (refused.value.code, refused.value.details["fields"]) == (relay.SECRET_CODE, ["receipt.location.url"])
+    assert SECRET not in str(refused.value) + json.dumps(refused.value.details) + caplog.text
+    assert _queued(ops) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "field_name"),
+    [({"kind": "update"}, "kind"), ({"correlation_id": "c-9"}, "correlation")],
+)
+def test_the_ops_agent_answers_only_a_request_mail_on_its_own_correlation(agents, tmp_path, change, field_name):
+    me, ops = agents
+    request_mail = _sent_request(me, FakeExperiment([_request("c-1")]))
+    with pytest.raises(DomainError) as refused:
+        _reply(Leased(ops, {**_delivered(request_mail), **change}), {"kind": "failed", "reason": "no room"},
+               tmp_path)
+    assert (refused.value.code, refused.value.details["field"]) == ("work_relay_experiment_request_invalid",
+                                                                    field_name)
+    assert _queued(ops) == []
+
+
+def test_the_ops_agent_answers_only_a_request_addressed_to_it(agents, tmp_path):
+    me, ops = agents
+    request_mail = _sent_request(me, FakeExperiment([_request("c-1", to="claude-code-other-ops")]))
+    with pytest.raises(DomainError) as refused:
+        _reply(Leased(ops, _delivered(request_mail)), {"kind": "failed", "reason": "no room"}, tmp_path)
+    assert refused.value.details["field"] == "to"
+    assert _queued(ops) == []
+
+
+def test_a_secret_that_bypasses_the_reply_command_is_refused_and_its_sender_told_the_paths_once(agents, tmp_path,
+                                                                                                caplog):
+    me, ops = agents
+    program = FakeExperiment([_request("c-1")])
+    request_mail = _sent_request(me, program)
+    _reply(Leased(ops, _delivered(request_mail)), {"kind": "ready", "receipt": RECEIPT}, tmp_path)
+    [reply_mail] = _queued(ops)
+    forged = tmp_path / "forged.json"
+    forged.write_text(json.dumps({"kind": "ready", "receipt": {**RECEIPT, "admin_password": SECRET}}))
+    delivered = {**_delivered(reply_mail), "attachments": [{"filename": "ready-c-1.json", "file_ref": "f-0",
+                                                             "path": str(forged)}]}
+
+    for _attempt in range(2):
+        with caplog.at_level(logging.DEBUG), pytest.raises(DomainError) as refused:
+            _relay(Leased(me, delivered), program, message_ref="work:mail:20261202T1:mail_1:ready", lease_id="l")
+        assert refused.value.code == relay.SECRET_CODE
+        assert refused.value.details["fields"] == ["receipt.admin_password"]
+    told = [row for row in _queued(me) if row["kind"] == "reply"]
+    assert len(told) == 1  # one notice per reply mail, keyed by the whole mail ref
+    assert (told[0]["recipient"], told[0]["reply_to"]) == (OPS, "work:mail:20261202T1:mail_1:ready")
+    assert "receipt.admin_password" in told[0]["body"]
+    assert SECRET not in json.dumps(_queued(me)) + json.dumps(refused.value.details) + caplog.text
+    assert program.replies == {}
 
 
 @pytest.mark.parametrize(
     ("reply", "code"),
     [
         ({"kind": "released"}, "work_relay_experiment_reply_kind_invalid"),
-        ({"kind": "ready", "receipt": {"instance": "i"}, "_sender": "claude-code-someone-else"},
-         "work_relay_experiment_reply_sender_mismatch"),
-        ({"kind": "ready", "receipt": {"instance": "i"}, "_sender": ""},
-         "work_relay_experiment_reply_sender_mismatch"),
         ({"kind": "failed"}, "work_relay_experiment_reply_invalid"),
-        ({"kind": "ready", "correlation": "c-9"}, "work_relay_experiment_reply_correlation_mismatch"),
-        ({"kind": "ready", "receipt": {"instance": "i", "location": {"password": "x"}}},
-         "work_relay_experiment_secret_in_receipt"),
+        ({"kind": "ready", "receipt": {"instance": "i"}}, "work_relay_experiment_reply_invalid"),
+        ({"kind": "ready", "receipt": RECEIPT, "correlation": "c-9"},
+         "work_relay_experiment_reply_correlation_mismatch"),
+        (["not", "an", "object"], "work_relay_experiment_reply_invalid"),
     ],
 )
 def test_a_wrong_reply_is_refused_and_nothing_is_written(reply, code):
     program = FakeExperiment([_request("c-1")])
-    reply = dict(reply)
-    sender = reply.pop("_sender", OPS)
     with pytest.raises(DomainError) as refused:
-        relay.write_back(program, reply, sender=sender, correlation="c-1", write_receipt=lambda value: "unused")
+        relay.apply_reply(program, _request("c-1"), reply, write_receipt=lambda value: "unused")
     assert refused.value.code == code
     assert program.replies == {}
-    if code == relay.SECRET_CODE:
-        assert refused.value.details["fields"] == ["receipt.location.password"]
 
 
-def test_the_cli_writes_a_leased_reply_back_from_its_json_attachment(tmp_path):
-    program = FakeExperiment([_request("c-1", kind="release")])
-    attachment = tmp_path / "reply.json"
-    attachment.write_text(json.dumps({"kind": "kept", "reason": "a second run uses it"}), encoding="utf-8")
-
-    class Field:
-        def read_worker_mail_lease(self, project_id, **kwargs):
-            return {"correlation_id": "c-1", "sender": OPS,
-                    "attachments": [{"filename": "reply.json", "file_ref": "f-1"}]}
-
-        def read_worker_mail_attachment(self, project_id, **kwargs):
-            assert kwargs["file_ref"] == "f-1"
-            return {"attachment": {"local_path": str(attachment)}}
-
-    result = _relay(Field(), program, tmp_path, message_ref="work:mail:x", lease_id="lease-1")
-    assert (result["pass"], result["state"], result["kind"]) == ("write-back", "written", "kept")
-    assert program.replies == {"c-1": ["kept", "a second run uses it"]}
+# The program and the commands -------------------------------------------------------------------------------
 
 
-def test_the_command_is_registered():
-    parsed = cli.build_parser().parse_args(
-        ["worker", "experiment-relay", "--project-ref", f"work:project:{PROJECT}", "--root", "/tmp/run"])
-    assert parsed.worker_command == "experiment-relay" and parsed.message_ref == ""
-
-
-def test_a_leased_reply_naming_a_secret_is_refused_and_its_sender_told_the_paths(tmp_path):
-    program = FakeExperiment([_request("c-1")])
-    attachment = tmp_path / "reply.json"
-    attachment.write_text(json.dumps({"kind": "ready", "receipt": {
-        "instance": "kdcube-7", "location": {"url": "https://admin:s3cret@build-1/"}}}), encoding="utf-8")
-    sent = []
-
-    class Field:
-        def read_worker_mail_lease(self, project_id, **kwargs):
-            return {"correlation_id": "c-1", "sender": OPS,
-                    "attachments": [{"filename": "reply.json", "file_ref": "f-1"}]}
-
-        def read_worker_mail_attachment(self, project_id, **kwargs):
-            return {"attachment": {"local_path": str(attachment)}}
-
-        def enqueue_remote_mail(self, project_id, **kwargs):
-            sent.append(kwargs)
-            return {"message_ref": "work:mail:told"}
-
-    with pytest.raises(DomainError) as refused:
-        _relay(Field(), program, tmp_path, message_ref="work:mail:20261202T1:mail_1:ready", lease_id="lease-1")
-    assert refused.value.code == relay.SECRET_CODE
-    assert refused.value.details == {"correlation": "c-1", "fields": ["receipt.location.url"], "told": "work:mail:told"}
-    [told] = sent
-    assert (told["recipient"], told["kind"], told["reply_to"]) == (OPS, "reply", "work:mail:20261202T1:mail_1:ready")
-    assert "receipt.location.url" in told["body"] and "s3cret" not in json.dumps(told)
-    assert program.replies == {}
-
-
-def test_the_program_runs_the_installed_experiment_on_the_run_root(tmp_path, monkeypatch):
+def test_the_program_runs_the_installed_experiment_and_never_reports_its_output(tmp_path, monkeypatch):
     from project_board.client import knowledge_install
 
     script = tmp_path / "experiment"
-    script.write_text("#!/bin/sh\nprintf '{\"argv\": \"%s\"}' \"$*\"\n[ \"$7\" = boom ] && echo 'no open request c-x' >&2 && exit 1\nexit 0\n")
+    script.write_text("#!/bin/sh\nprintf '{\"argv\": \"%s\"}' \"$*\"\n"
+                      f"[ \"$7\" = boom ] && echo 'postgres://u:{SECRET}@db' >&2 && exit 3\nexit 0\n")
     script.chmod(0o755)
     monkeypatch.setattr(knowledge_install, "resolve", lambda: SimpleNamespace(
         experiment=str(script), package_root="/pkg"))
-    run = cli._experiment_program("/runs/r1", WORKER)
-    assert run(["provisions"]) == {"argv": f"--root /runs/r1 --package-root /pkg --by {WORKER} provisions"}
+    run = cli._experiment_program("/runs/r1", ME)
+    assert run(["provisions"]) == {"argv": f"--root /runs/r1 --package-root /pkg --by {ME} provisions"}
     with pytest.raises(DomainError) as failed:
         run(["boom"])
     assert failed.value.code == "work_relay_experiment_program_failed"
-    assert "no open request c-x" in str(failed.value)
+    assert failed.value.details == {"command": "boom", "exit_status": 3}
+    assert SECRET not in str(failed.value)
+
+
+def test_both_commands_are_registered():
+    parser = cli.build_parser()
+    relay_args = parser.parse_args(["worker", "experiment-relay", "--project-ref", f"work:project:{PROJECT}",
+                                    "--root", "/tmp/run"])
+    assert relay_args.worker_command == "experiment-relay" and relay_args.message_ref == ""
+    reply_args = parser.parse_args(["worker", "experiment-reply", "--project-ref", f"work:project:{PROJECT}",
+                                    "--message-ref", "work:mail:x", "--lease-id", "l", "--reply-file", "r.json"])
+    assert reply_args.worker_command == "experiment-reply"
