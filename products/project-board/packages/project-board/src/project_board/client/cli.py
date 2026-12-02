@@ -7607,6 +7607,11 @@ FOLDER_PROJECT_COMMANDS = frozenset({"send"})
 
 
 def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd: str | Path | None = None) -> str:
+    return _folder_project(config, identity, field, cwd)[0]
+
+
+def _folder_project(config: Any, identity: Any, field: SharedFieldStore,
+                    cwd: str | Path | None = None) -> tuple[str, bool]:
     """The project of the folder a multi-project agent runs a command in (W1098), else "".
 
     W1060 gives each further project ``<agent>/<project id>/`` (and the first project too once migrated). A
@@ -7620,7 +7625,7 @@ def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd
     channel = config.worker(identity) if identity is not None else None
     further = dict(getattr(channel, "project_profiles", None) or {})
     if channel is None or not further:
-        return ""
+        return "", False
     from .host_config import project_workspace_folder
 
     root = Path(agent_workspace(
@@ -7631,7 +7636,7 @@ def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd
     )[0]).resolve()
     here = Path(cwd if cwd is not None else os.getcwd()).resolve()
     if here != root and root not in here.parents:
-        return ""
+        return "", False
     try:
         worker = field.read_worker(identity.worker_name)
     except DomainError:
@@ -7645,9 +7650,11 @@ def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd
         except DomainError:
             continue
         if here == folder or folder in here.parents:
-            return ref
+            return ref, True
+    # The rest of the agent's folder is the first project's by default only: it names no project, so an explicit
+    # --project-ref there wins (review of #1042: a default, not a lock).
     first = sorted(ref for ref in attended if ref not in further and not channel.uses_project_folder(ref))
-    return first[0] if len(first) == 1 else ""
+    return (first[0] if len(first) == 1 else ""), False
 
 
 def _resolve_project_ref(args: Any, config: Any, field: SharedFieldStore, identity: Any, *, required: bool,
@@ -7662,8 +7669,8 @@ def _resolve_project_ref(args: Any, config: Any, field: SharedFieldStore, identi
     log = logging.getLogger(__name__)
     explicit = str(getattr(args, "project_ref", "") or "").strip()
     worker_name = str(getattr(identity, "worker_name", "") or "")
-    folder = _folder_project_ref(config, identity, field, cwd) if identity is not None else ""
-    if explicit and folder and explicit != folder:
+    folder, named = _folder_project(config, identity, field, cwd) if identity is not None else ("", False)
+    if explicit and named and explicit != folder:
         log.warning("pb project resolution refused worker_name=%s code=field_project_ref_folder_mismatch "
                     "flag=%s folder_project=%s", worker_name, explicit, folder)
         raise DomainError(

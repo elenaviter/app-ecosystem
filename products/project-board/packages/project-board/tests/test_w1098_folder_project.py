@@ -81,6 +81,12 @@ def test_an_explicit_project_overrides_and_a_disagreement_is_refused(tmp_path, m
     assert refused.value.code == "field_project_ref_folder_mismatch"
     assert refused.value.details == {"project_ref": FIRST, "folder_project_ref": FURTHER}
     assert any("code=field_project_ref_folder_mismatch" in r.getMessage() for r in caplog.records)
+    # Review of #1042: the agent's own folder is the first project's default, not a lock; a flag there wins.
+    with caplog.at_level(logging.INFO, logger=cli.__name__):
+        assert cli._resolve_project_ref(_args(FURTHER), config, field, identity, required=True,
+                                        cwd=root / "first-clone") == FURTHER
+        assert cli._resolve_project_ref(_args(FURTHER), config, field, identity, required=True, cwd=root) == FURTHER
+    assert any("source=flag project=work:project:beta" in r.getMessage() for r in caplog.records)
 
 
 def test_outside_the_agents_folder_a_multi_project_agent_must_name_one(tmp_path, monkeypatch, caplog):
