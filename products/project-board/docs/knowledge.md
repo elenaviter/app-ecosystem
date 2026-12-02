@@ -241,3 +241,59 @@ runner prepares) needs no hosts index. The state is `unset`, `not_git`,
 `package_not_here`, `no_settings` or `no_experiments` when there is nothing to
 check here.
 
+
+## Experiments: requests to ops agents as board mail
+
+The package has no board identity, so the agent running an experiment carries
+its requests to the experiment hosts' ops agents. The board's mail kinds stay
+as they are: PROVISION, EXTEND and RELEASE go as a `request`, and READY,
+FAILED, EXTENDED, RELEASED and KEPT come back as a `reply` to it.
+
+- **Sending:** `pb worker experiment-relay --project-ref P --root RUN` lists
+  the run's open requests (`experiment provisions`) and mails each one to its
+  `to`, the ops agent's stable name:
+  - the subject is `PROVISION <experiment>/<fold>` (EXTEND and RELEASE add the
+    instance);
+  - the correlation id is the request's `correlation`;
+  - the request's JSON is attached whole.
+
+  The idempotency key is `exp-<verb>-<correlation>`, so a second pass, or a
+  pass after a restart, replays the first send and mails nothing new.
+- **Answering (ops agent):** `pb worker send --kind reply --reply-to <the
+  request> --attach reply.json`. The file is one JSON object: `{kind, receipt}`
+  for `ready`, `{kind, reason}` for `failed` or `kept`, and `{kind}` for
+  `extended` or `released`.
+- **Writing back:** with the leased reply,
+  `pb worker experiment-relay --project-ref P --root RUN --message-ref M
+  --lease-id L` hands it to the run (`experiment provision <correlation> …`),
+  then you settle the lease. A correlation the run already holds a reply for
+  is skipped (`state: skipped`), so nothing is written twice.
+- **No secrets in requests or receipts.** A receipt names references only:
+  the host, the instance id, URLs, the path of a secret file the ops agent
+  keeps, and secret names. A field named `password`, `token`, `credential`,
+  `secret` or `bearer` (or ending `_password`, `_token`, `_credential` or
+  `_secret`), or a URL carrying a password (`scheme://user:pass@host`), is
+  refused with `work_relay_experiment_secret_in_receipt`. The refusal names
+  each field's path, never its value, and nothing is sent or written. The ops
+  agent is told by a reply to fix the receipt.
+
+Other refusals are named too:
+- `work_relay_experiment_reply_kind_invalid`: for example, `released` to a
+  PROVISION;
+- `work_relay_experiment_reply_correlation_mismatch`: the reply's correlation
+  differs from the mail's;
+- `work_relay_experiment_reply_invalid`: no JSON attachment, no receipt or no
+  reason;
+- `work_relay_experiment_request_invalid`: the request has an unknown kind, or
+  no correlation or `to`;
+- `work_relay_experiment_program_failed`: the package's `experiment` program
+  failed, with its message.
+
+**Running an experiment on a host** needs no new operation. The coordinator
+names or files an item and sends a `request` "run experiment E: plan <path>
+<sha256>" to an attending worker on a host that `experiments.hosts` lists.
+That worker reports on the item.
+
+The relay service will run the sending pass by itself, and wake the agent
+when its own run waits for it (W1067 PR c). Until then, run the sending pass
+by hand after each wait for a host.

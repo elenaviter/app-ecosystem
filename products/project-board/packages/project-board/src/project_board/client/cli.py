@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
 
 from ..contract.errors import DomainError, permanent_credential_refusal
@@ -1095,6 +1095,21 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--message-ref", required=True)
     command.add_argument("--lease-id", required=True)
     command.add_argument("--file-ref", required=True)
+
+    # W1067 (b): an experiment's requests to ops agents as board mail, and their replies written back.
+    command = worker_commands.add_parser(
+        "experiment-relay",
+        help=(
+            "Mail an experiment run's open PROVISION, EXTEND and RELEASE requests to their ops agents, or, with "
+            "--message-ref and --lease-id, write one leased READY/FAILED/EXTENDED/RELEASED/KEPT reply back to the run."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True, help="The project whose team the ops agents attend.")
+    command.add_argument("--root", required=True, help="The experiment run's artifact root (experiment --root).")
+    command.add_argument("--message-ref", default="", help="A leased reply from an ops agent to write back.")
+    command.add_argument("--lease-id", default="", help="That reply's lease id.")
 
     # W918: the services this worker's Card allows, through Connection Hub.
     command = worker_commands.add_parser(
@@ -4723,6 +4738,127 @@ _ATTACHMENT_LIST_DEFAULT = 20
 _ATTACHMENT_LIST_MAXIMUM = 100
 
 
+def _experiment_program(root: str, by: str) -> Callable[[Sequence[str]], Any]:
+    """Run the installed PB Knowledge ``experiment`` program on one run's artifact root (W1067 b)."""
+
+    from .knowledge_install import resolve
+    from .url_redaction import redact
+
+    install = resolve()
+
+    def run(arguments: Sequence[str]) -> Any:
+        completed = subprocess.run(
+            [install.experiment, "--root", root, "--package-root", install.package_root, "--by", by, *arguments],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        if completed.returncode != 0:
+            raise DomainError(
+                "work_relay_experiment_program_failed",
+                redact((completed.stderr or completed.stdout or "").strip()[-2000:]) or "experiment failed",
+                status=502,
+                details={"command": str(arguments[0]) if arguments else ""},
+            )
+        try:
+            return json.loads(completed.stdout or "{}")
+        except json.JSONDecodeError:
+            raise DomainError(
+                "work_relay_experiment_program_output", "experiment printed no JSON.", status=502
+            ) from None
+
+    return run
+
+
+def _worker_experiment_relay(
+    args: Any, *, path: Any, channel: Any, field: SharedFieldStore, identity: Any, project_id: str,
+    program: Callable[[Sequence[str]], Any] | None = None,
+) -> dict[str, Any]:
+    """W1067 (b): the send pass, or the write-back of one leased reply. See ``experiment_relay``."""
+
+    import tempfile
+
+    from . import experiment_relay as relay
+
+    if not project_id:
+        raise DomainError("work_relay_experiment_project_required", "experiment-relay needs --project-ref.")
+    root = str(Path(args.root).expanduser().resolve())
+    program = program or _experiment_program(root, identity.worker_name)
+    message_ref = str(args.message_ref or "").strip()
+    if not message_ref:
+        def send(request, subject, body, key, attachment):
+            recipient = str(field.resolve_mail_recipient(project_id, str(request["to"]))["worker_name"])
+            if channel is not None:
+                _raise_if_channel_not_usable(path, channel, sending=True, idempotency_key=key)
+                _raise_if_send_channel_reconnecting(path, identity.worker_name, idempotency_key=key)
+            with tempfile.TemporaryDirectory(prefix="pb-exp-") as folder:
+                file = Path(folder) / f"{request['kind']}-{request['correlation']}.json"
+                file.write_text(attachment, encoding="utf-8")
+                return field.enqueue_remote_mail(
+                    project_id, sender=identity.worker_name, recipient=recipient, kind="request",
+                    subject=subject, body=body, payload={}, correlation_id=str(request["correlation"]),
+                    idempotency_key=key, attachments=[{"path": str(file)}],
+                )
+
+        return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "send",
+                **relay.send_pass(program, send)}
+    if not str(args.lease_id or "").strip():
+        raise DomainError("work_relay_experiment_lease_required", "--message-ref needs its --lease-id.")
+    message = field.read_worker_mail_lease(
+        project_id, worker_name=identity.worker_name, message_ref=message_ref,
+        lease_id=args.lease_id, lease_owner=identity.runtime_session_id,
+    )
+    files = [a for a in (message.get("attachments") or []) if str(a.get("filename") or "").endswith(".json")]
+    if len(files) != 1:
+        raise DomainError(
+            "work_relay_experiment_reply_invalid",
+            "An ops agent's reply attaches exactly one JSON file (the OpsReply).",
+            status=422, details={"json_attachments": len(files)},
+        )
+    read = field.read_worker_mail_attachment(
+        project_id, worker_name=identity.worker_name, message_ref=message_ref, lease_id=args.lease_id,
+        lease_owner=identity.runtime_session_id, file_ref=str(files[0].get("file_ref") or ""),
+    )
+    try:
+        reply = json.loads(Path(read["attachment"]["local_path"]).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise DomainError("work_relay_experiment_reply_invalid", "The attached reply is not JSON.", status=422) from None
+    if not isinstance(reply, dict):
+        raise DomainError("work_relay_experiment_reply_invalid", "The attached reply is not an object.", status=422)
+    with tempfile.TemporaryDirectory(prefix="pb-exp-") as folder:
+        def write_receipt(receipt):
+            file = Path(folder) / "receipt.json"
+            file.write_text(json.dumps(receipt), encoding="utf-8")
+            return str(file)
+
+        try:
+            result = relay.write_back(program, reply, correlation=str(message.get("correlation_id") or ""),
+                                      write_receipt=write_receipt)
+        except DomainError as refused:
+            sender = str(message.get("sender") or "").strip()
+            if refused.code != relay.SECRET_CODE or not sender:
+                raise
+            # The ops agent is told which fields to remove (paths only), once per reply.
+            fields = list((refused.details or {}).get("fields") or [])
+            told = field.enqueue_remote_mail(
+                project_id, sender=identity.worker_name, recipient=sender, kind="reply",
+                subject="Experiment reply refused: it names a secret",
+                body=(
+                    "Your reply was not written to the run: these fields carry or name a secret: "
+                    + ", ".join(fields)
+                    + ". A receipt names references only (the host, the instance id, URLs, the path of a secret "
+                    "file you keep, secret names). Send the reply again without them."
+                ),
+                payload={}, correlation_id=str(message.get("correlation_id") or ""), reply_to=message_ref,
+                idempotency_key=f"exp-refused-{message_ref.rsplit(':', 1)[-1]}"[:120],
+            )
+            raise DomainError(
+                refused.code, str(refused), status=422,
+                details={**(refused.details or {}), "told": str(told.get("message_ref") or "")},
+            ) from None
+    return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
+            "message_ref": message_ref, **result,
+            "instruction": "Settle this lease now; the run holds the reply."}
+
+
 def _worker_item_attachment_list(args: Any) -> dict[str, Any]:
     """One page of an item's files by name and file ref.
 
@@ -7015,6 +7151,10 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "outcomes": ["acknowledged", "refused", "obsolete"],
             },
         }
+    if args.worker_command == "experiment-relay":
+        return _worker_experiment_relay(
+            args, path=path, channel=channel, field=field, identity=identity, project_id=project_id
+        )
     if args.worker_command == "attachment-read":
         return field.read_worker_mail_attachment(
             project_id,
