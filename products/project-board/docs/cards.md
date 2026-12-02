@@ -164,6 +164,13 @@ other projects are untouched.
 An agent that attends two or more projects is never made coordinator
 (`work_coordinator_multi_project_agent`).
 
+**When the owner leaves a project**, their agents leave it with them, in the
+same step: the person's removal also detaches each agent's own Card and ends
+each Card scoped to that project (`revoke_scoped_agent`). The removal's
+confirmation names those agents. Their other projects are untouched. The
+operator (2 December 2026), asked whether the agents should be unlinked
+automatically: "yes absolutely".
+
 **Every call carries the Card of the project it names.** A further project's
 Card works only there, and the agent's own Card works in its first project and
 for calls that name no project. Any other pairing is refused
