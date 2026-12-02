@@ -1259,3 +1259,64 @@ def test_an_exhausted_unscoped_cleanup_fences_the_projects_next_consent(tmp_path
     assert authorized == ["link-1", "link-3"]
     assert {"link_id": "link-2", "state": "refused", "code": card_link.CLEANUP_PENDING} in reports
     assert links._records()["link-3"]["outcome"] == "confirmed"
+
+
+def test_a_refused_prompt_report_stops_the_link_at_once_and_says_why(tmp_path, caplog):
+    """W1083 live (2 Dec): the project's Control Card withheld card_link.report, so the board never showed the code
+    and the owner waited. A refused prompt report now ends the device flow at once, cleans up, and logs the code."""
+
+    import logging
+
+    h = Harness(tmp_path)
+    h.report_error = DomainError("work_worker_operation_withheld_by_control_card", "withheld", status=403)
+    gate = asyncio.Event()   # the device flow would wait for the owner's approval (never comes here)
+
+    async def scenario():
+        h.start(_link(), h.authorize(wait=gate))
+        await asyncio.wait_for(_settle(h.links.tasks["link-1"]), 2)
+
+    with caplog.at_level(logging.INFO, logger="project_board.client.card_link"):
+        asyncio.run(scenario())
+    record = h.links._records()["link-1"]
+    assert record["state"] == "ended" and record["outcome"] == "closed"
+    assert h.ready_seen == []                     # never reached card_ready
+    assert [r["state"] for r in h.reports] == ["prompted"]   # no end report after a refusal
+    assert h.discarded == [B]
+    assert "card link report refused link=link-1 state=prompted code=work_worker_operation_withheld_by_control_card" in caplog.text
+
+
+def test_a_delivered_report_is_logged(tmp_path, caplog):
+    import logging
+
+    h = Harness(tmp_path)
+
+    async def scenario():
+        h.start(_link(), h.authorize())
+        await _settle(h.links.tasks["link-1"])
+
+    with caplog.at_level(logging.INFO, logger="project_board.client.card_link"):
+        asyncio.run(scenario())
+    assert "card link reported link=link-1 state=prompted" in caplog.text
+
+
+def test_a_refused_end_report_does_not_interrupt_the_cleanup(tmp_path):
+    h = Harness(tmp_path)
+
+    async def report(payload):
+        h.reports.append(dict(payload))
+        if payload["state"] != "prompted":
+            raise DomainError("work_worker_operation_withheld_by_control_card", "withheld", status=403)
+
+    async def discard(project_ref, access_id=""):
+        await asyncio.sleep(0.01)   # the Hub call takes a moment: a cancellation here would cut the cleanup
+        h.discarded.append(project_ref)
+
+    async def scenario():
+        h.links.start(_link(), authorize=h.authorize(DomainError("work_card_limit", "no", status=409)),
+                      report=report, discard=discard)
+        await asyncio.wait_for(_settle(h.links.tasks["link-1"]), 2)
+
+    asyncio.run(scenario())
+    assert [r["state"] for r in h.reports] == ["prompted", "refused"]
+    assert h.discarded == [B]
+    assert h.links._records()["link-1"]["state"] == "ended"

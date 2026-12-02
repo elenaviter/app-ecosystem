@@ -369,15 +369,39 @@ class CardLinks:
                 stopped.append(code)
 
         async def guarded(payload: Mapping[str, Any]) -> Any:
+            state = str(payload.get("state") or "")
             try:
-                return await report(payload)
+                answer = await report(payload)
             except DomainError as refused:
                 if refused.code in STOP_CODES:
+                    LOG.info("card link report closed link=%s state=%s code=%s", link.link_id, state, refused.code)
                     stop(refused.code)
                     if me is not None:
                         me.cancel()
                     return None
+                if getattr(refused, "status", None) == UNKNOWN_STATUS:
+                    LOG.warning("card link report outcome unknown link=%s state=%s code=%s",
+                                link.link_id, state, refused.code)
+                    raise
+                # Refused (W1083 live, 2 Dec: a Control Card withheld card_link.report): the board never shows
+                # this prompt, so the owner could only wait. Say why in the log and stop the link now.
+                if state != "prompted":
+                    # An end report: the link is ending anyway; its cleanup runs next and must not be interrupted.
+                    LOG.warning("card link end report refused link=%s state=%s code=%s",
+                                link.link_id, state, refused.code)
+                    return None
+                LOG.warning("card link report refused link=%s state=%s code=%s; the link stops",
+                            link.link_id, state, refused.code)
+                stop(_safe_code(refused.code) or "work_relay_card_link_report_refused")
+                if me is not None:
+                    me.cancel()
+                return None
+            except Exception as lost:  # noqa: BLE001 - unknown outcome: the caller resends under the same identity
+                LOG.warning("card link report outcome unknown link=%s state=%s error=%s",
+                            link.link_id, state, type(lost).__name__)
                 raise
+            LOG.info("card link reported link=%s state=%s", link.link_id, state)
+            return answer
 
         def present(prompt: Any) -> None:
             # Called inside the authorization before it polls; the report goes out at once.
