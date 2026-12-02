@@ -266,14 +266,18 @@ FAILED, EXTENDED, RELEASED and KEPT come back as a `reply` to it.
 - **Writing back:** with the leased reply,
   `pb worker experiment-relay --project-ref P --root RUN --message-ref M
   --lease-id L` hands it to the run (`experiment provision <correlation> …`),
-  then you settle the lease. A correlation the run already holds a reply for
+  then you settle the lease. Only the ops agent the request was sent to may
+  answer it: a reply from anyone else is refused with
+  `work_relay_experiment_reply_sender_mismatch`, naming both, and nothing is
+  written. A correlation the run already holds a reply for
   is skipped (`state: skipped`), so nothing is written twice.
 - **No secrets in requests or receipts.** A receipt names references only:
   the host, the instance id, URLs, the path of a secret file the ops agent
   keeps, and secret names. A field named `password`, `token`, `credential`,
-  `secret` or `bearer` (or ending `_password`, `_token`, `_credential` or
-  `_secret`), or a URL carrying a password (`scheme://user:pass@host`), is
-  refused with `work_relay_experiment_secret_in_receipt`. The refusal names
+  `secret`, `bearer`, `api_key`, `apikey`, `access_key`, `secret_key` or
+  `private_key` (or ending `_password`, `_token`, `_credential` or `_secret`),
+  or a value holding a URL with a password (`scheme://user:pass@host`, also
+  inside a command or a note), is refused with `work_relay_experiment_secret_in_receipt`. The refusal names
   each field's path, never its value, and nothing is sent or written. The ops
   agent is told by a reply to fix the receipt.
 

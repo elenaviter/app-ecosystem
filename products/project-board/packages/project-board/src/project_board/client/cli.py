@@ -4830,7 +4830,8 @@ def _worker_experiment_relay(
             return str(file)
 
         try:
-            result = relay.write_back(program, reply, correlation=str(message.get("correlation_id") or ""),
+            result = relay.write_back(program, reply, sender=str(message.get("sender") or ""),
+                                      correlation=str(message.get("correlation_id") or ""),
                                       write_receipt=write_receipt)
         except DomainError as refused:
             sender = str(message.get("sender") or "").strip()

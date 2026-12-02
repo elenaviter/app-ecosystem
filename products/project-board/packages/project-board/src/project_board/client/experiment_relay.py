@@ -40,9 +40,14 @@ REPLY_KINDS = {
 SECRET_CODE = "work_relay_experiment_secret_in_receipt"
 MAX_REQUESTS_PER_PASS = 50
 
-_SECRET_KEYS = {"bearer", "token", "credential", "secret", "password", "passwd"}
+_SECRET_KEYS = {
+    "bearer", "token", "credential", "secret", "password", "passwd",
+    # named, since a bare "_key" suffix would catch idempotency_key and the like
+    "apikey", "api_key", "access_key", "secret_key", "private_key",
+}
 _SECRET_SUFFIXES = ("_token", "_credential", "_secret", "_password")
-_URL_PASSWORD = re.compile(r"^[a-z][a-z0-9+.-]*://[^/?#@\s]*:[^/?#@\s]*@", re.IGNORECASE)
+# anywhere in a value, so a credential URL inside a command or a note is caught too
+_URL_PASSWORD = re.compile(r"\b[a-z][a-z0-9+.-]*://[^/?#@\s:]*:[^/?#@\s]*@", re.IGNORECASE)
 
 Program = Callable[[Sequence[str]], Any]  # runs ``experiment ... <args>``, returns its parsed JSON output
 Send = Callable[[Mapping[str, Any], str, str, str, str], Mapping[str, Any]]
@@ -64,7 +69,7 @@ def secret_fields(value: Any, path: tuple[str, ...] = ()) -> list[str]:
     elif isinstance(value, (list, tuple)):
         for index, child in enumerate(value):
             found.extend(secret_fields(child, (*path, str(index))))
-    elif isinstance(value, str) and _URL_PASSWORD.match(value.strip()):
+    elif isinstance(value, str) and _URL_PASSWORD.search(value):
         found.append(".".join(path) or "(value)")
     return found
 
@@ -152,12 +157,14 @@ def send_pass(program: Program, send: Send, *, limit: int = MAX_REQUESTS_PER_PAS
     return {"open": len(rows), "sent": sent, "refused": refused, "deferred": max(0, len(rows) - limit)}
 
 
-def write_back(program: Program, reply: Mapping[str, Any], *, correlation: str = "",
+def write_back(program: Program, reply: Mapping[str, Any], *, sender: str, correlation: str = "",
                write_receipt: Callable[[Mapping[str, Any]], str] | None = None) -> dict[str, Any]:
     """Hand one ops agent's reply to the package, once.
 
-    ``correlation`` is the mail's correlation id; the reply's own must agree when it names one. A reply whose
-    request is no longer open is skipped (``state: skipped``): the package already holds its answer.
+    ``sender`` is the mail's sender: it must be the ops agent the request was sent to (its ``to``), or the reply is
+    refused, so no other worker can answer for it. ``correlation`` is the mail's correlation id; the reply's own must
+    agree when it names one. A reply whose request is no longer open is skipped (``state: skipped``): the package
+    already holds its answer.
     """
 
     own = str(reply.get("correlation") or "").strip()
@@ -172,14 +179,22 @@ def write_back(program: Program, reply: Mapping[str, Any], *, correlation: str =
     correlation = correlation or own
     if not correlation:
         raise DomainError("work_relay_experiment_reply_invalid", "The reply names no correlation.", status=422)
-    fields = secret_fields(reply)
-    if fields:
-        raise DomainError(SECRET_CODE, "The reply names a secret; nothing was written.", status=422,
-                          details={"correlation": correlation, "fields": fields})
     request = next((r for r in open_requests(program) if str(r.get("correlation") or "") == correlation), None)
     if request is None:
         return {"state": "skipped", "correlation": correlation,
                 "reason": "no open request with this correlation: the package holds its reply already, or never sent it"}
+    expected = str(request.get("to") or "").strip().lower()
+    if not expected or str(sender or "").strip().lower() != expected:
+        raise DomainError(
+            "work_relay_experiment_reply_sender_mismatch",
+            "Only the ops agent the request was sent to may answer it; nothing was written.",
+            status=403,
+            details={"correlation": correlation, "sender": str(sender or ""), "expected": expected},
+        )
+    fields = secret_fields(reply)
+    if fields:
+        raise DomainError(SECRET_CODE, "The reply names a secret; nothing was written.", status=422,
+                          details={"correlation": correlation, "fields": fields})
     kind = str(reply.get("kind") or "").strip()
     allowed = REPLY_KINDS.get(str(request.get("kind") or ""), ())
     if kind not in allowed:

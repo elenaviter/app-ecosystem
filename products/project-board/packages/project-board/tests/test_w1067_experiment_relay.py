@@ -129,6 +129,11 @@ def test_secret_fields_allows_references_and_flags_values():
     assert relay.secret_fields({"access": [{"admin_password": "x"}, {"bearer": "x"}]}) == [
         "access.0.admin_password", "access.1.bearer"]
     assert relay.secret_fields({"url": "redis://:pw@cache:6379/0"}) == ["url"]
+    # a credential URL inside a longer value, and the key names a bare "_key" suffix would over-match (review R2)
+    assert relay.secret_fields({"cmd": "psql postgres://u:p@h/db -c 'select 1'"}) == ["cmd"]
+    assert relay.secret_fields({"api_key": "x", "apikey": "x", "access_key": "x", "secret_key": "x",
+                                "private_key": "x", "idempotency_key": "exp-provision-c-1"}) == [
+        "api_key", "apikey", "access_key", "secret_key", "private_key"]
 
 
 def test_a_ready_reply_is_written_back_once_with_its_receipt():
@@ -142,9 +147,9 @@ def test_a_ready_reply_is_written_back_once_with_its_receipt():
         return str(path)
 
     result = relay.write_back(program, {"kind": "ready", "correlation": "c-1", "receipt": receipt},
-                              correlation="c-1", write_receipt=write_receipt)
+                              sender=OPS.upper(), correlation="c-1", write_receipt=write_receipt)
     assert result["state"] == "written" and program.receipts["c-1"] == receipt
-    again = relay.write_back(program, {"kind": "ready", "receipt": receipt}, correlation="c-1",
+    again = relay.write_back(program, {"kind": "ready", "receipt": receipt}, sender=OPS, correlation="c-1",
                              write_receipt=write_receipt)
     assert again["state"] == "skipped"
 
@@ -153,6 +158,10 @@ def test_a_ready_reply_is_written_back_once_with_its_receipt():
     ("reply", "code"),
     [
         ({"kind": "released"}, "work_relay_experiment_reply_kind_invalid"),
+        ({"kind": "ready", "receipt": {"instance": "i"}, "_sender": "claude-code-someone-else"},
+         "work_relay_experiment_reply_sender_mismatch"),
+        ({"kind": "ready", "receipt": {"instance": "i"}, "_sender": ""},
+         "work_relay_experiment_reply_sender_mismatch"),
         ({"kind": "failed"}, "work_relay_experiment_reply_invalid"),
         ({"kind": "ready", "correlation": "c-9"}, "work_relay_experiment_reply_correlation_mismatch"),
         ({"kind": "ready", "receipt": {"instance": "i", "location": {"password": "x"}}},
@@ -161,8 +170,10 @@ def test_a_ready_reply_is_written_back_once_with_its_receipt():
 )
 def test_a_wrong_reply_is_refused_and_nothing_is_written(reply, code):
     program = FakeExperiment([_request("c-1")])
+    reply = dict(reply)
+    sender = reply.pop("_sender", OPS)
     with pytest.raises(DomainError) as refused:
-        relay.write_back(program, reply, correlation="c-1", write_receipt=lambda value: "unused")
+        relay.write_back(program, reply, sender=sender, correlation="c-1", write_receipt=lambda value: "unused")
     assert refused.value.code == code
     assert program.replies == {}
     if code == relay.SECRET_CODE:
@@ -176,7 +187,8 @@ def test_the_cli_writes_a_leased_reply_back_from_its_json_attachment(tmp_path):
 
     class Field:
         def read_worker_mail_lease(self, project_id, **kwargs):
-            return {"correlation_id": "c-1", "attachments": [{"filename": "reply.json", "file_ref": "f-1"}]}
+            return {"correlation_id": "c-1", "sender": OPS,
+                    "attachments": [{"filename": "reply.json", "file_ref": "f-1"}]}
 
         def read_worker_mail_attachment(self, project_id, **kwargs):
             assert kwargs["file_ref"] == "f-1"
