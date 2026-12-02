@@ -794,7 +794,7 @@ def merge_codex_quota(
         # that is out of usage would otherwise read "unknown" two minutes
         # after it was measured, and the board showed it as available.
         # Paid credits bought meanwhile show on the next reading.
-        resets = str(candidate.get("resets_at") or "")
+        resets = _utc(candidate.get("resets_at"))
         if candidate.get("kind") in (KIND_RATE_LIMITED, KIND_OUT_OF_TOKENS) and resets and resets > current_time:
             return {**candidate, "reading_stale": True}
         # Do not resurrect an older exhausted rollout as if it were the latest
