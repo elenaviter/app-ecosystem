@@ -84,6 +84,22 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    # W1070: a further project's consent Card reports itself (its own bearer);
+    # the owner's link then binds it under that project's Control Card.
+    "project.worker.card_ready": {
+        "description": (
+            "An agent's new Card, approved by its owner for a further project, "
+            "reports itself with the agent's session; the owner's link then binds it."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "project.worker.card_confirm": {
+        "description": (
+            "The agent's own Card confirms a further project's consent Card with "
+            "the one-time nonce card_ready answered."
+        ),
+        "grants": ("work:coordinate",),
+    },
     "project.files.edit": {
         "description": (
             "May edit the project's files in its repositories. A read-only "
@@ -664,6 +680,8 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.set_repositories",
         "project.set_commit_identity",
         "project.set_files",
+        "project.worker.card_ready",
+        "project.worker.card_confirm",
         "project.files.edit",
         "project.github.use",
         "project.plan.index",
