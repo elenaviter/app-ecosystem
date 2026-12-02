@@ -1555,6 +1555,19 @@ def build_parser() -> argparse.ArgumentParser:
     _agent_identity(command)
 
     command = worker_commands.add_parser(
+        "workspace-migrate",
+        help=(
+            "Move this agent's first project into its own folder, <alias>/<project>/ "
+            "(clones, wt/, rv/, scratch/; worktree links repaired). Shows the plan "
+            "unless --apply; moves nothing while a worktree has uncommitted changes."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--apply", action="store_true", help="Move now, as the plan shows.")
+
+    command = worker_commands.add_parser(
         "context",
         help=(
             "The project's team across hosts (--routing: roles and one row per teammate; "
@@ -6755,6 +6768,25 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "active_leases": active_leases,
             },
         }
+    if args.worker_command == "workspace-migrate":
+        from .host_config import WORKSPACE_LAYOUT_PER_PROJECT, set_worker_workspace_layout
+        from .workspace_migration import apply_migration, migration_plan
+
+        channel = config.worker(identity)
+        if channel is None:
+            raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.",
+                              status=404)
+        common, _source, _note = agent_workspace(
+            config, recorded=channel.working_directory, alias=channel.worker_alias,
+            worker_name=channel.worker_name)
+        project_ref = str(args.project_ref)
+        aliases = [str(entry.get("alias") or "") for entry in
+                   field.read_project_repositories(parse_ref(project_ref).object_id)["repositories"]]
+        if not getattr(args, "apply", False):
+            return {"applied": False, **migration_plan(common, project_ref, aliases)}
+        result = apply_migration(common, project_ref, aliases)
+        set_worker_workspace_layout(config.path, identity=identity, layout=WORKSPACE_LAYOUT_PER_PROJECT)
+        return {**result, "workspace_layout": WORKSPACE_LAYOUT_PER_PROJECT}
     if args.worker_command == "context":
         context = _worker_project_context(
             config, field, str(args.project_ref), channel=config.worker(identity)

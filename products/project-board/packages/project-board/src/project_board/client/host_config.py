@@ -1467,6 +1467,29 @@ def set_worker_claude_profile(
         return updated
 
 
+def set_worker_workspace_layout(
+    config_path: str | Path, *, identity: WorkerSessionIdentity, layout: str,
+) -> WorkerChannelConfig:
+    """Record this session's workspace layout (W1060): ``per_project`` once its first project moved."""
+
+    path = Path(config_path).expanduser().resolve()
+    with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
+        value = read_json(path)
+        config = HostRelayConfig.from_mapping(value, path=path)
+        existing = config.worker(identity)
+        if existing is None:
+            raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.",
+                              status=404)
+        updated = replace(existing, workspace_layout=_workspace_layout(layout))
+        value["workers"] = [
+            updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
+            for worker in config.workers
+        ]
+        value["updated_at"] = utc_now()
+        atomic_write_json(path, value)
+        return updated
+
+
 def set_worker_project_profile(
     config_path: str | Path,
     *,
@@ -1532,6 +1555,7 @@ __all__ = [
     "set_worker_channel_state",
     "set_worker_claude_profile",
     "set_worker_project_profile",
+    "set_worker_workspace_layout",
     "project_workspace_folder",
     "WORKSPACE_LAYOUT_PER_PROJECT",
     "target_pointer_path",
