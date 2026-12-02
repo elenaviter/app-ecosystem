@@ -5717,9 +5717,9 @@ class _GitHubKeySession:
             )
         field = SharedFieldStore(self.config.field_root)
         self.field = field
-        self.project_ref = str(getattr(args, "project_ref", "") or "").strip() or _attended_project_ref(
-            field, self.identity.worker_name
-        )
+        # W1098: the clone's folder names the project (git runs the helper in the clone), else --project-ref,
+        # else the one attended project.
+        self.project_ref = _resolve_project_ref(args, self.config, field, self.identity, required=True)
         record = field.read_project_repositories(parse_ref(self.project_ref).object_id)
         self.on_card = card_repositories(record.get("repositories") or [])
 
@@ -5738,7 +5738,8 @@ class _GitHubKeySession:
         )
         services = build_caller_services(paths=paths)
         bearer = await resolve_profile_bearer(
-            profile_name=self.channel.profile,
+            # W1098: the key is asked for with the Card of the project it is for.
+            profile_name=self.channel.profile_for(self.project_ref),
             profiles=services.profiles,
             credentials=services.credentials,
             oauth_sessions=services.oauth_profile_sessions,
@@ -6976,7 +6977,13 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "work are not yours. Ask your owner or the coordinator before acting on it."
             )
         return context
-    project_ref = str(getattr(args, "project_ref", "") or "").strip()
+    # W1098: a multi-project agent's send takes its project from the folder it runs in when it names none.
+    # Reads such as receive keep every project's mail: only commands that act for one project resolve by folder.
+    project_ref = (
+        _resolve_project_ref(args, config, field, identity, required=False)
+        if args.worker_command in FOLDER_PROJECT_COMMANDS
+        else str(getattr(args, "project_ref", "") or "").strip()
+    )
     parsed_project = parse_ref(project_ref) if project_ref else None
     if parsed_project is not None and parsed_project.kind != "project":
         raise DomainError(
@@ -7592,6 +7599,94 @@ def _attended_project_ref(field: SharedFieldStore, worker_name: str) -> str:
         else "This worker attends no project, so it has no project journal: name one with --project-ref.",
         details={"attended_project_refs": attended},
     )
+
+
+# W1098: the worker commands that act for one project and take it from the folder when none is named. The GitHub
+# key session (push, gh, the git credential helper) resolves the same way.
+FOLDER_PROJECT_COMMANDS = frozenset({"send"})
+
+
+def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd: str | Path | None = None) -> str:
+    """The project of the folder a multi-project agent runs a command in (W1098), else "".
+
+    W1060 gives each further project ``<agent>/<project id>/`` (and the first project too once migrated). A
+    command run inside one of those folders is for that project; one run elsewhere in the agent's own folder is
+    for its first project (the one without a project profile). Only an agent with further-project profiles is
+    resolved by folder: a single-project agent's commands keep their meaning. The operator, 2 Dec 2026 22:19Z:
+    "i just hope this will work in a sane way.. earlier that was not needed. now this requires the agent not
+    forget which project it meant".
+    """
+
+    channel = config.worker(identity) if identity is not None else None
+    further = dict(getattr(channel, "project_profiles", None) or {})
+    if channel is None or not further:
+        return ""
+    from .host_config import project_workspace_folder
+
+    root = Path(agent_workspace(
+        config,
+        recorded=str(getattr(channel, "working_directory", "") or ""),
+        alias=str(getattr(channel, "worker_alias", "") or ""),
+        worker_name=identity.worker_name,
+    )[0]).resolve()
+    here = Path(cwd if cwd is not None else os.getcwd()).resolve()
+    if here != root and root not in here.parents:
+        return ""
+    try:
+        worker = field.read_worker(identity.worker_name)
+    except DomainError:
+        worker = {}
+    attended = {str(ref) for ref in worker.get("attended_project_refs") or [] if str(ref or "").strip()}
+    for ref in sorted(attended | set(further)):
+        if not channel.uses_project_folder(ref):
+            continue
+        try:
+            folder = Path(project_workspace_folder(root, ref)).resolve()
+        except DomainError:
+            continue
+        if here == folder or folder in here.parents:
+            return ref
+    first = sorted(ref for ref in attended if ref not in further and not channel.uses_project_folder(ref))
+    return first[0] if len(first) == 1 else ""
+
+
+def _resolve_project_ref(args: Any, config: Any, field: SharedFieldStore, identity: Any, *, required: bool,
+                         cwd: str | Path | None = None) -> str:
+    """The project a command acts for (W1098): ``--project-ref``, else the folder it runs in, else the one attended.
+
+    An explicit project that disagrees with the folder is refused: the agent is in one project's clone and named
+    another. Every resolution and refusal is logged with its code (operator, 2 Dec 2026: "all muyst be always
+    logged"); never a path outside the agent's own folder names.
+    """
+
+    log = logging.getLogger(__name__)
+    explicit = str(getattr(args, "project_ref", "") or "").strip()
+    worker_name = str(getattr(identity, "worker_name", "") or "")
+    folder = _folder_project_ref(config, identity, field, cwd) if identity is not None else ""
+    if explicit and folder and explicit != folder:
+        log.warning("pb project resolution refused worker_name=%s code=field_project_ref_folder_mismatch "
+                    "flag=%s folder_project=%s", worker_name, explicit, folder)
+        raise DomainError(
+            "field_project_ref_folder_mismatch",
+            f"This folder belongs to {folder}, but the command names {explicit}. Run it in {explicit}'s folder, "
+            "or name the folder's project.",
+            details={"project_ref": explicit, "folder_project_ref": folder},
+        )
+    if explicit:
+        log.info("pb project resolved worker_name=%s source=flag project=%s", worker_name, explicit)
+        return explicit
+    if folder:
+        log.info("pb project resolved worker_name=%s source=folder project=%s", worker_name, folder)
+        return folder
+    if not required:
+        return ""
+    try:
+        single = _attended_project_ref(field, worker_name)
+    except DomainError as exc:
+        log.warning("pb project resolution refused worker_name=%s code=%s step=attended", worker_name, exc.code)
+        raise
+    log.info("pb project resolved worker_name=%s source=single project=%s", worker_name, single)
+    return single
 
 
 def _own_board_record(field: SharedFieldStore, channel: Any) -> dict[str, Any]:
