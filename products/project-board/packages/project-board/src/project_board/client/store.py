@@ -4500,7 +4500,9 @@ class SharedFieldStore:
 
         worker = self.read_worker(sender)
         clean = str(worker.get("worker_name") or "")
-        return bool(self._read_mail_idempotency("", clean, idempotency_key))
+        receipt = self._read_mail_idempotency("", clean, idempotency_key)
+        # An unfinished admission (W1067) is not yet sent: sending again finishes it with the same row.
+        return bool(receipt) and receipt.get("admission") != "admitting"
 
     def record_relay_transport_state(
         self,
@@ -7171,6 +7173,81 @@ class SharedFieldStore:
             record_id=self._mail_idempotency_token(clean_sender, key),
         )
 
+    def _finish_remote_admission(
+        self, project_id: str, sender: str, key: str, receipt: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Complete an admission that stopped after its "admitting" receipt: the same row and ref, once.
+
+        Under the outbox lock, so it cannot race a relay moving the row: the row is published again only when it is
+        in no folder at all. A row the relay already leased, sent, ignored or refused stays where it is.
+        """
+
+        row = dict(receipt.get("row") or {})
+        if not row:
+            return {k: v for k, v in receipt.items() if k != "row"}
+        with exclusive_lock(self._outbox.lock):
+            if self._outbox.find(
+                str(row.get("outbox_id") or ""), worker_name=sender, project_ref=str(row.get("project_ref") or "")
+            ) is None:
+                self._outbox.write_pending(row)
+        return self._complete_remote_admission(
+            project_id, sender, key, row, str(receipt.get("request_hash") or ""), str(receipt.get("message_id") or "")
+        )
+
+    def _complete_remote_admission(
+        self, project_id: str, sender: str, key: str, row: Mapping[str, Any], request_hash: str, message_id: str
+    ) -> dict[str, Any]:
+        """What every admitted remote mail records once its row is in the outbox, whether first or resumed:
+        the operator-response record of an operator reply, the final receipt, and the project event."""
+
+        mail = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+        recipient = str(mail.get("recipient") or "")
+        message_ref = str(mail.get("source_message_ref") or "")
+        if recipient in {"operator", "owner"} and mail.get("kind") == "reply" and mail.get("reply_to"):
+            # The settlement check reads this record; a resumed operator reply must leave it too.
+            self._write_operator_response(
+                sender,
+                str(mail["reply_to"]),
+                {
+                    "worker_name": sender,
+                    "message_ref": str(mail["reply_to"]),
+                    "correlation_id": str(mail.get("correlation_id") or ""),
+                    "outbox_id": str(row.get("outbox_id") or ""),
+                    "state": "queued",
+                    "created_at": str(row.get("created_at") or ""),
+                },
+            )
+        result = {
+            "message_id": message_id,
+            "message_ref": message_ref,
+            "outbox_id": str(row.get("outbox_id") or ""),
+            "delivery_route": "remote",
+            "delivery_status": "queued",
+            "content_hash": str(row.get("content_hash") or ""),
+            "request_hash": request_hash,
+            "created_at": str(row.get("created_at") or ""),
+        }
+        self._write_mail_idempotency(project_id, sender, key, result)
+        if project_id:
+            self._record_event_unlocked(
+                project_id,
+                kind="mail.queued_remote",
+                summary=f"{mail.get('kind')} from {sender} to {recipient} was queued for its host relay.",
+                actor=sender,
+                work_ref=str(mail.get("work_ref") or ""),
+                metadata={"message_ref": message_ref, "recipient": recipient},
+            )
+        return result
+
+    def mail_admission(self, project_id: str, *, sender: str, idempotency_key: str) -> dict[str, Any] | None:
+        """The receipt of mail this sender queued under ``idempotency_key``, or None (W1067: send each once)."""
+
+        clean_project = component(project_id, field="project_id") if str(project_id or "").strip() else ""
+        receipt = self._read_mail_idempotency(clean_project, sender, str(idempotency_key))
+        if not receipt or receipt.get("admission") == "admitting":
+            return None  # an unfinished admission: sending again finishes it with the same row
+        return dict(receipt)
+
     def _write_mail_idempotency(
         self,
         project_id: str,
@@ -7910,6 +7987,8 @@ class SharedFieldStore:
                         "The mail idempotency key was already used for different content.",
                         status=409,
                     )
+                if receipt.get("admission") == "admitting":
+                    receipt = self._finish_remote_admission(clean_project, clean_sender, key, receipt)
                 return {**receipt, "replayed": True}
             message_id = new_id("mail")
             message_created_at = utc_now()
@@ -7969,52 +8048,17 @@ class SharedFieldStore:
                 "state": "pending",
                 "created_at": message_created_at,
             }
-            self._outbox.write_pending(row)
-            if (
-                clean_recipient in {"operator", "owner"}
-                and mail["kind"] == "reply"
-                and mail["reply_to"]
-            ):
-                self._write_operator_response(
-                    clean_sender,
-                    mail["reply_to"],
-                    {
-                        "worker_name": clean_sender,
-                        "message_ref": mail["reply_to"],
-                        "correlation_id": mail["correlation_id"],
-                        "outbox_id": outbox_id,
-                        "state": "queued",
-                        "created_at": row["created_at"],
-                    },
-                )
-            result = {
-                "message_id": message_id,
-                "message_ref": message_ref,
-                "outbox_id": outbox_id,
-                "delivery_route": "remote",
-                "delivery_status": "queued",
-                "content_hash": row["content_hash"],
-                "request_hash": request_hash,
-                "created_at": message_created_at,
-            }
+            # Admission is two writes, the outbox row and then the receipt. A stop between them let a retry mint
+            # a fresh source ref, which the board deduplicates separately (W1067 review of #1018). So the receipt
+            # is written first as "admitting" and holds the row: a retry republishes this same row, or finds it.
             self._write_mail_idempotency(
-                clean_project, clean_sender, key, result
+                clean_project, clean_sender, key,
+                {"admission": "admitting", "message_id": message_id, "message_ref": message_ref,
+                 "outbox_id": outbox_id, "request_hash": request_hash, "created_at": message_created_at,
+                 "row": row},
             )
-            if clean_project:
-                self._record_event_unlocked(
-                    clean_project,
-                    kind="mail.queued_remote",
-                    summary=(
-                        f"{mail['kind']} from {clean_sender} to {clean_recipient} "
-                        "was queued for its host relay."
-                    ),
-                    actor=clean_sender,
-                    work_ref=mail["work_ref"],
-                    metadata={
-                        "message_ref": message_ref,
-                        "recipient": clean_recipient,
-                    },
-                )
+            self._outbox.write_pending(row)
+            result = self._complete_remote_admission(clean_project, clean_sender, key, row, request_hash, message_id)
             advisory = self._body_advisory(str(mail.get("body") or ""))
             return {
                 **result,

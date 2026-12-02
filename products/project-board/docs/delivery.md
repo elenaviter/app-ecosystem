@@ -277,6 +277,19 @@ missing log line alone.
   assignment at the same ownership version, or the same mail under the same
   idempotency key from the same sender, is the same item.
 
+**A send is queued once, even across a crash.** Queuing remote mail writes a
+receipt and an outbox row. The receipt is written first, as "admitting", and
+holds the row. If the process stops before both are written, a retry under the
+same idempotency key finishes the same send instead of starting a second one:
+- the same row and the same source ref;
+- the row is published again only when the relay has not already taken it,
+  so a row it leased or sent is never put back;
+- then everything an ordinary send records: for a reply to the operator, the
+  record that lets the operator's message be settled, the final receipt and
+  the project event.
+
+Until it is finished, the send does not count as sent.
+
 **A send names exactly one recipient.** `pb worker send --recipient` takes
 one value. Giving it twice with different values is refused before anything is
 sent, so mail is never addressed silently to the last name only (W974). To
