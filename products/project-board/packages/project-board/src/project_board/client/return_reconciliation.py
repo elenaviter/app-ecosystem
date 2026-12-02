@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from ..contract.errors import DomainError
+from ..contract.operator_mail_contract import COORDINATOR_RECIPIENT
 from ..contract.refs import parse_ref
 from .io import atomic_write_json, component, content_hash, exclusive_lock, new_id, parse_utc, read_json, utc_now
 
@@ -175,7 +176,10 @@ class ReturnReconciliation:
             if not episode or correlation_id != PREFIX + episode["episode_id"]:
                 raise DomainError("field_return_episode_mismatch", "The request must name the current return episode.", status=409)
             binding = coordinator_binding(coordinator)
-            if recipient != binding["worker_name"]:
+            # Resolve the canonical role for the episode binding. The send
+            # path still passes the role to the board for delivery.
+            addressed_worker = binding["worker_name"] if recipient == COORDINATOR_RECIPIENT else recipient
+            if addressed_worker != binding["worker_name"]:
                 raise DomainError("field_return_coordinator_mismatch", "Address the current coordinator.", status=409)
             atomic_write_json(self.path, row)
             return {"episode_id": episode["episode_id"], "inventory_hash": episode["inventory_hash"],

@@ -706,11 +706,12 @@ attachments still use the normal leased read. Original creation time,
 transport expiry and lease expiry are different facts. A task deadline not
 supplied structurally is unknown until the worker reads its prose.
 
-Read current work items and assignments. Send the current coordinator one
-consolidated census with correlation `return-reconciliation:<episode_id>`.
-The client binds the request to the exact project, inventory and fresh
-coordinator identity/revision through the governed `project.coordinator.get`
-read. This binding applies to the returning worker's `send --kind request`;
+Read current work items and assignments. Send one consolidated census with
+`--recipient coordinator` and correlation `return-reconciliation:<episode_id>`.
+The client resolves the role for the episode binding through a fresh governed
+`project.coordinator.get` read. The Board routes the mail by role, and the
+checkpoint still checks the exact project, inventory and holder revision.
+This binding applies to the returning worker's `send --kind request`;
 the coordinator sends an ordinary `--kind reply` with the same correlation and
 the census request's exact local `--reply-to`. For a request routed from another
 host, the client resolves that local ref to the sender's source ref using the
