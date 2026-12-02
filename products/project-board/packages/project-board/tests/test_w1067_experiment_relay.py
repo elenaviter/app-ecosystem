@@ -53,12 +53,23 @@ def _request(correlation: str, kind: str = "provision", **extra: Any) -> dict[st
 class FakeExperiment:
     """The package's ``experiment provisions`` and ``experiment provision``: a request is open until answered."""
 
-    def __init__(self, requests: Sequence[dict[str, Any]], *, refuse: int = 0, timeout: str = "") -> None:
+    def __init__(self, requests: Sequence[dict[str, Any]], *, refuse: int = 0, timeout: str = "",
+                 root: Path | None = None, winner: dict[str, Any] | None = None) -> None:
         self.requests = list(requests)
         self.replies: dict[str, list[str]] = {}
         self.receipts: dict[str, Any] = {}
         self.refuse = refuse  # how many provision calls the package refuses first
         self.timeout = timeout  # "after_write": stores the reply, then times out; "before_write": times out first
+        self.root = root  # where the package keeps its stored replies (asks/<plan>/provision/<c>.reply.json)
+        self.winner = winner  # another valid reply that lands first, as a race between two ops-agent replies
+
+    def _store_reply(self, correlation: str, reply: dict[str, Any]) -> None:
+        if self.root is None:
+            return
+        folder = self.root / "asks" / "plan-1" / "provision"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{correlation}.reply.json").write_text(json.dumps(
+            {"schema": "project-mgmt.provision-reply/v1", "correlation": correlation, **reply}))
 
     def __call__(self, args: Sequence[str]) -> Any:
         if list(args) == ["provisions"]:
@@ -74,8 +85,20 @@ class FakeExperiment:
             self.timeout = ""
             raise timed_out
         correlation = args[1]
+        if self.winner is not None:
+            self._store_reply(correlation, self.winner)
+            self.replies[correlation] = [self.winner["kind"]]
+            self.winner = None
+            raise DomainError("work_relay_experiment_program_failed", "experiment provision exited with status 1.",
+                              status=502, details={"command": "provision", "exit_status": 1})
         assert correlation not in self.replies, f"{correlation} answered twice"
         self.replies[correlation] = list(args[2:])
+        stored = {"kind": args[2]}
+        if args[2] == "ready":
+            stored["receipt"] = json.loads(Path(args[3]).read_text(encoding="utf-8"))
+        elif len(args) > 3:
+            stored["reason"] = args[3]
+        self._store_reply(correlation, stored)
         if args[2] == "ready":
             self.receipts[correlation] = json.loads(Path(args[3]).read_text(encoding="utf-8"))
         if self.timeout == "after_write":
@@ -138,7 +161,8 @@ def _identity(worker: str) -> SimpleNamespace:
 
 
 def _relay(field, program, leased: dict | None = None):
-    args = SimpleNamespace(root="/runs/r1", message_ref=leased["message_ref"] if leased else "",
+    args = SimpleNamespace(root=str(program.root) if getattr(program, "root", None) else "/runs/r1",
+                           message_ref=leased["message_ref"] if leased else "",
                            lease_id=leased["lease"]["lease_id"] if leased else "")
     return cli._worker_experiment_relay(args, path=None, channel=None, field=field, identity=_identity(ME),
                                         project_id=PROJECT, program=program)
@@ -331,7 +355,7 @@ def test_a_package_failure_is_not_reported_as_a_refusal_and_the_lease_writes_lat
 
 def test_a_package_that_wrote_before_timing_out_is_reconciled_as_written(agents, tmp_path):
     me, ops = agents
-    program = FakeExperiment([_request("c-1")], timeout="after_write")
+    program = FakeExperiment([_request("c-1")], timeout="after_write", root=tmp_path / "run")
     _request_mail, leased_request = _request_at_ops(me, ops, program)
     _reply_mail, leased_reply = _reply_at_me(me, ops, leased_request, {"kind": "ready", "receipt": RECEIPT}, tmp_path)
 
@@ -543,3 +567,42 @@ def test_both_commands_are_registered():
 
 def test_subprocess_is_the_module_the_cli_runs():
     assert cli.subprocess is subprocess
+
+
+def test_another_reply_that_won_first_is_reported_as_already_answered_never_as_written(agents, tmp_path):
+    """codex-app@e-home (c541be81) P2: the request leaving the open list proves nothing; the package's stored
+    reply decides. Another valid reply landed between binding and this write-back."""
+
+    me, ops = agents
+    program = FakeExperiment([_request("c-1")], root=tmp_path / "run",
+                             winner={"kind": "failed", "reason": "capacity: 1 instance in use"})
+    _request_mail, leased_request = _request_at_ops(me, ops, program)
+    _reply_mail, leased_reply = _reply_at_me(me, ops, leased_request, {"kind": "ready", "receipt": RECEIPT}, tmp_path)
+
+    outcome = _relay(me, program, leased_reply)
+    assert (outcome["state"], outcome["reconciled"], outcome["stored_kind"]) == ("already_answered", True, "failed")
+    assert [row for row in _queued(me) if row["kind"] == "reply"] == []
+
+
+def test_the_refusal_hold_is_kept_per_sender_and_survives_concurrent_updates(tmp_path):
+    """P1: several agents share a host's field, and two running the same plan make the same correlations."""
+
+    import threading
+
+    me = _store(tmp_path / "me", ME)
+    a, b = cli._ExperimentSends(me, PROJECT, ME), cli._ExperimentSends(me, PROJECT, "claude-code-other")
+    a.record("exp-provision-c-1", "outbox_a")
+    b.record("exp-provision-c-1", "outbox_b")
+    assert a._load()["exp-provision-c-1"]["outbox_id"] == "outbox_a"
+    assert b._load()["exp-provision-c-1"]["outbox_id"] == "outbox_b"
+
+    def write(prefix):
+        for n in range(15):
+            a.record(f"exp-provision-{prefix}-{n}", f"outbox_{prefix}_{n}")
+
+    threads = [threading.Thread(target=write, args=(p,)) for p in ("x", "y", "z")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert len(a._load()) == 1 + 45  # no update lost

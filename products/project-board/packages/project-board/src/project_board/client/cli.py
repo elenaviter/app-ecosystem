@@ -4922,17 +4922,22 @@ def _worker_experiment_relay(
                 # not store it. Reconcile before saying anything: written if the request is no longer open;
                 # otherwise the failure stands, the ops agent is not told to correct anything, and this lease stays
                 # for a later try.
-                try:
-                    still_open = any(str(r.get("correlation") or "") == str(request["correlation"])
-                                     for r in relay.open_requests(program))
-                except DomainError:
+                # The request leaving the open list is not proof: another valid reply may have won. Only the
+                # package's stored reply decides: this reply (written), another one (already answered), or none
+                # readable (the original error stands).
+                stored = _stored_ops_reply(root, str(request["correlation"]))
+                if stored is None:
                     raise refused from None
-                if still_open:
-                    raise refused from None
+                clean = relay.checked_reply(request, reply)
+                same = stored.get("kind") == clean["kind"] and all(
+                    stored.get(name) == clean[name] for name in ("receipt", "reason") if name in clean)
                 return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
-                        "message_ref": message_ref, "state": "written", "reconciled": True,
-                        "correlation": str(request["correlation"]), "request_kind": str(request["kind"]),
-                        "instruction": "Settle this lease now; the run holds the reply."}
+                        "message_ref": message_ref, "state": "written" if same else "already_answered",
+                        "reconciled": True, "correlation": str(request["correlation"]),
+                        "request_kind": str(request["kind"]),
+                        **({} if same else {"stored_kind": str(stored.get("kind") or "")}),
+                        "instruction": ("Settle this lease now; the run holds this reply." if same else
+                                        "Settle this lease; the run holds another reply for this request.")}
             # The bound ops agent is told why (a fixed code, and sanitized paths for a secret), once per reply mail.
             # The request stays open, so a corrected reply (a new send, by its content) can still be written.
             fields = list((refused.details or {}).get("fields") or []) if refused.code == relay.SECRET_CODE else []
@@ -4961,6 +4966,25 @@ def _worker_experiment_relay(
             "instruction": "Settle this lease now; the run holds the reply."}
 
 
+def _stored_ops_reply(root: str, correlation: str) -> dict[str, Any] | None:
+    """The reply the package stored for one request (``asks/<plan>/provision/<correlation>.reply.json``), or None.
+
+    Read only to reconcile an uncertain package write; the package's own record is the proof (runner/opsagent.go
+    ``HandProvision``)."""
+
+    base = Path(root) / "asks"
+    if not base.is_dir():
+        return None
+    for path in sorted(base.glob(f"*/provision/{correlation}.reply.json")):
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if isinstance(value, dict) and str(value.get("correlation") or "") == correlation:
+            return value
+    return None
+
+
 class _ExperimentSends:
     """W1067 (b): which experiment requests this agent mailed, and which the board refused, per project.
 
@@ -4973,8 +4997,14 @@ class _ExperimentSends:
     MAX_WAIT_SECONDS = 6 * 3600
 
     def __init__(self, field: SharedFieldStore, project_id: str, sender: str) -> None:
+        from .io import component
+
         self.field, self.project_id, self.sender = field, project_id, sender
-        self.path = Path(field.control) / "experiment-relay" / f"{project_id}.json"
+        # Scoped like admission: per project and per sender (several agents share a host's field, and two running
+        # the same plan make the same correlations). Every update is a locked read and write of this one file.
+        self.path = (Path(field.control) / "experiment-relay" / component(project_id, field="project_id")
+                     / f"{component(sender, field='sender').lower()}.json")
+        self.lock = self.path.with_suffix(".lock")
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -4990,13 +5020,24 @@ class _ExperimentSends:
         atomic_write_json(self.path, dict(value))
 
     def record(self, key: str, outbox_id: str) -> None:
-        state = self._load()
-        entry = dict(state.get(key) or {})
-        entry.update(outbox_id=outbox_id, sent_at=utc_now())
-        state[key] = entry
-        self._save(state)
+        from .io import exclusive_lock
+
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with exclusive_lock(self.lock):
+            state = self._load()
+            entry = dict(state.get(key) or {})
+            entry.update(outbox_id=outbox_id, sent_at=utc_now())
+            state[key] = entry
+            self._save(state)
 
     def held(self, key: str) -> str:
+        from .io import exclusive_lock
+
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with exclusive_lock(self.lock):
+            return self._held(key)
+
+    def _held(self, key: str) -> str:
         from ..contract.refs import make_ref
         from .io import parse_utc
 
