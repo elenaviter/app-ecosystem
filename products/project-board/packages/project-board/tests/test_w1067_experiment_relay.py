@@ -642,3 +642,21 @@ def test_unusable_reply_evidence_keeps_the_original_failure(agents, tmp_path, ev
         _relay(me, program, leased_reply)
     assert failed.value.code == "work_relay_experiment_program_timeout"
     assert [row for row in _queued(me) if row["kind"] == "reply"] == []
+
+
+def test_an_oversized_or_non_regular_reply_record_is_no_proof(agents, tmp_path):
+    """codex-app@e-home (3e4b74e7) P2: the read is bounded on the opened handle, and only a regular file counts."""
+
+    root = tmp_path / "run"
+    folder = root / "asks" / "headings" / "provision"
+    folder.mkdir(parents=True)
+    request = _request("c-1")
+    record = {"schema": "project-mgmt.provision-reply/v1", "correlation": "c-1", "kind": "ready", "receipt": RECEIPT}
+    (folder / "c-1.reply.json").write_text(json.dumps({**record, "padding": "x" * (1024 * 1024)}))
+    assert cli._stored_ops_reply(str(root), request) is None  # over 1 MiB
+    (folder / "c-1.reply.json").unlink()
+    (folder / "c-1.reply.json").mkdir()  # not a regular file
+    assert cli._stored_ops_reply(str(root), request) is None
+    (folder / "c-1.reply.json").rmdir()
+    (folder / "c-1.reply.json").write_text(json.dumps(record))
+    assert cli._stored_ops_reply(str(root), request)["kind"] == "ready"

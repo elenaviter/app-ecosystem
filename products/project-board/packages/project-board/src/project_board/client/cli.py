@@ -4984,20 +4984,36 @@ def _stored_ops_reply(root: str, request: Mapping[str, Any]) -> dict[str, Any] |
     correlation = str(request.get("correlation") or "")
     if not relay._SAFE_ID.match(scope) or not relay._SAFE_ID.match(correlation):
         return None
-    current = Path(root)
-    for part in ("asks", scope, "provision", f"{correlation}.reply.json"):
-        current = current / part
+    limit = 1024 * 1024
+    # Opened part by part, each relative to the folder opened before it and never through a link, so the file
+    # checked is the file read; the read itself is capped on that same handle.
+    folders: list[int] = []
+    try:
+        folders.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
+        for part in ("asks", scope, "provision"):
+            folders.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folders[-1]))
+        handle = os.open(f"{correlation}.reply.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folders[-1])
         try:
-            info = current.lstat()
-        except OSError:
-            return None
-        if stat_module.S_ISLNK(info.st_mode):
-            return None
-    if not stat_module.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
+            if not stat_module.S_ISREG(os.fstat(handle).st_mode):
+                return None
+            data = b""
+            while len(data) <= limit:
+                chunk = os.read(handle, limit + 1 - len(data))
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(handle)
+    except OSError:
+        return None
+    finally:
+        for folder in reversed(folders):
+            os.close(folder)
+    if len(data) > limit:
         return None
     try:
-        value = json.loads(current.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        value = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
         return None
     if not isinstance(value, dict) or value.get("schema") != relay.REPLY_SCHEMA:
         return None
