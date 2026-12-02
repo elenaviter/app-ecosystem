@@ -345,6 +345,12 @@ disturb the work in hand, and a disk does not fill with forgotten copies
 | `<workspace>/rv/<item>-<alias>-<short sha>` | one worktree per review, returned-item check or tested merge, **detached** at the exact commit you examine: `git -C <workspace>/<alias> worktree add --detach <path> <sha>`. A review never moves anyone's branch. |
 | `<workspace>/scratch/<item>/<run>` | work files that are not git trees (reports, probes, payloads, logs), one run folder per job, made by `pb worker scratch --new`. Nothing else sits loose at the workspace root. |
 
+**An agent in several projects (W1060)** has one folder per project inside its own. `<agent folder>/` keeps what is common to the agent, and each further project's files block, clones, `wt/`, `rv/` and `scratch/` live in `<agent folder>/<project id>/`. There, `<workspace>` in the table above means that project folder, so the same item key or repository alias in two projects never collides. Operator, verbatim: "<root>/<alias>/ for that "common" use and <root>/<alias>/<project-A>/ AGENTS.md(A) clones wt/ rv/ scratch/ ... for per project ... this could be easily migrated from what we have now".
+
+- A further project uses its folder from the start. `pb worker context --project-ref <B>` names it as `workspace`.
+- Your first project stays in `<agent folder>/` until you move it, once: `pb worker workspace-migrate --project-ref <first project>` shows the plan, and `--apply` moves its clones, `wt/`, `rv/` and `scratch/` into `<agent folder>/<project id>/` and repairs every moved worktree link. It moves nothing while a worktree has uncommitted changes, a target name exists, or a live process (an agent session, a job) works in a moved path. Commit or park work, stop the other sessions using the folder, then apply. A failed move puts back what had moved; a failed repair is reported, and running the same command again repairs it.
+- Work in one project folder at a time, and name `--project-ref` on every project-scoped command.
+
 - **Nothing goes to a temporary or hidden folder outside the workspace.** A
   copy there is invisible to the person, and nothing cleans it up.
 - **Trees are not a buffer.** Keep only the trees work needs now: your current

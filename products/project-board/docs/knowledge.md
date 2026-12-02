@@ -111,6 +111,11 @@ these fields.
 | `invalid` | the stored location does not parse |
 | `unset` | the card names no location |
 
+`pb worker knowledge-projects` lists the same fields for every project this
+agent attends, and names under `servable` the ones whose package is on this
+machine (`present`): those are the projects one knowledge viewer here can
+serve, each at its `knowledge_local_path`.
+
 The installed package must be the release the card pins: an installed
 `<release>.postN` (the same content rebuilt) matches `<release>`. pb refuses
 by name otherwise:

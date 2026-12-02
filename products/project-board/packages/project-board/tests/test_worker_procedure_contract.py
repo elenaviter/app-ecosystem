@@ -147,7 +147,7 @@ def test_an_unrecorded_revision_skips_on_an_author_head_and_fails_for_the_merger
 def test_package_manifest_ships_every_reference_the_skill_opens() -> None:
     package = json.loads(_read("package.json"))
     skill = _read("SKILL.md")
-    assert package["revision"] == "2026.12.02.5"
+    assert package["revision"] == "2026.12.02.6"
     assert package["entrypoint"] == "SKILL.md"
     references = set(package["references"])
     # W563: coordinator.md and collaboration.md are indexes over one module
@@ -1849,12 +1849,25 @@ def test_knowledge_goes_to_the_journal_or_the_procedure_not_private_memory():
 
 
 
-def test_an_agent_attends_one_project_at_a_time():
-    # Operator confirmed 2026-09-26: the board refuses a link while the agent attends another project.
+def test_an_agent_attends_up_to_three_projects_of_its_owner():
+    # W1060 (operator, 2 Dec 2026): "when it join another project it should be again consent. i agree. new card";
+    # this replaces the 2026-09-26 one-project rule.
     skill = " ".join(_read("SKILL.md").split())
-    assert "An agent attends one project at a time" in skill
-    assert "several projects" not in skill
-    assert "several projects" not in " ".join(_read("references/project-workspace.md").split())
+    identity = " ".join(_read("references/identity-and-authorization.md").split())
+    workspace = " ".join(_read("references/project-workspace.md").split())
+    assert "An agent attends one project at a time" not in skill
+    assert "An agent attends up to three projects of its owner" in skill
+    assert "A coordinator attends only the project it coordinates" in skill
+    assert "field_project_ref_required" in skill
+    assert "## A Card per further project" in _read("references/identity-and-authorization.md")
+    assert "pb worker authorize <profile> --project-ref <B> --device" in identity
+    assert "project.worker.card_ready" in identity and "project.worker.card_confirm" in identity
+    assert "work_worker_project_card_required" in identity
+    assert "work_relay_project_card_unavailable" in identity
+    assert "two successive successful reads" in identity
+    assert "--forget" in identity and "never the person" in identity
+    assert "<agent folder>/<project id>/" in workspace
+    assert "pb worker workspace-migrate --project-ref <first project>" in workspace
 
 
 
