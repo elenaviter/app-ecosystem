@@ -4724,6 +4724,7 @@ class ProblemBoardHostRelayAdapter:
             self._sync_project_repositories(project)
             self._sync_project_card(project)
             self._sync_project_files(project, heartbeat)
+            self._sync_project_knowledge(project)
             return False
         if not project:
             return False
@@ -4747,6 +4748,7 @@ class ProblemBoardHostRelayAdapter:
         self._sync_project_repositories(project)
         self._sync_project_card(project)
         self._sync_project_files(project, heartbeat)
+        self._sync_project_knowledge(project)
         return True
 
     def _sync_project_files(self, project: Mapping[str, Any], heartbeat: Mapping[str, Any]) -> None:
@@ -4766,6 +4768,21 @@ class ProblemBoardHostRelayAdapter:
             goal=project.get("goal"),
             edit_allowed=allowed if isinstance(allowed, bool) else None,
             worker_name=self.config.worker_name,
+        )
+
+    def _sync_project_knowledge(self, project: Mapping[str, Any]) -> None:
+        """Keep the card's knowledge package section on this host (W1062, W1063).
+
+        ``knowledge_revision`` marks a board that sends the section; an older
+        board omits it and ``pb worker context`` reports no knowledge fields.
+        """
+
+        if "knowledge_revision" not in project:
+            return
+        self.field.sync_project_knowledge(
+            self.config.project_id,
+            knowledge=project.get("knowledge"),
+            revision=int(project.get("knowledge_revision") or 0),
         )
 
     def _sync_project_card(self, project: Mapping[str, Any]) -> None:

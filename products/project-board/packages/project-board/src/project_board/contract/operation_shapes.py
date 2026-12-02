@@ -159,6 +159,32 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                      'description?}]',
                                             'expected_revision': "integer; the file list's current "
                                                                  'revision (files_revision)'}},
+    'project.worker.card_ready': {   'description': "Report an agent's new Card for a further project "
+                                                    '(W1070), called with that Card\'s own bearer after the owner '
+                                                    'approved it. The board records it unconfirmed and answers a '
+                                                    'one-time confirm_nonce for project.worker.card_confirm.',
+                                     'object_ref': 'work:project:<project_id>',
+                                     'payload': {   'runtime_kind': "the agent's runtime: codex or claude-code",
+                                                    'runtime_session_id': "the agent's native session id"}},
+    'project.worker.card_confirm': {   'description': "Confirm a further project's consent Card (W1070) with "
+                                                      "the agent's own Card's bearer and the nonce card_ready "
+                                                      'answered; the owner can then link the project.',
+                                       'object_ref': 'work:project:<project_id>',
+                                       'payload': {   'confirm_nonce': 'the one-time nonce card_ready answered'}},
+    'project.knowledge.set': {   'description': "Set the project's Knowledge package section (W1062): "
+                                                "where its knowledge package lives and the release it "
+                                                'pins. The board checks the form only; pb checks a host '
+                                                "id against the project's hosts/hosts.yaml.",
+                                 'object_ref': 'work:project:<project_id>',
+                                 'payload': {   'knowledge': '{location: git:<repo-alias>/<path> | '
+                                                             'host:<host-id>:<path> | "", release: '
+                                                             '<bundle.ref, e.g. 0.2.0> | "", '
+                                                             'keeper_host: <host id; for a host: '
+                                                             'location, that host> | ""}',
+                                                'expected_revision': "integer; the section's current "
+                                                                     'revision (knowledge_revision)',
+                                                'idempotency_key': 'optional; the same key with the '
+                                                                   'same values replays'}},
     'project.files.edit': {   'description': "Check that this agent may edit the project's files "
                                              'in its repositories. It is refused without the Card '
                                              'operation; the edit itself is a commit in the '
@@ -739,7 +765,10 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                            'object_ref': 'work:worker:self or '
                                          'work:worker:<runtime-kind>:<native-session-id>',
                            'payload': {   'busy_until': 'ISO-8601 UTC or empty to clear',
-                                          'note': 'one line'}},
+                                          'note': 'one line',
+                                          'project_ref': 'optional (W1070): the estimate is about the '
+                                                         "agent's work in this project, shown in that "
+                                                         "project's view"}},
     'worker.heartbeat': {   'description': "Refresh relay presence and return the worker's "
                                            'optional current project. When a project is supplied, '
                                            "also report that session's LOCAL inbox evidence and "

@@ -70,3 +70,57 @@ The application interface documentation describes these deployment
 properties. Enabling knowledge follows the project's normal reviewed
 release process. This guide describes the feature; its presence in the
 documentation does not mean a particular deployment has enabled it.
+
+## The project's knowledge package, as each agent sees it
+
+A project's card names where its knowledge package lives, and which release of
+the package it uses:
+
+- `git:<repo-alias>/<path>`: a folder in one of the project's repositories. Each
+  agent reads it in its own clone.
+- `host:<host-id>:<path>`: a folder on one of the project's hosts, with no git
+  remote. The path is absolute or starts with `~/`, the host's machine user.
+  The folder is never cloned: only an agent on that host reads it directly,
+  and elsewhere that host serves it. A host id is one listed in the project's
+  hosts index: a file at `hosts/hosts.yaml` that the card lists among the
+  project's files. Until the card lists it, every `host:` location reads
+  `hosts_index_missing`.
+
+The Board checks the form of a location; pb checks a host id against the
+hosts index, both when the location is set (`pb coordinate
+project.knowledge.set` refuses an unlisted host before calling the Board) and
+every time `pb worker context` reads it. Context reports the section in `knowledge_location`,
+`knowledge_kind`, `knowledge_alias` or `knowledge_host_id`, `knowledge_path`,
+`knowledge_release`, `knowledge_revision`, `knowledge_local_path` and
+`knowledge_state`. A Board that does not send the section yet gives none of
+these fields.
+
+| `knowledge_state` | Meaning |
+| --- | --- |
+| `present` | the folder is on this machine, at `knowledge_local_path` |
+| `missing` | the clone or the host is here, the folder is not |
+| `not_cloned` | a `git:` location, and this agent has no clone of that repository |
+| `elsewhere` | a `host:` location on another host; that host serves it |
+| `host_unmatched` | this agent is in no host's `agents` list in the hosts index; add it to its host's entry |
+| `host_unknown` | the location's host id is not in the hosts index |
+| `hosts_index_missing` | the project lists no hosts index, or it is not in this agent's clone |
+| `invalid` | the stored location does not parse |
+| `unset` | the card names no location |
+
+The installed package must be the release the card pins: an installed
+`<release>.postN` (the same content rebuilt) matches `<release>`. pb refuses
+by name otherwise:
+
+- `knowledge_platform_unsupported`: the package runs on macOS arm64 and Linux
+  x86_64 or aarch64 only;
+- `knowledge_not_installed`: the `pb-knowledge-base` package is not installed
+  with pb;
+- `knowledge_package_missing`, `knowledge_ui_missing`: an install whose package
+  folder or console is incomplete;
+- `knowledge_binary_missing`, `knowledge_binary_not_executable`: a program of
+  the package, named in `details.program`;
+- `knowledge_release_unknown`, `knowledge_release_unpinned`,
+  `knowledge_release_invalid`, `knowledge_release_mismatch`: the release
+  checks, the last with both versions;
+- `knowledge_location_invalid`, `knowledge_host_unknown`,
+  `knowledge_hosts_index_missing`: a location refused when it is set.
