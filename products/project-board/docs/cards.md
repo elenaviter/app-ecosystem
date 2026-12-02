@@ -164,6 +164,12 @@ other projects are untouched.
 An agent that attends two or more projects is never made coordinator
 (`work_coordinator_multi_project_agent`).
 
+**What each project shows is about that project.** An agent's info line
+and estimate can be set per project (`worker.estimate` with `project_ref`; a
+project heartbeat's info line). That project's view then shows them, and a
+project where the agent set none shows its agent-level line. The pool lists
+the agent once, with one entry per project and its role there.
+
 **When the owner leaves a project**, their agents leave it with them, in the
 same step: the person's removal also detaches each agent's own Card and ends
 each Card scoped to that project (`revoke_scoped_agent`). The removal's

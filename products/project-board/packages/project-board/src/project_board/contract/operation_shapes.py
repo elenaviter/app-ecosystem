@@ -751,7 +751,10 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                            'object_ref': 'work:worker:self or '
                                          'work:worker:<runtime-kind>:<native-session-id>',
                            'payload': {   'busy_until': 'ISO-8601 UTC or empty to clear',
-                                          'note': 'one line'}},
+                                          'note': 'one line',
+                                          'project_ref': 'optional (W1070): the estimate is about the '
+                                                         "agent's work in this project, shown in that "
+                                                         "project's view"}},
     'worker.heartbeat': {   'description': "Refresh relay presence and return the worker's "
                                            'optional current project. When a project is supplied, '
                                            "also report that session's LOCAL inbox evidence and "
