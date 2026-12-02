@@ -398,7 +398,7 @@ class CardLinks:
                 return None
             except Exception as lost:  # noqa: BLE001 - unknown outcome: the caller resends under the same identity
                 LOG.warning("card link report outcome unknown link=%s state=%s error=%s",
-                            link.link_id, state, type(lost).__name__)
+                            link.link_id, state, type(lost).__name__, exc_info=True)
                 raise
             LOG.info("card link reported link=%s state=%s", link.link_id, state)
             return answer
