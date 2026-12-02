@@ -3650,6 +3650,7 @@ class SharedFieldStore:
         worker_name: str,
         *,
         check_interval_seconds: int = 30,
+        session_binding: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         worker = self.read_worker(worker_name)
         clean_name = str(worker.get("worker_name") or "")
@@ -3722,6 +3723,9 @@ class SharedFieldStore:
                 # Kept across listen, or an unlink between two receives is
                 # never told: every session start runs listen (rehearsal gap 7).
                 listener["observed_project_refs"] = list(previous["observed_project_refs"])
+            if session_binding is not None:
+                # This binding stays on the host, outside the listener wire view.
+                row["model_session_binding"] = dict(session_binding)
             row.update(listener=listener, updated_at=now)
             atomic_write_json(path, row)
             return self._session_with_presence(listener)
@@ -6858,15 +6862,11 @@ class SharedFieldStore:
             correlation_id=str(message.get("correlation_id") or ""),
             reply_to="", idempotency_key=idempotency_key,
         )
-        # Direct worker mail is always adjudicated by the board, even when
-        # the recipient is absent from this host's directory (W304).
-        direct = str(recipient or "").strip().lower()
-        if not project_id and direct not in {"operator", "owner", *ROLE_RECIPIENTS}:
-            return self.enqueue_remote_mail(**common, attachments=files)
-        resolution = self.resolve_mail_recipient(project_id, recipient)
-        if files or resolution["route"] == "remote":
-            return self.enqueue_remote_mail(**common, attachments=files)
-        return self.send_mail(**common)
+        # Every forward is adjudicated by the board (W1033); a role address
+        # still needs its project, which the local resolution refuses early.
+        if str(recipient or "").strip().lower() in ROLE_RECIPIENTS:
+            self.resolve_mail_recipient(project_id, recipient)
+        return self.enqueue_remote_mail(**common, attachments=files)
 
     def record_worker_mail_settlement(
         self, worker_name: str, *, message_ref: str
@@ -7835,16 +7835,6 @@ class SharedFieldStore:
             if not clean_project and requested_recipient not in {"operator", "owner"}
             else self.resolve_mail_recipient(clean_project, requested_recipient)
         )
-        if resolution["route"] != "remote" and not attachment_sources:
-            raise DomainError(
-                "field_mail_route_mismatch",
-                "The addressed worker belongs to this host; use the local route.",
-                status=409,
-                details={
-                    "recipient": resolution["worker_name"],
-                    "required_route": "local",
-                },
-            )
         clean_recipient = str(resolution["worker_name"])
         mail = {
             "kind": clean_kind,
@@ -10146,6 +10136,9 @@ class SharedFieldStore:
                     "host_kind": str(member.get("host_kind") or ""),
                     "pool_status": str(member.get("pool_status") or ""),
                     "presence": str(member.get("presence") or ""),
+                    **({"model_presence": member["model_presence"]} if member.get("model_presence") in (
+                        "online", "absent", "detached", "unknown"
+                    ) else {}),
                     # W26 line 7: a teammate's usage limit as its runtime
                     # last reported it; empty means not reported.
                     "limit_state": _team_limit_state(member.get("limit_state")),
@@ -13630,11 +13623,7 @@ class SharedFieldStore:
             "reply_to": str(payload.get("reply_to") or ""),
             "idempotency_key": replay_key,
         }
-        if resolution["route"] == "local":
-            replay = (self.enqueue_remote_mail(**common, attachments=attachments)
-                      if attachments else self.send_mail(**common))
-        else:
-            replay = self.enqueue_remote_mail(**common, attachments=attachments)
+        replay = self.enqueue_remote_mail(**common, attachments=attachments)
 
         with exclusive_lock(root / ".outbox.lock"):
             found = self._outbox.find(clean_id, worker_name=clean_worker)

@@ -7,12 +7,28 @@ import pytest
 
 from project_board.client import cli
 from project_board.client.return_reconciliation import ReturnReconciliation
+from project_board.client.io import content_hash
 from project_board.client.store import SharedFieldStore
 from project_board.contract.worker_identity import WorkerSessionIdentity
 from relay_helpers import two_channel_host
 
 PROJECT = "work:project:project-one"
 
+
+
+def _route(field, receipt):
+    """The board's delivery of one outbox mail (W1033); only server transport is a fixture."""
+    outbound = field._outbox.read(receipt["outbox_id"])
+    assert outbound["kind"] == "mail.route"
+    mail = deepcopy(outbound["payload"])
+    payload = {"mail": mail}
+    return field.materialize_control({
+        "ref": f"work:control:command-{receipt['outbox_id']}", "kind": "mail",
+        "project_ref": outbound["project_ref"], "sender": mail["sender"],
+        "recipient": mail["recipient"], "subject": mail["subject"],
+        "payload": payload, "payload_hash": content_hash(payload),
+        "sender_identity": {"kind": "worker", "label": mail["sender"]},
+    })
 
 @pytest.mark.parametrize("coordinator_also_returning", [False, True])
 def test_cli_census_request_coordinator_reply_and_explicit_confirmation(
@@ -76,19 +92,23 @@ def test_cli_census_request_coordinator_reply_and_explicit_confirmation(
                   "--correlation-id", signal["correlation_id"], "--subject", "Return census",
                   "--body", "One old request, original date preserved; current assignment checked. Which work remains?",
                   "--idempotency-key", "return-census-one")
+    # W1033: same-host worker mail is adjudicated by the board too; only its transport is a fixture.
+    assert request["delivery_route"] == "remote"
+    local_request = _route(field, request)
     coordinator_input = run(coordinator, "receive")
-    assert request["message_ref"] in {i["message"]["message_ref"] for i in coordinator_input["items"]}
+    assert local_request["message_ref"] in {i["message"]["message_ref"] for i in coordinator_input["items"]}
 
     # Regression: the draft applied the requester's request_context to this
     # coordinator reply, refusing it with field_return_episode_mismatch.
     reply = run(coordinator, "send", "--project-ref", PROJECT,
                 "--recipient", requester.worker_name, "--kind", "reply",
-                "--correlation-id", signal["correlation_id"], "--reply-to", request["message_ref"],
+                "--correlation-id", signal["correlation_id"], "--reply-to", local_request["message_ref"],
                 "--subject", "Current resume list", "--body", "The current resume list is empty. The old request is superseded; record its obsolete disposition.",
                 "--idempotency-key", "return-decision-one")
+    local_reply = _route(field, reply)
     selected = run(requester, "receive", "--project-ref", PROJECT,
                    "--correlation-id", signal["correlation_id"], "--sender", coordinator.worker_name)
-    [decision] = [i["message"] for i in selected["items"] if i["message"]["message_ref"] == reply["message_ref"]]
+    [decision] = [i["message"] for i in selected["items"] if i["message"]["message_ref"] == local_reply["message_ref"]]
     assert decision["reply_to"] == request["message_ref"]
     run(requester, "settle", "--project-ref", PROJECT, "--message-ref", decision["message_ref"],
         "--lease-id", decision["lease"]["lease_id"], "--outcome", "acknowledged")
@@ -97,12 +117,12 @@ def test_cli_census_request_coordinator_reply_and_explicit_confirmation(
         "--lease-id", old["lease"]["lease_id"], "--outcome", "obsolete",
         "--summary", "Current coordinator decision records an empty resume list; old request superseded.")
     confirmed = run(requester, "return-confirm", "--project-ref", PROJECT,
-                    "--episode-id", signal["episode_id"], "--decision-message-ref", reply["message_ref"])
+                    "--episode-id", signal["episode_id"], "--decision-message-ref", decision["message_ref"])
     assert confirmed["state"] == "confirmed"
     assert ReturnReconciliation(field, requester.worker_name).signals() == []
     assert reads == [requester.runtime_session_id, requester.runtime_session_id]
     replay = run(requester, "return-confirm", "--project-ref", PROJECT,
-                 "--episode-id", signal["episode_id"], "--decision-message-ref", reply["message_ref"])
+                 "--episode-id", signal["episode_id"], "--decision-message-ref", decision["message_ref"])
     assert replay["replayed"] is True
     assert replay["confirmed_at"] == confirmed["confirmed_at"]
     if coordinator_also_returning:

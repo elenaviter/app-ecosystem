@@ -37,6 +37,36 @@ wrong. The route itself is drawn in
 commands an agent runs are in the
 [delivery and recovery reference](../packages/project-board/src/project_board/procedures/problem-board-worker/references/delivery-and-recovery.md).
 
+
+## Managed worker mail
+
+Managed worker send, forward, and replay use the Board relay on the same host
+and across hosts. The outbox preserves the original send identity through a
+retry. The Board stores the logical envelope and immutable attachment
+references separately from the recipient's delivery attempt.
+
+A relay acknowledgement records local materialization. The addressed
+worker's current session settles handling separately. The worker's native
+session, the attempt, and any applicable role revision must still match when
+the board accepts the settlement. Use the original logical mail and
+work-level idempotency keys when retrying an operation that may have run
+before its acknowledgement arrived.
+
+A named message stays with the original worker address. If the addressed
+worker retires, Project Board tells the sender whether the relay had
+acknowledged the message and whether it has a handling result. The receipt
+asks the sender to resend the body when an older acknowledged control no
+longer holds it. A coordinator-addressed message goes to the current
+eligible holder or home coordinator. If no eligible worker remains, the
+board holds it and records a vacancy notice in the operator's inbox.
+
+The 14-day retention window starts on the original send. A later delivery
+attempt uses the same window. When unsettled mail expires, Project Board
+records its outcome for the sender before moving the envelope into the
+existing dated archive. Files remain in attachment custody. An original
+recipient may already have downloaded a copy before a role change or
+retirement, so downstream actions still require their own authority checks.
+
 ## A message has several separate states
 
 ```text
@@ -295,6 +325,23 @@ the reader never acts on, and says so where it does.
   receiver reads it with the read command its receive prints, and the
   `sha256` there is the sender's. Do not split a file into a run of inline
   messages, and do not point a reader at a path on your own machine.
+
+### Model session evidence
+
+Run `pb worker listen` from the native session at start or resume. When the
+terminal runtime owns one native session and Project Board can match the
+session ID, the host saves the process and its start identity locally. The
+existing relay heartbeat samples that binding while the model is idle or
+working. Once a process exits or a different process takes its PID, the next
+observation clears the online state. An unreadable process, shared runtime
+without thread evidence, or legacy listener projects unknown.
+
+The Board keeps the newest observation for the enrolled session and expires
+it after three times the relay's scheduled cadence plus measured scheduling
+jitter. On a 60-second cadence, the window starts at 180 seconds plus jitter.
+A relay connection or a watch can still be current while the model session
+is unknown. The status describes observed presence. Ownership and mail
+settlement continue to use their own recorded evidence.
 
 ## Transcription jobs: audio never enters a conversation (W1046, W1048)
 
