@@ -30,7 +30,7 @@ from typing import Any, Iterable, Mapping
 import yaml
 
 from ..contract.errors import DomainError
-from .knowledge_location import HOSTS_INDEX, PACKAGE_HOSTS_INDEX, parse_location
+from .knowledge_location import HOSTS_INDEX, PACKAGE_DATA, PACKAGE_HOSTS_INDEX, parse_location
 from .project_area import INSTRUCTIONS, PROJECT_AREA
 
 NOTE = "moved from the project card's files (W1066)"
@@ -112,9 +112,9 @@ def _git(clone: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=str(clone), check=True, capture_output=True, text=True).stdout
 
 
-def _namespace(data: Path) -> str:
+def _namespace(project_root: Path) -> str:
     try:
-        value = yaml.safe_load((data / "project.yaml").read_text(encoding="utf-8")) or {}
+        value = yaml.safe_load((project_root / "project.yaml").read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
         return "knowledge"
     knowledge = value.get("knowledge") if isinstance(value, dict) else None
@@ -165,7 +165,8 @@ def plan_migration(workspace: str, files: Mapping[str, Any], knowledge: Mapping[
                       "A package in a folder on one host is readable there only, so its project keeps the card's "
                       "files (W1066 amendment 1).", location=location)
     clone = Path(workspace) / parsed.alias
-    data = clone / parsed.path
+    project_root = clone / parsed.path
+    data = project_root / PACKAGE_DATA   # the knowledge root (W1082 finding 1)
     if not (clone / ".git").exists() or not data.is_dir():
         raise refused("work_relay_knowledge_migration_package_not_here",
                       "The package's folder is not in this agent's clone; clone and pull the repository first.",
@@ -175,7 +176,7 @@ def plan_migration(workspace: str, files: Mapping[str, Any], knowledge: Mapping[
         refusals.append({"path": str(TREE / "node.md"), "reason": "package_tree_missing"})
     if _git(clone, "status", "--porcelain", "--", parsed.path).strip():
         refusals.append({"path": parsed.path, "reason": "package_tree_dirty"})
-    namespace = _namespace(data)
+    namespace = _namespace(project_root)
     rows = [row for row in files.get("files") or [] if isinstance(row, Mapping)]
     if not rows:
         raise refused("work_relay_knowledge_migration_no_files", "The card lists no project files to move.")
