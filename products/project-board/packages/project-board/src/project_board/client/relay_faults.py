@@ -241,6 +241,16 @@ def pending_relay_faults(
     return records
 
 
+def relay_fault_may_be_armed(config_path: str | Path, *, worker_name: str) -> bool:
+    """Whether this worker has a fault file at all: no lock, no read.
+
+    The hot path after every answered mutation asks this first, so with no
+    fault armed it costs one existence check.
+    """
+
+    return _fault_path(config_path, worker_name).exists()
+
+
 def consume_relay_fault(
     config_path: str | Path,
     *,
@@ -295,6 +305,7 @@ __all__ = [
     "RELAY_FAULT_SCHEMA",
     "clear_relay_fault",
     "consume_relay_fault",
+    "relay_fault_may_be_armed",
     "inject_relay_fault",
     "pending_relay_faults",
 ]
