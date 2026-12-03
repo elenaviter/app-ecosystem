@@ -740,3 +740,46 @@ def test_card_governs_fences_files_revision_location_and_repository():
     assert not governs()
     card.revision, card.location = 7, "git:apps/projects/other"
     assert not governs()
+
+
+def test_a_view_exposed_by_a_failed_publish_keeps_a_full_retention_interval(world, monkeypatch):
+    """Review of #1065 at 05058e12: a view the workspace refers to is never pruned within a retention interval of
+    its exposure, even when marking it current fails and a later refresh moves on."""
+
+    view_a = _block(world, lambda: _snapshot(world)) and _current(world)
+    commit_b = _commit(world.seed, {"projects/demo/data/wiki/project/rules.md": "---\nsummary: v2\n---\n"}, "B")
+    _block(world, lambda: _snapshot(world))
+    project_state = world.workspace / ".pb" / "context" / "demo"
+    a_root = project_state / view_a
+    assert (a_root / ".replaced").is_file()
+    past = time.time() - cv.CONTEXT_KEEP_SECONDS - 60
+    os.utime(a_root / ".replaced", (past, past))
+    os.utime(a_root, (past, past))
+    # Upstream goes back to A, and marking A current fails after the workspace already refers to it.
+    _git("push", "-q", "-f", "origin", f"{world.newest}:main", cwd=world.seed)
+    real = cv._mark_current
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(cv, "_mark_current", denied)
+    assert _block(world, lambda: _snapshot(world))["code"] == "core_view_publish_failed"
+    assert _link(world).resolve().is_relative_to(a_root.resolve())
+    # A later successful refresh back to B must not prune A, which a session may have loaded during the switch.
+    monkeypatch.setattr(cv, "_mark_current", real)
+    _git("push", "-q", "-f", "origin", f"{commit_b}:main", cwd=world.seed)
+    _block(world, lambda: _snapshot(world))
+    assert _current(world) != view_a
+    assert (a_root / "projects" / "demo" / "data" / "skills" / "coordinator" / "project" / "route-work"
+            / "SKILL.md").is_file()
+
+
+def test_a_view_that_cannot_be_protected_is_never_exposed(world, monkeypatch):
+    def denied(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(cv, "protect_context", denied)
+    state = _block(world, lambda: _snapshot(world))
+    assert state["code"] == "core_view_snapshot_failed"
+    text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "@.pb/" not in text and not _link(world).is_symlink()

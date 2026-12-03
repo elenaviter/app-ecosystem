@@ -805,6 +805,20 @@ def _build_view(archive: bytes | None, project_state: Path, commit: str, target:
         shutil.rmtree(building, ignore_errors=True)
 
 
+def protect_context(view: CoreContext) -> None:
+    """Keep ``view`` safe from pruning for a full retention interval from now, before anything refers to it.
+
+    Review of #1065: the workspace's instructions and links may point at ``view`` before (or without) it becoming
+    current, so its retention runs from this exposure: any old replacement mark is cleared and its time is renewed,
+    under the project's lock so no prune runs in between.
+    """
+
+    project_state = view.view_root.parent
+    with _locked(project_state / ".lock"):
+        (view.view_root / ".replaced").unlink(missing_ok=True)
+        os.utime(view.view_root)
+
+
 def publish_context(view: CoreContext) -> None:
     """Make ``view`` the current one and prune replaced views, under the project's lock.
 
@@ -1085,6 +1099,6 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 __all__ = [
     "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
     "PUBLISH_ACTION", "CoreContext", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
-    "context_lock", "context_snapshot", "directory_lock", "core_location", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
+    "context_lock", "context_snapshot", "directory_lock", "core_location", "protect_context", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
     "project_config", "serves_some_core", "tool_arguments", "with_input",
 ]

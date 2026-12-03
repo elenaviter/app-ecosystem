@@ -8847,7 +8847,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
 
     from .core_skills import SkillLinks, core_skills, ensure_skill_links, remove_skill_links, render_skills
     from .project_area import read_area_at
-    from .relay_core_view import CoreViewError, publish_context
+    from .relay_core_view import CoreViewError, protect_context, publish_context
     from .workspace_instructions import (
         ensure_project_files_block, render_package_absent_body, render_package_body,
         render_package_uninitialized_body,
@@ -8882,6 +8882,16 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
             log.warning("pb worker context step=publish code=core_context_superseded project=%s location=%s",
                         project_id, location)
             return superseded
+        if view is not None:
+            # Review of #1065: protect the view before anything in the workspace refers to it, so a later prune
+            # can never remove a view these instructions or links exposed; if that fails, nothing is exposed.
+            try:
+                protect_context(view)
+            except OSError as exc:
+                code, step, view = "core_view_snapshot_failed", "publish", None
+                body = render_package_absent_body(
+                    location=location, state="snapshot", code=code,
+                    reason=f"this machine could not keep the Core's context view ({type(exc).__name__}).")
         if view is not None:
             local_root = PurePosixPath(os.path.relpath(view.data_root, workspace))
             area = read_area_at(view.data_root, local_root)
