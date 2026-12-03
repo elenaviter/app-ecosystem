@@ -175,3 +175,21 @@ def test_the_owner_key_only_flag_is_kept_for_old_scripts():
     help_text = cli.build_parser().format_help()
     args = cli.build_parser().parse_args(["worker", "push", "--owner-key-only", "--", "origin", "main"])
     assert args.owner_key_only is True and isinstance(help_text, str)
+
+
+def test_each_push_refusal_names_its_code_to_the_person_and_logs_it_with_the_step(tmp_path, monkeypatch, capsys, caplog):
+    """Review of #1047 (the 20:46Z rule): the person and the log carry the same code; the log has step=push."""
+
+    import logging
+
+    deploy, clone = _setup(tmp_path, monkeypatch, code="http_502", availability=True)
+    _git("remote", "set-url", "origin", "git@github.com:example-org/app-ecosystem.git", cwd=clone)
+    with caplog.at_level(logging.WARNING, logger=cli.__name__):
+        assert _push() == 2
+        assert cli._push_command(SimpleNamespace(git_args=["--", "nowhere", "main"])) == 2  # noqa: SLF001
+        assert cli._push_command(SimpleNamespace(git_args=["--", "--repo=git@github.com:o/r.git", "main"])) == 2  # noqa: SLF001
+    err = capsys.readouterr().err
+    for code in ("work_push_not_https", "work_push_remote_unknown", "work_push_repo_option"):
+        assert f"({code})" in err, code
+        assert any(f"pb push refused step=push code={code}" in r.getMessage() for r in caplog.records), code
+    assert _branch(deploy) == ""

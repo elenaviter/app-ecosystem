@@ -50,7 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from .github_key import clone_config
+from .github_key import _github_host, clone_config
 from .workspace_report import comparable_url
 
 CONNECT_STATES = ("reachable", "needs_github_grant", "unreachable", "left_unchanged")
@@ -138,14 +138,19 @@ def local_path(url: str) -> str:
 
 
 def github_repository(url: str) -> str:
-    """``owner/name`` of a github.com URL, as the card spells it; empty for any other remote."""
+    """``owner/name`` of a github.com URL, as the card spells it; empty for any other remote.
+
+    W1098 review: the old ``github-<alias>`` SSH alias names a GitHub repository too (as in
+    ``github_key.repository_name``), so such a card row is gated on the key and cloned over HTTPS, never
+    through the alias's deploy key.
+    """
 
     text = str(url or "").strip()
     match = _URL_FORM.match(text) or _SCP_FORM.match(text)
     if not match:
         return ""
     host, path = (match.group(2), match.group(3)) if match.re is _URL_FORM else (match.group(1), match.group(2))
-    if host.lower() != "github.com":
+    if not _github_host(host):
         return ""
     path = path.strip("/")
     if path.endswith(".git"):
@@ -164,8 +169,6 @@ class Machine:
     def ssh_config(self) -> Path:
         return self.ssh_dir / "config"
 
-    def grant_title(self) -> str:
-        return f"{self.host_id} agents"
 
 
 class Connector:
@@ -198,6 +201,7 @@ class Connector:
         self.helper = helper
         self.alias_name = alias_name
         self._key_state: dict[str, str] = {}
+        self._key_codes: dict[str, str] = {}
         self.commit_email = ""
         # W762: the Card's GitHub account, stamped with the project in each clone.
         self.account = ""
@@ -218,6 +222,7 @@ class Connector:
                     token = self.github_key(repo)
                 except Exception as exc:  # noqa: BLE001 - GitHubKeyRefused and transport failures alike
                     self._key_state[repo] = str(getattr(exc, "message", "") or exc)
+                    self._key_codes[repo] = str(getattr(exc, "code", "") or type(exc).__name__)
                 else:
                     self._key_state[repo] = "ready"
                     self.commit_email = self.commit_email or str(getattr(token, "commit_email", "") or "")
@@ -350,7 +355,6 @@ class Connector:
         branch = str(repository.get("branch") or "").strip()
         folder = self.workspace / alias
         repo = github_repository(url)
-        alias_url = f"github-{alias}:{repo}.git" if repo else ""
 
         def row(state: str, reason: str = "", **extra: Any) -> dict[str, Any]:
             return {"alias": alias, "url": url, "state": state, "reason": reason, **extra}
@@ -380,10 +384,12 @@ class Connector:
                 origin_url = found.stdout.strip() if found.returncode == 0 else ""
                 if origin_url and not origin_url.startswith("https://"):
                     extra["origin"] = "ssh_not_used"
-            LOGGER.warning("connect-project needs grant alias=%s repository=%s project=%s code=needs_github_grant "
-                           "key=%s", alias, repo, self.project_ref or "-", key or "-")
+            key_code = self._key_codes.get(repo, "") or ("no_github_key" if key else "")
+            # The operator's 20:46Z rule: codes and ids only, never the key's free text.
+            LOGGER.warning("connect-project refused step=connect_project code=needs_github_grant key_code=%s alias=%s "
+                           "repository=%s project=%s", key_code or "-", alias, repo, self.project_ref or "-")
             return row("needs_github_grant", grant_step(self.project_ref, key), report_reason=NEEDS_GRANT_REASON,
-                       **extra)
+                       github_key_code=key_code, **extra)
         if key == "ready" and not exists:
             # W371: a new clone goes over HTTPS with the owner's GitHub key.
             https_url = f"https://github.com/{repo}.git"
@@ -408,13 +414,12 @@ class Connector:
             if key == "ready":
                 # W371 review: the helper answers https://github.com only, so an
                 # SSH origin kept pushing with the deploy key. With the owner's key
-                # ready, origin (fetch and push) goes over HTTPS; SSH stays only
-                # where the key does not answer.
+                # ready, origin (fetch and push) goes over HTTPS (W1098: never SSH).
                 return self._update_over_key(folder, origin, repo, branch, row)
         else:
-            # Project-workspace step 2: a new clone goes through github-<alias> when it resolves to github.com.
-            source = alias_url if repo and self._resolve(alias)[0] == "github.com" else url
-        through_alias = bool(alias_url) and source == alias_url
+            # W1098: only a repository that is not on GitHub reaches here (a GitHub one needs the key, above).
+            source = url
+        through_alias = False
         if not self._answers(source, through_alias=through_alias):
             return row("unreachable", "The remote did not answer and is not on GitHub: ask the operator for access.")
         return self._clone_or_update(folder, source, branch, exists=exists, through_alias=through_alias, row=row)
@@ -430,11 +435,15 @@ class Connector:
         if switched:
             # W1098: no SSH route is kept aside; pushes go over HTTPS with the key only.
             self._git(["remote", "set-url", "origin", https_url], folder)
+        # An old deploy-key remote left by an earlier pb is removed, so no plain `git push` can use it.
+        removed_deploykey = self._git(["remote", "remove", "deploykey"], folder).returncode == 0
         # A push URL of its own would keep pushes on the old route.
         self._git(["config", "--unset-all", "remote.origin.pushurl"], folder)
         result = self._clone_or_update(folder, https_url, branch, exists=True, through_alias=False, row=row)
         if result.get("state") == "reachable":
             result = {**result, "route": "github_key"}
+        if removed_deploykey:
+            result = {**result, "deploykey_removed": True}
         return {**result, "origin_switched": "ssh_to_https"} if switched else result
 
     def _clone_or_update(

@@ -56,10 +56,9 @@ Every step, in the order it happens:
 | 7, at 12 | **operator** (each agent's owner) | give each grant a `needs_github_grant` row names, in Connection Hub; on an older host, remove old deploy keys (cleanup only) | only the owner gives their key to their agents |
 | 7 | **the person** (each agent's owner) | link GitHub on My Card (**Set up GitHub** on their card on the board), set their commit email there, and install the GitHub App on each repository owner | the key is theirs; agents act as them |
 | 7 | host agent | run `pb worker connect-project` and read `github_key: ready` per repository | routine |
-| 7 | **operator**, fallback only | only when an owner has no GitHub key: a machine account's token pasted once, unseen, into `gh` for this user | the identity and its token are the operator's |
 | 8 | either | one empty workspace per agent | routine |
 | 9 | host agent | write one start script per agent, then start one `tmux` session per agent with it | routine |
-| 9 | **operator** decides, host agent applies it | approve unattended command mode: Claude Code's one-time bypass warning or Codex's `--ask-for-approval never` policy | it is the operator's risk decision; the host user and repository deploy keys remain the boundary |
+| 9 | **operator** decides, host agent applies it | approve unattended command mode: Claude Code's one-time bypass warning or Codex's `--ask-for-approval never` policy | it is the operator's risk decision; the host user and the owners' per-project GitHub keys remain the boundary |
 | 9, existing agents | **coordinator** announces the window, host agent moves one agent at a time | move an agent set up before 2026-09-25 to `~/.kdcube/pb/workspaces/<alias>` with its conversation, memory and worktrees, or roll it back | the operator ruled it (2026-09-26); it stops each agent briefly |
 | 10 | the agent, inside its session | enroll and report the profile to authorize | routine |
 | 11 | **operator** | approve each agent's Card, with a code, in a browser on any device | the agent acts in the operator's name |
@@ -141,7 +140,7 @@ before anything changes:
 | `tmux` on the host | installed by whoever administers the machine | step 9 runs each agent in it. It is a system package, so a user-level install cannot provide it. |
 | **teammates who may write to these agents** | `*` (the default), any agent that shares a project with them, or named workers such as the coordinator | the host's receiver policy (`receiver_policy.allowed_peer_workers`). `pb setup` writes `*` (operator ruling, 2026-09-26); step 3 narrows it only when the operator chose named workers or none. The board lets an agent in a shared project address them, and, while one of them attends no project, anyone who knows its exact stable name (never its alias) may send it a request, reply or ping; so `*` means "my project teammates, and whoever knows a new agent's id before it joins". It grants no access to anything: it decides whose mail reaches these agents. The operator's own messages reach them either way. |
 | **how the client is installed** | a published `project-board` version (for example `2026.9.26.1900`), or an exact App Ecosystem commit | step 2. A published release is one version from the package index, the default for a machine that only runs agents; exact commits are for a machine of the team that builds Project Board, or before a release is published (W304 U2). |
-| **GitHub access** | each agent's owner links GitHub on their My Card for the project, sets their commit email there, and the deployment's GitHub App is installed on each repository owner ([GitHub access for agents](repo:app-ecosystem/products/project-board/docs/github.md)) | agents push, open pull requests and post review verdicts as their owner, over HTTPS with `pb worker git-credential` and `pb worker gh`; nothing is signed in on the machine. A machine account (for example `kdcube-agents`) signed in to `gh`, and deploy keys (step 7), are the fallback, only for an owner with no key. |
+| **GitHub access** | each agent's owner links GitHub on their My Card for the project, sets their commit email there, and the deployment's GitHub App is installed on each repository owner ([GitHub access for agents](repo:app-ecosystem/products/project-board/docs/github.md)) | agents push, open pull requests and post review verdicts as their owner, over HTTPS with `pb worker git-credential` and `pb worker gh`; nothing is signed in on the machine. There is no fallback: no machine account and no deploy key (step 7). |
 
 **Repositories are not a host decision.** They belong to the project: the
 operator sets them on the project card (Team, project card, repositories), and
@@ -652,21 +651,10 @@ nothing was pushed through the deploy key or another credential"); retry when
 the key answers. A refusal (not_attending, card_denies, github_not_linked…)
 fails the same way. Nothing ever falls back to a deploy key or SSH (W1098).
 
-**Fallback, only for an owner with no GitHub key:** `gh` signed in once for
-this Linux user with a machine account. The **operator** creates the token (a
-classic token with `repo` and `read:org`, or a fine-grained one with contents
-and pull requests on the card's repositories) and pastes it without it being
-shown or saved in the shell history:
-
-```bash
-read -rs T && printf '%s\n' "$T" | gh auth login --with-token; unset T
-gh auth status                  # Logged in … (keyring)
-```
-
-The **host agent** then checks write access on each repository on the card:
-`gh repo view <owner>/<repo> --json viewerPermission` reads `WRITE` or `ADMIN`.
-That token lives in the user's keyring, never in a file or an environment
-variable.
+**No machine account** (W1098; the operator, 2 Dec 2026: "ohh yes remove that
+backdoor"): `gh` is never signed in with a machine account for agents. An owner
+with no GitHub key links GitHub on My Card; until then their agents cannot push
+or open pull requests, and say so with the grant step.
 
 **Card edits on the coordinator's machine.** A project-file edit made on the
 card is applied by the coordinator's relay, a service (a LaunchAgent on macOS,

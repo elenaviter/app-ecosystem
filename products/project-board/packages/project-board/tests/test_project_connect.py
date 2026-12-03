@@ -79,7 +79,7 @@ class GitHub:
         if not url and args[0] in {"fetch", "ls-remote", "remote"} and args[:2] != ["remote", "get-url"] and args[:2] != ["remote", "set-url"]:
             origin = _REAL_RUN(["git", "remote", "get-url", "origin"], cwd, timeout, env).stdout.strip()
             url = origin if _GITHUB_URL.match(origin) else ""
-        if not url or args[:2] == ["remote", "set-url"]:
+        if not url or args[:2] in (["remote", "set-url"], ["remote", "remove"]):
             return _REAL_RUN(argv, cwd, timeout, env)
         code = 0 if self.answers(url) else 128
         if code == 0 and args[0] == "clone":
@@ -609,3 +609,39 @@ def test_clone_and_fetch_get_the_transfer_limit_and_status_checks_the_short_one(
     assert limits["clone"] == project_connect.TRANSFER_TIMEOUT_SECONDS == 1800.0
     assert limits["fetch"] == 1800.0
     assert limits["status"] == limits["checkout"] == 15.0
+
+
+@pytest.mark.parametrize("url", ["git@github-applications:example-org/applications.git",
+                                 "ssh://git@github-applications/example-org/applications.git"])
+def test_a_card_row_on_the_old_ssh_alias_is_gated_on_the_key_too(tmp_path, url, caplog):
+    """Review of #1047: a github-<alias> URL names a GitHub repository; without the key it is needs_github_grant,
+    never cloned through the alias's deploy key, even when that alias would answer."""
+
+    assert project_connect.github_repository(url) == "example-org/applications"
+    github = KeyedGitHub({"example-org/applications": _remote(tmp_path / "remotes", "applications")})
+    github.granted.add("example-org/applications")   # the alias's deploy key would answer
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    connector = Connector(_machine(tmp_path), workspace, run=github, github_key=_key(github, []), helper=HELPER,
+                          alias_name=ALIAS, project_ref="work:project:beta")
+    with caplog.at_level("WARNING", logger=project_connect.LOGGER.name):
+        row = connector.connect({"alias": "applications", "url": url})
+    assert row["state"] == "needs_github_grant" and row["github_key_code"] == "github_not_linked"
+    assert not (workspace / "applications").exists()
+    line = next(r.getMessage() for r in caplog.records if "connect-project refused" in r.getMessage())
+    assert "step=connect_project code=needs_github_grant key_code=github_not_linked" in line
+    assert "not connected GitHub" not in line, "codes and ids only, never the key's free text"
+
+
+def test_an_old_deploykey_remote_is_removed_when_origin_moves_to_https(tmp_path):
+    github = KeyedGitHub({"example-org/app-ecosystem": _remote(tmp_path / "remotes", "app-ecosystem")})
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    clone = _old_ssh_clone(github, workspace, "app-ecosystem", "example-org/app-ecosystem")
+    subprocess.run(["git", "remote", "add", "deploykey", "git@github.com:example-org/app-ecosystem.git"],
+                   cwd=str(clone), check=True)
+    github.keyed.add("example-org/app-ecosystem")
+    row = Connector(_machine(tmp_path), workspace, run=github, github_key=_key(github, []), helper=HELPER,
+                    alias_name=ALIAS).connect({"alias": "app-ecosystem", "url": "git@github.com:example-org/app-ecosystem.git"})
+    assert row["deploykey_removed"] is True
+    assert subprocess.run(["git", "remote", "get-url", "deploykey"], cwd=str(clone), capture_output=True).returncode != 0

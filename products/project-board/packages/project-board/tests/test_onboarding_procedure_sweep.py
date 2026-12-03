@@ -176,17 +176,40 @@ def _step7_script() -> str:
 
 def test_u5_gh_is_signed_in_per_user_with_the_operators_chosen_identity():
     # W304 U5 (2026-09-25): agents open their own PRs and post verdicts with gh.
-    # W371 (2026-09-28): under their owner's GitHub key; a machine account's
-    # token login stays as the fallback for an owner with no key.
+    # W371 (2026-09-28): under their owner's GitHub key. W1098 (the operator, 2 Dec 2026: "ohh yes remove that
+    # backdoor"): no machine account and no deploy key stand in for an owner with no key.
     words = " ".join(HOST.split())
     assert "| **GitHub access** |" in HOST
     assert "### GitHub CLI for pull requests and review verdicts" in HOST
     assert "`gh` only has to be installed" in words and "Nothing is signed in" in words
-    assert "**Fallback, only for an owner with no GitHub key:**" in HOST
-    assert "read -rs T && printf '%s\\n' \"$T\" | gh auth login --with-token; unset T" in HOST
-    assert "never in a file or an environment variable" in words
-    assert "| 7 | **operator**, fallback only |" in HOST
+    assert "**No machine account**" in HOST
     assert "command -v gh ||" in HOST
+
+
+def test_w1098_no_doc_offers_a_deploy_key_or_machine_account_as_a_fallback():
+    """Review of #1047: the docs carry the key-only rule; old deploy keys appear only as cleanup."""
+
+    root = Path(__file__).resolve().parents[1]
+    pages = {
+        "add-a-worker-host": HOST,
+        "add-a-machine": (root.parents[1] / "docs" / "add-a-machine.md").read_text(encoding="utf-8"),
+        "github": (root.parents[1] / "docs" / "github.md").read_text(encoding="utf-8"),
+        "README": (root / "README.md").read_text(encoding="utf-8"),
+    }
+    forbidden = (
+        "are the fallback, only for an owner with no key",
+        "**Fallback, only for an owner with no GitHub key:**",
+        "fallback only |",
+        "deploy keys remain the boundary",
+        "reaches GitHub with deploy keys",
+        "reaches GitHub with one deploy key per repository",
+        "gh auth login --with-token",
+        "still works over SSH with its",
+    )
+    for name, text in pages.items():
+        words = " ".join(text.split())
+        for phrase in forbidden:
+            assert phrase not in words, (name, phrase)
 
 
 def test_12_codex_has_a_complete_headless_login_and_start_contract():

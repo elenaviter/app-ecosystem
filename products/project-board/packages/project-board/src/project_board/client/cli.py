@@ -6013,16 +6013,16 @@ def _push_command(args: Any) -> int:
     The project's route rule (operator, recorded in the project's route
     rules): "Do not use a deploy key, provider account or another owner's
     credentials when the platform-owner GitHub route is unavailable." So a
-    failed push is returned as it is and never retried through the
-    `deploykey` remote connect-project keeps. When the key's last answer for
-    the repository, within the last ten minutes, was a failure, the push
-    names it: unavailable (Connection Hub unreachable, a 5xx, a timeout) or
-    refused (not_attending, card_denies, github_not_linked...).
+    failed push is returned as it is and never retried another way. When the
+    key's last answer for the repository, within the last ten minutes, was a
+    failure, the push names it: unavailable (Connection Hub unreachable, a
+    5xx, a timeout) or refused (not_attending, card_denies, github_not_linked...).
 
-    `--owner-key-only` (W454) also decides before anything is written: the
-    first positional argument must name a remote whose every push URL is
-    HTTPS, which only the owner key's credential helper answers (an SSH URL
-    would push with whatever key the machine has).
+    W1098: every push decides before anything is written, as `--owner-key-only`
+    (W454, now a no-op) did: the named remote (default origin) must push over
+    HTTPS only, which only the owner key's credential helper answers, and git's
+    own repository options (`--repo`) are refused. Each refusal names its code
+    to the person and logs it with the step.
     """
 
     push_args = list(args.git_args or [])
@@ -6040,31 +6040,37 @@ def _push_command(args: Any) -> int:
     # every push goes over HTTPS with the owner's key, as --owner-key-only did. The flag stays as a no-op for old
     # scripts; no push ever goes over SSH or through the machine's deploy key.
     log = logging.getLogger(__name__)
+
+    def refuse(code: str, text: str, **ids: str) -> int:
+        detail = " ".join(f"{key}={value}" for key, value in ids.items() if value)
+        log.warning("pb push refused step=push code=%s %s", code, detail)
+        print(f"pb GitHub key: {text}; nothing was pushed ({code})", file=sys.stderr)
+        return 2
+
+    if any(arg == "--repo" or arg.startswith("--repo=") for arg in push_args):
+        # Review of #1047: git push --repo=<url> bypasses the named-remote check.
+        return refuse("work_push_repo_option", "name a remote, not --repo")
     remotes_now = set(git_out("remote").split())
     named = next((arg for arg in push_args if not arg.startswith("-")), "")
     if named and named not in remotes_now:
-        log.warning("pb push refused code=work_push_remote_unknown")
-        print("pb GitHub key: a push needs the remote named first, for example `pb worker push -- origin "
-              "<branch>`; nothing was pushed", file=sys.stderr)
-        return 2
+        return refuse("work_push_remote_unknown",
+                      "a push needs the remote named first, for example `pb worker push -- origin <branch>`")
     target = named or "origin"
     urls = git_out("remote", "get-url", "--push", "--all", target).split()
     if not urls or not all(url.startswith("https://") for url in urls):
-        log.warning("pb push refused code=work_push_not_https remote=%s", target)
-        print(f"pb GitHub key: pb pushes over HTTPS only, with the owner's key; {target} pushes to "
-              f"{', '.join(urls) or 'nothing'}. Run `pb worker connect-project` to move the clone to HTTPS; "
-              "nothing was pushed", file=sys.stderr)
-        return 2
+        return refuse("work_push_not_https",
+                      f"pb pushes over HTTPS only, with the owner's key; {target} pushes to "
+                      f"{', '.join(urls) or 'nothing'}. Run `pb worker connect-project` to move the clone to HTTPS",
+                      remote=target)
     refused = _card_push_refusal(args, target, urls[0], push_args if named else [target, *push_args], git_out)
     if refused:
-        log.warning("pb push refused code=work_push_card_refused remote=%s", target)
-        print(f"pb GitHub key: {refused}; nothing was pushed", file=sys.stderr)
-        return 2
+        card_code = refused.rsplit("(", 1)[-1].rstrip(")") if refused.endswith(")") else ""
+        return refuse("work_push_card_refused", refused, remote=target, card_code=card_code)
     first = subprocess.call(["git", "push", *push_args])
     if first == 0:
         log.info("pb push done remote=%s", target)
         return 0
-    log.warning("pb push failed code=work_push_failed remote=%s exit=%s", target, first)
+    log.warning("pb push failed step=push code=work_push_failed remote=%s exit=%s", target, first)
 
     remotes = set(git_out("remote").split())
     target = next((arg for arg in push_args if not arg.startswith("-") and arg in remotes), "origin")
