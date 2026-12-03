@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -309,6 +310,42 @@ def test_knowledge_projects_lists_what_a_viewer_here_can_serve(tmp_path, monkeyp
     assert row["project_ref"] == PROJECT_REF and row["knowledge_state"] == "present"
     assert row["knowledge_local_path"] == str(workspace / "applications" / "docs")
     assert row["knowledge_release"] == "0.2.0"
+
+
+def test_core_view_discovery_uses_the_upstream_and_card_results_route(tmp_path):
+    from project_board.client.experiment_settings import core_view_sources
+
+    clone = tmp_path / "applications"
+    clone.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(clone), *args], text=True).strip()
+
+    git("init", "--initial-branch=main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.test")
+    git("remote", "add", "origin", str(tmp_path / "upstream"))
+    settings = clone / "project" / "data" / "project.yaml"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("experiments:\n  results: {repository: results, path: projects/demo, branch: records}\n")
+    git("add", "project/data/project.yaml")
+    git("commit", "-m", "Upstream settings")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("branch", "--set-upstream-to=origin/main")
+    settings.write_text("experiments:\n  results: {repository: elsewhere, path: projects/demo, branch: draft}\n")
+
+    row = kl.knowledge_context(str(tmp_path), _record("git:applications/project"), "worker")
+    card = {"role": "experiment-results", "alias": "results", "path": "projects/demo"}
+    expected_checkout = {"path": str(clone), "branch": "main", "upstream": "refs/remotes/origin/main"}
+    assert core_view_sources(str(tmp_path), row, [card]) == {
+        "core_checkout": expected_checkout,
+        "results_home": {"repository": "results", "path": "projects/demo", "branch": "records"},
+    }
+    assert core_view_sources(str(tmp_path), row, [{**card, "path": "another/project"}]) == {
+        "core_checkout": expected_checkout,
+    }
+    git("checkout", "--detach")
+    assert core_view_sources(str(tmp_path), row, [card]) == {}
 
 
 def test_knowledge_projects_reads_a_further_project_in_its_own_folder(tmp_path):

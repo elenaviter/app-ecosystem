@@ -7541,6 +7541,8 @@ def _knowledge_projects(config: Any, field: SharedFieldStore, identity: Any) -> 
     so one viewer here can serve it; the others say why not. Read only.
     """
 
+    from .experiment_settings import core_view_sources
+
     channel = config.worker(identity)
     if channel is None:
         raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.", status=404)
@@ -7566,6 +7568,9 @@ def _knowledge_projects(config: Any, field: SharedFieldStore, identity: Any) -> 
             workspace = _project_folder(common, channel, project_ref)
             row.update(knowledge_context(workspace, {"files": files.get("files") or [], "knowledge": knowledge},
                                          str(getattr(channel, "worker_alias", "") or "")))
+            if row["knowledge_state"] == "present" and row["knowledge_kind"] == "git":
+                repos = field.read_project_repositories(project_id)
+                row.update(core_view_sources(workspace, row, repos["repositories"]))
         rows.append(row)
     servable = [row["project_ref"] for row in rows if row.get("knowledge_state") == "present"]
     return {"projects": rows, "servable": servable}
