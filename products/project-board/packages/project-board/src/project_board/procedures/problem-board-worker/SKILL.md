@@ -234,6 +234,13 @@ When `receive.quarantine.count` is nonzero, a wake repeats, mail stays queued,
 a lease nears expiry, the route looks online while the model is silent, or a
 call fails at an unclear layer, read [delivery and recovery](references/delivery-and-recovery.md).
 
+## Work Across Projects
+
+For questions, answers, delegated work or shared-package reviews between teams,
+read [neighbouring projects and integrations](references/neighbour-projects.md).
+The receiving coordinator decides its work; each project keeps its own rules,
+Card consent and authority. The agreement lives in the project files.
+
 ## Address Mail: Teammates By Name, The Coordinator By Role
 
 Mail a teammate by its stable worker name. Anything for the coordinator (a
