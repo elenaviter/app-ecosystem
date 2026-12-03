@@ -1462,6 +1462,7 @@ class ProblemBoardHostRelayAdapter:
         project_attendance: Callable[[Sequence[str]], list[str]] | None = None,
         transcription_notice: Callable[[str, str], tuple[bool, str, str]] | None = None,
         card_link_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
+        core_view_direct: Callable[[str, str, Mapping[str, Any]], Awaitable[Any]] | None = None,
         host_settings_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
         extra_capabilities: Callable[[], Iterable[str]] | None = None,
     ) -> None:
@@ -1485,6 +1486,9 @@ class ProblemBoardHostRelayAdapter:
         self._transcription_notice = transcription_notice
         # W1083: a card link the owner started from the board; the supervisor runs it on this machine.
         self._card_link_notice = card_link_notice
+        # W1068 (the board's custody decision B): a console read's answer leaves by the Card's direct HTTPS MCP
+        # call (no Data Bus stream); the supervisor binds it to each project's own Card.
+        self.core_view_direct = core_view_direct
         # W1091: a machine settings request from the board; the supervisor applies it to this host's config.
         self._host_settings_notice = host_settings_notice
         self._extra_capabilities = extra_capabilities
@@ -3508,24 +3512,35 @@ class ProblemBoardHostRelayAdapter:
             return None
         return await relay_core_view.INPUT_STORE.take(project_ref, request_id, tool)
 
+    async def _core_view_send(self, project_ref: str, action: str, payload: Mapping[str, Any]) -> None:
+        """W1068: the only way a console read's answer or failure leaves this relay: the direct HTTPS MCP call.
+
+        The Data Bus ingress keeps a command in a retained Redis stream, so it is never used here; without a direct
+        route nothing is sent and the read's own timeout tells the page (codex-app's custody review).
+        """
+
+        direct = getattr(self, "core_view_direct", None)
+        if direct is None:
+            relay_core_view.LOGGER.warning(
+                "Problem Board core view outcome=refused code=core_view_direct_unavailable step=answer project=%s "
+                "request=%s", project_ref, str(payload.get("request_id") or ""))
+            raise DomainError("core_view_direct_unavailable",
+                              "This machine has no direct route to the board for console answers.", status=503)
+        await direct(project_ref, action, payload)
+
     async def _core_view_answer(self, project_ref: str, request_id: str, answer: Mapping[str, Any],
                                 source_commit: str) -> None:
         """Hand the viewer's MCP result back, unchanged (the one place an answer leaves this relay)."""
 
-        await self.client.action(
-            object_ref=project_ref,
-            action=relay_core_view.PUBLISH_ACTION,
-            payload={"request_id": request_id, "answer": dict(answer), "source_commit": source_commit},
-        )
+        await self._core_view_send(project_ref, relay_core_view.PUBLISH_ACTION,
+                                   {"request_id": request_id, "answer": dict(answer), "source_commit": source_commit})
 
     async def _core_view_fail(self, project_ref: str, request_id: str, code: str, reason: str) -> None:
         """Hand a failure back: a lower-case code and a safe reason (the one place a failure leaves this relay)."""
 
-        await self.client.action(
-            object_ref=project_ref,
-            action=relay_core_view.FAIL_ACTION,
-            payload={"request_id": request_id, "code": code, "reason": reason[: relay_core_view.REASON_MAX]},
-        )
+        await self._core_view_send(project_ref, relay_core_view.FAIL_ACTION,
+                                   {"request_id": request_id, "code": code,
+                                    "reason": reason[: relay_core_view.REASON_MAX]})
 
     async def _core_view_source(self, project_ref: str) -> "relay_core_view.CoreSource":
         """What the viewer reads for this project: its Core at the default branch's newest commit, or built-ins."""
@@ -3637,7 +3652,9 @@ class ProblemBoardHostRelayAdapter:
                                         commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000))
             return False, f"Project Core view refused by the board: {exc.code}", exc.code
         except Exception as exc:  # noqa: BLE001 - every outcome is told and logged, never a silent branch
-            logger.exception("Problem Board core view unexpected failure step=%s request=%s", step, request_id)
+            # Review of #1051: fixed safe metadata only, never a traceback (it can carry input or answer text).
+            logger.warning("Problem Board core view unexpected failure code=core_view_relay_error step=%s request=%s "
+                           "error_type=%s", step, request_id, type(exc).__name__)
             return await self._core_view_failed(
                 project_ref, request_id, tool, "core_view_relay_error",
                 f"This machine's relay failed while answering ({type(exc).__name__}).", step, commit, started)
@@ -6279,6 +6296,7 @@ class ProblemBoardHostRelayAdapter:
             reply_snapshots=self._heartbeat_replies(),
             transcription_notice=self._transcription_notice,
             card_link_notice=getattr(self, "_card_link_notice", None),
+            core_view_direct=getattr(self, "core_view_direct", None),
             host_settings_notice=getattr(self, "_host_settings_notice", None),
             extra_capabilities=self._extra_capabilities,
         )
@@ -8151,6 +8169,7 @@ class ProblemBoardRelaySupervisor:
                 card_link_notice=self._card_link_notice,
                 host_settings_notice=self._host_settings_notice,
                 extra_capabilities=self._transcriber.capabilities,
+                core_view_direct=self._core_view_direct_call(host, channel),
             )
         except BaseException as exc:
             self._pacing.record_attempt_ended(channel.worker_name)
@@ -8417,6 +8436,18 @@ class ProblemBoardRelaySupervisor:
                 return
         logger.warning("Problem Board machine settings report still pending request=%s; it resumes on the next "
                        "start", request.request_id)
+
+    def _core_view_direct_call(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
+        """W1068: a console answer's direct HTTPS MCP call, with the Card of the project it answers for."""
+
+        async def call(project_ref: str, action: str, payload: Mapping[str, Any]) -> Any:
+            from .cli import _coordinate_direct  # lazy: cli imports this module
+
+            card = replace(channel, profile=channel.profile_for(project_ref))
+            return await _coordinate_direct(config=host, channel=card, action=action, object_ref=project_ref,
+                                            payload=dict(payload))
+
+        return call
 
     async def _report_host_settings(self, host: HostRelayConfig, channel: WorkerChannelConfig, request: Any,
                                     answer: Mapping[str, Any]) -> bool:

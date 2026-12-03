@@ -174,6 +174,14 @@ def _adapter(client, field, workspace):
     adapter._card_link_notice = None
     adapter._host_settings_notice = None
     adapter._extra_capabilities = None
+
+    async def direct(project_ref, action, payload):
+        # W1068: the answer leaves by the Card's direct HTTPS MCP call; the fake board records it the same way, and
+        # notes the route so a test can tell it from the Data Bus client.
+        client.via_direct = [*getattr(client, "via_direct", []), action]
+        return await client.action(object_ref=project_ref, action=action, payload=dict(payload))
+
+    adapter.core_view_direct = direct
     return adapter
 
 
@@ -476,3 +484,67 @@ def test_a_tool_that_takes_no_input_drops_any_held_copy(tmp_path, package, core_
     board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
     assert board.named("project.core.view.publish")
     assert not cv.INPUT_STORE._held  # noqa: SLF001
+
+
+
+def test_without_a_direct_route_nothing_is_sent_on_the_data_bus(tmp_path, package, core_clone, caplog):
+    """W1068 custody review: the Data Bus ingress keeps commands in a retained stream, so an answer never takes it."""
+
+    control = _control("viewer_version")
+    board = Board([control])
+    adapter = _adapter(board, FakeField(tmp_path, location="git:applications/core"), core_clone.workspace)
+    adapter.core_view_direct = None
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(adapter._pull_controls())  # noqa: SLF001
+    assert not board.named("project.core.view.publish") and not board.named("project.core.view.fail")
+    assert any("code=core_view_direct_unavailable step=answer" in r.getMessage() for r in caplog.records)
+
+
+def test_an_unexpected_failure_logs_fixed_metadata_and_no_traceback(tmp_path, package, core_clone, caplog, monkeypatch):
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("secret answer text")
+
+    monkeypatch.setattr(cv, "answer_read", boom)
+    with caplog.at_level(logging.WARNING):
+        board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_relay_error"
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "error_type=RuntimeError" in text and "secret answer text" not in text
+    assert not any(r.exc_info for r in caplog.records), "no traceback"
+
+
+def test_the_supervisors_direct_call_uses_the_answered_projects_card(monkeypatch):
+    from dataclasses import dataclass
+
+    from project_board.client import cli
+
+    @dataclass(frozen=True)
+    class Channel:
+        profile: str = "own"
+
+        def profile_for(self, project_ref):
+            return {"work:project:beta": "p-beta"}.get(project_ref, self.profile)
+
+    seen = []
+
+    async def fake_direct(*, config, channel, action, object_ref, payload):
+        seen.append((channel.profile, action, object_ref, payload))
+        return {"ok": True}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    supervisor = object.__new__(relay_module.ProblemBoardRelaySupervisor)
+    call = supervisor._core_view_direct_call(object(), Channel())  # noqa: SLF001
+    asyncio.run(call("work:project:beta", cv.PUBLISH_ACTION, {"request_id": REQUEST_ID}))
+    asyncio.run(call("work:project:first", cv.FAIL_ACTION, {"request_id": REQUEST_ID}))
+    assert [row[0] for row in seen] == ["p-beta", "own"]
+    assert seen[0][1:3] == (cv.PUBLISH_ACTION, "work:project:beta")
+
+
+
+def test_an_answer_and_a_failure_leave_only_by_the_direct_route(tmp_path, package, core_clone):
+    board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
+    assert board.via_direct == [cv.PUBLISH_ACTION]
+    assert [row["action"] for row in board.calls if row["action"].startswith("project.core.view.")] == [cv.PUBLISH_ACTION]
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search"))
+    assert board.via_direct == [cv.FAIL_ACTION]
