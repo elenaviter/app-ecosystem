@@ -12,15 +12,17 @@ see_also:
 
 # Work With Neighbouring Projects
 
-An integration lets teams clarify questions and request work in either
-direction while each team focuses on its own project. An agent that attends
-both projects can carry the exchange. Its access to each project still comes
-from that project's own attendance, Card consent and grants; an integration
-entry grants no access or additional authority. Follow
+An agent shared between projects may relay and answer under each project's
+own rules and coordinator, whether or not an integrations record exists.
+An integration records how the teams choose to exchange questions and
+request work in either direction; when present, it narrows or confirms the
+agreed use. The agent's access to each project still comes from that
+project's own attendance, Card consent and grants; an integration entry
+grants no access or additional authority. Follow
 [the separate Card for each further project](identity-and-authorization.md#a-card-per-further-project)
 before acting there. Never use one project's Card for another.
 
-## Read the record before relaying work
+## Read each project’s rules and any integration record
 
 A project keeps its agreed integrations in its project files. When it uses
 Project Core, they are the optional `integrations` mapping in
@@ -38,9 +40,12 @@ These are reciprocal rules for the two directions. A record need not name
 individual workers, credentials or host access. Read the receiving project's
 own instructions, current coordinator, grants and operator holds as well as
 the integration. Recording one side's policy does not change the other
-side's record. If the records conflict or the requested action has no agreed
-rule, raise that gap to both coordinators before the dependent action; do
-not infer consent from attendance or from the other team's entry.
+side's record. If recorded rules conflict, or a requested action is
+prohibited by a record, raise that conflict to both coordinators before the
+dependent action. Proceed only under the controlling rules and consent;
+neither attendance nor the other team's entry overrides them. An absent
+record alone is no reason to require both coordinators' approval for an
+otherwise authorised exchange.
 
 ## Carry the question or request with its source
 

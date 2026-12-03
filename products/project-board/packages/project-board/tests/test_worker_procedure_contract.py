@@ -2814,8 +2814,12 @@ def test_neighbour_project_work_keeps_each_teams_authority_and_coordinator() -> 
         assert field in rule
     for boundary in (
         "entry grants no access or additional authority",
+        "whether or not an integrations record exists",
+        "when present, it narrows or confirms",
         "never make one from its display name",
         "does not change the other side's record",
+        "recorded rules conflict",
+        "prohibited by a record",
         "both coordinators before the dependent action",
         "verbatim with their source refs",
         "receiving coordinator",
@@ -2829,6 +2833,7 @@ def test_neighbour_project_work_keeps_each_teams_authority_and_coordinator() -> 
         "does not authorise merge, deployment",
     ):
         assert boundary in rule, boundary
+    assert "requested action has no agreed rule" not in rule
     assert "neighbour-projects.md" in _read("references/identity-and-authorization.md")
     assert "../neighbour-projects.md" in _read("references/coordinator/what-the-coordinator-is-for.md")
 
