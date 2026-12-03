@@ -6577,6 +6577,22 @@ def _push_selections(remote: str, push_args: list[str], git_out: Callable[..., s
 PUSH_KEY_ANSWER_SECONDS = 600
 
 
+def _push_log_project(args: Any) -> str:
+    """The project a push goes with, for its log lines: resolved from the host's local state, else the flag."""
+
+    explicit = str(getattr(args, "project_ref", "") or "")
+    try:
+        identity = _identity(args)
+        config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
+        field = SharedFieldStore(config.field_root)
+        # Review of #1056: the same fallback as the push itself (required=True), the one attended project, read
+        # directly so the log path adds no resolution-refused line of its own.
+        return (_resolve_project_ref(args, config, field, identity, required=False)
+                or _attended_project_ref(field, str(getattr(identity, "worker_name", "") or "")))
+    except Exception:  # noqa: BLE001 - logging only; the push decides with its own resolution
+        return explicit
+
+
 def _push_command(args: Any) -> int:
     """`git push` with the owner's key or not at all (W371, W416).
 
@@ -6610,13 +6626,14 @@ def _push_command(args: Any) -> int:
     # every push goes over HTTPS with the owner's key, as --owner-key-only did. The flag stays as a no-op for old
     # scripts; no push ever goes over SSH or through the machine's deploy key.
     log = logging.getLogger(__name__)
-    # Review of #1047: every push log line names the worker and the project, read locally (no network call).
+    # Review of #1047: every push log line names the worker and the project the push goes with, resolved
+    # locally as the credential helper resolves it (the clone's folder, else --project-ref, else the one attended
+    # project); no network call, and a failed resolution never changes the push's own outcome.
     try:
         worker = _identity(args).worker_name
     except Exception:  # noqa: BLE001 - an unresolved session is logged as "-"
         worker = ""
-    project = str(getattr(args, "project_ref", "") or "")
-    who = f"worker={worker or '-'} project={project or '-'}"
+    who = f"worker={worker or '-'} project={_push_log_project(args) or '-'}"
 
     def refuse(code: str, text: str, **ids: str) -> int:
         detail = " ".join(f"{key}={value}" for key, value in ids.items() if value)

@@ -44,6 +44,8 @@ _REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$
 # An old clone's origin on it still names a GitHub repository, so the key is
 # asked for that repository; nothing is ever sent over the alias (W416, W1098).
 _GITHUB_SSH_ALIAS = re.compile(r"^github-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+# The URL schemes git runs over SSH; the `github-<alias>` host counts only in these and the scp form.
+SSH_SCHEMES = frozenset({"ssh", "git+ssh"})
 
 
 def _github_host(host: str) -> bool:
@@ -157,7 +159,7 @@ def repository_name(value: str) -> str:
     if "://" in text:
         parts = urlsplit(text)
         host = (parts.hostname or "").lower()
-        if parts.scheme.lower() == "ssh":
+        if parts.scheme.lower() in SSH_SCHEMES:
             if not _github_host(host):
                 return ""
         elif host != GITHUB_HOST:
