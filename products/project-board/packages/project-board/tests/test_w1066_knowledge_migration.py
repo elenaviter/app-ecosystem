@@ -245,3 +245,20 @@ def test_apply_starts_only_at_the_merged_branch_review_f4(tmp_path):
     assert refused.value.code == "work_relay_knowledge_migration_base"
     assert "knowledge-migrate/demo" not in _git(repo, "branch")
 
+
+
+
+def test_the_namespace_is_read_from_data_project_yaml(tmp_path):
+    """W1082 track A, section 2: the package's settings are data/project.yaml (the root copy only as a fallback)."""
+
+    from project_board.client import knowledge_migration as km
+
+    project = tmp_path / "projects" / "demo"
+    (project / "data").mkdir(parents=True)
+    (project / "data" / "project.yaml").write_text("knowledge:\n  namespace: quick\n", encoding="utf-8")
+    (project / "project.yaml").write_text("knowledge:\n  namespace: stale\n", encoding="utf-8")
+    assert km._namespace(project) == "quick"  # noqa: SLF001
+    (project / "data" / "project.yaml").unlink()
+    assert km._namespace(project) == "stale"  # noqa: SLF001 - a package laid out before the move
+    (project / "project.yaml").unlink()
+    assert km._namespace(project) == "knowledge"  # noqa: SLF001

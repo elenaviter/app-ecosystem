@@ -95,14 +95,31 @@ def render_package_body(area: Any, runtime_kind: str, *, location: str) -> str:
     return "\n".join(lines)
 
 
-def render_package_absent_body(*, location: str, state: str, reason: str) -> str:
-    """W1066: the one block for a project whose files are in a package this agent cannot read here."""
+def render_package_absent_body(*, location: str, state: str, reason: str, code: str = "core_unreadable") -> str:
+    """W1066: the one block for a project whose files are in a package this agent cannot read here.
+
+    W1082 track B: it names its code, so the person and the log say the same thing.
+    """
 
     return "\n".join([
         "# Project files (managed by pb from the project's knowledge package; edit nothing between the markers)",
         "",
         f"The project keeps its files in its knowledge package, `{location}`, which is not readable here "
-        f"(`{state}`): {reason}",
+        f"(`{state}`, {code}): {reason}",
+        "Ask the project's coordinator before working without them.",
+    ])
+
+
+def render_package_uninitialized_body(*, location: str, code: str) -> str:
+    """W1082 track B: a configured Core that holds no instructions yet, and the step that gives it them."""
+
+    step = ("initialize the Core first (the package's `knowledge init`), then migrate the project's Card files"
+            if code == "core_not_initialized" else
+            "migrate the project's Card files into it (`data/wiki/project/instructions.md`)")
+    return "\n".join([
+        "# Project files (managed by pb from the project's knowledge package; edit nothing between the markers)",
+        "",
+        f"The project's Core, `{location}`, holds no instructions yet ({code}): {step}.",
         "Ask the project's coordinator before working without them.",
     ])
 

@@ -8752,10 +8752,12 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
     fallback to the card: a migrated card has nothing left to fall back to.
     """
 
-    from .project_area import read_project_area
+    from .knowledge_location import PACKAGE_DATA
+    from .project_area import git_package_root, read_project_area
     from .project_files import listed_file
     from .workspace_instructions import (
         ensure_project_files_block, remove_legacy_rules, render_package_absent_body, render_package_body,
+        render_package_uninitialized_body,
     )
 
     runtime_kind = str(getattr(channel, "runtime_kind", "") or "")
@@ -8775,16 +8777,29 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
         if not listed and location.startswith("git:"):
             area = read_project_area(workspace, knowledge or {})
             state_name = str((knowledge_fields or {}).get("knowledge_state") or "missing")
+            code = ""
             if area is not None:
                 body = render_package_body(area, runtime_kind, location=location)
-            elif state_name in ("present", "unset"):
-                # A package here without a project area yet (a new project): no block, as with no files at all
+            elif state_name == "unset" or (state_name == "present" and not int(files.get("files_revision") or 0)):
+                # No Core configured, or a new project that never listed files: no block, as with no files at all
                 # (operator, 2026-10-13: "and in case of new project even NONE").
                 body = ""
+            elif state_name == "present":
+                # W1082 track B (A's contract): the card's files were retired but the Core holds no instructions,
+                # so the agents would silently work without them. Say which step is missing.
+                located = git_package_root(workspace, knowledge or {})
+                initialized = located is not None and (located[0] / PACKAGE_DATA).is_dir()
+                code = "core_instructions_missing" if initialized else "core_not_initialized"
+                body = render_package_uninitialized_body(location=location, code=code)
             else:
+                code = "core_unreadable"
                 body = render_package_absent_body(
-                    location=location, state=state_name,
+                    location=location, state=state_name, code=code,
                     reason=_PACKAGE_ABSENT_REASONS.get(state_name, "it is not readable from this host."))
+            if code:
+                logging.getLogger(__name__).warning(
+                    "pb worker context step=context code=%s project=%s state=%s location=%s",
+                    code, project_id, state_name, location)
             state = ensure_project_files_block(
                 workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
                 files_revision=int(files.get("files_revision") or 0), files=[], body=body,

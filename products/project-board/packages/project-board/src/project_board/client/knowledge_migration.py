@@ -113,10 +113,21 @@ def _git(clone: Path, *args: str) -> str:
 
 
 def _namespace(project_root: Path) -> str:
-    try:
-        value = yaml.safe_load((project_root / "project.yaml").read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError):
-        return "knowledge"
+    """The package's knowledge namespace from its settings, ``data/project.yaml`` (W1082 track A, section 2).
+
+    A package laid out before the settings moved under data/ keeps them at the project root; that is read only
+    when data/ holds none.
+    """
+
+    value: Any = {}
+    for settings in (project_root / "data" / "project.yaml", project_root / "project.yaml"):
+        try:
+            value = yaml.safe_load(settings.read_text(encoding="utf-8")) or {}
+        except OSError:
+            continue
+        except yaml.YAMLError:
+            return "knowledge"
+        break
     knowledge = value.get("knowledge") if isinstance(value, dict) else None
     namespace = str((knowledge or {}).get("namespace") or "knowledge") if isinstance(knowledge, dict) else "knowledge"
     return namespace if re.match(r"^[a-z][a-z0-9-]*$", namespace) else "knowledge"

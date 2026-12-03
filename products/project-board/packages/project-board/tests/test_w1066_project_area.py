@@ -141,15 +141,16 @@ def test_a_package_not_readable_here_is_one_line_and_never_the_card(tmp_path, st
     _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(),
                          knowledge_fields={"knowledge_state": state})
     text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
-    assert f"(`{state}`)" in text and words in text and "@apps/" not in text
+    assert f"(`{state}`, core_unreadable)" in text and words in text and "@apps/" not in text
 
 
 def test_a_present_package_without_a_project_area_writes_no_block_review_f2(tmp_path):
-    """A new project: a package here but no project area yet; "and in case of new project even NONE"."""
+    """A new project (its card never listed files): a package here but no project area yet; "and in case of new
+    project even NONE" (operator, 2026-10-13)."""
     workspace = _workspace(tmp_path)
     _package(workspace, instructions=False)
     (workspace / "AGENTS.md").write_text("# Mine\n", encoding="utf-8")
-    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(),
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=0), knowledge=_knowledge(),
                                  knowledge_fields={"knowledge_state": "present"})
     assert state["state"] == "none"
     assert (workspace / "AGENTS.md").read_text(encoding="utf-8") == "# Mine\n"
@@ -217,3 +218,37 @@ def test_the_knowledge_is_read_under_data_never_at_the_project_root(tmp_path):
     assert area is not None and area.root == root
     retired = {"files": [], "knowledge": knowledge}
     assert kl.hosts_index_path(str(workspace), retired) == root / "wiki/project/environment/hosts/hosts.yaml"
+
+
+
+@pytest.mark.parametrize(("data", "code", "step"), [
+    (True, "core_instructions_missing", "migrate the project's Card files"),
+    (False, "core_not_initialized", "initialize the Core first"),
+])
+def test_retired_card_files_and_a_core_without_instructions_is_a_visible_coded_failure(tmp_path, caplog, data,
+                                                                                       code, step):
+    """W1082 track B (A's contract): once the card's files are retired, a configured Core without instructions is
+    never a silent empty block; it names the step that is missing, and the log names its code."""
+
+    import logging
+
+    caplog.set_level(logging.WARNING)
+    workspace = _workspace(tmp_path)
+    if data:
+        _package(workspace, instructions=False)
+    else:
+        (workspace / "apps" / "projects" / "demo").mkdir(parents=True)
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=5), knowledge=_knowledge(),
+                                 knowledge_fields={"knowledge_state": "present"})
+    assert state["state"] == "written" and state["source"] == "package"
+    text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert f"({code})" in text and step in text and LOCATION in text and "@apps/" not in text
+    assert any(f"step=context code={code} project=demo state=present location={LOCATION}" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_an_unset_core_stays_the_legacy_flow_with_no_block(tmp_path):
+    workspace = _workspace(tmp_path)
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=5), knowledge=_knowledge(),
+                                 knowledge_fields={"knowledge_state": "unset"})
+    assert state["state"] == "none" and not (workspace / "AGENTS.md").exists()
