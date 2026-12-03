@@ -1107,22 +1107,29 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--file-ref", required=True)
 
     # W918: the services this worker's Card allows, through Connection Hub.
+    service_project_help = (
+        "The project whose Card the call carries (W1098); a multi-project agent outside that project's folder "
+        "must name it."
+    )
     command = worker_commands.add_parser(
         "services", help="List the services this worker's Card allows now."
     )
     _host_config(command)
     _agent_identity(command)
+    command.add_argument("--project-ref", default="", help=service_project_help)
     command = worker_commands.add_parser(
         "service-describe", help="Describe one service: its arguments and schema."
     )
     _host_config(command)
     _agent_identity(command)
+    command.add_argument("--project-ref", default="", help=service_project_help)
     command.add_argument("name")
     command = worker_commands.add_parser(
         "service-call", help="Call one service the Card allows; consent is the owner's."
     )
     _host_config(command)
     _agent_identity(command)
+    command.add_argument("--project-ref", default="", help=service_project_help)
     command.add_argument("name")
     command.add_argument("--args-file", default="", help="JSON object of arguments.")
     command.add_argument("--args-json", default="", help="JSON object of arguments.")
@@ -4183,6 +4190,27 @@ def _write_private_result(path: Path, text: str, *, replace: bool) -> None:
         raise
 
 
+def _agent_services_project(args: Any, config: Any, identity: Any, channel: Any, action: str) -> str:
+    """The project whose Card a service call carries (W1098 audit), or "" for the agent's own Card.
+
+    A multi-project agent's call carries the Card of the project it names with ``--project-ref``, else of the
+    project whose folder it runs in. Outside its folder, naming none, it is refused with
+    ``field_project_ref_required`` and the attended projects, as ``pb coordinate`` is: it would otherwise go out
+    with the first project's Card. A single-project agent keeps its own Card. Every outcome is logged.
+    """
+
+    log = logging.getLogger(__name__)
+    if not getattr(channel, "project_profiles", None):
+        explicit = str(getattr(args, "project_ref", "") or "").strip()
+        log.info("pb project resolved worker_name=%s source=%s project=%s action=%s", identity.worker_name,
+                 "flag" if explicit else "own_card", explicit or "own", action)
+        return explicit
+    project = _resolve_project_ref(args, config, SharedFieldStore(config.field_root), identity, required=True)
+    log.info("pb project resolved worker_name=%s source=service project=%s action=%s",
+             identity.worker_name, project, action)
+    return project
+
+
 def _worker_agent_services(args: Any) -> dict[str, Any]:
     """W918: list, describe or call a service this worker's Card allows.
 
@@ -4221,12 +4249,7 @@ def _worker_agent_services(args: Any) -> dict[str, Any]:
     _raise_if_channel_reconnecting(path, channel.worker_name)
     queue = CoordinateQueue(config.field_root)
     request_id = new_id("agent-services")
-    # W1098 audit: a multi-project agent's service call carries the Card of the project whose folder it runs in,
-    # so that project's Card decides which services it may use; elsewhere (and for one project) the own Card.
-    card_project_ref = _folder_project_ref(config, identity, SharedFieldStore(config.field_root))
-    if card_project_ref:
-        logging.getLogger(__name__).info("pb project resolved worker_name=%s source=folder project=%s action=%s",
-                                         identity.worker_name, card_project_ref, action)
+    card_project_ref = _agent_services_project(args, config, identity, channel, action)
     queue.submit(
         worker_name=channel.worker_name,
         worker_identity=channel.worker_identity,
@@ -7029,6 +7052,12 @@ def _worker_command(args: Any) -> dict[str, Any]:
             lease_id=args.lease_id,
             lease_owner=identity.runtime_session_id,
         )
+        if not project_id:
+            # W1098: with no project named, the lease is read where it lives; its files, the returned project and
+            # the follow-up commands are that project's (the direct mailbox when it lives there).
+            project_ref = str(message.get("lease_project_ref") or "")
+            project_id = parse_ref(project_ref).object_id if project_ref.startswith("work:project:") else ""
+            _log_message_project(identity, project_ref, args.worker_command)
         projected_message = worker_message_with_attachments(
             message,
             project_ref=project_ref,
@@ -7091,8 +7120,10 @@ def _worker_command(args: Any) -> dict[str, Any]:
             lease_owner=identity.runtime_session_id,
         )
         # W1098: the forward goes out in the forwarded message's own project, named or not.
-        lived = str(original.get("lease_project_ref") or "")
-        project_id = project_id or (parse_ref(lived).object_id if lived.startswith("work:project:") else "")
+        if not project_id:
+            lived = str(original.get("lease_project_ref") or "")
+            project_id = parse_ref(lived).object_id if lived.startswith("work:project:") else ""
+            _log_message_project(identity, lived, args.worker_command)
         require_plan_item(
             field, project_id=project_id, worker_name=identity.worker_name,
             work_ref=str(original.get("work_ref") or ""),
@@ -7708,22 +7739,27 @@ def _coordinate_folder_project(config: Any, identity: Any, action: str, object_r
 def _leased_message_project(field: SharedFieldStore, identity: Any, args: Any, project_id: str) -> str:
     """The project of the leased message a command acts on (W1098 audit): the one named, else where it lives.
 
-    renew, forward and attachment-read act on one leased message, which names its own project; a multi-project
-    agent need not repeat it. A named project that is not the message's is refused by the lease read.
+    renew and attachment-read act on one leased message, which names its own project; a multi-project agent need
+    not repeat it. The lease is always read, named or not, so a named project that is not the message's is refused
+    with ``field_mail_lease_scope_mismatch`` and its real project, never misread as an ended lease.
     """
 
-    if project_id:
-        return project_id
     lease = field.read_worker_mail_lease(
-        "", worker_name=identity.worker_name, message_ref=args.message_ref, lease_id=args.lease_id,
+        project_id, worker_name=identity.worker_name, message_ref=args.message_ref, lease_id=args.lease_id,
         lease_owner=identity.runtime_session_id,
     )
+    if project_id:
+        return project_id
     ref = str(lease.get("lease_project_ref") or "")
-    resolved = parse_ref(ref).object_id if ref.startswith("work:project:") else ""
-    if resolved:
-        logging.getLogger(__name__).info("pb project resolved worker_name=%s source=message project=%s command=%s",
-                                         identity.worker_name, ref, args.worker_command)
-    return resolved
+    _log_message_project(identity, ref, args.worker_command)
+    return parse_ref(ref).object_id if ref.startswith("work:project:") else ""
+
+
+def _log_message_project(identity: Any, project_ref: str, command: str) -> None:
+    """Log where a command on a leased message acts when none was named: its project, or the direct mailbox."""
+
+    logging.getLogger(__name__).info("pb project resolved worker_name=%s source=message project=%s command=%s",
+                                     identity.worker_name, project_ref or "direct", command)
 
 
 def _resolve_project_ref(args: Any, config: Any, field: SharedFieldStore, identity: Any, *, required: bool,
