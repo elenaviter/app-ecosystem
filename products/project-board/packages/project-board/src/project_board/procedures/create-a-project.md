@@ -115,7 +115,7 @@ exact list. *The agent* creates any listed file that does not exist yet in
 its repository, each section with its fact or `Not known yet`, and commits
 it; `pb worker connect-project` then names any listed file still missing.
 
-Then the **knowledge package** (W1062), in the Project dialog under **Project Core**,
+Then the **knowledge package** (W1062), in the Project dialog under **Project Mind**,
 or by the agent with `pb coordinate project.knowledge.set` when its Card holds it
 and the person said yes:
 - **Location:** where the person wants the project's knowledge. The default is
@@ -124,7 +124,7 @@ and the person said yes:
   - For a host location, *the agent* checks first that the host id is an entry
     of the project's `hosts/hosts.yaml`, and says that such a folder has no git
     history, so the person keeps its backup.
-- **Release:** the release the installed pb-knowledge-base names. When this
+- **Release:** the release the installed Project Mind package names. When this
   machine has none, the person names the release or leaves it unset. Project
   creation never waits on it.
 - **Keeper's host:** the machine where the person wants the project's knowledge

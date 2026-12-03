@@ -4,14 +4,15 @@ The ``pb-mind`` package ships the built ``project-viewer``,
 ``knowledge`` and ``experiment`` programs, the package folder they read at run
 time and the built console. This module finds them, names any missing piece,
 and checks the installed package release against the release a project pins
-(the card's "Knowledge package" setting). It runs nothing and writes nothing.
+(the project's Card). It runs nothing and writes nothing.
 
 Refusal codes: ``knowledge_platform_unsupported``, ``knowledge_not_installed``
 (the wheel is not importable), the package's own codes passed through
 (``knowledge_package_missing``: its package folder is incomplete;
 ``knowledge_ui_missing``; ``knowledge_binary_missing`` and
 ``knowledge_binary_not_executable``, with the program in
-``details["program"]``), ``knowledge_release_unknown``, and from
+``details["program"]``), ``knowledge_package_broken`` (the package could
+not be read), ``knowledge_release_unknown``, and from
 :func:`check_release` ``knowledge_release_unpinned``,
 ``knowledge_release_invalid`` and ``knowledge_release_mismatch``.
 """
@@ -26,11 +27,19 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..contract.errors import DomainError
-from .url_redaction import redact
 
 PACKAGE = "pb_mind"
 # The platforms pb-mind has wheels for: (sys.platform prefix, machine).
 SUPPORTED = (("darwin", "arm64"), ("linux", "x86_64"), ("linux", "aarch64"))
+PROGRAMS = ("project-viewer", "knowledge", "experiment")
+_COMPONENT_REFUSALS = {
+    "knowledge_package_missing": "The installed Project Mind package folder is incomplete.",
+    "knowledge_ui_missing": "The installed Project Mind console is incomplete.",
+}
+_PROGRAM_REFUSALS = {
+    "knowledge_binary_missing": "is missing from the installed Project Mind package.",
+    "knowledge_binary_not_executable": "is not executable in the installed Project Mind package.",
+}
 _RELEASE = re.compile(r"^(\d+(?:\.\d+)*)(?:\.post\d+)?$")  # installed: <release>[.postN]
 _PIN = re.compile(r"^\d+(?:\.\d+)*$")  # pinned: the bare release (bundle.ref), as the board accepts it
 
@@ -67,8 +76,7 @@ def resolve(
     if not platform_supported(system, machine):
         raise DomainError(
             "knowledge_platform_unsupported",
-            f"The Project Mind programs run on macOS arm64 and Linux x86_64 or aarch64, not "
-            f"{system or sys.platform} {machine or _platform.machine()}.",
+            "Project Mind programs run on macOS arm64 and Linux x86_64 or aarch64.",
             status=409,
         )
     try:
@@ -83,13 +91,20 @@ def resolve(
         found = dict(package.paths())
     except Exception as exc:  # the package's KnowledgeUnavailable carries the code
         # The package names a program as "<code>:<program>"; pb codes are plain names.
-        code, _, program = str(getattr(exc, "code", "") or "knowledge_package_broken").partition(":")
-        raise DomainError(
-            code, redact(str(exc)) or code, status=409, details={"program": program} if program else None
-        ) from None
-    release = str(package.package_version() or "")
-    if not release:
-        raise DomainError("knowledge_release_unknown", "The installed package names no release.", status=409)
+        code, _, program = str(getattr(exc, "code", "")).partition(":")
+        if code in _PROGRAM_REFUSALS and program in PROGRAMS:
+            raise DomainError(code, f"{program} {_PROGRAM_REFUSALS[code]}", status=409,
+                              details={"program": program}) from None
+        if code in _COMPONENT_REFUSALS:
+            raise DomainError(code, _COMPONENT_REFUSALS[code], status=409) from None
+        raise DomainError("knowledge_package_broken", "The installed Project Mind package could not be read.",
+                          status=409) from None
+    try:
+        release = str(package.package_version() or "")
+    except (OSError, UnicodeError):
+        release = ""
+    if not _RELEASE.fullmatch(release):
+        raise DomainError("knowledge_release_unknown", "The installed package names no valid Project Mind release.", status=409)
     return KnowledgeInstall(
         project_viewer=str(found["project_viewer"]),
         knowledge=str(found["knowledge"]),
@@ -113,18 +128,22 @@ def check_release(install: KnowledgeInstall, pinned: str) -> None:
     if not pinned:
         raise DomainError(
             "knowledge_release_unpinned",
-            "The project's card names no knowledge package release.",
+            "The project's Card names no Project Mind release.",
             status=409,
         )
-    want, have = _PIN.match(pinned), _RELEASE.match(install.release)
+    want, have = _PIN.fullmatch(pinned), _RELEASE.fullmatch(install.release)
     if want is None:
         raise DomainError(
-            "knowledge_release_invalid", f"The project's knowledge package release {pinned!r} is not a release.", status=400
+            "knowledge_release_invalid", "The project's Card must pin a numeric Project Mind release.", status=400
         )
-    if have is None or have.group(1) != pinned:
+    if have is None:
+        raise DomainError("knowledge_release_unknown", "The installed package names no valid Project Mind release.",
+                          status=409)
+    if have.group(1) != pinned:
         raise DomainError(
             "knowledge_release_mismatch",
-            f"This machine has Project Mind {install.release}; the project pins {pinned}. Update pb on this machine.",
+            f"This machine has Project Mind {install.release}. The project pins {pinned}. "
+            f"Select a pb release that ships Project Mind {pinned} in the host's coordinated update window.",
             status=409,
             details={"installed": install.release, "pinned": pinned},
         )

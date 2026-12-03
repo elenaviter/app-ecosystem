@@ -127,16 +127,20 @@ For each present Git package, `core_view_diagnostics` reports the discovery
 outcomes with stable codes and reasons, including an unavailable upstream or
 an omitted results home.
 
-The installed package must be the release the card pins: an installed
-`<release>.postN` (the same content rebuilt) matches `<release>`. pb refuses
-by name otherwise:
+On supported platforms, pb installs the matching `pb-mind` wheel.
+`pb worker knowledge-migrate` verifies the installed programs and the Card's
+release for planning, applying, and retiring the file migration. An installed
+`<release>.postN` (the same content rebuilt) matches `<release>`. The CLI
+reports the check in its result and writes its outcome to stderr with the
+project and worker IDs. pb refuses by name when a check fails:
 
 - `knowledge_platform_unsupported`: the package runs on macOS arm64 and Linux
   x86_64 or aarch64 only;
-- `knowledge_not_installed`: the `pb-knowledge-base` package is not installed
-  with pb;
+- `knowledge_not_installed`: the `pb-mind` package is missing from
+  this pb installation;
 - `knowledge_package_missing`, `knowledge_ui_missing`: an install whose package
   folder or console is incomplete;
+- `knowledge_package_broken`: the installed package could not be read;
 - `knowledge_binary_missing`, `knowledge_binary_not_executable`: a program of
   the package, named in `details.program`;
 - `knowledge_release_unknown`, `knowledge_release_unpinned`,
