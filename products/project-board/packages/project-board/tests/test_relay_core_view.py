@@ -124,6 +124,12 @@ def package(tmp_path, monkeypatch):
     (base / "package" / "data" / "wiki").mkdir(parents=True)
     (base / "package" / "data" / "project.yaml").write_text("name: project-mgmt\n", encoding="utf-8")
     (base / "package" / "data" / "wiki" / "start.md").write_text("built-in\n", encoding="utf-8")
+    # The console fixture Project Core ships from 0.2.2 (W1103): the built-in content, and the sign it can serve.
+    fixture = base / "package" / "fixtures" / "console"
+    (fixture / "data" / "wiki").mkdir(parents=True)
+    (fixture / "data" / "wiki" / "start.md").write_text("built-in\n", encoding="utf-8")
+    (fixture / "viewer.json").write_text(json.dumps({"package_root": "../..", "project_root": ".",
+                                                     "audiences": ["public"], "prepare_pages": True}), encoding="utf-8")
     (base / "viewer.py").write_text(FAKE_VIEWER, encoding="utf-8")
     viewer = base / "project-viewer"
     viewer.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{base / "viewer.py"}" "$@"\n', encoding="utf-8")
@@ -330,18 +336,17 @@ def test_a_location_this_machine_cannot_read_fails_with_its_state_and_no_path(tm
 
 # --- no Core location yet: the package's built-in content -----------------------------------------------------------
 
-def test_without_a_core_location_the_packages_own_knowledge_answers_as_demo(tmp_path, package, core_clone):
+def test_without_a_core_location_the_packages_console_fixture_answers_as_demo(tmp_path, package, core_clone):
     board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}), location="")
     [publish] = board.named("project.core.view.publish")
     structured = publish["payload"]["answer"]["structuredContent"]
     assert structured["demo"] is True and structured["wiki"] == "built-in\n"
-    assert Path(structured["project_root"]) == package / "package"
+    assert Path(structured["project_root"]) == package / "package" / "fixtures" / "console"
     assert publish["payload"]["source_commit"] == ""
 
 
-def test_the_shipped_console_fixture_is_preferred_as_built_in_content(tmp_path, package, core_clone):
+def test_the_shipped_console_fixture_carries_its_own_settings(tmp_path, package, core_clone):
     fixture = package / "package" / "fixtures" / "console"
-    (fixture / "data" / "wiki").mkdir(parents=True)
     (fixture / "data" / "wiki" / "start.md").write_text("fixture\n", encoding="utf-8")
     sources = [{"root": "publication", "publication": {"path": "manifest.json", "sha256": "a" * 64}}]
     (fixture / "viewer.json").write_text(json.dumps({
@@ -978,3 +983,33 @@ def test_a_sizing_failure_is_a_named_invalid_input():
     with pytest.raises(cv.CoreViewError) as refused:
         cv.input_event(_input_event("knowledge_search", {"query": "bad \ud800"}))
     assert refused.value.code == "core_view_input_invalid" and refused.value.__cause__ is None
+
+
+
+# --- a Project Core that cannot serve the console (0.2.1: no console fixture) --------------------------------------
+
+def test_a_package_without_the_console_fixture_is_too_old_and_core_view_is_not_advertised(package, caplog):
+    """W1068 (found on a live host, 3 Dec): the 0.2.1 viewer refuses the package as a project
+    (unsafe_path), so the relay never advertises core-view for it and says why, once."""
+
+    import shutil
+
+    caplog.set_level("INFO", logger="project_board.relay.core_view")
+    shutil.rmtree(package / "package" / "fixtures")
+    cv._PACKAGE_REFUSALS_LOGGED.clear()  # noqa: SLF001
+    with pytest.raises(cv.CoreViewError) as refused:
+        cv.package_paths()
+    assert refused.value.code == "core_view_package_too_old"
+    assert cv.package_available() is False and cv.package_available() is False
+    lines = [r.getMessage() for r in caplog.records if "not advertised" in r.getMessage()]
+    assert lines == ["Problem Board core view not advertised code=core_view_package_too_old step=package"]
+
+
+def test_a_console_read_on_a_too_old_package_fails_with_that_code(tmp_path, package, core_clone):
+    import shutil
+
+    shutil.rmtree(package / "package" / "fixtures")
+    board = _run(tmp_path, core_clone.workspace, _control("viewer_version"), location="")
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_package_too_old"
+    assert not (package / "started").exists(), "the viewer was never started"

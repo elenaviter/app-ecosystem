@@ -372,6 +372,10 @@ def tool_arguments(request: CoreViewRequest) -> dict[str, Any]:
 
 # --- the package ---------------------------------------------------------------------------------------------------
 
+# The package's console fixture (Project Core 0.2.2, W1103): the built-in content, and the sign a package serves.
+CONSOLE_FIXTURE = Path("fixtures") / "console"
+
+
 def package_paths() -> dict[str, str]:
     """``pb_project_core.paths()``, or ``core_view_package_missing`` naming what to install."""
 
@@ -395,13 +399,33 @@ def package_paths() -> dict[str, str]:
         ) from exc
     if not found.get("project_viewer") or not found.get("package_root"):
         raise CoreViewError("core_view_package_incomplete", "The Project Core install names no viewer.", step="package")
+    if not (Path(found["package_root"]) / CONSOLE_FIXTURE / "viewer.json").is_file():
+        # W1068 (found on a live host, 3 Dec): Project Core 0.2.1 ships no console fixture, and its viewer
+        # refuses the package itself as a project (unsafe_path), so no console read can be answered with it.
+        raise CoreViewError(
+            "core_view_package_too_old",
+            "This machine's Project Core cannot serve the console (it ships no console fixture); install "
+            "pb-project-core 0.2.3 or later into the interpreter pb runs from and restart the relay.",
+            step="package",
+        )
     return dict(found)
 
 
+_PACKAGE_REFUSALS_LOGGED: set[str] = set()
+
+
 def package_available() -> bool:
+    """Whether the relay may advertise ``core-view``: a Project Core that can serve the console is installed.
+
+    A refusal is logged once per code per process, so a relay that cannot serve says why.
+    """
+
     try:
         package_paths()
-    except CoreViewError:
+    except CoreViewError as exc:
+        if exc.code not in _PACKAGE_REFUSALS_LOGGED:
+            _PACKAGE_REFUSALS_LOGGED.add(exc.code)
+            LOGGER.warning("Problem Board core view not advertised code=%s step=package", exc.code)
         return False
     return True
 
@@ -750,18 +774,22 @@ def _config_from_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def builtin_source(package_root: Path) -> CoreSource:
-    """The package's built-in content: its console fixture when shipped, else its own knowledge base."""
+    """The package's built-in content: its console fixture (0.2.2 and later; ``package_paths`` refuses a package
+    without one, core_view_package_too_old)."""
 
-    fixture = package_root / "fixtures" / "console"
+    fixture = package_root / CONSOLE_FIXTURE
     try:
         shipped = json.loads((fixture / "viewer.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         shipped = None
-    if isinstance(shipped, Mapping):
-        base = {key: value for key, value in shipped.items() if key not in {"package_root", "project_root", "native"}}
-        return CoreSource(project_root=fixture, source_commit="", builtin=True, config_base={**base, "demo": True})
-    base = project_config(package_root)
-    return CoreSource(project_root=package_root, source_commit="", builtin=True, config_base={**base, "demo": True})
+    if not isinstance(shipped, Mapping):
+        raise CoreViewError(
+            "core_view_package_too_old",
+            "This machine's Project Core ships no readable console fixture; install pb-project-core 0.2.3 or later.",
+            step="package",
+        )
+    base = {key: value for key, value in shipped.items() if key not in {"package_root", "project_root", "native"}}
+    return CoreSource(project_root=fixture, source_commit="", builtin=True, config_base={**base, "demo": True})
 
 
 def viewer_config(source: CoreSource, package_root: Path) -> dict[str, Any]:
