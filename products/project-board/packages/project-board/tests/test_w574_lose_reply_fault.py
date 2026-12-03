@@ -435,3 +435,98 @@ def test_a_failed_record_removal_never_lets_one_fault_drop_a_second_reply(tmp_pa
     assert len(discarded) == 1, "one fault discards one reply"
     assert f"fault_id={fault['fault_id']}" in discarded[0]
     assert pending_relay_faults(supervisor.config_path) == []
+
+
+def _two_keyed_mutations(supervisor, queue, channel, monkeypatch):
+    second_key = {"idempotency_key": "w574-lose-reply-second", "changes": {"title": "Second"}}
+
+    async def scenario():
+        one = submit_request(queue, channel, action="plan.item.update", payload=KEYED)
+        supervisor.serve_coordinate_once()
+        await asyncio.gather(*supervisor._coordinate_draining.values())
+        first = queue.take_response(worker_name=channel.worker_name, request_id=one["request_id"])
+        later = datetime.now(timezone.utc) + timedelta(seconds=3)
+        monkeypatch.setattr(coordinate_queue, "utc_now", lambda: later.isoformat())
+        monkeypatch.setattr(coordinate_queue.time, "time", lambda: later.timestamp())
+        supervisor.serve_coordinate_once()
+        await asyncio.gather(*supervisor._coordinate_draining.values())
+        settled = queue.take_response(worker_name=channel.worker_name, request_id=one["request_id"])
+        two = submit_request(queue, channel, action="plan.item.update", payload=second_key)
+        supervisor.serve_coordinate_once()
+        await asyncio.gather(*supervisor._coordinate_draining.values())
+        answered = queue.take_response(worker_name=channel.worker_name, request_id=two["request_id"])
+        return first, settled, answered
+
+    return asyncio.run(scenario())
+
+
+def _assert_one_fault_one_reply(fault, client, rows, caplog, first, settled, answered, supervisor):
+    assert first is None
+    assert settled is not None and settled["result"]["receipt_read"]["state"] == "applied"
+    assert answered is not None and answered["ok"] is True, "the second request gets its original answer"
+    assert "receipt_read" not in answered["result"]
+    assert len(rows) == 2 and len(_mutation_sends(client)) == 2
+    assert [r["payload"]["idempotency_key"] for r in _receipt_reads(client)] == [KEYED["idempotency_key"]]
+    discarded = [r.getMessage() for r in caplog.records if "discarded a reply" in r.getMessage()]
+    assert len(discarded) == 1, "one fault discards one reply"
+    assert f"fault_id={fault['fault_id']}" in discarded[0]
+    assert pending_relay_faults(supervisor.config_path) == []
+
+
+def test_a_queue_step_failing_after_the_durable_deferral_keeps_the_fault_spent(tmp_path, monkeypatch, caplog):
+    # Review on #1067 (56c2d7df): the pending row's timestamp update failed
+    # after the unknown outcome was already durable; the deferral raised and
+    # the fault was re-armed, so it dropped a second reply. The queue now
+    # treats that step as best effort (the row's not_before still applies).
+    host, _identity, channel, supervisor, _session, client = _fixture(tmp_path)
+    queue = CoordinateQueue(host.field_root)
+    rows = _board_with_a_ledger(client)
+    fault = inject_relay_fault(
+        supervisor.config_path, worker_name=channel.worker_name,
+        code="data_bus_outcome_unknown", mode=LOSE_REPLY_MODE,
+    )
+    real_utime = coordinate_queue.os.utime
+    failures = []
+
+    def utime_failing_once_on_pending(path, *args, **kwargs):
+        if "pending" in str(path) and not failures:
+            failures.append(str(path))
+            raise PermissionError("synthetic: cannot set the pending row's time")
+        return real_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(coordinate_queue.os, "utime", utime_failing_once_on_pending)
+
+    with caplog.at_level("WARNING"):
+        first, settled, answered = _two_keyed_mutations(supervisor, queue, channel, monkeypatch)
+
+    assert failures, "the timestamp update failed once"
+    _assert_one_fault_one_reply(fault, client, rows, caplog, first, settled, answered, supervisor)
+
+
+def test_a_deferral_that_raises_after_it_was_recorded_keeps_the_fault_spent(tmp_path, monkeypatch, caplog):
+    # The relay side of the same rule: whatever step fails after the unknown
+    # outcome is recorded under this fault's id, the fault stays spent.
+    host, _identity, channel, supervisor, _session, client = _fixture(tmp_path)
+    queue = CoordinateQueue(host.field_root)
+    rows = _board_with_a_ledger(client)
+    fault = inject_relay_fault(
+        supervisor.config_path, worker_name=channel.worker_name,
+        code="data_bus_outcome_unknown", mode=LOSE_REPLY_MODE,
+    )
+    real_defer = CoordinateQueue.defer_after_unknown
+    raised = []
+
+    def defer_then_fail_once(self, request, *, error):
+        row = real_defer(self, request, error=error)
+        if not raised:
+            raised.append(row["request_id"])
+            raise PermissionError("synthetic: a step after the durable deferral failed")
+        return row
+
+    monkeypatch.setattr(CoordinateQueue, "defer_after_unknown", defer_then_fail_once)
+
+    with caplog.at_level("WARNING"):
+        first, settled, answered = _two_keyed_mutations(supervisor, queue, channel, monkeypatch)
+
+    assert raised, "the deferral raised after it was recorded"
+    _assert_one_fault_one_reply(fault, client, rows, caplog, first, settled, answered, supervisor)

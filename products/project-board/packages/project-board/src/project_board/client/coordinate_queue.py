@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from datetime import timedelta
@@ -60,7 +61,9 @@ def _sized_record(value: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
 
 # The receipt-read fields a deferral keeps as evidence (W574): bounded,
 # board-written states and timestamps, never a payload or a message.
-_RECEIPT_EVIDENCE_FIELDS = ("receipt_read", "admitted_at", "ledger_cutover_at")
+_RECEIPT_EVIDENCE_FIELDS = ("receipt_read", "admitted_at", "ledger_cutover_at", "fault_id")
+
+logger = logging.getLogger(__name__)
 
 
 def _transport_error_evidence(error: DomainError) -> dict[str, Any]:
@@ -608,9 +611,38 @@ class CoordinateQueue:
             atomic_write_json(leased, row)
             pending.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             os.replace(leased, pending)
-            retry_at = parse_utc(row["not_before"]).timestamp()
-            os.utime(pending, (retry_at, retry_at))
+            # The unknown outcome is durable from here. The file time only
+            # lets a claim skip the row early; the claim still checks the
+            # row's not_before, so a failure below is logged, never raised
+            # as if the deferral had not happened (W574 review).
+            try:
+                retry_at = parse_utc(row["not_before"]).timestamp()
+                os.utime(pending, (retry_at, retry_at))
+            except (OSError, ValueError):
+                logger.warning(
+                    "Could not set the retry time of a deferred coordinate request "
+                    "worker=%s request_id=%s; its not_before still applies",
+                    row["worker_name"],
+                    row["request_id"],
+                    exc_info=True,
+                )
             return row
+
+    def recorded_unknown(self, request: Mapping[str, Any]) -> dict[str, Any] | None:
+        """The unknown outcome this request's pending row durably records, if any.
+
+        W574: tells a deferral that failed before it was recorded from one
+        that was recorded and failed afterwards.
+        """
+
+        worker_name = component(request.get("worker_name"), field="worker_name")
+        request_id = component(request.get("request_id"), field="request_id")
+        with exclusive_lock(self._lock_path(worker_name)):
+            row = read_json(self._path("pending", worker_name, request_id), required=False)
+        evidence = row.get("last_transport_error") if isinstance(row, Mapping) else None
+        if isinstance(evidence, Mapping) and evidence.get("code") == "data_bus_outcome_unknown":
+            return dict(evidence)
+        return None
 
     def complete(
         self,

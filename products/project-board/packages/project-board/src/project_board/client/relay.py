@@ -551,19 +551,37 @@ def _complete_or_drop_reply(
 
     def defer_first(record: Mapping[str, Any]) -> None:
         nonlocal deferred
-        queue.defer_after_unknown(
-            request,
-            error=DomainError(
-                LOSE_REPLY_CODE,
-                "A host operator injected one lost reply after the board answered, for live acceptance.",
-                status=504,
-                details={
-                    "fault_id": str(record.get("fault_id") or ""),
-                    "worker_name": worker_name,
-                    "source": "host_operator_live_acceptance",
-                },
-            ),
-        )
+        fault_id = str(record.get("fault_id") or "")
+        try:
+            queue.defer_after_unknown(
+                request,
+                error=DomainError(
+                    LOSE_REPLY_CODE,
+                    "A host operator injected one lost reply after the board answered, for live acceptance.",
+                    status=504,
+                    details={
+                        "fault_id": fault_id,
+                        "worker_name": worker_name,
+                        "source": "host_operator_live_acceptance",
+                    },
+                ),
+            )
+        except Exception:
+            # A failure after the unknown outcome became durable is not a
+            # failed deferral: the request is already in receipt recovery, so
+            # the fault stays spent (W574 review). Only a deferral this queue
+            # does not record, under this fault's id, re-arms it.
+            recorded = queue.recorded_unknown(request)
+            if not recorded or recorded.get("fault_id") != fault_id:
+                raise
+            logger.warning(
+                "Problem Board relay deferral recorded, then a later step failed "
+                "worker=%s request_id=%s fault_id=%s; the fault stays spent",
+                worker_name,
+                str(request.get("request_id") or ""),
+                fault_id,
+                exc_info=True,
+            )
         deferred = True
         used.update(record)
 
