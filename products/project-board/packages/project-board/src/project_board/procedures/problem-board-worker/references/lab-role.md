@@ -16,7 +16,7 @@ see_also:
 A project may declare **Lab**: one Lab agent per logical host, defining,
 running and recording experiments on that host. It is an optional operating
 role; it does not turn every agent on that host into a Lab agent. The
-[product contract](https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/docs/concepts.md#optional-project-roles)
+[product contract](repo:app-ecosystem/products/project-board/docs/concepts.md#optional-project-roles)
 owns the declaration, assignment, authority and retention rules.
 
 ## Use the current assignment
