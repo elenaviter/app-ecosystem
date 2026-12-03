@@ -252,6 +252,7 @@ def test_the_skill_names_the_always_on_rules_the_workspace_keeps() -> None:
         "names its exact head, tree and evidence",
         "quoted verbatim with its reference",
         "Never print, export or pass a credential",
+        "Never ask or expect the operator to act in your own session's terminal",
     ):
         assert requirement in section, requirement
 

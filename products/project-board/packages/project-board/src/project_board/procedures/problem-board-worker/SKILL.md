@@ -155,6 +155,7 @@ These rules must survive a compaction or a restart, and how they do depends on t
 4. A request, report or verdict names its exact head, tree and evidence.
 5. An operator's behaviour decision is quoted verbatim with its reference, never assumed or paraphrased.
 6. Never print, export or pass a credential, token or cookie.
+7. Never ask or expect the operator to act in your own session's terminal: no SSH or tmux attach, no permission prompt to answer there. They use it only when they choose to. When your session blocks a routine action, adjust your own workspace permission rules narrowly, for that routine tool only. Where a person must approve, send a board `decision` (it reaches Telegram). Operator, 2026-12-03: "i absolutely cannot imagine situation when i am needed in the terminal of that agent except the case when i run it", "but this never, never should be expected".
 
 ## Read pb Output With `--format brief`, Never With Your Own Parser
 
@@ -451,7 +452,7 @@ Mail to the operator takes one of these kinds and nothing else:
     progress   reply     update     result
 
 `progress`, `update`, `reply` and `result` stay on the board; only `question`, `decision`,
-`blocked`, `delivery_failed` reach their Telegram, and a `reply` that keeps the correlation of a message the operator sent from Telegram goes back there. A board send is in the operator's board inbox; say it reached Telegram only when its kind or correlation sends it there and its receipt says delivered. Ask for their input this way, never in a terminal prompt: anything that waits on the operator is first a work item assigned to them, saying exactly what to do and what to expect, and then a `decision` or `question` naming it
+`blocked`, `delivery_failed` reach their Telegram, and a `reply` that keeps the correlation of a message the operator sent from Telegram goes back there. A board send is in the operator's board inbox; say it reached Telegram only when its kind or correlation sends it there and its receipt says delivered. Ask for their input this way, never in a terminal prompt or by asking them into your session (Always-On Rule 7): anything that waits on the operator is first a work item assigned to them, saying exactly what to do and what to expect, and then a `decision` or `question` naming it
 (collaboration Rule 11). Other kinds are refused with `work_mail_kind_invalid`. Mail about a plan item carries `--work-ref` with its `--project-ref`; only direct operator mail that names no item leaves both out.
 
 ## Runtime Actions And Test Windows
