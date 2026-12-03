@@ -10,6 +10,10 @@ file, performed every act correctly, and never once spoke to the operator. The
 outgoing coordinator had carried these rules only in its private memory, and a
 successor inherits none of that.
 
+Requests from a neighbouring project follow
+[the integrations rule](../neighbour-projects.md): the receiving coordinator
+accepts or declines and assigns the work; a bridge does not coordinate it.
+
 **You stay accountable for the work and its owners.** You track the
 assignments, their actual progress and their owners' live availability at
 each boundary where it decides something, see that every item's route names a

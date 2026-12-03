@@ -179,6 +179,7 @@ def test_package_manifest_ships_every_reference_the_skill_opens() -> None:
         "references/foundations-and-procedure-gaps.md",
         "references/knowledge-keeper.md",
         "references/signals.md",
+        "references/neighbour-projects.md",
     }
     for reference in references:
         assert (PROCEDURE_ROOT / reference).is_file(), reference
@@ -2799,3 +2800,53 @@ def test_the_entrypoint_itself_keeps_the_must_rules_its_modules_detail() -> None
         "exec pb worker watch --runtime-kind claude-code --runtime-session-id <id> 2>&1",
     ):
         assert rule in entrypoint, rule
+
+
+def test_neighbour_project_work_keeps_each_teams_authority_and_coordinator() -> None:
+    """The bridge can relay work, but cannot create consent or assign itself."""
+    relative = "references/neighbour-projects.md"
+    rule = _words(_read(relative))
+    package = source_package()
+    assert relative in package["references"]
+    assert relative in _read("SKILL.md")
+    for field in ("`integrations`", "`data/project.yaml`", "`our_agents`", "`their_agents`",
+                  "`allowed`", "`prohibited`", "`work_decided_by`", "`review_policy`"):
+        assert field in rule
+    for boundary in (
+        "entry grants no access or additional authority",
+        "whether or not an integrations record exists",
+        "when present, it narrows or confirms",
+        "never make one from its display name",
+        "does not change the other side's record",
+        "recorded rules conflict",
+        "prohibited by a record",
+        "both coordinators before the dependent action",
+        "verbatim with their source refs",
+        "receiving coordinator",
+        "accepts or declines it",
+        "assigns the work through that project's normal route",
+        "does not self-assign",
+        "The same rule applies in the reverse direction",
+        "review a shared-package PR when asked",
+        "not as a standing duty",
+        "nobody reviews their own work",
+        "does not authorise merge, deployment",
+    ):
+        assert boundary in rule, boundary
+    assert "requested action has no agreed rule" not in rule
+    assert "neighbour-projects.md" in _read("references/identity-and-authorization.md")
+    assert "../neighbour-projects.md" in _read("references/coordinator/what-the-coordinator-is-for.md")
+
+
+def test_an_integration_suggestion_is_once_and_needs_the_persons_explicit_yes() -> None:
+    rule = _words(_read("references/neighbour-projects.md"))
+    for boundary in (
+        "owner or admin adds, changes or removes the record",
+        "through a reviewed project-file change",
+        "Each team reviews its own entry",
+        "once briefly suggest an integration",
+        "Establish it only after the person's **explicit yes**",
+        "Silence is no consent",
+        "not permission to join, link Cards or change files",
+    ):
+        assert boundary in rule, boundary
