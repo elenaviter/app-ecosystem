@@ -1,10 +1,9 @@
-"""The team view says which teammates are shared with other projects (W1070).
+"""The team view says which teammates also work in other projects (W1070).
 
-The operator, 3 Dec 2026: "does team see, for the agent, of it is shared or no?
-(should)". The board's heartbeat team carries each member's
-``other_project_count``: the same number for every viewer, with no project
-named, so the relay may keep it in its shared team record (review of #1309).
-The brief team row says "shared: N other projects".
+Each heartbeat team member carries ``other_project_count``: how many other
+projects the agent attends. It is the same number for every viewer and names
+no project, so the relay may keep it in its shared team record; any names are
+dropped. The brief team row says "shared: N other projects".
 """
 
 from __future__ import annotations
