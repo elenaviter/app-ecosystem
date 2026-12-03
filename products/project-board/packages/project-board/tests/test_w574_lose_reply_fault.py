@@ -437,7 +437,7 @@ def test_a_failed_record_removal_never_lets_one_fault_drop_a_second_reply(tmp_pa
     assert pending_relay_faults(supervisor.config_path) == []
 
 
-def _two_keyed_mutations(supervisor, queue, channel, monkeypatch):
+def _two_keyed_mutations(supervisor, queue, channel, monkeypatch, *, retry_after=3):
     second_key = {"idempotency_key": "w574-lose-reply-second", "changes": {"title": "Second"}}
 
     async def scenario():
@@ -445,7 +445,7 @@ def _two_keyed_mutations(supervisor, queue, channel, monkeypatch):
         supervisor.serve_coordinate_once()
         await asyncio.gather(*supervisor._coordinate_draining.values())
         first = queue.take_response(worker_name=channel.worker_name, request_id=one["request_id"])
-        later = datetime.now(timezone.utc) + timedelta(seconds=3)
+        later = datetime.now(timezone.utc) + timedelta(seconds=retry_after)
         monkeypatch.setattr(coordinate_queue, "utc_now", lambda: later.isoformat())
         monkeypatch.setattr(coordinate_queue.time, "time", lambda: later.timestamp())
         supervisor.serve_coordinate_once()
@@ -530,3 +530,74 @@ def test_a_deferral_that_raises_after_it_was_recorded_keeps_the_fault_spent(tmp_
 
     assert raised, "the deferral raised after it was recorded"
     _assert_one_fault_one_reply(fault, client, rows, caplog, first, settled, answered, supervisor)
+
+
+def test_a_deferral_committed_in_the_leased_row_keeps_the_fault_spent(tmp_path, monkeypatch, caplog):
+    # Review on #1067 (ad9dde3e): the unknown outcome is committed once the
+    # leased row holds it. Publishing it as pending failed, the decision was
+    # read only from pending, and the fault was re-armed for a second reply.
+    # Now a failed publication is logged; the lease reclaimer recovers the
+    # leased row with its evidence and the request settles by receipt.
+    from project_board.client.coordinate_queue import COORDINATE_LEASE_SECONDS
+
+    host, _identity, channel, supervisor, _session, client = _fixture(tmp_path)
+    queue = CoordinateQueue(host.field_root)
+    rows = _board_with_a_ledger(client)
+    fault = inject_relay_fault(
+        supervisor.config_path, worker_name=channel.worker_name,
+        code="data_bus_outcome_unknown", mode=LOSE_REPLY_MODE,
+    )
+    real_replace = coordinate_queue.os.replace
+    failures = []
+
+    def replace_failing_once_into_pending(src, dst, *args, **kwargs):
+        if "pending" in str(dst) and "leased" in str(src) and not failures:
+            failures.append(str(dst))
+            raise PermissionError("synthetic: cannot publish the deferred row")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(coordinate_queue.os, "replace", replace_failing_once_into_pending)
+
+    with caplog.at_level("WARNING"):
+        first, settled, answered = _two_keyed_mutations(
+            supervisor, queue, channel, monkeypatch, retry_after=COORDINATE_LEASE_SECONDS + 5,
+        )
+
+    assert failures, "publishing the deferred row failed once"
+    _assert_one_fault_one_reply(fault, client, rows, caplog, first, settled, answered, supervisor)
+
+
+def test_unreadable_deferral_evidence_keeps_the_fault_spent_and_delivers_the_answer(tmp_path, monkeypatch, caplog):
+    # Unreadable evidence is not confirmed absence: the fault is not re-armed,
+    # and with no recorded deferral the board's answer is completed, once.
+    host, _identity, channel, supervisor, _session, client = _fixture(tmp_path)
+    queue = CoordinateQueue(host.field_root)
+    rows = _board_with_a_ledger(client)
+    inject_relay_fault(
+        supervisor.config_path, worker_name=channel.worker_name,
+        code="data_bus_outcome_unknown", mode=LOSE_REPLY_MODE,
+    )
+
+    def defer_refused(self, request, *, error):
+        raise PermissionError("synthetic: the deferral could not be written")
+
+    def evidence_unreadable(self, request):
+        raise PermissionError("synthetic: the queue rows cannot be read")
+
+    monkeypatch.setattr(CoordinateQueue, "defer_after_unknown", defer_refused)
+    monkeypatch.setattr(CoordinateQueue, "recorded_unknown", evidence_unreadable)
+
+    async def scenario():
+        request = submit_request(queue, channel, action="plan.item.update", payload=KEYED)
+        supervisor.serve_coordinate_once()
+        await asyncio.gather(*supervisor._coordinate_draining.values())
+        return queue.take_response(worker_name=channel.worker_name, request_id=request["request_id"])
+
+    with caplog.at_level("WARNING", logger="project_board.client.relay"):
+        answered = asyncio.run(scenario())
+
+    assert answered is not None and answered["ok"] is True, "the board's answer is delivered"
+    assert len(rows) == 1 and len(_mutation_sends(client)) == 1 and len(_receipt_reads(client)) == 0
+    assert pending_relay_faults(supervisor.config_path) == [], "unreadable evidence does not re-arm the fault"
+    assert not [r for r in caplog.records if "discarded a reply" in r.getMessage()]
+    assert [r for r in caplog.records if "could not read whether a deferral was recorded" in r.getMessage()]

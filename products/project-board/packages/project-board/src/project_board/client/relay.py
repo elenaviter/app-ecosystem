@@ -548,6 +548,7 @@ def _complete_or_drop_reply(
 
     deferred = False
     used: dict[str, Any] = {}
+    undetermined: list[BaseException] = []
 
     def defer_first(record: Mapping[str, Any]) -> None:
         nonlocal deferred
@@ -566,12 +567,26 @@ def _complete_or_drop_reply(
                     },
                 ),
             )
-        except Exception:
+        except Exception as exc:
             # A failure after the unknown outcome became durable is not a
             # failed deferral: the request is already in receipt recovery, so
-            # the fault stays spent (W574 review). Only a deferral this queue
-            # does not record, under this fault's id, re-arms it.
-            recorded = queue.recorded_unknown(request)
+            # the fault stays spent (W574 review). Only confirmed absence of
+            # that outcome under this fault's id re-arms the fault; evidence
+            # that cannot be read keeps it spent and the answer is completed.
+            try:
+                recorded = queue.recorded_unknown(request)
+            except Exception:  # noqa: BLE001 - unreadable is not absent
+                logger.warning(
+                    "Problem Board relay could not read whether a deferral was recorded "
+                    "worker=%s request_id=%s fault_id=%s; the fault stays spent and the "
+                    "board's answer is completed",
+                    worker_name,
+                    str(request.get("request_id") or ""),
+                    fault_id,
+                    exc_info=True,
+                )
+                undetermined.append(exc)
+                return
             if not recorded or recorded.get("fault_id") != fault_id:
                 raise
             logger.warning(
@@ -600,6 +615,8 @@ def _complete_or_drop_reply(
     if deferred:
         # The fault that decided it, even when retiring its record failed.
         return {"dropped": True, "fault": fault or dict(used), "check_error": check_error}
+    if undetermined and not check_error:
+        check_error = type(undetermined[0]).__name__
     queue.complete(request, result=dict(result))
     return {"dropped": False, "fault": None, "check_error": check_error}
 

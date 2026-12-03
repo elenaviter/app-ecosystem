@@ -609,12 +609,25 @@ class CoordinateQueue:
             leased = self._path("leased", row["worker_name"], row["request_id"])
             pending = self._path("pending", row["worker_name"], row["request_id"])
             atomic_write_json(leased, row)
-            pending.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            os.replace(leased, pending)
-            # The unknown outcome is durable from here. The file time only
-            # lets a claim skip the row early; the claim still checks the
-            # row's not_before, so a failure below is logged, never raised
-            # as if the deferral had not happened (W574 review).
+            # The unknown outcome is durable from here, in the leased row the
+            # lease reclaimer recovers with its evidence. Publishing it as
+            # pending and its retry time only make the retry prompt: a failure
+            # below is logged, never raised as if the deferral had not
+            # happened (W574 review); the row is reclaimed when its lease file
+            # ages out, and the claim still checks its not_before.
+            try:
+                pending.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                os.replace(leased, pending)
+            except OSError:
+                logger.warning(
+                    "Could not publish a deferred coordinate request as pending "
+                    "worker=%s request_id=%s; it stays leased with its unknown outcome "
+                    "and is reclaimed when the lease ages out",
+                    row["worker_name"],
+                    row["request_id"],
+                    exc_info=True,
+                )
+                return row
             try:
                 retry_at = parse_utc(row["not_before"]).timestamp()
                 os.utime(pending, (retry_at, retry_at))
@@ -629,19 +642,26 @@ class CoordinateQueue:
             return row
 
     def recorded_unknown(self, request: Mapping[str, Any]) -> dict[str, Any] | None:
-        """The unknown outcome this request's pending row durably records, if any.
+        """The unknown outcome this request durably records, in any recoverable row.
 
         W574: tells a deferral that failed before it was recorded from one
-        that was recorded and failed afterwards.
+        that was recorded and failed afterwards. Looks in the pending and the
+        leased row (a deferral is committed once the leased row holds it).
+        None is confirmed absence; a row that cannot be read raises, so the
+        caller never mistakes unreadable evidence for absence.
         """
 
         worker_name = component(request.get("worker_name"), field="worker_name")
         request_id = component(request.get("request_id"), field="request_id")
         with exclusive_lock(self._lock_path(worker_name)):
-            row = read_json(self._path("pending", worker_name, request_id), required=False)
-        evidence = row.get("last_transport_error") if isinstance(row, Mapping) else None
-        if isinstance(evidence, Mapping) and evidence.get("code") == "data_bus_outcome_unknown":
-            return dict(evidence)
+            rows = [
+                read_json(self._path(state, worker_name, request_id), required=False)
+                for state in ("pending", "leased")
+            ]
+        for row in rows:
+            evidence = row.get("last_transport_error") if isinstance(row, Mapping) else None
+            if isinstance(evidence, Mapping) and evidence.get("code") == "data_bus_outcome_unknown":
+                return dict(evidence)
         return None
 
     def complete(
