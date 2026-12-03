@@ -380,6 +380,10 @@ def serves_some_core(field: Any, worker_name: str, *, workspace: str, alias: str
 
 # --- the snapshot ---------------------------------------------------------------------------------------------------
 
+# The only transport a Core fetch may use (git's GIT_ALLOW_PROTOCOL), enforced after any url rewrite.
+GIT_ALLOWED_PROTOCOLS = "https"
+
+
 async def _git(args: list[str], *, cwd: Path, token: str = "", askpass: Path | None = None,
                output: bool = True) -> bytes:
     env = {key: value for key, value in os.environ.items()
@@ -387,7 +391,9 @@ async def _git(args: list[str], *, cwd: Path, token: str = "", askpass: Path | N
     # No SSH transport, ever: a fetch uses the Card's GitHub key over HTTPS or fails (W416: never a deploy key or
     # the host's own key), even if a url.insteadOf rule would rewrite the origin.
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0",
-                "GIT_SSH_COMMAND": "false"})
+                "GIT_SSH_COMMAND": "false",
+                # Review of #1051: the transport is enforced at execution, whatever a url rewrite says.
+                "GIT_ALLOW_PROTOCOL": GIT_ALLOWED_PROTOCOLS})
     if token and askpass is not None:
         env.update({"GIT_ASKPASS": str(askpass), TOKEN_ENV: token})
     process = await asyncio.create_subprocess_exec(
@@ -403,10 +409,24 @@ async def _git(args: list[str], *, cwd: Path, token: str = "", askpass: Path | N
         await process.wait()
         raise CoreViewError("core_view_git_timeout", f"git {args[0]} did not finish within {GIT_TIMEOUT_SECONDS} s.",
                             step="snapshot") from exc
+    except asyncio.CancelledError:
+        # Review of #1051: a cancelled read kills and reaps its git child too, never leaving it running.
+        if process.returncode is None:
+            process.kill()
+        await asyncio.shield(process.wait())
+        raise
     if process.returncode != 0:
         raise CoreViewError(f"core_view_{'fetch' if args[0] in {'fetch', 'ls-remote'} else 'git'}_failed",
                             f"git {args[0]} failed in the Core's clone on this machine.", step="snapshot")
     return out or b""
+
+
+def _github_repository(url: str) -> str:
+    """``owner/name`` (lower case) of a GitHub URL, else "" (the key and the card name repositories this way)."""
+
+    from .github_key import repository_name
+
+    return repository_name(str(url or "").strip()).lower()
 
 
 def _askpass(state_root: Path) -> Path:
@@ -460,13 +480,19 @@ def _prune(project_state: Path, keep: str) -> None:
 
 
 async def git_snapshot(*, clone: Path, core_path: str, state_root: Path, project_id: str,
-                       token: Callable[[], Awaitable[str]] | None = None) -> tuple[Path, str]:
+                       token: Callable[[], Awaitable[str]] | None = None,
+                       expected_repository: str = "") -> tuple[Path, str]:
     """The Core folder at the remote default branch's newest commit, extracted under ``state_root``; and the commit."""
 
     if not _PROJECT_ID.fullmatch(project_id):
         raise CoreViewError("core_view_project_invalid", "The project id is not a plain identifier.", step="snapshot")
     # The configured address itself (not "remote get-url", which applies url.insteadOf rewrites).
     origin = (await _git(["config", "--get", "remote.origin.url"], cwd=clone)).decode("utf-8", errors="replace").strip()
+    if expected_repository and _github_repository(origin) != expected_repository.lower():
+        # Review of #1051: the clone's origin must be the exact repository the project card approves.
+        raise CoreViewError("core_view_origin_mismatch",
+                            "This machine's copy of the Core points at another repository than the project card "
+                            "lists; run pb worker connect-project for this project.", step="snapshot")
     if not origin.startswith("https://"):
         raise CoreViewError("core_view_origin_not_https",
                             "This machine's copy of the Core is not connected over HTTPS with the owner's key; run "

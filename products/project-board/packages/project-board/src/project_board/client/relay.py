@@ -3574,9 +3574,13 @@ class ProblemBoardHostRelayAdapter:
         for _ in PurePosixPath(str(location.get("knowledge_path") or "")).parts:
             clone = clone.parent
         token = await self._core_view_token(project_ref, alias)
+        listed = next((str(row.get("url") or "") for row in
+                       (self.field.read_project_repositories(project_id).get("repositories") or [])
+                       if str(row.get("alias") or "") == alias), "")
         root, commit = await relay_core_view.git_snapshot(
             clone=clone, core_path=str(location.get("knowledge_path") or ""),
             state_root=self._core_view_state_root(), project_id=project_id, token=token,
+            expected_repository=relay_core_view._github_repository(listed),  # noqa: SLF001
         )
         return relay_core_view.CoreSource(
             project_root=root, source_commit=commit, builtin=False,

@@ -190,6 +190,8 @@ def _fresh_input_store(monkeypatch):
     """The live-channel input store is per process; each test starts with an empty one."""
 
     monkeypatch.setattr(cv, "INPUT_STORE", cv.InputStore())
+    # The fixtures play github.com over HTTPS with a url.insteadOf to a local bare repository (a file transport).
+    monkeypatch.setattr(cv, "GIT_ALLOWED_PROTOCOLS", "https:file")
 
 
 def _input_event(tool, inputs, *, request_id=REQUEST_ID, project_ref=PROJECT_REF):
@@ -548,3 +550,79 @@ def test_an_answer_and_a_failure_leave_only_by_the_direct_route(tmp_path, packag
     assert [row["action"] for row in board.calls if row["action"].startswith("project.core.view.")] == [cv.PUBLISH_ACTION]
     board = _run(tmp_path, core_clone.workspace, _control("knowledge_search"))
     assert board.via_direct == [cv.FAIL_ACTION]
+
+
+
+def test_only_https_is_allowed_at_execution_whatever_a_url_rewrite_says(tmp_path, package, core_clone, monkeypatch):
+    """Review of #1051: the transport is enforced by git itself, so an insteadOf to another transport fails."""
+
+    assert cv.GIT_ALLOWED_PROTOCOLS != "https"  # the fixture widened it; the shipped value is https only
+    monkeypatch.setattr(cv, "GIT_ALLOWED_PROTOCOLS", "https")
+    board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_fetch_failed", "the rewritten file transport is refused"
+
+
+def test_the_shipped_transport_is_https_only():
+    # Read the shipped line (a reload would replace the module's classes under the other tests).
+    source = Path(cv.__file__).read_text(encoding="utf-8")
+    assert '\nGIT_ALLOWED_PROTOCOLS = "https"\n' in source
+
+
+def test_an_origin_that_is_not_the_cards_repository_is_refused(tmp_path):
+    async def run():
+        return await cv.git_snapshot(clone=tmp_path, core_path="core", state_root=tmp_path / "state",
+                                     project_id="demo", expected_repository="example/core")
+
+    calls = []
+
+    async def fake_git(args, *, cwd, token="", askpass=None, output=True):
+        calls.append(args)
+        return b"https://github.com/someone-else/core.git\n"
+
+    import pytest as _pytest
+
+    original = cv._git  # noqa: SLF001
+    cv._git = fake_git  # noqa: SLF001
+    try:
+        with _pytest.raises(cv.CoreViewError) as refused:
+            asyncio.run(run())
+    finally:
+        cv._git = original  # noqa: SLF001
+    assert refused.value.code == "core_view_origin_mismatch"
+    assert calls == [["config", "--get", "remote.origin.url"]], "nothing is fetched"
+
+
+def test_a_cancelled_git_call_kills_and_reaps_its_child(tmp_path, monkeypatch):
+    killed = []
+
+    class Process:
+        returncode = None
+
+        async def communicate(self):
+            await asyncio.sleep(30)
+
+        def kill(self):
+            killed.append("kill")
+            self.returncode = -9
+
+        async def wait(self):
+            killed.append("wait")
+            return -9
+
+    async def spawn(*args, **kwargs):
+        return Process()
+
+    monkeypatch.setattr(cv.asyncio, "create_subprocess_exec", spawn)
+
+    async def run():
+        task = asyncio.create_task(cv._git(["fetch"], cwd=tmp_path))  # noqa: SLF001
+        await asyncio.sleep(0.05)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return "cancelled"
+
+    assert asyncio.run(run()) == "cancelled"
+    assert killed == ["kill", "wait"]
