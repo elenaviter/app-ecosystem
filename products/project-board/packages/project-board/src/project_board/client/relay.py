@@ -14,7 +14,7 @@ from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Protocol, Sequence
 
@@ -42,7 +42,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
-from . import card_link, host_settings, relay_transcriber
+from . import card_link, host_settings, relay_core_view, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .worktree_files import (
     MAX_OBSERVED_PATHS as MAX_OBSERVED_PATHS_DEFAULT,
@@ -135,6 +135,8 @@ FILE_VIEW_KIND = "project.file.read"
 FILE_VIEW_MAX_BYTES = 256 * 1024
 DEFAULT_CONTROL_KINDS = (
     "assign",
+    # W1068: one Project Core console read (relay_core_view).
+    "core.view",
     "journal.catalog",
     "journal.read",
     "materialize",
@@ -869,6 +871,9 @@ class RelayConfig:
     # W913: the KDCube profile (pb setup target id) that selects this relay's
     # host config, empty when no name selects it; the resume line carries it.
     kdcube_profile: str = ""
+    # W1060: "per_project" once this agent's first project moved into its own folder; a project's clones are then
+    # under <workspace>/<project id>/ (W1068: where the relay finds a project's Core, as knowledge-projects does).
+    workspace_layout: str = ""
     # W943 F2-A: with an unchanged recipient view, how often mailbox
     # reconciliation still runs (relay.json mailbox_reconcile_interval_seconds).
     mailbox_reconcile_interval_seconds: int = DEFAULT_MAILBOX_RECONCILE_INTERVAL_SECONDS
@@ -1088,6 +1093,7 @@ class RelayConfig:
             runtime_launch=dict(getattr(channel, "runtime_launch", {}) or {}),
             claude_profile=dict(getattr(channel, "claude_profile", {}) or {}),
             kdcube_profile=_host_profile_name(host),
+            workspace_layout=str(getattr(channel, "workspace_layout", "") or ""),
         )
 
     @classmethod
@@ -2189,8 +2195,10 @@ class ProblemBoardHostRelayAdapter:
         # W370: a project-file view is a read-only view of a file the board
         # lists, like a journal view, so a host that allows journal views
         # allows it without editing its stored policy.
+        # W1068: a Project Core console read is read-only too, and is allowed the same way.
         allowed = kind in self.config.allowed_control_kinds or (
-            kind == FILE_VIEW_KIND and "journal.read" in self.config.allowed_control_kinds
+            kind in {FILE_VIEW_KIND, relay_core_view.CORE_VIEW_KIND}
+            and "journal.read" in self.config.allowed_control_kinds
         )
         if kind != "reply" and not allowed:
             return "receiver_policy_control_kind_denied"
@@ -2605,6 +2613,10 @@ class ProblemBoardHostRelayAdapter:
         capabilities.add("file-view")
         if self._extra_capabilities is not None:
             capabilities.update(str(item) for item in self._extra_capabilities() if str(item))
+        # W1068: this relay serves the Project Core console when the package is installed here and one attended
+        # project's Core is on this machine.
+        if await asyncio.to_thread(self._serves_core_view):
+            capabilities.add(relay_core_view.CORE_VIEW_CAPABILITY)
         published_capabilities = sorted(capabilities)
         # The advertised interval sizes the board's relay window (three
         # intervals), so an idling worker publishes the interval it will
@@ -3099,6 +3111,26 @@ class ProblemBoardHostRelayAdapter:
                     },
                 )
                 continue
+            if kind == relay_core_view.CORE_VIEW_KIND:
+                answered, summary, code = await self._serve_core_view(item)
+                settle_core: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if answered:
+                    settle_core["result_ref"] = ""
+                else:
+                    settle_core["result"] = {"core_view": {"refused": code}}
+                await self._settle_leased_control(
+                    command_ref,
+                    action="control.acknowledge" if answered else "control.refuse",
+                    kind=kind,
+                    payload=settle_core,
+                )
+                if not answered:
+                    counts["controls_refused"] += 1
+                continue
             if kind in {"journal.catalog", "journal.read", FILE_VIEW_KIND}:
                 try:
                     view_ref = await (
@@ -3412,6 +3444,195 @@ class ProblemBoardHostRelayAdapter:
         if local_paths and isinstance(item, dict):
             item["attachment_local_paths"] = local_paths
             item["attachment_local_files"] = local_files
+
+    # --- W1068: Project Core console reads ------------------------------------------------------------------------
+
+    def _core_view_per_project(self, project_ref: str) -> bool:
+        """Whether ``project_ref``'s clones are in ``<workspace>/<project id>/`` (``uses_project_folder``, W1060)."""
+
+        from .host_config import WORKSPACE_LAYOUT_PER_PROJECT
+
+        return (
+            str(getattr(self.config, "workspace_layout", "") or "") == WORKSPACE_LAYOUT_PER_PROJECT
+            or str(project_ref or "") in getattr(self, "project_profiles", {})
+        )
+
+    def _serves_core_view(self) -> bool:
+        """The ``core-view`` capability: Project Core installed here and one attended project's Core readable here."""
+
+        if not relay_core_view.package_available():
+            return False
+        return relay_core_view.serves_some_core(
+            self.field, self.config.worker_name, workspace=str(getattr(self.config, "workspace", "") or ""),
+            alias=self.config.worker_alias, per_project=self._core_view_per_project,
+        )
+
+    def _core_view_state_root(self) -> Path:
+        """Snapshots and per-read configurations, beside the host's field, outside agent workspaces."""
+
+        return Path(self.field.root).parent / "core-view"
+
+    def _core_view_input(self, control: Mapping[str, Any]) -> Any:
+        """This request's input, or None when it did not arrive.
+
+        The one place the input is taken from: the control payload today. The board's custody option B moves it
+        off the control onto a volatile live channel; only this function changes then.
+        """
+
+        payload = control.get("payload") if isinstance(control.get("payload"), Mapping) else {}
+        return payload.get("input")
+
+    async def _core_view_answer(self, project_ref: str, request_id: str, answer: Mapping[str, Any],
+                                source_commit: str) -> None:
+        """Hand the viewer's MCP result back, unchanged (the one place an answer leaves this relay)."""
+
+        await self.client.action(
+            object_ref=project_ref,
+            action=relay_core_view.PUBLISH_ACTION,
+            payload={"request_id": request_id, "answer": dict(answer), "source_commit": source_commit},
+        )
+
+    async def _core_view_fail(self, project_ref: str, request_id: str, code: str, reason: str) -> None:
+        """Hand a failure back: a lower-case code and a safe reason (the one place a failure leaves this relay)."""
+
+        await self.client.action(
+            object_ref=project_ref,
+            action=relay_core_view.FAIL_ACTION,
+            payload={"request_id": request_id, "code": code, "reason": reason[: relay_core_view.REASON_MAX]},
+        )
+
+    async def _core_view_source(self, project_ref: str) -> "relay_core_view.CoreSource":
+        """What the viewer reads for this project: its Core at the default branch's newest commit, or built-ins."""
+
+        project_id = self.config.project_id
+        location = await asyncio.to_thread(
+            relay_core_view.core_location, self.field, project_id,
+            workspace=str(getattr(self.config, "workspace", "") or ""), alias=self.config.worker_alias,
+            per_project=self._core_view_per_project(project_ref),
+        )
+        state = str(location.get("knowledge_state") or "")
+        if state in {"unset", "unknown"}:
+            # The operator: "Show the package's built-in content until a project's own Core is adopted".
+            return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]))
+        if state != "present":
+            raise relay_core_view.CoreViewError(
+                "core_view_core_unavailable",
+                f"This machine cannot read the project's Project Core (its location here is {state}); run "
+                "pb worker knowledge-projects on this machine to see why.",
+                step="location",
+            )
+        local = Path(str(location.get("knowledge_local_path") or ""))
+        if location.get("knowledge_kind") != "git":
+            # A host: folder has no commit; it is read in place.
+            return relay_core_view.CoreSource(
+                project_root=local, source_commit="", builtin=False,
+                config_base=await asyncio.to_thread(relay_core_view.project_config, local),
+            )
+        alias = str(location.get("knowledge_alias") or "")
+        clone = local
+        for _ in PurePosixPath(str(location.get("knowledge_path") or "")).parts:
+            clone = clone.parent
+        token = await self._core_view_token(project_ref, alias)
+        root, commit = await relay_core_view.git_snapshot(
+            clone=clone, core_path=str(location.get("knowledge_path") or ""),
+            state_root=self._core_view_state_root(), project_id=project_id, token=token,
+        )
+        return relay_core_view.CoreSource(
+            project_root=root, source_commit=commit, builtin=False,
+            config_base=await asyncio.to_thread(relay_core_view.project_config, root),
+        )
+
+    async def _core_view_token(self, project_ref: str, alias: str) -> Callable[[], Awaitable[str]] | None:
+        """The Card's GitHub key for the Core's repository (W416), or None for a repository that is not on GitHub."""
+
+        repositories = self.field.read_project_repositories(self.config.project_id)
+        url = next(
+            (str(row.get("url") or "") for row in repositories.get("repositories") or [] if row.get("alias") == alias),
+            "",
+        )
+        repository = github_repository(url)
+        issuer = getattr(self.client, "github_key", None)
+        if not repository or issuer is None:
+            return None
+
+        async def token() -> str:
+            try:
+                issued = await issuer(project_ref, repository)
+            except Exception as exc:  # noqa: BLE001 - the refusal is named, never the token
+                raise relay_core_view.CoreViewError(
+                    "core_view_github_key_refused",
+                    "Connection Hub gave this machine no GitHub key for the Core's repository: "
+                    f"{getattr(exc, 'code', '') or type(exc).__name__}.",
+                    step="snapshot",
+                ) from exc
+            return str(getattr(issued, "token", "") or "")
+
+        return token
+
+    async def _serve_core_view(self, control: Mapping[str, Any]) -> tuple[bool, str, str]:
+        """Answer one console read: (answered, summary, code). Every outcome is logged once and told to the board."""
+
+        started = time.monotonic()
+        payload = control.get("payload") if isinstance(control.get("payload"), Mapping) else {}
+        project_ref = f"work:project:{self.config.project_id}"
+        request_id = str(payload.get("request_id") or "")
+        tool = str(payload.get("tool") or "")[:64]
+        commit = ""
+        step = "request"
+        try:
+            if str(control.get("project_ref") or "") != project_ref:
+                raise relay_core_view.CoreViewError(
+                    "core_view_project_mismatch", "The console read names another project than this channel's.",
+                    step="request")
+            request = relay_core_view.parse_request(payload)
+            step = "input"
+            request = relay_core_view.with_input(request, self._core_view_input(control))
+            step = "package"
+            paths = relay_core_view.package_paths()
+            step = "location"
+            source = await self._core_view_source(project_ref)
+            commit = source.source_commit
+            step = "viewer"
+            answer = await relay_core_view.answer_read(request, source, paths, state_root=self._core_view_state_root())
+            size = relay_core_view.answer_bytes(answer)
+            step = "publish"
+            await self._core_view_answer(project_ref, request.request_id, answer, commit)
+        except relay_core_view.CoreViewError as exc:
+            return await self._core_view_failed(project_ref, request_id, tool, exc.code, exc.reason, exc.step,
+                                                commit, started)
+        except DomainError as exc:
+            if step != "publish":
+                # A local refusal (a project folder, a store read): told to the board like any other failure.
+                return await self._core_view_failed(
+                    project_ref, request_id, tool, exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "")
+                    else "core_view_relay_error", "This machine could not prepare the read.", step, commit, started)
+            # The board refused the publish (expired, already answered, too large): logged, nothing more to tell it.
+            relay_core_view.log_outcome("refused", exc.code, step, project=project_ref, tool=tool, request=request_id,
+                                        commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000))
+            return False, f"Project Core view refused by the board: {exc.code}", exc.code
+        except Exception as exc:  # noqa: BLE001 - every outcome is told and logged, never a silent branch
+            logger.exception("Problem Board core view unexpected failure step=%s request=%s", step, request_id)
+            return await self._core_view_failed(
+                project_ref, request_id, tool, "core_view_relay_error",
+                f"This machine's relay failed while answering ({type(exc).__name__}).", step, commit, started)
+        relay_core_view.log_outcome("answered", "", "publish", project=project_ref, tool=tool, request=request_id,
+                                    commit=commit, answer_size=size,
+                                    elapsed_ms=int((time.monotonic() - started) * 1000))
+        return True, "Project Core view answered.", ""
+
+    async def _core_view_failed(self, project_ref: str, request_id: str, tool: str, code: str, reason: str,
+                                step: str, commit: str, started: float) -> tuple[bool, str, str]:
+        told = "told"
+        if request_id:
+            try:
+                await self._core_view_fail(project_ref, request_id, code, reason)
+            except DomainError as exc:
+                told = f"not_told:{exc.code}"
+        else:
+            told = "not_told:no_request_id"
+        relay_core_view.log_outcome(f"failed:{told}", code, step, project=project_ref, tool=tool, request=request_id,
+                                    commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000))
+        return False, f"Project Core view failed: {code}", code
 
     async def _serve_journal_view(self, control: Mapping[str, Any]) -> str:
         if self.journal_workspace is None:

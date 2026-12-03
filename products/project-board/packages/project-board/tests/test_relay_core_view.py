@@ -1,0 +1,384 @@
+"""W1068 step 2b: the relay answers Project Core console reads (``core.view``) with the package's viewer.
+
+The viewer here is a tiny fake MCP stdio server written by the test, and ``pb_project_core`` is a stub module:
+the real binary never runs. The Core is a folder in a git clone whose remote moved on after the clone, so the
+answer must come from the remote default branch's newest commit, read from a snapshot, not the working tree.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import types
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from project_board.client import host_config
+from project_board.client import relay as relay_module
+from project_board.client import relay_core_view as cv
+from project_board.contract.errors import DomainError
+
+PROJECT_ID = "demo-project-0a1b2c3d"
+PROJECT_REF = "work:project:" + PROJECT_ID
+WORKER = "claude-code-a7b7935d-a064-43ec-937e-2b94f1660b68"
+REQUEST_ID = "cv_" + "0123456789abcdef" * 2
+
+FAKE_VIEWER = r'''
+import json, os, sys, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MODE = (HERE / "mode").read_text().strip() if (HERE / "mode").exists() else "answer"
+config = json.loads(Path(sys.argv[sys.argv.index("--config") + 1]).read_text())
+(HERE / "started").write_text(str(os.getpid()))
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    message = json.loads(line)
+    method = message.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {"protocolVersion": "2025-06-18",
+              "capabilities": {"tools": {}}, "serverInfo": {"name": "fake-viewer", "version": "0"}}})
+    elif method == "tools/call":
+        if MODE == "hang":
+            time.sleep(60)
+        root = Path(config["project_root"])
+        wiki = root / "data" / "wiki" / "start.md"
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {
+            "content": [{"type": "text", "text": "ok"}],
+            "structuredContent": {"tool": message["params"]["name"], "arguments": message["params"]["arguments"],
+                                  "wiki": wiki.read_text() if wiki.exists() else None,
+                                  "demo": config.get("demo", False), "sources": config.get("sources"),
+                                  "tests_visible": config.get("tests_visible"),
+                                  "project_root": config["project_root"], "package_root": config["package_root"]},
+            "_meta": {"project": "fake"}}})
+'''
+
+
+def _git(*args: str, cwd: Path) -> str:
+    return subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit(seed: Path, files: dict[str, str], message: str) -> str:
+    for relative, text in files.items():
+        target = seed / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    _git("add", "-A", cwd=seed)
+    _git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", message, cwd=seed)
+    _git("push", "-q", "origin", "HEAD:main", cwd=seed)
+    return _git("rev-parse", "HEAD", cwd=seed)
+
+
+@pytest.fixture()
+def core_clone(tmp_path):
+    """workspace/applications is a clone; its remote then gets a newer Core the clone has not fetched."""
+
+    remote = tmp_path / "remote.git"
+    _git("init", "-q", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+    seed = tmp_path / "seed"
+    _git("clone", "-q", str(remote), str(seed), cwd=tmp_path)
+    _git("checkout", "-q", "-b", "main", cwd=seed)
+    _commit(seed, {"core/data/project.yaml": "name: demo\nviewer:\n  tests_visible: true\n",
+                   "core/data/wiki/start.md": "old\n", "other/x.txt": "x\n"}, "first")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _git("clone", "-q", str(remote), str(workspace / "applications"), cwd=tmp_path)
+    # The relay fetches only over HTTPS (W416): the clone's origin is an HTTPS address, mapped back to the local
+    # bare repository for the test with url.insteadOf (a file transport, no network, no SSH).
+    https = "https://github.com/example/core.git"
+    _git("remote", "set-url", "origin", https, cwd=workspace / "applications")
+    _git("config", f"url.{remote}.insteadOf", https, cwd=workspace / "applications")
+    newest = _commit(seed, {"core/data/wiki/start.md": "newest\n"}, "second")
+    # The working tree is dirty too: it must not matter.
+    (workspace / "applications" / "core" / "data" / "wiki" / "start.md").write_text("dirty\n", encoding="utf-8")
+    return SimpleNamespace(workspace=workspace, newest=newest)
+
+
+@pytest.fixture()
+def package(tmp_path, monkeypatch):
+    """A stub ``pb_project_core`` whose viewer is the fake MCP server."""
+
+    base = tmp_path / "pcw"
+    (base / "package" / "data" / "wiki").mkdir(parents=True)
+    (base / "package" / "data" / "project.yaml").write_text("name: project-mgmt\n", encoding="utf-8")
+    (base / "package" / "data" / "wiki" / "start.md").write_text("built-in\n", encoding="utf-8")
+    (base / "viewer.py").write_text(FAKE_VIEWER, encoding="utf-8")
+    viewer = base / "project-viewer"
+    viewer.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{base / "viewer.py"}" "$@"\n', encoding="utf-8")
+    viewer.chmod(0o755)
+    module = types.ModuleType("pb_project_core")
+    module.paths = lambda: {"project_viewer": str(viewer), "package_root": str(base / "package"),  # type: ignore[attr-defined]
+                            "ui_root": str(base / "ui"), "knowledge": "", "experiment": ""}
+    monkeypatch.setitem(sys.modules, "pb_project_core", module)
+    return base
+
+
+class FakeField:
+    def __init__(self, root: Path, *, location: str | None, attended=(PROJECT_REF,)) -> None:
+        self.root = root / "field"
+        self.location = location
+        self.attended = list(attended)
+
+    def read_project_knowledge(self, project_id):
+        if self.location is None:
+            return {"known": False}
+        return {"known": True, "location": self.location, "release": "", "keeper_host": "", "knowledge_revision": 1}
+
+    def read_project_files(self, project_id, *, worker_name=""):
+        return {"files": []}
+
+    def read_project_repositories(self, project_id):
+        return {"repositories": [{"alias": "applications", "url": "/not/github"}]}
+
+    def read_worker(self, worker_name):
+        return {"attended_project_refs": self.attended}
+
+
+class Board:
+    def __init__(self, items) -> None:
+        self.items = items
+        self.calls: list[dict[str, Any]] = []
+
+    async def action(self, *, object_ref, action, payload):
+        self.calls.append({"object_ref": object_ref, "action": action, "payload": payload})
+        if action == "control.pull":
+            return {"lease_id": "lease-1", "items": self.items}
+        return {"applied": True}
+
+    def named(self, action):
+        return [call for call in self.calls if call["action"] == action]
+
+
+def _adapter(client, field, workspace):
+    adapter = relay_module.ProblemBoardHostRelayAdapter.__new__(relay_module.ProblemBoardHostRelayAdapter)
+    adapter.config = SimpleNamespace(
+        project_id=PROJECT_ID, relay_id="relay-one", worker_name=WORKER, worker_alias="agent-one",
+        workspace=str(workspace), workspace_layout="", reconcile_ceiling_seconds=30,
+        allow_session_resume_view=False, allowed_control_kinds=("journal.read", "mail"), max_control_bytes=65536,
+        allowed_peer_workers=("control-plane",))
+    adapter.client = client
+    adapter.field = field
+    adapter.project_profiles = {}
+    adapter._transcription_notice = None
+    adapter._card_link_notice = None
+    adapter._host_settings_notice = None
+    adapter._extra_capabilities = None
+    return adapter
+
+
+def _control(tool="knowledge_search", inputs: Any = ..., **payload_fields):
+    payload = {"request_id": REQUEST_ID, "tool": tool, **payload_fields}
+    if inputs is not ...:
+        payload["input"] = inputs
+    return {"ref": "work:control:command_cv", "object_kind": "control", "project_ref": PROJECT_REF, "work_ref": "",
+            "sender": "control-plane", "recipient": WORKER, "kind": "core.view", "payload": payload,
+            "created_at": "2026-12-03T00:00:00Z"}
+
+
+def _run(tmp_path, workspace, control, *, location="git:applications/core"):
+    board = Board([control])
+    adapter = _adapter(board, FakeField(tmp_path, location=location), workspace)
+    asyncio.run(adapter._pull_controls())  # noqa: SLF001
+    return board
+
+
+# --- answered ------------------------------------------------------------------------------------------------------
+
+def test_an_allowed_read_is_answered_unchanged_at_the_remote_default_branchs_newest_commit(
+        tmp_path, package, core_clone, caplog):
+    caplog.set_level("INFO", logger="project_board.relay.core_view")
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "headers", "limit": 3}))
+    [publish] = board.named("project.core.view.publish")
+    assert publish["object_ref"] == PROJECT_REF
+    assert set(publish["payload"]) == {"request_id", "answer", "source_commit"}
+    assert publish["payload"]["request_id"] == REQUEST_ID
+    assert publish["payload"]["source_commit"] == core_clone.newest
+    answer = publish["payload"]["answer"]
+    # The MCP result as the viewer sent it: content, structuredContent and _meta, nothing added or removed.
+    assert set(answer) == {"content", "structuredContent", "_meta"}
+    assert answer["_meta"] == {"project": "fake"}
+    structured = answer["structuredContent"]
+    # A native knowledge tool gets the board's input as its arguments.
+    assert structured["arguments"] == {"query": "headers", "limit": 3}
+    # Read from the snapshot at the fetched commit: not the stale, dirty working tree.
+    assert structured["wiki"] == "newest\n"
+    assert structured["demo"] is False and structured["tests_visible"] is True
+    snapshot = Path(structured["project_root"])
+    assert core_clone.workspace not in snapshot.parents and core_clone.newest in snapshot.parts
+    [settle] = board.named("control.acknowledge")
+    assert settle["payload"]["result_summary"] == "Project Core view answered."
+    assert not board.named("project.core.view.fail")
+    [line] = [r.getMessage() for r in caplog.records if "core view outcome=" in r.getMessage()]
+    assert "outcome=answered" in line and f"request={REQUEST_ID}" in line and f"commit={core_clone.newest}" in line
+    assert "tool=knowledge_search" in line and "headers" not in line and "newest" not in line
+
+
+def test_an_operation_tool_gets_request_id_and_input_and_a_version_read_gets_empty_arguments(
+        tmp_path, package, core_clone):
+    board = _run(tmp_path, core_clone.workspace, _control("experiments_list", {"limit": 5}))
+    [publish] = board.named("project.core.view.publish")
+    assert publish["payload"]["answer"]["structuredContent"]["arguments"] == {"request_id": REQUEST_ID,
+                                                                              "input": {"limit": 5}}
+    # viewer_version takes no input: one that never arrived is not needed.
+    board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
+    [publish] = board.named("project.core.view.publish")
+    assert publish["payload"]["answer"]["structuredContent"]["arguments"] == {}
+
+
+# --- refused before anything runs ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tool", ["experiment_create", "viewer_ui", "viewer_projects", "viewer_select_project", "x"])
+def test_a_tool_outside_the_read_list_fails_with_a_code_and_never_starts_the_viewer(
+        tmp_path, package, core_clone, tool):
+    board = _run(tmp_path, core_clone.workspace, _control(tool, {}))
+    [fail] = board.named("project.core.view.fail")
+    assert fail["object_ref"] == PROJECT_REF
+    assert fail["payload"]["code"] == "core_view_tool_refused" and fail["payload"]["request_id"] == REQUEST_ID
+    assert not board.named("project.core.view.publish")
+    assert not (package / "started").exists()
+    [settle] = board.named("control.refuse")
+    assert settle["payload"]["result"] == {"core_view": {"refused": "core_view_tool_refused"}}
+
+
+def test_an_input_that_did_not_arrive_fails_input_unavailable(tmp_path, package, core_clone):
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search"))
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_input_unavailable"
+    assert fail["payload"]["reason"] == "The request's details did not reach this machine; open the console again."
+    assert not (package / "started").exists()
+
+
+def test_without_project_core_installed_the_read_fails_package_missing(tmp_path, core_clone, monkeypatch):
+    monkeypatch.setitem(sys.modules, "pb_project_core", None)  # import raises ImportError
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}))
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_package_missing"
+    assert "pb-project-core" in fail["payload"]["reason"] and "/" not in fail["payload"]["reason"].replace(
+        "pb-project-core", "")
+
+
+def test_a_location_this_machine_cannot_read_fails_with_its_state_and_no_path(tmp_path, package, core_clone):
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}),
+                 location="git:kdcube/core")
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_core_unavailable"
+    assert "not_cloned" in fail["payload"]["reason"] and str(tmp_path) not in fail["payload"]["reason"]
+    assert not (package / "started").exists()
+
+
+# --- no Core location yet: the package's built-in content -----------------------------------------------------------
+
+def test_without_a_core_location_the_packages_own_knowledge_answers_as_demo(tmp_path, package, core_clone):
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}), location="")
+    [publish] = board.named("project.core.view.publish")
+    structured = publish["payload"]["answer"]["structuredContent"]
+    assert structured["demo"] is True and structured["wiki"] == "built-in\n"
+    assert Path(structured["project_root"]) == package / "package"
+    assert publish["payload"]["source_commit"] == ""
+
+
+def test_the_shipped_console_fixture_is_preferred_as_built_in_content(tmp_path, package, core_clone):
+    fixture = package / "package" / "fixtures" / "console"
+    (fixture / "data" / "wiki").mkdir(parents=True)
+    (fixture / "data" / "wiki" / "start.md").write_text("fixture\n", encoding="utf-8")
+    sources = [{"root": "publication", "publication": {"path": "manifest.json", "sha256": "a" * 64}}]
+    (fixture / "viewer.json").write_text(json.dumps({
+        "package_root": "../..", "project_root": ".", "audiences": ["public"], "allow_unclassified": True,
+        "tests_visible": True, "prepare_pages": True, "demo": True, "sources": sources}), encoding="utf-8")
+    board = _run(tmp_path, core_clone.workspace, _control("experiments_list", {}), location="")
+    structured = board.named("project.core.view.publish")[0]["payload"]["answer"]["structuredContent"]
+    assert structured["wiki"] == "fixture\n" and structured["sources"] == sources and structured["demo"] is True
+    assert Path(structured["project_root"]) == fixture
+    assert Path(structured["package_root"]) == package / "package"
+
+
+# --- the viewer does not answer ---------------------------------------------------------------------------------------
+
+def test_a_viewer_that_does_not_answer_is_killed_and_the_read_fails_timeout(tmp_path, package, core_clone, monkeypatch):
+    (package / "mode").write_text("hang", encoding="utf-8")
+    monkeypatch.setattr(cv, "CORE_VIEW_TIMEOUT_SECONDS", 2)
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}))
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_timeout"
+    pid = int((package / "started").read_text())
+    # The shell wrapper execs python, so the pid is the viewer's own: killed and reaped.
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    assert not board.named("project.core.view.publish")
+
+
+def test_a_publish_the_board_refuses_is_logged_and_the_control_refused(tmp_path, package, core_clone, caplog):
+    class RefusingBoard(Board):
+        async def action(self, *, object_ref, action, payload):
+            if action == "project.core.view.publish":
+                self.calls.append({"object_ref": object_ref, "action": action, "payload": payload})
+                raise DomainError("work_core_view_publish_rejected", "expired")
+            return await super().action(object_ref=object_ref, action=action, payload=payload)
+
+    caplog.set_level("INFO", logger="project_board.relay.core_view")
+    board = RefusingBoard([_control("viewer_bootstrap")])
+    adapter = _adapter(board, FakeField(tmp_path, location="git:applications/core"), core_clone.workspace)
+    asyncio.run(adapter._pull_controls())  # noqa: SLF001
+    [settle] = board.named("control.refuse")
+    assert settle["payload"]["result"] == {"core_view": {"refused": "work_core_view_publish_rejected"}}
+    assert any("outcome=refused code=work_core_view_publish_rejected step=publish" in r.getMessage()
+               for r in caplog.records)
+
+
+# --- capability and policy -------------------------------------------------------------------------------------------
+
+def test_core_view_is_advertised_only_with_the_package_and_a_readable_core(tmp_path, package, core_clone, monkeypatch):
+    def serves(location):
+        return _adapter(Board([]), FakeField(tmp_path, location=location), core_clone.workspace)._serves_core_view()  # noqa: SLF001
+
+    assert serves("git:applications/core") is True
+    assert serves("") is False                    # no location: built-ins answer, but no Core is held here
+    assert serves(None) is False                  # a board that never sent the section
+    assert serves("git:applications/absent") is False   # state missing
+    assert serves("git:kdcube/core") is False     # state not_cloned
+    monkeypatch.setitem(sys.modules, "pb_project_core", None)
+    assert serves("git:applications/core") is False
+
+
+def test_a_host_that_allows_journal_views_allows_core_views(tmp_path):
+    control = _control("viewer_version")
+    open_host = _adapter(Board([]), FakeField(tmp_path, location=""), tmp_path)
+    assert open_host._receiver_refusal(control) == ""  # noqa: SLF001
+    closed = _adapter(Board([]), FakeField(tmp_path, location=""), tmp_path)
+    closed.config.allowed_control_kinds = ("mail", "ping")
+    assert closed._receiver_refusal(control) == "receiver_policy_control_kind_denied"  # noqa: SLF001
+    assert "core.view" in relay_module.DEFAULT_CONTROL_KINDS
+    assert "core.view" in host_config.DEFAULT_CONTROL_KINDS
+
+
+def test_the_read_list_is_exactly_the_boards():
+    assert cv.CORE_VIEW_TOOLS == frozenset({
+        "viewer_version", "viewer_bootstrap", "knowledge_snapshot", "knowledge_browse", "knowledge_search",
+        "knowledge_read", "knowledge_neighbours", "test_read", "test_history", "experiments_list", "experiment_view",
+        "run_view", "artifact_read", "viewer_artifact_chunk",
+    })
+
+
+
+def test_an_ssh_origin_is_refused_and_no_fetch_runs(core_clone, tmp_path):
+    """W416: the Core is fetched with the owner's key over HTTPS, never with this machine's SSH key."""
+    import asyncio as _asyncio
+    from project_board.client import relay_core_view as module
+
+    clone = core_clone.workspace / "applications"
+    _git("remote", "set-url", "origin", "git@github.com:example/core.git", cwd=clone)
+    with pytest.raises(module.CoreViewError) as refused:
+        _asyncio.run(module.git_snapshot(clone=clone, core_path="core", state_root=tmp_path / "state",
+                                         project_id="demo"))
+    assert refused.value.code == "core_view_origin_not_https"
+    assert "connect-project" in str(refused.value)

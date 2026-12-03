@@ -1,0 +1,580 @@
+"""Project Core console reads served by the relay (W1068 step 2b).
+
+The board passes one read of the Project Core console to a relay that holds the
+project's Core: a ``core.view`` control with ``{"request_id", "tool", "input"}``.
+The relay runs the package's ``project_viewer`` (MCP over stdio) on this machine
+for that one read and hands the MCP ``tools/call`` result back unchanged with
+``project.core.view.publish``, or a code and a safe reason with
+``project.core.view.fail``. The board stores neither (W1054).
+
+- **Package.** Project Core is the ``pb-project-core`` wheel, installed in the
+  relay's interpreter. ``pb_project_core.paths()`` names the programs and the
+  package folder. Without it every read fails ``core_view_package_missing``.
+- **Where the Core is.** The card's knowledge location, resolved for this agent
+  exactly as ``pb worker knowledge-projects`` does (``knowledge_location``). A
+  ``git:`` location is read from this agent's clone; ``host:`` from the folder
+  on this host. The location is the project root: the folder holding ``data/``.
+- **Freshness.** Project Core 0.2.1 has no Git ref selector. For a ``git:``
+  location the relay fetches the remote's default branch into the agent's clone
+  first, then extracts the Core folder at that commit (``git archive``) into a
+  snapshot keyed by the commit, under the relay's own state, never the working
+  tree; the commit is the answer's ``source_commit``. A ``host:`` folder has no
+  commit and is read in place.
+- **No location yet.** The package's own built-in content answers (the
+  operator: "Show the package's built-in content until a project's own Core is
+  adopted"): the console fixture the package ships (``fixtures/console``) when
+  present, else the package's own knowledge base, marked ``demo``.
+- **Reads only.** The tool must be one of :data:`CORE_VIEW_TOOLS`, checked here
+  whatever the board checked; a write tool is refused and never started.
+- **One process per read**, killed after :data:`CORE_VIEW_TIMEOUT_SECONDS`.
+- **Logs** name the code, step, project, tool, request and commit, never an
+  answer, an input or a local path; a failure reason never carries a path.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import stat
+import tarfile
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any, Awaitable, Callable, Mapping
+
+import yaml
+
+from ..contract.errors import DomainError
+from .knowledge_location import PACKAGE_DATA, knowledge_context
+
+LOGGER = logging.getLogger("project_board.relay.core_view")
+
+CORE_VIEW_KIND = "core.view"
+CORE_VIEW_CAPABILITY = "core-view"
+PUBLISH_ACTION = "project.core.view.publish"
+FAIL_ACTION = "project.core.view.fail"
+CORE_VIEW_TIMEOUT_SECONDS = 30
+GIT_TIMEOUT_SECONDS = 60
+# The board refuses an answer above 1 MiB; one above that is not sent.
+CORE_VIEW_MAX_ANSWER_BYTES = 1_048_576
+# One MCP line can carry an inline artifact (512 KiB) twice, as structuredContent and its JSON text.
+MCP_LINE_LIMIT = 4 * 1024 * 1024
+MCP_PROTOCOL_VERSION = "2025-06-18"
+REASON_MAX = 500
+# A snapshot of an older commit is removed once no read can still be using it.
+SNAPSHOT_KEEP_SECONDS = 600
+
+# The viewer's read tools (the package's service README, "Tool calls"). Never experiment_create or another write,
+# never viewer_ui (the board renders the pinned wheel's renderer), never project selection.
+OP_TOOLS = frozenset({"test_read", "test_history", "experiments_list", "experiment_view", "run_view", "artifact_read"})
+EMPTY_TOOLS = frozenset({"viewer_version", "viewer_bootstrap"})
+NATIVE_TOOLS = frozenset({
+    "knowledge_snapshot", "knowledge_browse", "knowledge_search", "knowledge_read", "knowledge_neighbours",
+    "viewer_artifact_chunk",
+})
+CORE_VIEW_TOOLS = OP_TOOLS | EMPTY_TOOLS | NATIVE_TOOLS
+
+_REQUEST_ID = re.compile(r"^cv_[0-9a-f]{8,64}$")
+_PROJECT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_COMMIT = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+# Environment the viewer never needs: credentials stay with the relay.
+_SECRET_ENV = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_KEY)$|^(GIT_|GH_|GITHUB_|PB_PROJECT_FILE_)", re.I)
+_ASKPASS = (
+    "#!/bin/sh\n"
+    "# W1068: answers git's prompts from the git child's environment; holds no secret.\n"
+    'case "$1" in\n'
+    '  Username*) printf "%s\\n" x-access-token ;;\n'
+    '  *) printf "%s\\n" "$PB_CORE_VIEW_TOKEN" ;;\n'
+    "esac\n"
+)
+TOKEN_ENV = "PB_CORE_VIEW_TOKEN"
+
+
+class CoreViewError(Exception):
+    """A read that fails with a lower-case ``code``, a safe ``reason`` and the ``step`` it failed at."""
+
+    def __init__(self, code: str, reason: str, *, step: str) -> None:
+        super().__init__(reason)
+        self.code = code
+        self.reason = reason[:REASON_MAX]
+        self.step = step
+
+
+@dataclass(frozen=True)
+class CoreViewRequest:
+    request_id: str
+    tool: str
+    input: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class CoreSource:
+    """What the viewer reads: the project root, the commit it was read at, and whether it is built-in content."""
+
+    project_root: Path
+    source_commit: str
+    builtin: bool
+    config_base: Mapping[str, Any]
+
+
+def log_outcome(outcome: str, code: str, step: str, *, project: str, tool: str, request: str, commit: str = "",
+                answer_size: int = 0, elapsed_ms: int = 0) -> None:
+    """One line per read (operator, 2 Dec 2026: every outcome is logged with its code).
+
+    Ids, codes, sizes and timings only: never the input, the answer or a local path, at any level.
+    """
+
+    (LOGGER.info if outcome == "answered" else LOGGER.warning)(
+        "Problem Board core view outcome=%s code=%s step=%s project=%s tool=%s request=%s commit=%s bytes=%d ms=%d",
+        outcome, code or "-", step, project or "-", tool or "-", request or "-", commit or "-",
+        int(answer_size), int(elapsed_ms),
+    )
+
+
+# --- the request ---------------------------------------------------------------------------------------------------
+
+def parse_request(payload: Mapping[str, Any]) -> CoreViewRequest:
+    """The control's request id and tool; the tool is checked against the read list here, whatever the board did.
+
+    The input is not taken from here: it comes from :func:`with_input`, whose caller owns where the input arrives
+    from (the control payload today; a volatile live channel under the board's custody option B).
+    """
+
+    request_id = str(payload.get("request_id") or "")
+    if not _REQUEST_ID.fullmatch(request_id):
+        raise CoreViewError("core_view_request_invalid", "The console read carries no valid request id.", step="request")
+    tool = str(payload.get("tool") or "")
+    if tool not in CORE_VIEW_TOOLS:
+        raise CoreViewError(
+            "core_view_tool_refused",
+            "This machine answers only the console's read tools; that tool is not one of them.",
+            step="request",
+        )
+    return CoreViewRequest(request_id=request_id, tool=tool, input={})
+
+
+INPUT_UNAVAILABLE_REASON = "The request's details did not reach this machine; open the console again."
+
+
+def with_input(request: CoreViewRequest, raw: Any) -> CoreViewRequest:
+    """The request with its input; ``None`` means it never arrived (a tool that takes no input needs none)."""
+
+    if raw is None:
+        if request.tool in EMPTY_TOOLS:
+            return request
+        raise CoreViewError("core_view_input_unavailable", INPUT_UNAVAILABLE_REASON, step="input")
+    if not isinstance(raw, Mapping):
+        raise CoreViewError("core_view_input_invalid", "The console read's input is not an object.", step="input")
+    return CoreViewRequest(request_id=request.request_id, tool=request.tool, input=dict(raw))
+
+
+def tool_arguments(request: CoreViewRequest) -> dict[str, Any]:
+    """The ``tools/call`` arguments the viewer expects (its README, "Tool calls")."""
+
+    if request.tool in EMPTY_TOOLS:
+        return {}
+    if request.tool in OP_TOOLS:
+        return {"request_id": request.request_id, "input": dict(request.input)}
+    return dict(request.input)
+
+
+# --- the package ---------------------------------------------------------------------------------------------------
+
+def package_paths() -> dict[str, str]:
+    """``pb_project_core.paths()``, or ``core_view_package_missing`` naming what to install."""
+
+    try:
+        module = importlib.import_module("pb_project_core")
+    except ImportError as exc:
+        raise CoreViewError(
+            "core_view_package_missing",
+            "Project Core (the pb-project-core package) is not installed in this machine's pb; install it into the "
+            "interpreter pb runs from and restart the relay.",
+            step="package",
+        ) from exc
+    try:
+        found = module.paths()
+    except Exception as exc:  # noqa: BLE001 - KnowledgeUnavailable carries the code; anything else is the package's
+        detail = str(getattr(exc, "code", "") or type(exc).__name__)[:80]
+        raise CoreViewError(
+            "core_view_package_incomplete",
+            f"The Project Core install on this machine is incomplete ({detail}); reinstall pb-project-core.",
+            step="package",
+        ) from exc
+    if not found.get("project_viewer") or not found.get("package_root"):
+        raise CoreViewError("core_view_package_incomplete", "The Project Core install names no viewer.", step="package")
+    return dict(found)
+
+
+def package_available() -> bool:
+    try:
+        package_paths()
+    except CoreViewError:
+        return False
+    return True
+
+
+# --- where the project's Core is ----------------------------------------------------------------------------------
+
+def project_folder(workspace: str, project_ref: str, *, per_project: bool) -> str:
+    """The folder holding this project's clones for this agent (W1060), as ``pb worker knowledge-projects`` reads it."""
+
+    if not workspace or not per_project:
+        return workspace
+    from .host_config import project_workspace_folder
+
+    return project_workspace_folder(workspace, project_ref)
+
+
+def core_location(field: Any, project_id: str, *, workspace: str, alias: str, per_project: bool) -> dict[str, Any]:
+    """The ``knowledge_*`` fields for one project, the same as ``pb worker knowledge-projects`` (W1063/W1065)."""
+
+    try:
+        knowledge = field.read_project_knowledge(project_id)
+    except (DomainError, OSError):
+        knowledge = {"known": False}
+    if not knowledge.get("known"):
+        return {"knowledge_state": "unknown", "knowledge_location": ""}
+    try:
+        files = field.read_project_files(project_id)
+    except (DomainError, OSError):
+        files = {}
+    folder = project_folder(workspace, f"work:project:{project_id}", per_project=per_project)
+    return knowledge_context(folder, {"files": files.get("files") or [], "knowledge": knowledge}, alias)
+
+
+def serves_some_core(field: Any, worker_name: str, *, workspace: str, alias: str,
+                     per_project: Callable[[str], bool]) -> bool:
+    """Whether one attended project has a Core location this machine can read (state ``present``)."""
+
+    try:
+        worker = field.read_worker(worker_name)
+    except (DomainError, OSError):
+        return False
+    for project_ref in sorted({str(r) for r in worker.get("attended_project_refs") or [] if str(r or "").strip()}):
+        project_id = project_ref.removeprefix("work:project:")
+        if not _PROJECT_ID.fullmatch(project_id):
+            continue
+        try:
+            location = core_location(field, project_id, workspace=workspace, alias=alias,
+                                     per_project=per_project(project_ref))
+        except (DomainError, OSError):
+            continue
+        if location.get("knowledge_state") == "present":
+            return True
+    return False
+
+
+# --- the snapshot ---------------------------------------------------------------------------------------------------
+
+async def _git(args: list[str], *, cwd: Path, token: str = "", askpass: Path | None = None,
+               output: bool = True) -> bytes:
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("GIT_") and key not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    # No SSH transport, ever: a fetch uses the Card's GitHub key over HTTPS or fails (W416: never a deploy key or
+    # the host's own key), even if a url.insteadOf rule would rewrite the origin.
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0",
+                "GIT_SSH_COMMAND": "false"})
+    if token and askpass is not None:
+        env.update({"GIT_ASKPASS": str(askpass), TOKEN_ENV: token})
+    process = await asyncio.create_subprocess_exec(
+        # The clone's own credential helper never answers: the relay's key, or none.
+        "git", "-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.fsmonitor=false", *args,
+        cwd=str(cwd), env=env,
+        stdout=asyncio.subprocess.PIPE if output else asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(process.communicate(), GIT_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError as exc:
+        process.kill()
+        await process.wait()
+        raise CoreViewError("core_view_git_timeout", f"git {args[0]} did not finish within {GIT_TIMEOUT_SECONDS} s.",
+                            step="snapshot") from exc
+    if process.returncode != 0:
+        raise CoreViewError(f"core_view_{'fetch' if args[0] in {'fetch', 'ls-remote'} else 'git'}_failed",
+                            f"git {args[0]} failed in the Core's clone on this machine.", step="snapshot")
+    return out or b""
+
+
+def _askpass(state_root: Path) -> Path:
+    path = state_root / ".askpass.sh"
+    if not path.exists() or path.read_text(encoding="utf-8") != _ASKPASS:
+        state_root.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(f".{os.getpid()}.tmp")
+        temporary.write_text(_ASKPASS, encoding="utf-8")
+        temporary.chmod(stat.S_IRWXU)
+        os.replace(temporary, path)
+    return path
+
+
+def _extract(archive: bytes, target: Path) -> None:
+    """A ``git archive`` tar into ``target``: regular files and folders only, nothing outside it."""
+
+    target.mkdir(parents=True, exist_ok=True)
+    root = target.resolve()
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
+        for member in tar.getmembers():
+            name = PurePosixPath(member.name)
+            if name.is_absolute() or ".." in name.parts:
+                raise CoreViewError("core_view_snapshot_invalid", "The Core's archive names a path outside it.",
+                                    step="snapshot")
+            destination = (root / Path(*name.parts)).resolve() if name.parts else root
+            if destination != root and root not in destination.parents:
+                raise CoreViewError("core_view_snapshot_invalid", "The Core's archive names a path outside it.",
+                                    step="snapshot")
+            if member.isdir():
+                destination.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                source = tar.extractfile(member)
+                with open(destination, "wb") as handle:
+                    shutil.copyfileobj(source, handle)  # type: ignore[arg-type]
+                if member.mode & 0o111:
+                    destination.chmod(0o755)
+            # Links and devices in a knowledge folder are skipped: the viewer reads files.
+
+
+def _prune(project_state: Path, keep: str) -> None:
+    now = time.time()
+    for entry in project_state.iterdir() if project_state.is_dir() else []:
+        if entry.name == keep or not entry.is_dir():
+            continue
+        try:
+            if now - entry.stat().st_mtime > SNAPSHOT_KEEP_SECONDS:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
+
+async def git_snapshot(*, clone: Path, core_path: str, state_root: Path, project_id: str,
+                       token: Callable[[], Awaitable[str]] | None = None) -> tuple[Path, str]:
+    """The Core folder at the remote default branch's newest commit, extracted under ``state_root``; and the commit."""
+
+    if not _PROJECT_ID.fullmatch(project_id):
+        raise CoreViewError("core_view_project_invalid", "The project id is not a plain identifier.", step="snapshot")
+    # The configured address itself (not "remote get-url", which applies url.insteadOf rewrites).
+    origin = (await _git(["config", "--get", "remote.origin.url"], cwd=clone)).decode("utf-8", errors="replace").strip()
+    if not origin.startswith("https://"):
+        raise CoreViewError("core_view_origin_not_https",
+                            "This machine's copy of the Core is not connected over HTTPS with the owner's key; run "
+                            "pb worker connect-project for this project, then open the console again.",
+                            step="snapshot")
+    secret = await token() if token is not None else ""
+    askpass = _askpass(state_root) if secret else None
+    head = (await _git(["ls-remote", "--symref", "origin", "HEAD"], cwd=clone, token=secret, askpass=askpass)).decode(
+        "utf-8", errors="replace")
+    match = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", head, re.M)
+    if match is None:
+        raise CoreViewError("core_view_no_default_branch", "The Core's repository names no default branch.",
+                            step="snapshot")
+    branch = match.group(1)
+    await _git(["fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
+               cwd=clone, token=secret, askpass=askpass)
+    commit = (await _git(["rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}"], cwd=clone)).decode().strip()
+    if not _COMMIT.fullmatch(commit):
+        raise CoreViewError("core_view_git_failed", "The default branch did not resolve to a commit.", step="snapshot")
+    project_state = state_root / "snapshots" / project_id
+    target = project_state / commit
+    relative = PurePosixPath(core_path)
+    if not (target / ".complete").is_file():
+        listed = await _git(["ls-tree", "-d", "--name-only", commit, "--", str(relative)], cwd=clone)
+        if not listed.strip():
+            raise CoreViewError(
+                "core_view_core_missing_at_commit",
+                f"The project's Core folder is not on {branch} at {commit[:12]}; push it, or correct the card's "
+                "knowledge location.", step="snapshot")
+        archive = await _git(["archive", "--format=tar", commit, "--", str(relative)], cwd=clone)
+        project_state.mkdir(parents=True, exist_ok=True)
+        building = Path(tempfile.mkdtemp(prefix=f".{commit[:12]}.", dir=project_state))
+        try:
+            await asyncio.to_thread(_extract, archive, building)
+            (building / ".complete").write_text(commit + "\n", encoding="utf-8")
+            try:
+                os.rename(building, target)
+            except OSError:
+                if not (target / ".complete").is_file():
+                    raise
+        finally:
+            shutil.rmtree(building, ignore_errors=True)
+    os.utime(target)
+    await asyncio.to_thread(_prune, project_state, commit)
+    return target / Path(*relative.parts), commit
+
+
+# --- the source and the viewer's configuration ----------------------------------------------------------------------
+
+def _project_settings(project_root: Path) -> dict[str, Any]:
+    """The project's ``project.yaml`` (under ``data/``, else at the root), or {}."""
+
+    for candidate in (project_root / PACKAGE_DATA / "project.yaml", project_root / "project.yaml"):
+        try:
+            value = yaml.safe_load(candidate.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        return dict(value) if isinstance(value, Mapping) else {}
+    return {}
+
+
+def project_config(project_root: Path) -> dict[str, Any]:
+    """The reader binding from the project's own ``viewer`` settings (knowledge/model.md, the ``viewer`` section).
+
+    Never ``native``: the relay serves reads, so Save stays off. No ``index``/``profile`` pin: the viewer builds
+    the index in a private copy when none is pinned (the package author, W1068).
+    """
+
+    settings = _project_settings(project_root)
+    viewer = settings.get("viewer") if isinstance(settings.get("viewer"), Mapping) else {}
+    knowledge = settings.get("knowledge") if isinstance(settings.get("knowledge"), Mapping) else {}
+    audiences = viewer.get("audiences") or knowledge.get("audiences") or ["public"]
+    config: dict[str, Any] = {
+        "audiences": [str(item) for item in audiences if str(item or "").strip()] or ["public"],
+        "allow_unclassified": bool(viewer.get("allow_unclassified", False)),
+        "prepare_pages": True,
+    }
+    if isinstance(viewer.get("tests_visible"), bool):
+        config["tests_visible"] = viewer["tests_visible"]
+    sources = viewer.get("sources")
+    if isinstance(sources, list):
+        config["sources"] = [dict(row) for row in sources if isinstance(row, Mapping)]
+    return config
+
+
+def builtin_source(package_root: Path) -> CoreSource:
+    """The package's built-in content: its console fixture when shipped, else its own knowledge base."""
+
+    fixture = package_root / "fixtures" / "console"
+    try:
+        shipped = json.loads((fixture / "viewer.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        shipped = None
+    if isinstance(shipped, Mapping):
+        base = {key: value for key, value in shipped.items() if key not in {"package_root", "project_root", "native"}}
+        return CoreSource(project_root=fixture, source_commit="", builtin=True, config_base={**base, "demo": True})
+    base = project_config(package_root)
+    return CoreSource(project_root=package_root, source_commit="", builtin=True, config_base={**base, "demo": True})
+
+
+def viewer_config(source: CoreSource, package_root: Path) -> dict[str, Any]:
+    return {**dict(source.config_base), "package_root": str(package_root), "project_root": str(source.project_root)}
+
+
+# --- the viewer ----------------------------------------------------------------------------------------------------
+
+def _viewer_env() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if not _SECRET_ENV.search(key)}
+
+
+async def _read_response(stdout: asyncio.StreamReader, wanted: int) -> dict[str, Any]:
+    while True:
+        line = await stdout.readline()
+        if not line:
+            raise CoreViewError("core_view_viewer_exited", "The Project Core viewer ended before it answered.",
+                                step="viewer")
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue  # a stray line is not a JSON-RPC message
+        if isinstance(message, Mapping) and message.get("id") == wanted and ("result" in message or "error" in message):
+            return dict(message)
+
+
+async def call_viewer(executable: str, config_path: Path, tool: str, arguments: Mapping[str, Any], *,
+                      cwd: Path, timeout: float | None = None) -> dict[str, Any]:
+    """One ``tools/call`` over MCP stdio; the result object unchanged. The process is killed on timeout."""
+
+    timeout = CORE_VIEW_TIMEOUT_SECONDS if timeout is None else timeout
+
+    try:
+        process = await asyncio.create_subprocess_exec(
+            executable, "--config", str(config_path), cwd=str(cwd), env=_viewer_env(),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            limit=MCP_LINE_LIMIT,
+        )
+    except OSError as exc:
+        raise CoreViewError("core_view_viewer_start_failed", "The Project Core viewer could not be started.",
+                            step="viewer") from exc
+    assert process.stdin is not None and process.stdout is not None
+
+    def send(message: Mapping[str, Any]) -> None:
+        process.stdin.write((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"))  # type: ignore[union-attr]
+
+    async def exchange() -> dict[str, Any]:
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {},
+            "clientInfo": {"name": "problem-board-relay", "version": "1"}}})
+        await process.stdin.drain()  # type: ignore[union-attr]
+        initialized = await _read_response(process.stdout, 1)  # type: ignore[arg-type]
+        if "error" in initialized:
+            raise CoreViewError("core_view_viewer_error", "The Project Core viewer refused to start the session.",
+                                step="viewer")
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": dict(arguments)}})
+        await process.stdin.drain()  # type: ignore[union-attr]
+        return await _read_response(process.stdout, 2)  # type: ignore[arg-type]
+
+    try:
+        response = await asyncio.wait_for(exchange(), timeout)
+    except asyncio.TimeoutError as exc:
+        raise CoreViewError("core_view_timeout", f"The Project Core viewer did not answer within {int(timeout)} s.",
+                            step="viewer") from exc
+    except (BrokenPipeError, ConnectionResetError, asyncio.LimitOverrunError, ValueError) as exc:
+        raise CoreViewError("core_view_viewer_exited", "The Project Core viewer ended before it answered.",
+                            step="viewer") from exc
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        await process.wait()
+    if "error" in response:
+        error = response["error"] if isinstance(response["error"], Mapping) else {}
+        number = error.get("code")
+        raise CoreViewError("core_view_viewer_error",
+                            f"The Project Core viewer refused the read (JSON-RPC error {number}).", step="viewer")
+    result = response.get("result")
+    if not isinstance(result, Mapping):
+        raise CoreViewError("core_view_viewer_error", "The Project Core viewer's answer is not an MCP result.",
+                            step="viewer")
+    return dict(result)
+
+
+def answer_bytes(answer: Mapping[str, Any]) -> int:
+    return len(json.dumps(answer, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8"))
+
+
+async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mapping[str, str], *, state_root: Path,
+                      timeout: float | None = None) -> dict[str, Any]:
+    """Run the viewer for one read against ``source``; the MCP result, checked for size."""
+
+    package_root = Path(paths["package_root"])
+    state_root.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(prefix=f"viewer-{request.request_id}.", suffix=".json", dir=state_root)
+    config_path = Path(name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(viewer_config(source, package_root), stream)
+        answer = await call_viewer(paths["project_viewer"], config_path, request.tool, tool_arguments(request),
+                                   cwd=state_root, timeout=timeout)
+    finally:
+        config_path.unlink(missing_ok=True)
+    if answer_bytes(answer) > CORE_VIEW_MAX_ANSWER_BYTES:
+        raise CoreViewError("core_view_answer_too_large",
+                            "This page of the console is larger than the board passes; ask for a smaller page.",
+                            step="answer")
+    return answer
+
+
+__all__ = [
+    "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
+    "PUBLISH_ACTION", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
+    "core_location", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request",
+    "project_config", "serves_some_core", "tool_arguments", "with_input",
+]

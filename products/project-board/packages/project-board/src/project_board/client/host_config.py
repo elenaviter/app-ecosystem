@@ -90,6 +90,8 @@ HOST_CONFIG_POINTER_SCHEMA = "problem-board.host-relay-default.v1"
 HOST_CONFIG_BUNDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$")
 DEFAULT_CONTROL_KINDS = (
     "assign",
+    # W1068: one Project Core console read, served by the relay (relay_core_view).
+    "core.view",
     "journal.catalog",
     "journal.read",
     "mail",
