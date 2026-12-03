@@ -2287,6 +2287,14 @@ def _delegated_to_kdcube_operations(entrypoint: Any, platform_user_id: str) -> A
 
 ACCOUNT_CONNECT_STATE_UNAVAILABLE = "account_connect_state_unavailable"
 ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE = "account_connect_attempt_unavailable"
+ACCOUNT_CONNECT_STATE_SECRET_UNAVAILABLE = "account_connect_state_secret_unavailable"
+ACCOUNT_CONNECT_ATTEMPT_EXPIRED = "account_connect_attempt_expired"
+ACCOUNT_CONNECT_FAILED = "account_connect_failed"
+_ACCOUNT_CONNECT_SECRET_REASON = (
+    "Account connections are not available right now: the connection service is not fully configured. Try again later."
+)
+_ACCOUNT_CONNECT_EXPIRED_REASON = "This connection attempt expired. Start the connection again."
+_ACCOUNT_CONNECT_FAILED_REASON = "The connection could not be completed. Start the connection again."
 _ACCOUNT_CONNECT_STATE_REASON = (
     "The connection attempt could not be stored or read right now. Start the connection again."
 )
@@ -2342,6 +2350,54 @@ class _AccountConnectStateStore(OAuthStateStore):
             )
             raise OneTimeStateUnavailable(ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE, reason=_ACCOUNT_CONNECT_ATTEMPT_REASON)
         return payload
+
+
+async def _account_connect_state_secret(entrypoint: Any) -> str:
+    """The account-connect state secret, or the coded outcome when it is missing.
+
+    Signing (start) and verification (callback) both need it; without this
+    check they fail inside the package with an uncoded ``ValueError``.
+    """
+    secret = await _delegated_to_kdcube_oauth_state_secret(entrypoint)
+    if not str(secret or "").strip():
+        LOGGER.warning(
+            "[connection-hub.delegated_to_kdcube] account-connect state secret unavailable code=%s",
+            ACCOUNT_CONNECT_STATE_SECRET_UNAVAILABLE,
+        )
+        raise OneTimeStateUnavailable(ACCOUNT_CONNECT_STATE_SECRET_UNAVAILABLE, reason=_ACCOUNT_CONNECT_SECRET_REASON)
+    return secret
+
+
+def _account_connect_state_preview(state: str) -> dict[str, Any]:
+    """The callback state's unverified payload, classified before verification.
+
+    Only used to refuse: an unreadable state is ``account_connect_attempt_unavailable``
+    and an expired one ``account_connect_attempt_expired``. A state that passes
+    still goes through the package's signature and expiry verification.
+    """
+    try:
+        preview = peek_state_payload(state)
+    except Exception as exc:
+        LOGGER.info(
+            "[connection-hub.delegated_to_kdcube] account-connect attempt unreadable code=%s error=%s",
+            ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE,
+            type(exc).__name__,
+        )
+        raise OneTimeStateUnavailable(ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE, reason=_ACCOUNT_CONNECT_ATTEMPT_REASON) from exc
+    try:
+        expires_at = int(preview.get("exp") or 0)
+    except (TypeError, ValueError):
+        expires_at = 0
+    if expires_at < int(time.time()):
+        LOGGER.info(
+            "[connection-hub.delegated_to_kdcube] account-connect attempt expired code=%s state=%s",
+            ACCOUNT_CONNECT_ATTEMPT_EXPIRED,
+            state_digest(state),
+        )
+        raise OneTimeStateUnavailable(ACCOUNT_CONNECT_ATTEMPT_EXPIRED, reason=_ACCOUNT_CONNECT_EXPIRED_REASON)
+    if not str(preview.get("user_id") or "").strip():
+        raise OneTimeStateUnavailable(ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE, reason=_ACCOUNT_CONNECT_ATTEMPT_REASON)
+    return preview
 
 
 def _delegated_to_kdcube_oauth_state_store(entrypoint: Any) -> OAuthStateStore:
@@ -8440,7 +8496,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 user_id=platform_user_id,
                 callback_url=_delegated_to_kdcube_oauth_callback_url(self, request),
                 state_store=_delegated_to_kdcube_oauth_state_store(self),
-                state_secret=await _delegated_to_kdcube_oauth_state_secret(self),
+                state_secret=await _account_connect_state_secret(self),
             )
         except OneTimeStateUnavailable as exc:
             return {"ok": False, "error": exc.code, "message": exc.reason}
@@ -8485,10 +8541,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 body="The OAuth callback is missing code or state.",
             )
         try:
-            preview = peek_state_payload(state)
+            preview = _account_connect_state_preview(state)
             platform_user_id = str(preview.get("user_id") or "").strip()
-            if not platform_user_id:
-                raise ValueError("OAuth state is missing user_id")
             LOGGER.info(
                 "[connection-hub.delegated_to_kdcube] OAuth callback state preview user=%s provider=%s connector=%s claims=%s state=%s",
                 platform_user_id,
@@ -8511,7 +8565,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 state=state,
                 callback_url=_delegated_to_kdcube_oauth_callback_url(self, request),
                 state_store=_delegated_to_kdcube_oauth_state_store(self),
-                state_secret=await _delegated_to_kdcube_oauth_state_secret(self),
+                state_secret=await _account_connect_state_secret(self),
                 client_secret_resolver=_client_secret_resolver,
             )
             account = result.get("account") or {}
@@ -8546,10 +8600,17 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 link=_request_origin(request),
             )
         except Exception as exc:
-            LOGGER.warning("[connection-hub.delegated_to_kdcube] OAuth callback failed", exc_info=True)
+            # Never render exception text: it can name internals (a signature
+            # check, a storage mismatch, a provider client error).
+            LOGGER.warning(
+                "[connection-hub.delegated_to_kdcube] OAuth callback failed code=%s error=%s",
+                ACCOUNT_CONNECT_FAILED,
+                type(exc).__name__,
+                exc_info=True,
+            )
             return _delegated_to_kdcube_html_done(
                 title="Connection failed",
-                body=str(exc),
+                body=f"{_ACCOUNT_CONNECT_FAILED_REASON} Reason code: {ACCOUNT_CONNECT_FAILED}.",
                 link=_request_origin(request),
             )
 

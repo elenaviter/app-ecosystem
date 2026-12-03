@@ -169,13 +169,28 @@ def _request() -> Request:
 
 
 class _Operations:
+    """Stands in for the provider exchange only; the state is created and
+    consumed by the real package functions, so signing, verification and the
+    store are the production ones."""
+
     async def start_oauth(self, payload, *, user_id, callback_url, state_store, state_secret):
-        await state_store.put("start-state", {"user_id": user_id}, ttl_seconds=900)
-        return {"ok": True}
+        from connection_hub.delegated_to_kdcube.oauth import create_oauth_state
+
+        created = await create_oauth_state(
+            state_store,
+            secret=state_secret,
+            user_id=user_id,
+            provider_id=str(payload.get("provider_id") or ""),
+            connector_app_id="google-app",
+            claims=("gmail.read",),
+        )
+        return {"ok": True, "state": created["state"]}
 
     async def complete_oauth(self, *, code, state, callback_url, state_store, state_secret, client_secret_resolver):
-        await state_store.pop(state)
-        return {"account": {}}
+        from connection_hub.delegated_to_kdcube.oauth import consume_oauth_state
+
+        payload = await consume_oauth_state(state_store, state=state, secret=state_secret)
+        return {"provider_id": payload["provider_id"], "connector_app_id": payload["connector_app_id"], "account": {"account_id": "acc-1"}}
 
 
 @pytest.fixture
@@ -184,8 +199,39 @@ def routes(monkeypatch, module_and_entrypoint):
     monkeypatch.setattr(module, "_platform_user_id", lambda _entrypoint, user_id=None: "u1")
     monkeypatch.setattr(module, "_delegated_to_kdcube_operations", lambda _entrypoint, _user: _Operations())
     monkeypatch.setattr(module, "_delegated_to_kdcube_oauth_callback_url", lambda _entrypoint, _request: "https://x/cb")
-    monkeypatch.setattr(module, "peek_state_payload", lambda _state: {"user_id": "u1"})
     return module, entrypoint, redis
+
+
+async def _start(module, entrypoint):
+    return await module.ConnectionHubEntrypoint.delegated_to_kdcube_start_oauth(
+        entrypoint, data={"provider_id": "google"}, request=_request()
+    )
+
+
+async def _callback(module, entrypoint, state):
+    response = await module.ConnectionHubEntrypoint.delegated_to_kdcube_oauth_callback(
+        entrypoint, request=_request(), code="c", state=state
+    )
+    return response.body.decode("utf-8")
+
+
+def _assert_coded_page(body, code):
+    assert f"Reason code: {code}." in body
+    for leak in ("Connection refused", "Traceback", "OAuth state", "signature", "ValueError"):
+        assert leak not in body
+
+
+@pytest.mark.asyncio
+async def test_a_real_round_trip_connects_and_leaves_nothing(routes):
+    module, entrypoint, redis = routes
+    started = await _start(module, entrypoint)
+    assert started["ok"] is True
+
+    body = await _callback(module, entrypoint, started["state"])
+
+    assert "Connection complete" in body
+    assert redis.values == {}
+    _assert_coded_page(await _callback(module, entrypoint, started["state"]), module.ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE)
 
 
 @pytest.mark.asyncio
@@ -193,9 +239,7 @@ async def test_start_answers_a_coded_safe_outcome_when_the_state_store_is_unreac
     module, entrypoint, _redis = routes
     entrypoint.redis = _UnreachableRedis()
 
-    result = await module.ConnectionHubEntrypoint.delegated_to_kdcube_start_oauth(
-        entrypoint, data={"provider_id": "google"}, request=_request()
-    )
+    result = await _start(module, entrypoint)
 
     assert result == {
         "ok": False,
@@ -205,21 +249,50 @@ async def test_start_answers_a_coded_safe_outcome_when_the_state_store_is_unreac
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("unreachable", "code"),
-    [(True, "account_connect_state_unavailable"), (False, "account_connect_attempt_unavailable")],
-)
-async def test_callback_answers_a_coded_safe_page(routes, unreachable, code):
-    module, entrypoint, _redis = routes
-    if unreachable:
-        entrypoint.redis = _UnreachableRedis()
+async def test_a_missing_state_secret_is_coded_at_start_and_at_callback(routes, monkeypatch):
+    module, entrypoint, redis = routes
+    started = await _start(module, entrypoint)
 
-    response = await module.ConnectionHubEntrypoint.delegated_to_kdcube_oauth_callback(
-        entrypoint, request=_request(), code="c", state="unknown-or-restarted"
+    async def no_secret(_entrypoint):
+        return ""
+
+    monkeypatch.setattr(module, "_delegated_to_kdcube_oauth_state_secret", no_secret)
+
+    result = await _start(module, entrypoint)
+    assert result["ok"] is False
+    assert result["error"] == module.ACCOUNT_CONNECT_STATE_SECRET_UNAVAILABLE
+    _assert_coded_page(await _callback(module, entrypoint, started["state"]), module.ACCOUNT_CONNECT_STATE_SECRET_UNAVAILABLE)
+
+
+@pytest.mark.asyncio
+async def test_an_expired_signed_state_is_coded_at_callback(routes):
+    import time as _time
+
+    from connection_hub.delegated_to_kdcube.oauth import sign_state
+
+    module, entrypoint, _redis = routes
+    expired = sign_state(
+        {"v": 1, "user_id": "u1", "provider_id": "google", "connector_app_id": "google-app", "nonce": "n", "exp": int(_time.time()) - 5},
+        "account-connect-state-secret",
     )
 
-    body = response.body.decode("utf-8")
-    assert f"Reason code: {code}." in body
-    assert "Start the connection again." in body
-    assert "Connection refused" not in body
-    assert "Traceback" not in body
+    _assert_coded_page(await _callback(module, entrypoint, expired), module.ACCOUNT_CONNECT_ATTEMPT_EXPIRED)
+
+
+@pytest.mark.asyncio
+async def test_a_tampered_or_unreadable_state_never_shows_exception_text(routes):
+    module, entrypoint, _redis = routes
+    started = await _start(module, entrypoint)
+    encoded, _signature = started["state"].rsplit(".", 1)
+
+    _assert_coded_page(await _callback(module, entrypoint, f"{encoded}.{'0' * 64}"), module.ACCOUNT_CONNECT_FAILED)
+    _assert_coded_page(await _callback(module, entrypoint, "not-a-state"), module.ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE)
+
+
+@pytest.mark.asyncio
+async def test_callback_is_coded_when_the_state_store_is_unreachable(routes):
+    module, entrypoint, _redis = routes
+    started = await _start(module, entrypoint)
+    entrypoint.redis = _UnreachableRedis()
+
+    _assert_coded_page(await _callback(module, entrypoint, started["state"]), module.ACCOUNT_CONNECT_STATE_UNAVAILABLE)
