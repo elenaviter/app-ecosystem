@@ -707,3 +707,71 @@ def test_one_read_of_the_cards_repositories_binds_the_fetch_and_the_github_key(t
     assert field.repository_reads == 1
     assert issued == [(PROJECT_REF, "example/core")]
     assert dialed and all("origin" not in call for call in dialed)
+
+
+def test_an_orphaned_input_expires_on_time_with_no_later_put_or_take(caplog):
+    """Review of #1051 (codex-app): an idle process holds a pushed input no longer than its TTL."""
+
+    caplog.set_level("INFO", logger="project_board.relay.core_view")
+
+    async def scenario():
+        store = cv.InputStore(ttl=0.05)
+        store.put(PROJECT_REF, REQUEST_ID, "knowledge_search", {"query": "secret words"}, 24)
+        await asyncio.sleep(0.3)  # nothing else touches the store
+        return store
+
+    store = asyncio.run(scenario())
+    assert store._held == {} and store._timers == {}  # noqa: SLF001
+    assert "outcome=expired code=core_view_input_expired" in caplog.text
+    assert "secret words" not in caplog.text
+
+
+def test_a_taken_or_dropped_input_cancels_its_timer():
+    async def scenario():
+        store = cv.InputStore(ttl=60)
+        store.put(PROJECT_REF, REQUEST_ID, "knowledge_search", {"query": "q"}, 12)
+        store.put(PROJECT_REF, "other", "knowledge_search", {"query": "q"}, 12)
+        timers = dict(store._timers)  # noqa: SLF001
+        await store.take(PROJECT_REF, REQUEST_ID, "knowledge_search", wait=0)
+        store.drop(PROJECT_REF, "other")
+        return store, timers
+
+    store, timers = asyncio.run(scenario())
+    assert len(timers) == 2 and all(timer.cancelled() for timer in timers.values())
+    assert store._held == {} and store._timers == {}  # noqa: SLF001
+
+
+def test_a_console_input_leaves_no_copy_in_the_data_bus_event_queue(tmp_path):
+    """Review of #1051 (codex-app): the input hook consumes the push, so the client's generic queue never holds it;
+    any other push is still queued for wait_for_event."""
+
+    from app_foundation.data_bus.client import FederatedDataBusClient
+
+    async def scenario():
+        client = FederatedDataBusClient.__new__(FederatedDataBusClient)
+        client._events = asyncio.Queue(maxsize=8)  # noqa: SLF001
+        client._event_hooks = {}  # noqa: SLF001
+        adapter = _adapter(Board([]), FakeField(tmp_path, location=None), tmp_path)
+        client.set_event_hook("input", adapter._on_core_view_input)  # noqa: SLF001
+        client._queue_event(_input_event("knowledge_search", {"query": "q"}))  # noqa: SLF001
+        client._queue_event(_input_event("knowledge_search", {"query": "q"}, project_ref="work:project:other-1"))  # noqa: SLF001
+        client._queue_event(_input_event("knowledge_search", "not an object"))  # noqa: SLF001 - refused, still consumed
+        assert client._events.empty()  # noqa: SLF001
+        client._queue_event({"type": "problem_board.worker.event.v1", "data": {"kind": "control.available"}})  # noqa: SLF001
+        assert client._events.qsize() == 1  # noqa: SLF001
+        return await cv.INPUT_STORE.take(PROJECT_REF, REQUEST_ID, "knowledge_search", wait=0)
+
+    assert asyncio.run(scenario()) == {"query": "q"}
+
+
+def test_a_stale_timer_never_expires_a_newer_input_for_the_same_read():
+    """A timer queued before a re-put (or firing a clock tick early) expires only the entry it was set for."""
+
+    clock = [100.0]
+    store = cv.InputStore(ttl=60, clock=lambda: clock[0])
+    store.put(PROJECT_REF, REQUEST_ID, "knowledge_search", {"query": "old"}, 12)
+    first_until = store._held[(PROJECT_REF, REQUEST_ID)][0]  # noqa: SLF001
+    clock[0] = 130.0
+    store.put(PROJECT_REF, REQUEST_ID, "knowledge_search", {"query": "new"}, 12)
+    store._expire_one((PROJECT_REF, REQUEST_ID), first_until)  # noqa: SLF001
+    assert store._held[(PROJECT_REF, REQUEST_ID)][2] == {"query": "new"}  # noqa: SLF001

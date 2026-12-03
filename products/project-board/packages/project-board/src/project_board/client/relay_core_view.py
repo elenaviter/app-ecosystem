@@ -228,28 +228,52 @@ class InputStore:
         self._max_held = int(max_held)
         self._clock = clock or _time.monotonic
         self._held: dict[tuple[str, str], tuple[float, str, Any, int]] = {}
+        # Review of #1051: each held input has a timer on the running loop, so it expires on time even when no
+        # later put or take arrives; take and drop cancel it.
+        self._timers: dict[tuple[str, str], asyncio.TimerHandle] = {}
+
+    def _forget(self, key: tuple[str, str]) -> Any:
+        timer = self._timers.pop(key, None)
+        if timer is not None:
+            timer.cancel()
+        return self._held.pop(key, None)
 
     def _expire(self) -> None:
         now = self._clock()
-        for key, (until, _tool, _value, size) in list(self._held.items()):
+        for key, (until, _tool, _value, _size) in list(self._held.items()):
             if until <= now:
-                del self._held[key]
-                LOGGER.warning("Problem Board core view input outcome=expired code=core_view_input_expired "
-                               "project=%s request=%s bytes=%d", key[0], key[1], size)
+                self._expire_one(key, until)
+
+    def _expire_one(self, key: tuple[str, str], until: float) -> None:
+        """Expire exactly the entry held at ``until`` (a timer may fire a clock tick early; a re-put is not it)."""
+
+        held = self._held.get(key)
+        if held is None or held[0] != until:
+            return
+        self._forget(key)
+        LOGGER.warning("Problem Board core view input outcome=expired code=core_view_input_expired "
+                       "project=%s request=%s bytes=%d", key[0], key[1], held[3])
 
     def put(self, project_ref: str, request_id: str, tool: str, value: Any, size: int) -> None:
         self._expire()
         if len(self._held) >= self._max_held and (project_ref, request_id) not in self._held:
             oldest = min(self._held, key=lambda key: self._held[key][0])
-            dropped = self._held.pop(oldest)
+            dropped = self._forget(oldest)
             LOGGER.warning("Problem Board core view input outcome=dropped code=core_view_input_store_full "
                            "project=%s request=%s bytes=%d", oldest[0], oldest[1], dropped[3])
-        self._held[(project_ref, request_id)] = (self._clock() + self._ttl, tool, value, size)
+        key = (project_ref, request_id)
+        self._forget(key)
+        until = self._clock() + self._ttl
+        self._held[key] = (until, tool, value, size)
+        try:
+            self._timers[key] = asyncio.get_running_loop().call_later(self._ttl, self._expire_one, key, until)
+        except RuntimeError:  # no running loop (a synchronous caller): the next put or take expires it
+            pass
         LOGGER.info("Problem Board core view input outcome=held project=%s request=%s bytes=%d",
                     project_ref, request_id, size)
 
     def drop(self, project_ref: str, request_id: str) -> None:
-        self._held.pop((project_ref, request_id), None)
+        self._forget((project_ref, request_id))
 
     async def take(self, project_ref: str, request_id: str, tool: str, *,
                    wait: float | None = None, step: float = 0.05) -> Any:
@@ -260,7 +284,7 @@ class InputStore:
         deadline = _time.monotonic() + max(0.0, float(INPUT_WAIT_SECONDS if wait is None else wait))
         while True:
             self._expire()
-            held = self._held.pop((project_ref, request_id), None)
+            held = self._forget((project_ref, request_id))
             if held is not None:
                 _until, held_tool, value, size = held
                 if held_tool != tool:

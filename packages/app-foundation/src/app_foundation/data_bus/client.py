@@ -938,11 +938,13 @@ class FederatedDataBusClient:
         ):
             self._reconnect_task = asyncio.create_task(self._reconnect())
 
-    def set_event_hook(self, key: str, hook: Callable[[dict[str, Any]], None] | None) -> None:
+    def set_event_hook(self, key: str, hook: Callable[[dict[str, Any]], Any] | None) -> None:
         """Call ``hook`` with every queued push event as it arrives, beside the queue ``wait_for_event`` reads.
 
         One hook per ``key``: setting it again replaces it, ``None`` removes it. A hook must not block; it may
-        schedule work. A failing hook is logged and never stops delivery.
+        schedule work. A failing hook is logged and never stops delivery. A hook that returns ``True`` consumes
+        the event: every hook still sees it, but it is not queued for ``wait_for_event``, so content that must
+        live only where its hook put it (W1068: a console read's input) leaves no copy in the generic queue.
         """
 
         if hook is None:
@@ -951,11 +953,14 @@ class FederatedDataBusClient:
             self._event_hooks[key] = hook
 
     def _queue_event(self, event: Mapping[str, Any]) -> None:
+        consumed = False
         for hook in list(getattr(self, "_event_hooks", {}).values()):
             try:
-                hook(dict(event))
+                consumed = hook(dict(event)) is True or consumed
             except Exception:  # noqa: BLE001 - a hook never stops delivery
                 logger.exception("Data Bus event hook failed")
+        if consumed:
+            return
         if self._events.full():
             try:
                 self._events.get_nowait()

@@ -2754,21 +2754,25 @@ class ProblemBoardHostRelayAdapter:
             return
         self._claim_pushed(str(refs.get("control_ref") or ""))
 
-    def _on_core_view_input(self, event: Mapping[str, Any]) -> None:
-        """W1068: hold a pushed console input for this project's read; codes and sizes are logged, never the input."""
+    def _on_core_view_input(self, event: Mapping[str, Any]) -> bool:
+        """W1068: hold a pushed console input for this project's read; codes and sizes are logged, never the input.
+
+        True for every console-input push, held or refused: the Data Bus client then keeps no copy of it in its
+        generic event queue (review of #1051), so the only copy is the expiring one in ``INPUT_STORE``.
+        """
 
         try:
             parsed = relay_core_view.input_event(event)
         except relay_core_view.CoreViewError as exc:
             relay_core_view.LOGGER.warning("Problem Board core view input outcome=refused code=%s project=%s",
                                            exc.code, f"work:project:{self.config.project_id}")
-            return
+            return True
         if parsed is None:
-            return
+            return False
         project_ref, request_id, tool, value, size = parsed
-        if project_ref != f"work:project:{self.config.project_id}":
-            return
-        relay_core_view.INPUT_STORE.put(project_ref, request_id, tool, value, size)
+        if project_ref == f"work:project:{self.config.project_id}":
+            relay_core_view.INPUT_STORE.put(project_ref, request_id, tool, value, size)
+        return True
 
     def _on_direct_push_event(self, event: Mapping[str, Any]) -> None:
         """W875: a pushed direct control (no project_ref: discards, attendance notices) is claimed in the direct scope."""
