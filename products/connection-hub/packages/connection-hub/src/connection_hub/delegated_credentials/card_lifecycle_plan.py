@@ -555,34 +555,41 @@ async def _board_stage_drift(
         accepted = card.resource_acceptance.get(resource)
         if accepted is not None and accepted.kind != RESOURCE_KIND_CATALOG:
             continue
-        if card.catalog_version == active.version:
+        saved_version = card.catalog_version
+        if not saved_version:
+            continue
+        if saved_version == active.version:
             baseline, reason = active, ""
         else:
-            if card.catalog_version not in baselines:
-                baselines[card.catalog_version] = await host._baseline_document(card.catalog_version)
-            baseline, reason = baselines[card.catalog_version]
-        if reason:
-            continue
-        if accepted is None and (baseline is None or not any(
+            if saved_version not in baselines:
+                baselines[saved_version] = await host._baseline_document(saved_version)
+            baseline, reason = baselines[saved_version]
+        if (reason or baseline is None or baseline.version != saved_version or not any(
             row.resource == resource
             for row in oauth_delegated_config_from_connections(baseline.connections).resources
         )):
             continue
-        drift = card_drift(
-            card=card, active=active, baseline=baseline,
-            baseline_confirmed_absent=baseline is None, active_config=config,
+        # The saved catalog proves the complete prior operation set. A
+        # valid, incomplete acceptance map must not turn a known option new.
+        baseline_card = dataclasses.replace(
+            card, resource_acceptance={key: value for key, value in card.resource_acceptance.items()
+                                       if key != resource},
         )
+        drift = card_drift(card=baseline_card, active=active, baseline=baseline, active_config=config)
         operations = set()
         if drift["status"] == DRIFT_CHANGED:
             operations = {
                 row["operation"] for row in drift["added"]["outer_operations"]
                 if row["resource"] == resource
             } - selected
-        accepted_version = accepted.revision if accepted is not None else card.catalog_version
-        if (not accepted_version or len(accepted_version) > 256 or len(resource) > 512
+        accepted_revision = accepted.revision if accepted is not None else ""
+        if accepted is not None:
+            operations.difference_update(accepted.operations)
+        if (len(saved_version) > 256 or len(accepted_revision) > 256 or len(resource) > 512
                 or len(operations) > 64 or any(not _BOARD_DRIFT_OPERATION.fullmatch(name) for name in operations)):
             continue
-        evidence[key] = {"resource": resource, "accepted_catalog_version": accepted_version,
+        evidence[key] = {"resource": resource, "accepted_catalog_version": saved_version,
+                         "accepted_resource_revision": accepted_revision or None,
                          "drift_added": sorted(operations)}
     return evidence
 

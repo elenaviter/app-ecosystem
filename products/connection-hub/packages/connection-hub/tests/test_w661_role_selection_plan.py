@@ -16,6 +16,7 @@ from connection_hub.delegated_credentials.card_lifecycle_plan import plan_card_l
 from connection_hub.delegated_credentials.cards.model import CardAuthority
 from connection_hub.delegated_credentials.cards.participant_card_version import stage_authorization
 from connection_hub.delegated_credentials.cards.store import subject_hash_for
+from connection_hub.delegated_credentials.catalog.descriptors import ResourceAcceptance
 from connection_hub.delegated_credentials.catalog.models import CatalogDocument
 from connection_hub.delegated_credentials.role_selection_plan import role_update_shape_valid
 from test_w607_existing_card_selection_plan import ACTOR, PROJECT, REQUEST, TARGET, _cards
@@ -247,28 +248,44 @@ async def test_a_partly_undeclared_demotion_still_writes_what_the_catalog_declar
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("baseline_available", [True, False])
-async def test_plan_captures_original_board_drift_against_the_planning_catalog(baseline_available):
+@pytest.mark.parametrize(("acceptance_operations", "baseline_kind"), [
+    (None, "verified"),
+    ({}, "verified"),
+    ({"project.read": "a" * 64}, "verified"),
+    ({}, "unavailable"),
+    ({}, "absent"),
+    ({}, "wrong_version"),
+    ({}, "missing_board"),
+])
+async def test_plan_captures_original_board_drift_against_the_planning_catalog(acceptance_operations, baseline_kind):
     board = "*/api/integrations/bundles/*/*/problem-board@1-0/public/mcp/problem_board*"
     other = "https://example.test/other"
     project, control, _ = _cards()
     grants = {board: ("work:read",), other: ("x:read",)}
     selected = {board: ("project.read",), other: ("x.list",)}
-    control = dataclasses.replace(control, resource_grants=grants, resource_operations=selected)
+    acceptance = {} if acceptance_operations is None else {board: ResourceAcceptance(
+        kind="catalog", revision="older-descriptor", digest="b" * 64,
+        operations=acceptance_operations,
+    )}
+    control = dataclasses.replace(control, resource_grants=grants, resource_operations=selected,
+                                  resource_acceptance=acceptance)
 
-    def catalog(version, *, include_new):
+    def catalog(version, *, include_new, include_board=True):
         resources = []
         for resource, names in (
             (board, ["project.read", "project.unchecked"] + (["project.new"] if include_new else [])),
             (other, ["x.list"] + (["x.new"] if include_new else [])),
         ):
+            if resource == board and not include_board:
+                continue
             resources.append({"resource": resource, "label": "Tools", "grants": list(grants[resource]),
                               "tools": {name: {"label": name, "grants": list(grants[resource])} for name in names}})
         document = CatalogDocument.build({"delegated_credentials": {"oauth": {"enabled": True,
                                                                               "resources": resources}}})
         return dataclasses.replace(document, version=version)
 
-    before = catalog("catalog-v1", include_new=False)
+    before = catalog("unrelated-version" if baseline_kind == "wrong_version" else "catalog-v1",
+                     include_new=False, include_board=baseline_kind != "missing_board")
     active = catalog("catalog-v2", include_new=True)
 
     class DriftHost(_Host):
@@ -276,8 +293,12 @@ async def test_plan_captures_original_board_drift_against_the_planning_catalog(b
             return active
 
         async def _baseline_document(self, version):
-            assert version == before.version
-            return (before, "") if baseline_available else (None, "catalog_unavailable")
+            assert version == "catalog-v1"
+            if baseline_kind == "unavailable":
+                return None, "catalog_unavailable"
+            if baseline_kind == "absent":
+                return None, ""
+            return before, ""
 
     update = {**_role(control, add_operations=["project.new"]), "resource": board}
     plan = await _plan(DriftHost(project, control), [update], include_board_drift=True)
@@ -286,5 +307,7 @@ async def test_plan_captures_original_board_drift_against_the_planning_catalog(b
     assert after.catalog_version == active.version
     assert "project.new" in after.resource_operations[board]
     expected = {(subject_hash_for(control.grantor_subject), control.access_id): {
-        "resource": board, "accepted_catalog_version": before.version, "drift_added": ["project.new"]}}
-    assert plan["plan"]["board_drift"] == (expected if baseline_available else {})
+        "resource": board, "accepted_catalog_version": "catalog-v1",
+        "accepted_resource_revision": "older-descriptor" if acceptance else None,
+        "drift_added": ["project.new"]}}
+    assert plan["plan"]["board_drift"] == (expected if baseline_kind == "verified" else {})

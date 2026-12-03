@@ -499,15 +499,21 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
   and member links keep their existing shapes.
   - The signed staged result adds `drift_evidence`, a list beside
     `members`. Each evidence row repeats the exact staged member link
-    and adds `resource`, `accepted_catalog_version` and `drift_added`.
-    The operation names are drawn from the original Card's Board resource
-    and the plan's catalog. The signed request binds that catalog's version
-    and content hash. The evidence carries no Card body, grants or
+    and adds `resource`, `accepted_catalog_version`,
+    `accepted_resource_revision` and `drift_added`. The catalog version is
+    the original Card's saved version. The resource revision is the Card's
+    accepted descriptor revision or null. Use the catalog version for
+    catalog history. Operation names compare the verified saved catalog's
+    complete Board resource with the plan's catalog, which the signed
+    request pins by version and hash. Operations already known to the Card
+    stay out of the delta. The evidence carries no Card body, grants or
     account data.
-  - A member without reliable evidence has no row. A row with an empty
-    `drift_added` list records a comparison with no new operations.
-    Creations, unrelated resources and refused or already-applied saves
-    produce no evidence. Persist this receipt before issuing PUBLISH.
+  - A member without reliable saved-catalog evidence has no row. A row
+    with an empty `drift_added` list records a comparison with no new
+    operations. Only updates and attachments of continuing Cards qualify.
+    Creations, stable-ID recreations, revocations, unrelated resources and
+    refused or already-applied saves produce no evidence. Persist this
+    receipt before issuing PUBLISH.
     The evidence is an input to the caller's policy decision.
 - **`op: publish` and `op: rollback`.** PUBLISH carries `txn` alone, because the
   store's transaction marker names its members. ROLLBACK also carries `links`,

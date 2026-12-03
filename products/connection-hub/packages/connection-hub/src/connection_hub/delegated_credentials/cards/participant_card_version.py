@@ -639,11 +639,15 @@ class CardVersionOperation:
         staged = []
         evidence = []
         pre_save_drift = plan.get("board_drift", {}) if with_drift else {}
+        ongoing_cards = {
+            (card["subject_hash"], card["access_id"]) for card in cards
+            if card["action"] in ("update", "attach")
+        } if with_drift else set()
         for link in links:
             key = (link["card"]["subject_hash"], link["card"]["access_id"])
             staged_link = {**link, "base_version": bases[key]}
             staged.append(staged_link)
-            if bases[key] is not None and key in pre_save_drift:
+            if bases[key] is not None and key in ongoing_cards and key in pre_save_drift:
                 evidence.append({**staged_link, **pre_save_drift[key]})
         result = {"kind": "staged", "members": staged}
         if with_drift:

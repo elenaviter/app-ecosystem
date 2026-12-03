@@ -256,7 +256,9 @@ async def test_stage_plans_under_pbs_grants_and_answers_links_only():
 async def test_opt_in_stage_binds_drift_to_the_signed_member_and_preserves_old_stage():
     plan = _plan()
     drift = {"resource": "*/problem-board@1-0/public/mcp/problem_board*",
-             "accepted_catalog_version": "catalog-6", "drift_added": ["project.new"]}
+             "accepted_catalog_version": "catalog-6", "accepted_resource_revision": "board-4",
+             "drift_added": ["project.new"]}
+    plan["plan"]["candidate_value"]["cards"][0]["action"] = "update"
     plan["plan"]["board_drift"] = {(SUBJECT, ACCESS): drift}
     operation, planner, store = _operation(planner=_Planner(plan))
     link = {**LINK, "base_version": 3}
@@ -295,6 +297,24 @@ async def test_drift_stage_refuses_other_participant_audiences_without_staging()
         "kind": "refused", "code": "request_scope_invalid", "status": 403,
     }
     assert not planner.calls and not store.staged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["create", "recreate", "revoke"])
+async def test_lifecycle_actions_do_not_sign_old_incarnation_drift(action):
+    plan = _plan(original_absent=action == "create")
+    plan["plan"]["candidate_value"]["cards"][0]["action"] = action
+    plan["plan"]["board_drift"] = {(SUBJECT, ACCESS): {
+        "resource": "*/problem-board@1-0/public/mcp/problem_board*",
+        "accepted_catalog_version": "catalog-6", "accepted_resource_revision": "board-4",
+        "drift_added": ["project.new"],
+    }}
+    operation, _, _ = _operation(planner=_Planner(plan))
+    request = _request(STAGE_WITH_DRIFT)
+    assert _verified(await operation.answer(request), request) == {
+        "kind": "staged", "members": [{**LINK, "base_version": None if action == "create" else 3}],
+        "drift_evidence": [],
+    }
 
 
 @pytest.mark.asyncio
