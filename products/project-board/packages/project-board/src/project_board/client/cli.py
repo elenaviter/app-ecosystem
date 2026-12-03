@@ -6919,7 +6919,10 @@ def _worker_command(args: Any) -> dict[str, Any]:
             },
         }
     if args.worker_command == "knowledge-projects":
-        logging.basicConfig(level=logging.INFO, format="%(message)s")
+        log = logging.getLogger(f"{__package__}.experiment_settings")
+        if not log.hasHandlers():
+            log.addHandler(logging.StreamHandler())
+            log.setLevel(logging.INFO)
         return _knowledge_projects(config, field, identity)
     if args.worker_command == "workspace-migrate":
         from .host_config import WORKSPACE_LAYOUT_PER_PROJECT, set_worker_workspace_layout
