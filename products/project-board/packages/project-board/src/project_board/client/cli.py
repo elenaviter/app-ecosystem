@@ -6046,7 +6046,10 @@ def _push_log_project(args: Any) -> str:
         identity = _identity(args)
         config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
         field = SharedFieldStore(config.field_root)
-        return _resolve_project_ref(args, config, field, identity, required=False) or explicit
+        # Review of #1056: the same fallback as the push itself (required=True), the one attended project, read
+        # directly so the log path adds no resolution-refused line of its own.
+        return (_resolve_project_ref(args, config, field, identity, required=False)
+                or _attended_project_ref(field, str(getattr(identity, "worker_name", "") or "")))
     except Exception:  # noqa: BLE001 - logging only; the push decides with its own resolution
         return explicit
 

@@ -202,3 +202,22 @@ def test_a_push_log_whose_project_cannot_be_resolved_keeps_the_push_outcome(tmp_
                                                  project_ref=FURTHER)) == 2
     [line] = [r.getMessage() for r in caplog.records if "pb push refused" in r.getMessage()]
     assert f"project={FURTHER} " in line and "code=work_push_repo_option" in line
+
+
+
+def test_a_single_project_push_with_no_folder_mapping_or_flag_logs_its_attended_project(tmp_path, monkeypatch,
+                                                                                         caplog):
+    """Review of #1056: the push itself falls back to the one attended project; so does its log."""
+
+    config, identity, _channel, _root = _setup(tmp_path, monkeypatch, profiles={})
+    config = SimpleNamespace(worker=config.worker, field_root=tmp_path / "field")
+    monkeypatch.setattr(cli.HostRelayConfig, "load", staticmethod(lambda path: config))
+    monkeypatch.setattr(cli, "resolve_host_config_path", lambda value: tmp_path / "host.json")
+    monkeypatch.setattr(cli, "SharedFieldStore", lambda root_path: Field([FIRST]))
+    monkeypatch.setattr(cli, "_identity", lambda args: identity)
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    with caplog.at_level(logging.INFO, logger=cli.__name__):
+        assert cli._push_command(SimpleNamespace(git_args=["--", "--repo=https://github.com/o/r.git", "main"])) == 2
+    [line] = [r.getMessage() for r in caplog.records if "pb push refused" in r.getMessage()]
+    assert f"worker={identity.worker_name} project={FIRST} " in line
+    assert not any("pb project resolution refused" in r.getMessage() for r in caplog.records)
