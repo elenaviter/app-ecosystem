@@ -193,3 +193,13 @@ def test_each_push_refusal_names_its_code_to_the_person_and_logs_it_with_the_ste
         assert f"({code})" in err, code
         assert any(f"pb push refused step=push code={code}" in r.getMessage() for r in caplog.records), code
     assert _branch(deploy) == ""
+
+
+
+def test_a_failed_push_is_logged_with_its_code_and_step(tmp_path, monkeypatch, caplog):
+    import logging
+
+    _deploy, _clone = _setup(tmp_path, monkeypatch, code="http_502", availability=True)
+    with caplog.at_level(logging.WARNING, logger=cli.__name__):
+        assert _push() != 0
+    assert any("pb push failed step=push code=work_push_failed remote=origin" in r.getMessage() for r in caplog.records)
