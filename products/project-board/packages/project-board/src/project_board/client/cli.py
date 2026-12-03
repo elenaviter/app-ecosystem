@@ -8583,6 +8583,8 @@ def _worker_project_context(
         core_context=(_core_context_resolver(args, workspace, parsed.object_id, knowledge,
                                              repositories.get("repositories") or [], field=field)
                       if args is not None else None),
+        governs=_card_governs(field, parsed.object_id, str(getattr(channel, "worker_name", "") or ""), files,
+                              knowledge, repositories.get("repositories") or []),
     ) if on_host else {})
     if files.get("known"):
         card_fields: dict[str, Any] = {"project_card": "known", "project_goal": files["goal"]}
@@ -8749,6 +8751,31 @@ _PACKAGE_ABSENT_REASONS = {
 }
 
 
+def _card_governs(field: Any, project_id: str, worker_name: str, files: Mapping[str, Any],
+                  knowledge: Mapping[str, Any], repositories: Iterable[Mapping[str, Any]]) -> Callable[[], bool]:
+    """Review of #1065: whether the card still says what this context read began from (its files list and
+    revision, its knowledge location, its repositories), re-read at the final publish decision."""
+
+    def key(files_now: Mapping[str, Any], knowledge_now: Mapping[str, Any], rows: Iterable[Mapping[str, Any]]) -> tuple:
+        return (int(files_now.get("files_revision") or 0),
+                json.dumps(list(files_now.get("files") or []), sort_keys=True, default=str),
+                str(knowledge_now.get("location") or "").strip(),
+                tuple(sorted((str(row.get("alias") or ""), str(row.get("url") or "")) for row in rows)))
+
+    start = key(files, knowledge, repositories)
+
+    def governs() -> bool:
+        try:
+            now = key(field.read_project_files(project_id, worker_name=worker_name),
+                      field.read_project_knowledge(project_id),
+                      field.read_project_repositories(project_id).get("repositories") or [])
+        except Exception:  # noqa: BLE001 - an unreadable card is not a confirmation
+            return False
+        return now == start
+
+    return governs
+
+
 def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge: Mapping[str, Any],
                            repositories: Iterable[Mapping[str, Any]],
                            field: Any = None) -> Callable[[], Any] | None:
@@ -8807,7 +8834,8 @@ def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge
 
 def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: str, files: Mapping[str, Any],
                 knowledge: Mapping[str, Any], knowledge_fields: Mapping[str, Any], location: str,
-                core_context: Callable[[], Any] | None) -> dict[str, Any]:
+                core_context: Callable[[], Any] | None,
+                governs: Callable[[], bool] | None = None) -> dict[str, Any]:
     """W1082 track B: the block (and skill links) of a project whose files are in a ``git:`` Core.
 
     The Core is read at its default branch's newest commit, never from this clone's working tree. Every failure,
@@ -8819,13 +8847,14 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
 
     from .core_skills import SkillLinks, core_skills, ensure_skill_links, remove_skill_links, render_skills
     from .project_area import read_area_at
-    from .relay_core_view import CoreViewError
+    from .relay_core_view import CoreViewError, publish_context
     from .workspace_instructions import (
         ensure_project_files_block, render_package_absent_body, render_package_body,
         render_package_uninitialized_body,
     )
 
     log = logging.getLogger(__name__)
+    superseded = {"state": "superseded", "written": [], "code": "core_context_superseded", "source": "package"}
     state_name = str(knowledge_fields.get("knowledge_state") or "missing")
     code, step, skills_linked, view = "", "context", False, None
     if state_name == "unset":
@@ -8847,6 +8876,12 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
             body = render_package_absent_body(
                 location=location, state="snapshot", code=code,
                 reason=f"this machine could not write the Core's context view ({type(exc).__name__}).")
+        if governs is not None and not governs():
+            # Review of #1065: the card changed while the Core was read (files listed again, another location
+            # or repository); the newer state stands, and this read changes nothing.
+            log.warning("pb worker context step=publish code=core_context_superseded project=%s location=%s",
+                        project_id, location)
+            return superseded
         if view is not None:
             local_root = PurePosixPath(os.path.relpath(view.data_root, workspace))
             area = read_area_at(view.data_root, local_root)
@@ -8905,13 +8940,61 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
         return {"state": "not_written", "reason": type(exc).__name__, "code": "core_block_not_written",
                 "source": "package"}
     result = {key: state[key] for key in ("state", "written") if key in state} | {"source": "package"}
+    if view is not None:
+        # Review of #1065: only now that the instructions and links refer to this view does it become current, so
+        # a failed or interrupted publication never ages a view the workspace still refers to.
+        try:
+            publish_context(view)
+        except OSError as exc:
+            code = code or "core_view_publish_failed"
+            log.warning("pb worker context step=publish code=core_view_publish_failed project=%s location=%s "
+                        "error=%s", project_id, location, type(exc).__name__)
     return result | ({"code": code} if code else {})
+
+
+def _publish_lock_failed(workspace: str, *, alias: str, runtime_kind: str, project_id: str,
+                         files: Mapping[str, Any], location: str, error: OSError, core_branch: bool) -> dict[str, Any]:
+    """Review of #1065: the workspace publish lock cannot be taken; retire what pb can, and say what remains.
+
+    Nothing new is published without the lock. pb's Core skill links go and the block becomes a coded failure,
+    so no stale Core instructions stay active; whatever of that could not be done is reported by name.
+    """
+
+    from .core_skills import remove_skill_links
+    from .workspace_instructions import ensure_project_files_block, render_package_absent_body
+
+    code = "core_context_lock_failed"
+    logging.getLogger(__name__).warning(
+        "pb worker context step=lock code=%s project=%s location=%s error=%s",
+        code, project_id, location, type(error).__name__)
+    not_retired: list[str] = []
+    try:
+        remove_skill_links(workspace)
+    except OSError:
+        not_retired.append("skill_links")
+    body = render_package_absent_body(
+        location=location or "the project's files", state="lock", code=code,
+        reason=f"this workspace's publish lock could not be taken ({type(error).__name__}); run pb worker context "
+               "again once .pb/context is writable.")
+    try:
+        state = ensure_project_files_block(
+            workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
+            files_revision=int(files.get("files_revision") or 0), files=[], body=body)
+    except OSError:
+        state = {"state": "not_written", "written": []}
+        not_retired.append("instructions_block")
+    result = {"state": state.get("state", "not_written"), "written": state.get("written", []), "code": code,
+              "reason": type(error).__name__}
+    if not_retired:
+        result["not_retired"] = not_retired
+    return result | ({"source": "package"} if core_branch else {})
 
 
 def _project_files_block(workspace: str, channel: Any, project_id: str, files: Mapping[str, Any], *,
                          knowledge: Mapping[str, Any] | None = None,
                          knowledge_fields: Mapping[str, Any] | None = None,
-                         core_context: Callable[[], Any] | None = None) -> dict[str, Any]:
+                         core_context: Callable[[], Any] | None = None,
+                         governs: Callable[[], bool] | None = None) -> dict[str, Any]:
     """W802: write, refresh or remove the workspace's project-files block; never fails the calling command.
 
     Operator, 2026-10-13: "CLAUDE.md / AGENTS.md made from project file (which we have multiple of them).",
@@ -8942,25 +9025,36 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
         listed = [row for row in files.get("files") or [] if isinstance(row, Mapping)]
         location = str((knowledge or {}).get("location") or "").strip() if (knowledge or {}).get("known") else ""
         # Only a git: package is read here; a host: location keeps the card's behaviour (amendment 1, F1).
-        if not listed and location.startswith("git:"):
-            # Review of #1065: the workspace guards come before pb changes anything in it, skill links included.
-            refusal = workspace_refusal(workspace, alias)
-            if refusal:
-                return {"state": refusal, "written": [], "source": "package"}
-            with context_lock(Path(workspace) / ".pb" / "context" / ".publish.lock"):
-                # Overlapping context reads of this workspace publish one at a time (review of #1065).
+        core_branch = not listed and location.startswith("git:")
+        # Review of #1065: the workspace guards come before pb changes anything in it, skill links included.
+        refusal = workspace_refusal(workspace, alias)
+        if refusal:
+            return {"state": refusal, "written": []} | ({"source": "package"} if core_branch else {})
+        # Both branches publish under one workspace lock (review of #1065): a Core read never overwrites card files
+        # written after it began, nor the reverse; each re-checks the card at its final decision.
+        lock = context_lock(Path(workspace) / ".pb" / "context" / ".publish.lock")
+        try:
+            lock.__enter__()
+        except OSError as exc:
+            return _publish_lock_failed(workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
+                                        files=files, location=location, error=exc, core_branch=core_branch)
+        try:
+            if core_branch:
                 return _core_block(
                     workspace, runtime_kind=runtime_kind, alias=alias, project_id=project_id, files=files,
                     knowledge=knowledge or {}, knowledge_fields=knowledge_fields or {}, location=location,
-                    core_context=core_context)
-        # The card's files, or no Core read: pb's links to Core skills go (W1082 B3), once the guards allow a change.
-        if not workspace_refusal(workspace, alias):
+                    core_context=core_context, governs=governs)
+            if governs is not None and not governs():
+                return {"state": "superseded", "written": [], "code": "core_context_superseded"}
+            # The card's files, or no Core read: pb's links to Core skills go (W1082 B3).
             remove_skill_links(workspace)
-        rows = [listed_file(workspace, row) for row in listed]
-        state = ensure_project_files_block(
-            workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
-            files_revision=int(files.get("files_revision") or 0), files=rows,
-        )
+            rows = [listed_file(workspace, row) for row in listed]
+            state = ensure_project_files_block(
+                workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
+                files_revision=int(files.get("files_revision") or 0), files=rows,
+            )
+        finally:
+            lock.__exit__(None, None, None)
     except OSError as exc:
         return {"state": "not_written", "reason": type(exc).__name__}
     return {key: state[key] for key in ("state", "written") if key in state}

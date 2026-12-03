@@ -789,18 +789,16 @@ def _build_view(archive: bytes | None, project_state: Path, commit: str, target:
         shutil.rmtree(building, ignore_errors=True)
 
 
-def _publish_view(project_state: Path, key: str, still_applies: Callable[[], bool] | None) -> None:
-    """Make ``key`` the current view and prune, under the project's lock, once the read still applies.
+def publish_context(view: CoreContext) -> None:
+    """Make ``view`` the current one and prune replaced views, under the project's lock.
 
-    Review of #1065: overlapping context reads serialize here, so the current and replaced markers never
-    interleave; and a Card location changed while the view was built is never published.
+    Review of #1065: called synchronously by the workspace's publication, only after its instructions and links
+    point at ``view``. A cancelled or failed publication therefore never ages a view the workspace still refers to,
+    and overlapping publications never interleave the current and replaced markers.
     """
 
+    project_state, key = view.view_root.parent, view.view_root.name
     with _locked(project_state / ".lock"):
-        if still_applies is not None and not still_applies():
-            raise CoreViewError("core_view_location_changed",
-                                "The project's Core location changed during this read; run pb worker context again.",
-                                step="publish")
         _mark_current(project_state, key)
         _prune_context(project_state, key)
 
@@ -814,7 +812,8 @@ async def context_snapshot(*, clone: Path, core_path: str, state_root: Path, pro
 
     Every call resolves afresh, so a merge is read on the next ``pb worker context``. It never reads the working
     tree, and a refusal is raised with its ``core_view_*`` code for the caller to show; nothing falls back.
-    ``still_applies`` is asked, under the project's lock, before the view is published.
+    It only builds the view: the caller publishes it with :func:`publish_context` once the workspace refers to it.
+    ``still_applies`` is asked once the view is built; False refuses it (``core_view_location_changed``).
     """
 
     commit, branch = await _fetch_newest(clone=clone, core_path=core_path, state_root=state_root,
@@ -834,7 +833,10 @@ async def context_snapshot(*, clone: Path, core_path: str, state_root: Path, pro
         archive = await _git(["archive", "--format=tar", commit, "--", *present], cwd=clone) if present else None
         project_state.mkdir(parents=True, exist_ok=True)
         await asyncio.to_thread(_build_view, archive, project_state, commit, target)
-    await asyncio.to_thread(_publish_view, project_state, key, still_applies)
+    if still_applies is not None and not await asyncio.to_thread(still_applies):
+        raise CoreViewError("core_view_location_changed",
+                            "The project's Core location changed during this read; run pb worker context again.",
+                            step="publish")
     return CoreContext(data_root=target / Path(*relative.parts) / PACKAGE_DATA, view_root=target, commit=commit,
                        branch=branch)
 
@@ -1067,6 +1069,6 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 __all__ = [
     "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
     "PUBLISH_ACTION", "CoreContext", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
-    "context_lock", "context_snapshot", "core_location", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
+    "context_lock", "context_snapshot", "core_location", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
     "project_config", "serves_some_core", "tool_arguments", "with_input",
 ]

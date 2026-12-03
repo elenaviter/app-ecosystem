@@ -87,6 +87,14 @@ def _snapshot(world, core_path="projects/demo", repository=REPOSITORY):
                                            expected_repository=repository))
 
 
+def _published(world, core_path="projects/demo"):
+    """Build and publish a view, as pb worker context does once its block refers to it."""
+
+    view = _snapshot(world, core_path=core_path)
+    cv.publish_context(view)
+    return view
+
+
 def _knowledge():
     return {"known": True, "location": LOCATION, "release": "0.2.3", "keeper_host": "", "knowledge_revision": 4}
 
@@ -167,26 +175,26 @@ def test_a_core_folder_without_data_is_not_initialized(world):
 
 
 def test_a_replaced_view_is_kept_a_day_and_the_current_one_always(world, monkeypatch):
-    first = _snapshot(world)
+    first = _published(world)
     newer = _commit(world.seed, {"projects/demo/data/wiki/project/rules.md": "---\nsummary: v2\n---\n"}, "rules v2")
-    second = _snapshot(world)
+    second = _published(world)
     assert second.commit == newer and first.view_root.is_dir()  # a running session may still read the old one
     assert (first.view_root / ".replaced").is_file() and not (second.view_root / ".replaced").exists()
     # A day later the replaced view goes; the current one stays however old it is.
     past = time.time() - cv.CONTEXT_KEEP_SECONDS - 60
     os.utime(first.view_root / ".replaced", (past, past))
     os.utime(second.view_root, (past, past))
-    _snapshot(world)
+    _published(world)
     assert not first.view_root.exists() and second.view_root.is_dir()
 
 
 def test_a_view_that_is_current_again_is_no_longer_on_its_way_out(world):
-    first = _snapshot(world)
+    first = _published(world)
     _commit(world.seed, {"projects/demo/data/wiki/project/rules.md": "---\nsummary: v2\n---\n"}, "rules v2")
-    _snapshot(world)
+    _published(world)
     assert (first.view_root / ".replaced").is_file()
     _git("push", "-q", "-f", "origin", f"{world.newest}:main", cwd=world.seed)  # a revert to the first commit
-    again = _snapshot(world)
+    again = _published(world)
     assert again.view_root == first.view_root and not (first.view_root / ".replaced").exists()
 
 
@@ -349,7 +357,8 @@ def test_a_local_view_write_failure_after_a_success_is_coded_and_removes_the_lin
     def denied(*_args, **_kwargs):
         raise PermissionError("denied")
 
-    monkeypatch.setattr(cv, "_mark_current", denied)
+    monkeypatch.setattr(cv, "_build_view", denied)
+    _commit(world.seed, {"projects/demo/data/wiki/project/rules.md": "---\nsummary: v2\n---\n"}, "needs a build")
     caplog.set_level(logging.WARNING)
     state = _block(world, lambda: _snapshot(world))
     assert state["code"] == "core_view_snapshot_failed"
@@ -437,14 +446,14 @@ def test_publication_is_under_the_projects_lock(world, monkeypatch):
         real(project_state, key)
 
     monkeypatch.setattr(cv, "_mark_current", probe)
-    _snapshot(world)
+    _published(world)
     assert held == [True]
 
 
 def test_a_location_changed_during_the_read_is_never_published(world):
     """Finding 3: the card's location must still apply before the view is published."""
 
-    first = _snapshot(world)
+    first = _published(world)
     _commit(world.seed, {"projects/demo/data/wiki/project/rules.md": "---\nsummary: v2\n---\n"}, "rules v2")
     with pytest.raises(cv.CoreViewError) as refused:
         asyncio.run(cv.context_snapshot(clone=world.clone, core_path="projects/demo",
@@ -511,3 +520,220 @@ def test_experiment_settings_are_read_from_data_project_yaml(tmp_path):
     (project / "data" / "project.yaml").write_text("experiments:\n  root: data/experiments\n", encoding="utf-8")
     state, experiments = _settings(str(tmp_path / "alias"), _knowledge())
     assert state == "present" and experiments.get("root") == "data/experiments"
+
+
+
+# Review of #1065 (changes requested at e61c9383): publication.
+
+
+def _current(world):
+    return (world.workspace / ".pb" / "context" / "demo" / "current").read_text(encoding="utf-8").strip()
+
+
+def test_a_built_view_is_not_current_until_the_workspace_refers_to_it(world):
+    """Finding 3: building moves no marker, so cancelling a read at any await cannot age the referenced view."""
+
+    _block(world, lambda: _snapshot(world))
+    before = _current(world)
+    _commit(world.seed, {"projects/demo/data/wiki/project/rules.md": "---\nsummary: v2\n---\n"}, "rules v2")
+    newer = _snapshot(world)
+    assert _current(world) == before and newer.view_root.name != before
+    assert not (world.workspace / ".pb" / "context" / "demo" / before / ".replaced").exists()
+
+
+def test_a_block_that_cannot_be_written_leaves_the_referenced_view_current(world, monkeypatch):
+    from project_board.client import workspace_instructions
+
+    _block(world, lambda: _snapshot(world))
+    before = _current(world)
+    _commit(world.seed, {"projects/demo/data/wiki/project/rules.md": "---\nsummary: v2\n---\n"}, "rules v2")
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(workspace_instructions, "ensure_project_files_block", denied)
+    assert _block(world, lambda: _snapshot(world))["code"] == "core_block_not_written"
+    assert _current(world) == before
+    assert not (world.workspace / ".pb" / "context" / "demo" / before / ".replaced").exists()
+
+
+def test_a_publish_failure_is_reported(world, monkeypatch, caplog):
+    import logging
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(cv, "_mark_current", denied)
+    caplog.set_level(logging.WARNING)
+    state = _block(world, lambda: _snapshot(world))
+    assert state["code"] == "core_view_publish_failed"
+    assert any("step=publish code=core_view_publish_failed project=demo" in r.getMessage() for r in caplog.records)
+
+
+def test_a_lock_that_cannot_be_taken_after_a_success_retires_the_core_state(world, caplog):
+    """Finding 1: the refresh fails visibly; pb's links go and the block says why; nothing new is published."""
+
+    import logging
+    import shutil
+
+    _block(world, lambda: _snapshot(world))
+    assert _link(world).is_symlink()
+    lock = world.workspace / ".pb" / "context" / ".publish.lock"
+    lock.unlink()
+    lock.mkdir()   # an unusable lock: opening it fails
+    caplog.set_level(logging.WARNING)
+    calls = []
+    state = _block(world, lambda: calls.append(1))
+    assert state["code"] == "core_context_lock_failed" and calls == [] and "not_retired" not in state
+    text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "core_context_lock_failed" in text and "Read first" not in text and not _link(world).is_symlink()
+    assert any("step=lock code=core_context_lock_failed project=demo" in r.getMessage() for r in caplog.records)
+    shutil.rmtree(lock)
+
+
+def test_what_a_failed_lock_could_not_retire_is_named(world, monkeypatch):
+    from project_board.client import core_skills, workspace_instructions
+
+    _block(world, lambda: _snapshot(world))
+    lock = world.workspace / ".pb" / "context" / ".publish.lock"
+    lock.unlink()
+    lock.mkdir()
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(core_skills, "remove_skill_links", denied)
+    monkeypatch.setattr(workspace_instructions, "ensure_project_files_block", denied)
+    state = _block(world, lambda: _snapshot(world))
+    assert state["code"] == "core_context_lock_failed"
+    assert state["not_retired"] == ["skill_links", "instructions_block"] and state["state"] == "not_written"
+
+
+def test_a_core_read_superseded_by_restored_card_files_changes_nothing(world):
+    """Finding 2: the final decision re-reads the card; files listed again since the read began win."""
+
+    _block(world, lambda: _snapshot(world))
+    rules = world.clone / "projects" / "demo" / "notes.md"
+    rules.parent.mkdir(parents=True, exist_ok=True)
+    rules.write_text("# Card instructions\n", encoding="utf-8")
+    card = {"known": True, "files": [{"alias": "apps", "path": "projects/demo/notes.md", "purpose": "instructions"}],
+            "files_revision": 6, "goal": ""}
+    _project_files_block(str(world.workspace), CLAUDE, "demo", card, knowledge=_knowledge(),
+                         knowledge_fields={"knowledge_state": "present"})
+    card_text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "notes.md" in card_text and not _link(world).is_symlink()
+    # An older read that began when the card listed none publishes after: the card no longer governs it.
+    state = _project_files_block(
+        str(world.workspace), CLAUDE, "demo", {"known": True, "files": [], "files_revision": 5, "goal": ""},
+        knowledge=_knowledge(), knowledge_fields={"knowledge_state": "present"},
+        core_context=lambda: _snapshot(world), governs=lambda: False)
+    assert state["code"] == "core_context_superseded"
+    assert (world.workspace / "AGENTS.md").read_text(encoding="utf-8") == card_text and not _link(world).is_symlink()
+
+
+def test_card_files_wait_for_a_core_publication_in_progress(world):
+    """Finding 2: both branches take the workspace's publish lock, so they never interleave."""
+
+    import threading
+
+    entered, release, order = threading.Event(), threading.Event(), []
+
+    def slow_view():
+        entered.set()
+        release.wait(10)
+        order.append("core")
+        return _snapshot(world)
+
+    core = threading.Thread(target=lambda: _block(world, slow_view))
+    core.start()
+    assert entered.wait(10)
+    notes = world.clone / "projects" / "demo" / "notes.md"
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("# Card instructions\n", encoding="utf-8")
+    card = {"known": True, "files": [{"alias": "apps", "path": "projects/demo/notes.md", "purpose": "instructions"}],
+            "files_revision": 6, "goal": ""}
+    writer = threading.Thread(target=lambda: (_project_files_block(
+        str(world.workspace), CLAUDE, "demo", card, knowledge=_knowledge(),
+        knowledge_fields={"knowledge_state": "present"}), order.append("card")))
+    writer.start()
+    try:
+        writer.join(0.5)
+        waited = writer.is_alive()   # waiting for the lock
+    finally:
+        release.set()
+        core.join(10)
+        writer.join(10)
+    assert waited
+    assert order == ["core", "card"]
+    assert "notes.md" in (world.workspace / "AGENTS.md").read_text(encoding="utf-8") and not _link(world).is_symlink()
+
+
+
+def test_card_files_superseded_since_the_read_began_change_nothing(world):
+    """Finding 2: the card branch re-checks the card at its final decision too."""
+
+    _block(world, lambda: _snapshot(world))
+    before = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    card = {"known": True, "files": [{"alias": "apps", "path": "projects/demo/notes.md", "purpose": "instructions"}],
+            "files_revision": 6, "goal": ""}
+    state = _project_files_block(str(world.workspace), CLAUDE, "demo", card, knowledge=_knowledge(),
+                                 knowledge_fields={"knowledge_state": "present"}, governs=lambda: False)
+    assert state["code"] == "core_context_superseded"
+    assert (world.workspace / "AGENTS.md").read_text(encoding="utf-8") == before and _link(world).is_symlink()
+
+
+class _Card:
+    """The card's state as the board serves it; a test changes it between a read's start and its publication."""
+
+    def __init__(self, files, revision, location=LOCATION):
+        self.files, self.revision, self.location = files, revision, location
+
+    def read_project_files(self, project_id, worker_name=""):
+        return {"known": True, "files": list(self.files), "files_revision": self.revision, "goal": ""}
+
+    def read_project_knowledge(self, project_id):
+        return {"known": True, "location": self.location}
+
+    def read_project_repositories(self, project_id):
+        return {"repositories": [{"alias": "apps", "url": HTTPS}]}
+
+
+def test_an_old_card_refresh_resumed_after_retirement_never_overwrites_the_core(world):
+    """F2 (contract re-review): barrier regression. A card refresh began while the card listed files; the files
+    were retired and the Core published; the old refresh then reaches its final decision and changes nothing."""
+
+    notes = world.clone / "projects" / "demo" / "notes.md"
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("# Card instructions\n", encoding="utf-8")
+    listed = [{"alias": "apps", "path": "projects/demo/notes.md", "purpose": "instructions"}]
+    card = _Card(listed, 6)
+    old_files = card.read_project_files("demo")
+    # 1. The old card refresh begins: its authority is the card as it reads now.
+    old_governs = cli._card_governs(card, "demo", "w", old_files, card.read_project_knowledge("demo"),
+                                    card.read_project_repositories("demo")["repositories"])
+    # 2. Barrier: the files are retired on the board, and a Core refresh publishes.
+    card.files, card.revision = [], 7
+    new_files = card.read_project_files("demo")
+    new_governs = cli._card_governs(card, "demo", "w", new_files, card.read_project_knowledge("demo"),
+                                    card.read_project_repositories("demo")["repositories"])
+    state = _project_files_block(str(world.workspace), CLAUDE, "demo", new_files, knowledge=_knowledge(),
+                                 knowledge_fields={"knowledge_state": "present"},
+                                 core_context=lambda: _snapshot(world), governs=new_governs)
+    assert state["state"] == "written" and _link(world).is_symlink()
+    core_text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    # 3. The old card refresh resumes with what it read at its start.
+    state = _project_files_block(str(world.workspace), CLAUDE, "demo", old_files, knowledge=_knowledge(),
+                                 knowledge_fields={"knowledge_state": "present"}, governs=old_governs)
+    assert state["code"] == "core_context_superseded"
+    assert (world.workspace / "AGENTS.md").read_text(encoding="utf-8") == core_text and _link(world).is_symlink()
+
+
+def test_card_governs_fences_files_revision_location_and_repository():
+    card = _Card([], 7)
+    governs = cli._card_governs(card, "demo", "w", card.read_project_files("demo"),
+                                card.read_project_knowledge("demo"), card.read_project_repositories("demo")["repositories"])
+    assert governs()
+    card.revision = 8
+    assert not governs()
+    card.revision, card.location = 7, "git:apps/projects/other"
+    assert not governs()
