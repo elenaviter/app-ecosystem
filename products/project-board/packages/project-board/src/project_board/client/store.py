@@ -6690,7 +6690,9 @@ class SharedFieldStore:
                                 status=403,
                             )
                         continue
-                    if scope != clean_project:
+                    if scope != clean_project and (clean_project or not scope):
+                        # W1098: a project named that is not where the lease lives is refused; with none named,
+                        # a further project's lease is read where it lives (the message names its project).
                         actual_scope = actual_ref or "the direct worker mailbox"
                         requested_scope = requested_ref or "the direct worker mailbox"
                         retry = (
@@ -6712,7 +6714,7 @@ class SharedFieldStore:
                             },
                         )
                     # A stubbed lease reads back as the same stub, never the full body.
-                    return _delivered_view(dict(row))
+                    return {**_delivered_view(dict(row)), "lease_project_ref": actual_ref}
                 for mailbox_state, code, guidance in (
                     (
                         "inbox",

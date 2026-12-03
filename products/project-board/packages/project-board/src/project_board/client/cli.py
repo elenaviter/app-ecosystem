@@ -4221,6 +4221,12 @@ def _worker_agent_services(args: Any) -> dict[str, Any]:
     _raise_if_channel_reconnecting(path, channel.worker_name)
     queue = CoordinateQueue(config.field_root)
     request_id = new_id("agent-services")
+    # W1098 audit: a multi-project agent's service call carries the Card of the project whose folder it runs in,
+    # so that project's Card decides which services it may use; elsewhere (and for one project) the own Card.
+    card_project_ref = _folder_project_ref(config, identity, SharedFieldStore(config.field_root))
+    if card_project_ref:
+        logging.getLogger(__name__).info("pb project resolved worker_name=%s source=folder project=%s action=%s",
+                                         identity.worker_name, card_project_ref, action)
     queue.submit(
         worker_name=channel.worker_name,
         worker_identity=channel.worker_identity,
@@ -4231,6 +4237,7 @@ def _worker_agent_services(args: Any) -> dict[str, Any]:
         payload=payload,
         timeout_seconds=DEFAULT_COORDINATE_TIMEOUT_SECONDS,
         request_id=request_id,
+        **({"card_project_ref": card_project_ref} if card_project_ref else {}),
     )
     response = _await_coordinate_response(
         queue, path, worker_name=channel.worker_name, request_id=request_id,
@@ -5476,7 +5483,8 @@ def _plan_command(args: Any) -> dict[str, Any]:
 def _project_workspace(args: Any, config: Any, field: Any, identity: Any) -> tuple[str, Any, dict[str, Any], str, str, str]:
     """(project ref, parsed ref, repository record, workspace, agent alias, commit email) of an attended project."""
 
-    project_ref = str(args.project_ref or "").strip() or _attended_project_ref(field, identity.worker_name)
+    # W1098 audit: connect-project and workspace-report take the folder's project when none is named.
+    project_ref = _resolve_project_ref(args, config, field, identity, required=True)
     parsed = parse_ref(project_ref)
     if parsed.kind != "project":
         raise DomainError("field_project_ref_invalid", "Expected a work:project reference.")
@@ -7043,7 +7051,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
         }
     if args.worker_command == "attachment-read":
         return field.read_worker_mail_attachment(
-            project_id,
+            _leased_message_project(field, identity, args, project_id),
             worker_name=identity.worker_name,
             message_ref=args.message_ref,
             lease_id=args.lease_id,
@@ -7066,7 +7074,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
         return _worker_item_attachment_read(args)
     if args.worker_command == "renew":
         return field.renew_mail_lease(
-            project_id,
+            _leased_message_project(field, identity, args, project_id),
             worker_name=identity.worker_name,
             message_ref=args.message_ref,
             lease_id=args.lease_id,
@@ -7082,6 +7090,9 @@ def _worker_command(args: Any) -> dict[str, Any]:
             message_ref=args.message_ref, lease_id=args.lease_id,
             lease_owner=identity.runtime_session_id,
         )
+        # W1098: the forward goes out in the forwarded message's own project, named or not.
+        lived = str(original.get("lease_project_ref") or "")
+        project_id = project_id or (parse_ref(lived).object_id if lived.startswith("work:project:") else "")
         require_plan_item(
             field, project_id=project_id, worker_name=identity.worker_name,
             work_ref=str(original.get("work_ref") or ""),
@@ -7692,6 +7703,27 @@ def _coordinate_folder_project(config: Any, identity: Any, action: str, object_r
             details={"attended_project_refs": attended, "action": action},
         )
     return named
+
+
+def _leased_message_project(field: SharedFieldStore, identity: Any, args: Any, project_id: str) -> str:
+    """The project of the leased message a command acts on (W1098 audit): the one named, else where it lives.
+
+    renew, forward and attachment-read act on one leased message, which names its own project; a multi-project
+    agent need not repeat it. A named project that is not the message's is refused by the lease read.
+    """
+
+    if project_id:
+        return project_id
+    lease = field.read_worker_mail_lease(
+        "", worker_name=identity.worker_name, message_ref=args.message_ref, lease_id=args.lease_id,
+        lease_owner=identity.runtime_session_id,
+    )
+    ref = str(lease.get("lease_project_ref") or "")
+    resolved = parse_ref(ref).object_id if ref.startswith("work:project:") else ""
+    if resolved:
+        logging.getLogger(__name__).info("pb project resolved worker_name=%s source=message project=%s command=%s",
+                                         identity.worker_name, ref, args.worker_command)
+    return resolved
 
 
 def _resolve_project_ref(args: Any, config: Any, field: SharedFieldStore, identity: Any, *, required: bool,
