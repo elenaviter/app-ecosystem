@@ -174,8 +174,8 @@ it, what you touched (Rule 3), and what you are waiting on.
   `review.assign` for an item in Review, with a note on the item naming the
   reason, the next action and the time, then mail it. The coordinator then
   routes, decides or merges; where the project's facts say the coordinator
-  does not review, it never takes the review itself. When the next action is the operator's (a test, a decision, an approval,
-  a choice of behaviour), assign the item to the operator yourself, without
+  does not review, it never takes the review itself. When the next action is the operator's (a planning or policy decision, a
+  choice of behaviour, new cost, or a check they asked for; Rule 11), assign the item to the operator yourself, without
   waiting for the coordinator, with the exact steps and the expected result
   on the item and a `decision` or `question` message naming it (Rule 11).
   A wait on the

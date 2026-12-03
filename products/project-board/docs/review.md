@@ -225,7 +225,11 @@ A later assignee-only edit need not change the reviewer or the status.
 The coordinator routes each review in the turn it arrives: it reviews the
 item itself when it can check everything the item asks, hands it to another
 agent on the project (never the one that did the work), or, when a check
-needs a person's browser or account, routes it to a person.
+needs a deploy or a live test, routes it after the deploy to an independent
+verifier, which accepts it with its evidence. It routes the review to a person
+only for a check they asked for, or a planning or policy decision. A step that
+needs a person's own device or account is a specific request for that proof;
+the verifier closes the item after it.
 
 ### A person reviews only with integration evidence
 
@@ -385,10 +389,19 @@ not a board decision. W414 (2026-09-30) showed the difference. Its item was
 operator's same-profile reauthorization were still outstanding, and the item
 went Done.
 
-An item whose acceptance needs a deploy, a live test or the operator's proof is
-**operator-final**: `review_requirement` is `{"kind": "operator"}`, set when the
-item is created or routed (`plan.item.update`), and kept by every later edit.
-Its path to Done:
+An item whose acceptance needs a deploy or a live test is accepted by an
+independent verifier: the source reviewer records `Source approved: … Outstanding:
+<proof>.` without accepting, and after the verified deploy the coordinator routes
+the Review to the verifier (`review.assign`), which checks the live result and
+accepts with its evidence. The team carries approved work through; the person is
+not asked to accept it (operator, 2026-12-03: "once the major scopes of work are
+clear, the board should take charge—driving execution, testing, and communicating
+progress").
+
+An item is **operator-final** only when the operator asked to check it themselves
+or it is a planning or policy decision: `review_requirement` is `{"kind":
+"operator"}`, set when the item is created or routed (`plan.item.update`), and
+kept by every later edit. Its path to Done:
 
 1. The worker submits. Its `review.could_not_verify` names the outstanding
    proof.

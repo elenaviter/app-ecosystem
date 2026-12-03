@@ -3,13 +3,18 @@ Part of [collaboration](../collaboration.md).
 ## Rule 11. The operator is asked on the board, and on Telegram when it is urgent
 
 **Anything that waits on the operator is a work item assigned to them.**
-Whoever needs the operator, worker or coordinator alike, for a test, a
-decision, an approval, a choice or an acceptance, puts it on a work item
-whose assignee is the operator, so it appears in the operator's own lists:
+Whoever needs the operator, worker or coordinator alike, needs them only for
+what only they can give: a planning decision (scope, behaviour, policy), new
+cost, an irreversible step beyond the approved plan, or something only they can
+do (an approval on their own device, a password). Executed work is not one of
+these: an independent reviewer's GO and a verifier's PASS on the item's
+acceptance lines accept it, and its route closes it (Always-On Rule 8). What does
+go to the operator is put on a work item whose assignee is the operator, so it
+appears in the operator's own lists:
 
-- a finished change that needs their check: `pb worker report --reviewer
-  operator` with `--merged` and `--deploy` (Rule 6), or `review.assign` with
-  `operator`;
+- a finished change the operator asked to check themselves (their words quoted
+  on the item): `pb worker report --reviewer operator` with `--merged` and
+  `--deploy` (Rule 6), or `review.assign` with `operator`;
 - a decision or a choice on work that is not in Review: set the item's
   assignee to the operator (`work.assignee.set`), or file a small decision
   item assigned to them (Rule 14).
