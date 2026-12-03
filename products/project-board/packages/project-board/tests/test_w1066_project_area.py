@@ -100,6 +100,19 @@ CLAUDE = SimpleNamespace(runtime_kind="claude-code", worker_alias="alias")
 CODEX = SimpleNamespace(runtime_kind="codex", worker_alias="alias")
 
 
+COMMIT = "c" * 40
+
+
+def _view(workspace: Path):
+    """W1082 track B: the resolver, as a view over the package in this workspace at a fixed commit (rendering only;
+    the commit resolution itself is covered in test_w1082_core_context.py)."""
+
+    from project_board.client.relay_core_view import CoreContext
+
+    data = workspace / "apps" / "projects" / "demo" / "data"
+    return lambda: CoreContext(data_root=data, view_root=data.parent, commit=COMMIT, branch="main")
+
+
 def _files(rows=(), revision=5):
     return {"known": True, "files": list(rows), "files_revision": revision, "goal": ""}
 
@@ -121,39 +134,44 @@ def test_once_the_card_lists_none_the_block_comes_from_the_package(tmp_path):
     workspace = _workspace(tmp_path)
     _package(workspace)
     state = _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(revision=7),
-                                 knowledge_fields={"knowledge_state": "present"})
+                                 knowledge_fields={"knowledge_state": "present"}, core_context=_view(workspace))
     assert state["source"] == "package" and state["state"] == "written"
     text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
     assert "knowledge_revision=7" in text
+    assert f"Read at commit `{COMMIT}` of the Core's default branch `main`" in text
     assert "@apps/projects/demo/data/wiki/project/instructions.md" in text
     assert "@apps/projects/demo/data/wiki/project/facts/ruling.md" in text
     assert "- `apps/projects/demo/data/wiki/project/environment/build-1.md`: How to work on build-1" in text
     assert "@AGENTS.md" in (workspace / "CLAUDE.md").read_text(encoding="utf-8")
-    _project_files_block(str(workspace), CODEX, "demo", _files(), knowledge=_knowledge())
+    _project_files_block(str(workspace), CODEX, "demo", _files(), knowledge=_knowledge(),
+                         knowledge_fields={"knowledge_state": "present"}, core_context=_view(workspace))
     codex = (workspace / "AGENTS.md").read_text(encoding="utf-8")
     assert "Read `apps/projects/demo/data/wiki/project/instructions.md` at the start of every session." in codex
 
 
-@pytest.mark.parametrize(("state", "words"), [("not_cloned", "clone it"), ("elsewhere", "another host"),
-                                              ("missing", "pull the repository")])
+# "missing" (a clone that predates the Core folder) is resolved from the remote since review of #1065; see
+# test_w1082_core_context.py::test_a_clone_that_predates_the_core_folder_is_read_through_the_context_path.
+@pytest.mark.parametrize(("state", "words"), [("not_cloned", "clone it"), ("elsewhere", "another host")])
 def test_a_package_not_readable_here_is_one_line_and_never_the_card(tmp_path, state, words):
     workspace = _workspace(tmp_path)
     _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(),
                          knowledge_fields={"knowledge_state": state})
     text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
-    assert f"(`{state}`)" in text and words in text and "@apps/" not in text
+    assert f"(`{state}`, core_unreadable)" in text and words in text and "@apps/" not in text
 
 
-def test_a_present_package_without_a_project_area_writes_no_block_review_f2(tmp_path):
-    """A new project: a package here but no project area yet; "and in case of new project even NONE"."""
+def test_a_configured_core_without_instructions_is_coded_even_for_a_new_project(tmp_path):
+    """Contract review of track B, F1 (A's contract, adopting-the-package.md section 4): a configured Core with no
+    instructions is a visible coded failure at files revision 0 too; this replaces W1066 review F2's empty block for
+    a configured Core. Only an unset Core keeps writing nothing (the next test)."""
     workspace = _workspace(tmp_path)
     _package(workspace, instructions=False)
     (workspace / "AGENTS.md").write_text("# Mine\n", encoding="utf-8")
-    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(),
-                                 knowledge_fields={"knowledge_state": "present"})
-    assert state["state"] == "none"
-    assert (workspace / "AGENTS.md").read_text(encoding="utf-8") == "# Mine\n"
-    assert not (workspace / "CLAUDE.md").exists()
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=0), knowledge=_knowledge(),
+                                 knowledge_fields={"knowledge_state": "present"}, core_context=_view(workspace))
+    assert state["state"] == "written"
+    text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert text.startswith("# Mine\n") and "(core_instructions_missing)" in text
 
 
 @pytest.mark.parametrize("state", ["present", "elsewhere"])
@@ -217,3 +235,39 @@ def test_the_knowledge_is_read_under_data_never_at_the_project_root(tmp_path):
     assert area is not None and area.root == root
     retired = {"files": [], "knowledge": knowledge}
     assert kl.hosts_index_path(str(workspace), retired) == root / "wiki/project/environment/hosts/hosts.yaml"
+
+
+
+@pytest.mark.parametrize("revision", [0, 5])
+@pytest.mark.parametrize(("data", "code", "step"), [
+    (True, "core_instructions_missing", "migrate the project's Card files"),
+    (False, "core_not_initialized", "initialize the Core first"),
+])
+def test_retired_card_files_and_a_core_without_instructions_is_a_visible_coded_failure(tmp_path, caplog, data,
+                                                                                       code, step, revision):
+    """W1082 track B (A's contract): once the card's files are retired, a configured Core without instructions is
+    never a silent empty block; it names the step that is missing, and the log names its code."""
+
+    import logging
+
+    caplog.set_level(logging.WARNING)
+    workspace = _workspace(tmp_path)
+    if data:
+        _package(workspace, instructions=False)
+    else:
+        (workspace / "apps" / "projects" / "demo").mkdir(parents=True)
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=revision), knowledge=_knowledge(),
+                                 knowledge_fields={"knowledge_state": "present"}, core_context=_view(workspace))
+    assert state["state"] == "written" and state["source"] == "package"
+    text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert f"({code})" in text and step in text and LOCATION in text and "@apps/" not in text
+    assert any(f"step=context code={code} project=demo state=present location={LOCATION}" in r.getMessage()
+               for r in caplog.records)
+
+
+@pytest.mark.parametrize("revision", [0, 5])
+def test_an_unset_core_stays_the_legacy_flow_with_no_block(tmp_path, revision):
+    workspace = _workspace(tmp_path)
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=revision), knowledge=_knowledge(),
+                                 knowledge_fields={"knowledge_state": "unset"})
+    assert state["state"] == "none" and not (workspace / "AGENTS.md").exists()
