@@ -331,12 +331,12 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:admin",),
     },
-    # Optional project roles the board carries (W517): only knowledge-keeper.
-    # The role grants no permission; changing it is a person's decision.
+    # Optional project roles: one knowledge keeper, or Lab holders bound to distinct logical hosts.
+    # Assignments authorize only a role's own operations; changing its holders is a person's decision.
     "project.role.get": {
         "description": (
-            "Read an optional project role, such as the knowledge keeper: its "
-            "state, its holder and whether the holder is available, and its "
+            "Read an optional project role: its state and revision, the knowledge keeper's "
+            "holder or Lab's per-host holders with stored/current host and eligibility, and "
             "pending hand-overs 20 at a time (handovers_after pages on, "
             "handover_work_ref reads one item's)."
         ),

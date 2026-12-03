@@ -1049,6 +1049,25 @@ def _render_worker_context(result: Mapping[str, Any]) -> list[str]:
             # A role the project never declared says nothing (review P3).
             if not isinstance(role, Mapping) or str(role.get("state") or "none") == "none":
                 continue
+            if isinstance(role.get("holders"), list):
+                holders, count = _bounded(role["holders"])
+                lines.append(f"role {name}: state {role.get('state')} · holders {count} · revision {role.get('revision', 0)}")
+                for index, member in enumerate(holders):
+                    if not isinstance(member, Mapping):
+                        continue
+                    reason = str(member.get("unavailable_reason") or ("online" if member.get("online") else "offline"))
+                    lines.append(
+                        f"role {name}.holders[{index}]: {member.get('worker_name') or '-'}"
+                        f" · host {member.get('host_id') or '-'} · current host {member.get('current_host_id') or '-'}"
+                        f" · eligible {member.get('eligible', 'unknown')} · {reason}"
+                    )
+                _note_omitted(lines, f"role {name} holders", shown=len(holders), total=count)
+                if len(holders) < count:
+                    project_ref = str(result.get("project_ref") or "<project-ref>")
+                    payload = json.dumps({"role": name}, separators=(",", ":"))
+                    lines.append(f"read all role holders: pb coordinate project.role.get --object-ref {shlex.quote(project_ref)}"
+                                 f" --payload-json {shlex.quote(payload)} --format json")
+                continue
             holder = role.get("holder") if isinstance(role.get("holder"), Mapping) else {}
             pending = role.get("pending_handovers")
             pending = pending if isinstance(pending, Mapping) else {}

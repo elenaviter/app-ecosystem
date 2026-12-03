@@ -49,8 +49,8 @@ procedure:
   hand-overs then go to the coordinator, and nobody infers a holder from a
   repository or an alias. A
   holder who is unavailable is handled like any owner others wait on
-  ([collaboration Rule 16](collaboration/rule-16-every-task-has-a-living-route-and-each-actor-knows-i.md)). The role grants no permission of
-  its own;
+  ([collaboration Rule 16](collaboration/rule-16-every-task-has-a-living-route-and-each-actor-knows-i.md)). The assignment authorizes only the keeper's hand-over read and decide
+  while its own Card is live; other actions keep their normal authority;
 - that an answer to the keeper goes to its stable name, not the role address.
   A mail to `knowledge-keeper` about an item is a hand-over; a reply to the
   keeper (kind `reply` or `answer`, or `--reply-to` its message) is delivered but counts as

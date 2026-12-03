@@ -72,6 +72,21 @@ LOCAL: each participating machine
     revisioned agent-readable plan export
 ```
 
+## Optional role assignments
+
+PostgreSQL owns role declarations and their revision fences, plus current
+several-holder assignments. Lab membership retains the logical host id chosen
+at assignment time; a scoped unique index prevents two assignments on one
+host, and a constraint refuses Lab rows without a valid logical host. These
+are operator-chosen logical ids, never hostnames, paths or machine fingerprints.
+
+Departure, retirement, loss of presence or a worker host change does not erase
+that binding. Role views retain the unavailable assignment for explicit
+removal. Removal deletes the current member row; undeclaration deletes all
+current members in the same revision/event transaction. The attributable role
+service events preserve assignment history, and redeclaration revives no old
+assignment. See [Optional project roles](concepts.md#optional-project-roles).
+
 ## Mailbox Reconciliation Receipts
 
 A host-local mailbox reconciliation run that archives mail, sends a failure

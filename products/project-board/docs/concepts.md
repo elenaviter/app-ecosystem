@@ -417,18 +417,49 @@ agent and back. See [The coordinator role](coordinator.md).
 
 ## Optional project roles
 
-A project may also declare an optional role the board carries beside the
-coordinator. The one role today is the knowledge keeper, which receives
-hand-overs about finished work for the project's knowledge. Its states are
-none, declared but unassigned, held by one agent, and held but unavailable;
+A project may declare optional roles beside the coordinator: a project-wide
+**knowledge keeper**, which receives hand-overs for the project's knowledge,
+and **Lab**, with one experiment agent per logical host. Their states are
+none, declared but unassigned, held, and held but unavailable;
 `pb worker context` and Team show them next to the coordinator. Only a
 person who is an owner or admin, with `project.role.manage` on their Card,
-declares the role or names its holder, under the role's revision. No preset
-ticks that operation. Holding the role authorizes its holder for the role's
+declares the role or names its holder, under the role's revision. The admin
+preset includes that operation; each request still checks current Card
+authority. Holding the role authorizes its holder for the role's
 own operations only, the keeper's hand-over read and decide, with no Card or
 Control Card operation and no Fit to role (W1111); the holder's own Card must
 still be live, and moving the role away ends them at once. Every other action
 still needs the holder's ordinary Card authority.
+
+Lab's holders define, run and record experiments on their assigned hosts.
+Team → Roles adds or removes one holder at a time through the existing
+person-only `project.role.holders.update` action. The service derives the host
+from the selected attending, active agent's stored logical `host_id`; the
+request supplies no host override. An empty or malformed host is refused.
+The Board does not read repository host inventories: portable host locations
+are checked by clients that hold the project's host declarations.
+
+Each Lab assignment stores that host id. Database uniqueness enforces one
+assignment per project, role and host, in addition to the role's revision
+fence. The revision, member change and event commit together. A concurrent
+host, attendance or pool-status change before the member write refuses and
+rolls the whole change back. Undeclaring the role ends all its assignments
+in the same transaction; declaring it again starts unassigned.
+
+Offline, departed, retired and host-changed holders remain visible with their
+assigned host and reason. They still occupy that host until a person removes
+them. A host change never moves an assignment or silently frees the old
+slot; remove it and assign again. The role view exposes `host_id`,
+`current_host_id`, `eligible`, `online` and `unavailable_reason` for each
+holder. Presence is a display fact, separate from current eligibility.
+
+Lab has no unqualified mail address: address the chosen agent by stable worker
+name. It has no Board-owned operations today; experiments remain operations
+of the project's experiment tooling. The role grants no host access, remote
+execution or broader Card authority. If a Board operation is later assigned
+to the role, the existing role-operation gate must also match its current
+membership and stored host binding; its mutation must fence that assignment
+again at commit. Worker practice is in [the Lab role procedure](../packages/project-board/src/project_board/procedures/problem-board-worker/references/lab-role.md).
 
 `project.role.declare` and `project.role.assign` no longer exist; they were
 aliases of `project.role.manage` (W588). A client that still sends either is
