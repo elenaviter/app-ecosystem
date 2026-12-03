@@ -39,6 +39,28 @@ INJECTABLE_RELAY_FAULT_CODES = frozenset(
     }
 )
 
+# Where the relay raises the fault (W574). "channel_open" fails the channel's
+# next poll before anything is sent through it. "lose_reply" lets one keyed
+# mutation reach the board, then discards the board's reply and every late copy
+# of it, so the request must be settled by the board's receipt
+# (operation.receipt.get) with no second send. A lost reply is exactly an
+# unknown Data Bus outcome, so that mode carries only that code.
+CHANNEL_OPEN_MODE = "channel_open"
+LOSE_REPLY_MODE = "lose_reply"
+RELAY_FAULT_MODES = frozenset({CHANNEL_OPEN_MODE, LOSE_REPLY_MODE})
+LOSE_REPLY_CODE = "data_bus_outcome_unknown"
+
+
+def _fault_mode(value: Any) -> str:
+    mode = str(value or CHANNEL_OPEN_MODE)
+    if mode not in RELAY_FAULT_MODES:
+        raise DomainError(
+            "work_relay_fault_mode_invalid",
+            "Relay fault injection accepts only the channel_open and lose_reply modes.",
+            details={"mode": mode, "allowed_modes": sorted(RELAY_FAULT_MODES)},
+        )
+    return mode
+
 
 def _fault_root(config_path: str | Path) -> Path:
     return Path(config_path).expanduser().resolve().parent / "relay-faults"
@@ -76,6 +98,13 @@ def _validated_record(
             "The host-local relay fault record names a non-retryable code.",
             details={"code": code},
         )
+    mode = _fault_mode(value.get("mode"))
+    if mode == LOSE_REPLY_MODE and code != LOSE_REPLY_CODE:
+        raise DomainError(
+            "work_relay_fault_record_invalid",
+            "A lose_reply relay fault record must carry data_bus_outcome_unknown.",
+            details={"code": code},
+        )
     if value.get("state") != "armed":
         raise DomainError(
             "work_relay_fault_record_invalid",
@@ -83,7 +112,7 @@ def _validated_record(
         )
     parse_utc(str(value.get("armed_at") or ""))
     parse_utc(str(value.get("expires_at") or ""))
-    return dict(value)
+    return {**value, "mode": mode}
 
 
 def _is_expired(record: Mapping[str, Any]) -> bool:
@@ -98,8 +127,9 @@ def inject_relay_fault(
     worker_name: str,
     code: str,
     ttl_seconds: int = DEFAULT_RELAY_FAULT_TTL_SECONDS,
+    mode: str = CHANNEL_OPEN_MODE,
 ) -> dict[str, Any]:
-    """Arm one bounded channel-open failure in machine-local operator state."""
+    """Arm one bounded relay failure (``mode``) in machine-local operator state."""
 
     normalized_worker = component(worker_name, field="worker_name")
     normalized_code = component(code, field="code")
@@ -111,6 +141,14 @@ def inject_relay_fault(
                 "code": normalized_code,
                 "allowed_codes": sorted(INJECTABLE_RELAY_FAULT_CODES),
             },
+        )
+    normalized_mode = _fault_mode(mode)
+    if normalized_mode == LOSE_REPLY_MODE and normalized_code != LOSE_REPLY_CODE:
+        raise DomainError(
+            "work_relay_fault_mode_code_invalid",
+            "A lost reply is an unknown Data Bus outcome: use --code data_bus_outcome_unknown "
+            "with --mode lose-reply.",
+            details={"code": normalized_code, "mode": normalized_mode, "required_code": LOSE_REPLY_CODE},
         )
     seconds = int(ttl_seconds)
     if not 5 <= seconds <= MAX_RELAY_FAULT_TTL_SECONDS:
@@ -125,6 +163,7 @@ def inject_relay_fault(
         "fault_id": new_id("relay_fault"),
         "worker_name": normalized_worker,
         "code": normalized_code,
+        "mode": normalized_mode,
         "armed_at": now.isoformat().replace("+00:00", "Z"),
         "expires_at": (now + timedelta(seconds=seconds))
         .isoformat()
@@ -206,8 +245,14 @@ def consume_relay_fault(
     config_path: str | Path,
     *,
     worker_name: str,
+    mode: str = CHANNEL_OPEN_MODE,
 ) -> dict[str, Any] | None:
-    """Remove and return one fault before the relay raises it."""
+    """Remove and return this worker's fault of ``mode`` before the relay raises it.
+
+    A fault of the other mode stays armed for the step that raises it: the
+    channel poll never takes a lose_reply fault, and a drained reply never
+    takes a channel_open one.
+    """
 
     path = _fault_path(config_path, worker_name)
     with exclusive_lock(_lock_path(config_path)):
@@ -229,6 +274,8 @@ def consume_relay_fault(
         if _is_expired(record):
             path.unlink(missing_ok=True)
             return None
+        if record["mode"] != mode:
+            return None
         path.unlink()
     return {
         **record,
@@ -238,8 +285,12 @@ def consume_relay_fault(
 
 
 __all__ = [
+    "CHANNEL_OPEN_MODE",
     "DEFAULT_RELAY_FAULT_TTL_SECONDS",
     "INJECTABLE_RELAY_FAULT_CODES",
+    "LOSE_REPLY_CODE",
+    "LOSE_REPLY_MODE",
+    "RELAY_FAULT_MODES",
     "MAX_RELAY_FAULT_TTL_SECONDS",
     "RELAY_FAULT_SCHEMA",
     "clear_relay_fault",

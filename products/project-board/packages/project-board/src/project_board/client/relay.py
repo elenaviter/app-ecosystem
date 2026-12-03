@@ -104,7 +104,7 @@ from .session_delivery import (
     reconcile_agent_session_queue,
 )
 from .resume_command import build_session_resume_command, resume_details
-from .relay_faults import consume_relay_fault, pending_relay_faults
+from .relay_faults import LOSE_REPLY_CODE, LOSE_REPLY_MODE, consume_relay_fault, pending_relay_faults
 from .off_loop import ChannelExecutors, run_off_loop
 from .local_work_scanner import LocalWorkScanner
 from .relay_failures import (
@@ -8904,6 +8904,7 @@ class ProblemBoardRelaySupervisor:
                                 **arguments,
                                 transport_request_id=str(request.get("request_id") or ""),
                             )
+                            await self._lose_reply_if_armed(channel, request, arguments)
                     finally:
                         governed_action_seconds = time.monotonic() - action_started
                 if not isinstance(result, Mapping):
@@ -8961,6 +8962,60 @@ class ProblemBoardRelaySupervisor:
                 wait_context=wait_context,
             )
         return counts
+
+    async def _lose_reply_if_armed(
+        self,
+        channel: WorkerChannelConfig,
+        request: Mapping[str, Any],
+        arguments: Mapping[str, Any],
+    ) -> None:
+        """Discard this reply when a host operator armed one lost reply (W574).
+
+        Only a keyed mutation's first answer is taken: the board has committed
+        it, and its receipt is the one way left to learn the outcome. The reply
+        is never written to the queue, so no late copy exists; the request is
+        deferred exactly as after a transport that lost the answer, and the
+        next drain settles it by operation.receipt.get, never by a resend. A
+        read, a keyless mutation or the receipt read itself leaves the fault
+        armed.
+        """
+
+        action = str(arguments.get("action") or "")
+        payload = arguments.get("payload") if isinstance(arguments.get("payload"), Mapping) else {}
+        if (
+            operation_is_read(action)
+            or action == RECEIPT_READ_OPERATION
+            or not str(payload.get("idempotency_key") or "").strip()
+        ):
+            return
+        injected = await self._channel_off_loop(
+            channel,
+            consume_relay_fault,
+            self.config_path,
+            worker_name=channel.worker_name,
+            mode=LOSE_REPLY_MODE,
+        )
+        if injected is None:
+            return
+        logger.warning(
+            "Problem Board relay discarded a reply for live acceptance code=%s "
+            "fault_id=%s worker=%s request_id=%s operation=%s",
+            LOSE_REPLY_CODE,
+            str(injected["fault_id"]),
+            channel.worker_name,
+            str(request.get("request_id") or ""),
+            action,
+        )
+        raise DomainError(
+            LOSE_REPLY_CODE,
+            "A host operator injected one lost reply after the board answered, for live acceptance.",
+            status=504,
+            details={
+                "fault_id": str(injected["fault_id"]),
+                "worker_name": channel.worker_name,
+                "source": "host_operator_live_acceptance",
+            },
+        )
 
     async def _retire_channel(
         self,

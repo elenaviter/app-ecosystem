@@ -546,10 +546,13 @@ def build_parser() -> argparse.ArgumentParser:
         "inject",
         help="Arm one expiring, one-shot failure for an active worker channel.",
         description=(
-            "Arm one expiring, one-shot failure for an active worker channel. It fires the "
-            "next time the relay polls the worker's channel, before that poll can dispatch "
-            "work, and it can drop a session that was already open. It proves channel "
-            "failure and recovery, never a reply lost after the board committed a change."
+            "Arm one expiring, one-shot failure for an active worker channel. The default "
+            "mode, channel-open, fires the next time the relay polls the worker's channel, "
+            "before that poll can dispatch work, and it can drop a session that was already "
+            "open: it proves channel failure and recovery, never a reply lost after the board "
+            "committed a change. The lose-reply mode does that instead: the next keyed "
+            "mutation reaches the board, its reply is discarded, and the relay must settle it "
+            "by the board's receipt."
         ),
     )
     _host_config(command)
@@ -563,6 +566,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--ttl-seconds",
         type=int,
         default=DEFAULT_RELAY_FAULT_TTL_SECONDS,
+    )
+    command.add_argument(
+        "--mode",
+        choices=("channel-open", "lose-reply"),
+        default="channel-open",
+        help=(
+            "channel-open (default): fail the channel's next poll, before anything is sent. "
+            "lose-reply: let the next keyed mutation reach the board, then discard its reply "
+            "and every late copy, so the relay must settle it by operation.receipt.get "
+            "(needs --code data_bus_outcome_unknown)."
+        ),
     )
     command.add_argument(
         "--confirm-live-interruption",
@@ -2788,6 +2802,7 @@ def _host_command(args: Any) -> dict[str, Any]:
                 worker_name=selected_worker,
                 code=args.code,
                 ttl_seconds=args.ttl_seconds,
+                mode=str(getattr(args, "mode", "channel-open")).replace("-", "_"),
             ),
             "inspect": [
                 ["pb", "host", "inspect"],
