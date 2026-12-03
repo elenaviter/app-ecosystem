@@ -33,7 +33,11 @@ def _settings(workspace: str, knowledge: Mapping[str, Any]) -> tuple[str, dict[s
     if located is None:
         return "unset" if not str(knowledge.get("location") or "").strip() else "not_git", {}
     root, _local = located
-    path = root / "project.yaml"
+    # The package's settings are data/project.yaml (W1082 track A, section 2); a root copy is read only when data/
+    # holds none (a package laid out before the move).
+    path = root / "data" / "project.yaml"
+    if not path.is_file():
+        path = root / "project.yaml"
     if not root.is_dir():
         return "package_not_here", {}
     try:

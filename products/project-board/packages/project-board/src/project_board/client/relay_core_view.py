@@ -34,6 +34,9 @@ for that one read and hands the MCP ``tools/call`` result back unchanged with
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import fcntl
+import hashlib
 import importlib
 import io
 import json
@@ -70,6 +73,11 @@ MCP_PROTOCOL_VERSION = "2025-06-18"
 REASON_MAX = 500
 # A snapshot of an older commit is removed once no read can still be using it.
 SNAPSHOT_KEEP_SECONDS = 600
+# W1082 track B: the agents' context view. The current view is never removed; one it replaced stays a day, so a
+# skill or page a running session loaded from it stays readable.
+CONTEXT_KEEP_SECONDS = 24 * 3600
+# Only what the agents' context reads, relative to the Core folder; each is archived only when present at the commit.
+CONTEXT_PATHS = (PurePosixPath("data/project.yaml"), PurePosixPath("data/wiki/project"), PurePosixPath("data/skills"))
 
 # The viewer's read tools (the package's service README, "Tool calls"). Never experiment_create or another write,
 # never viewer_ui (the board renders the pinned wheel's renderer), never project selection.
@@ -693,6 +701,176 @@ async def git_snapshot(*, clone: Path, core_path: str, state_root: Path, project
     return target / Path(*relative.parts), commit
 
 
+@dataclass(frozen=True)
+class CoreContext:
+    """The Core's context view for the agents: its ``data/`` folder at one commit of the default branch."""
+
+    data_root: Path   # ``<view>/<core path>/data``; may be absent when the commit has no data/ (not initialized)
+    view_root: Path   # the view folder itself
+    commit: str
+    branch: str
+
+
+def _context_key(expected_repository: str, core_path: str, commit: str) -> str:
+    # Review of the B2 design: a view is the repository, the Core folder and the commit together, so a location
+    # switch at the same commit never reuses another folder's view.
+    identity = f"{expected_repository.lower()}\n{PurePosixPath(core_path)}".encode("utf-8")
+    return f"{hashlib.sha256(identity).hexdigest()[:16]}-{commit}"
+
+
+def _prune_context(project_state: Path, keep: str) -> None:
+    """Remove views replaced more than a day ago, and abandoned partial builds; never the current one."""
+
+    now = time.time()
+    for entry in project_state.iterdir() if project_state.is_dir() else []:
+        if entry.name == keep or not entry.is_dir():
+            continue
+        try:
+            replaced = entry / ".replaced"
+            since = replaced.stat().st_mtime if replaced.is_file() else entry.stat().st_mtime
+            if now - since > CONTEXT_KEEP_SECONDS:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def _mark_current(project_state: Path, key: str) -> None:
+    current = project_state / "current"
+    try:
+        previous = current.read_text(encoding="utf-8").strip()
+    except OSError:
+        previous = ""
+    # A view that is current again (a revert) is no longer on its way out.
+    (project_state / key / ".replaced").unlink(missing_ok=True)
+    if previous == key:
+        return
+    if previous and "/" not in previous and (project_state / previous).is_dir():
+        # The replaced view's day starts now, not when it was built.
+        (project_state / previous / ".replaced").write_text(key + "\n", encoding="utf-8")
+    temporary = project_state / f".current.{os.getpid()}.tmp"
+    temporary.write_text(key + "\n", encoding="utf-8")
+    os.replace(temporary, current)
+
+
+@contextlib.contextmanager
+def _locked(path: Path):
+    """An exclusive lock on ``path`` (a lock file), held by this process until the block ends."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+context_lock = _locked
+
+
+@contextlib.contextmanager
+def directory_lock(directory: Path):
+    """An exclusive lock on an existing folder itself, creating nothing in it (review of #1065, W779: a workspace
+    pb writes nothing into stays empty)."""
+
+    descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+
+def _build_view(archive: bytes | None, project_state: Path, commit: str, target: Path) -> None:
+    """Extract one view and publish it by rename, with its cleanup in the same worker.
+
+    Review of #1065: the build runs entirely in this thread, so a cancelled read can never remove the build folder
+    while the extraction is still writing into it; the thread finishes, then removes what it did not publish.
+    """
+
+    building = Path(tempfile.mkdtemp(prefix=f".{commit[:12]}.", dir=project_state))
+    try:
+        if archive is not None:
+            _extract(archive, building)
+        (building / ".complete").write_text(commit + "\n", encoding="utf-8")
+        try:
+            os.rename(building, target)
+        except OSError:
+            if not (target / ".complete").is_file():
+                raise
+    finally:
+        shutil.rmtree(building, ignore_errors=True)
+
+
+def protect_context(view: CoreContext) -> None:
+    """Keep ``view`` safe from pruning for a full retention interval from now, before anything refers to it.
+
+    Review of #1065: the workspace's instructions and links may point at ``view`` before (or without) it becoming
+    current, so its retention runs from this exposure: any old replacement mark is cleared and its time is renewed,
+    under the project's lock so no prune runs in between.
+    """
+
+    project_state = view.view_root.parent
+    with _locked(project_state / ".lock"):
+        (view.view_root / ".replaced").unlink(missing_ok=True)
+        os.utime(view.view_root)
+
+
+def publish_context(view: CoreContext) -> None:
+    """Make ``view`` the current one and prune replaced views, under the project's lock.
+
+    Review of #1065: called synchronously by the workspace's publication, only after its instructions and links
+    point at ``view``. A cancelled or failed publication therefore never ages a view the workspace still refers to,
+    and overlapping publications never interleave the current and replaced markers.
+    """
+
+    project_state, key = view.view_root.parent, view.view_root.name
+    with _locked(project_state / ".lock"):
+        _mark_current(project_state, key)
+        _prune_context(project_state, key)
+
+
+async def context_snapshot(*, clone: Path, core_path: str, state_root: Path, project_id: str,
+                           token: Callable[[], Awaitable[str]] | None = None,
+                           expected_repository: str = "",
+                           still_applies: Callable[[], bool] | None = None) -> CoreContext:
+    """The agents' context view (W1082 track B): the Core's settings, project area and skills at the remote default
+    branch's newest commit, through the same resolver as the console (:func:`_fetch_newest`).
+
+    Every call resolves afresh, so a merge is read on the next ``pb worker context``. It never reads the working
+    tree, and a refusal is raised with its ``core_view_*`` code for the caller to show; nothing falls back.
+    It only builds the view: the caller publishes it with :func:`publish_context` once the workspace refers to it.
+    ``still_applies`` is asked once the view is built; False refuses it (``core_view_location_changed``).
+    """
+
+    commit, branch = await _fetch_newest(clone=clone, core_path=core_path, state_root=state_root,
+                                         project_id=project_id, token=token,
+                                         expected_repository=expected_repository)
+    relative = PurePosixPath(core_path)
+    project_state = state_root / "context" / project_id
+    key = _context_key(expected_repository, core_path, commit)
+    target = project_state / key
+    if not (target / ".complete").is_file():
+        present: list[str] = []
+        for path in CONTEXT_PATHS:
+            # Review of the B2 design: git archive aborts on a path the commit lacks, so name only those it has.
+            listed = await _git(["ls-tree", "--name-only", commit, "--", str(relative / path)], cwd=clone)
+            if listed.strip():
+                present.append(str(relative / path))
+        archive = await _git(["archive", "--format=tar", commit, "--", *present], cwd=clone) if present else None
+        project_state.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(_build_view, archive, project_state, commit, target)
+    if still_applies is not None and not await asyncio.to_thread(still_applies):
+        raise CoreViewError("core_view_location_changed",
+                            "The project's Core location changed during this read; run pb worker context again.",
+                            step="publish")
+    return CoreContext(data_root=target / Path(*relative.parts) / PACKAGE_DATA, view_root=target, commit=commit,
+                       branch=branch)
+
+
 async def git_pin(*, clone: Path, core_path: str, state_root: Path, project_id: str, label: str,
                   token: Callable[[], Awaitable[str]] | None = None, expected_repository: str = "") -> CoreSource:
     """The Core pinned at the remote default branch's newest commit, for a viewer that reads Git objects itself.
@@ -920,7 +1098,7 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 
 __all__ = [
     "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
-    "PUBLISH_ACTION", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
-    "core_location", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
+    "PUBLISH_ACTION", "CoreContext", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
+    "context_lock", "context_snapshot", "directory_lock", "core_location", "protect_context", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
     "project_config", "serves_some_core", "tool_arguments", "with_input",
 ]

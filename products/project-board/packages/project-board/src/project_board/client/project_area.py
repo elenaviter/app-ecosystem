@@ -79,7 +79,8 @@ def _summary(path: Path) -> str:
         value = _front_matter(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return ""
-    return " ".join(str(value.get("summary") or "").split())[:300]
+    # A Core skill's front matter names it ``description`` (adopting-the-package.md, section 5).
+    return " ".join(str(value.get("summary") or value.get("description") or "").split())[:300]
 
 
 def _first_section(text: str) -> str:
@@ -114,7 +115,15 @@ def read_project_area(workspace: str, knowledge: Mapping[str, Any]) -> ProjectAr
         return None
     project_root, project_local = located
     # The knowledge sits under data/ in the project root (W1082 finding 1); paths are relative to it.
-    root, local_root = project_root / PACKAGE_DATA, project_local / PACKAGE_DATA
+    return read_area_at(project_root / PACKAGE_DATA, project_local / PACKAGE_DATA)
+
+
+def read_area_at(root: Path, local_root: PurePosixPath) -> ProjectArea | None:
+    """The project area of the knowledge root ``root`` (shown to agents as ``local_root``); None without one.
+
+    W1082 track B reads it from the Core's context view at a commit, never from a working tree.
+    """
+
     instructions = root / INSTRUCTIONS
     if not instructions.is_file():
         return None
@@ -149,4 +158,4 @@ def read_project_area(workspace: str, knowledge: Mapping[str, Any]) -> ProjectAr
     return ProjectArea(root=root, local_root=local_root, read_first=tuple(first), further=tuple(further))
 
 
-__all__ = ["INSTRUCTIONS", "PROJECT_AREA", "AreaItem", "ProjectArea", "git_package_root", "read_project_area"]
+__all__ = ["INSTRUCTIONS", "PROJECT_AREA", "AreaItem", "ProjectArea", "git_package_root", "read_area_at", "read_project_area"]
