@@ -23,6 +23,8 @@ dependencies = [
     # for the Transcriber role; wheels exist for these platforms only, so pb
     # installs elsewhere too and transcription refuses there by name.
     'kdcube-speech>=2026.12.02.0008; (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "linux" and (platform_machine == "x86_64" or platform_machine == "aarch64"))',
+    # Project Core ships the same three platform wheels. Other hosts may still run pb without it.
+    'pb-project-core==0.2.3; (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "linux" and (platform_machine == "x86_64" or platform_machine == "aarch64"))',
     "mcp==2.0.0",
     "packaging>=23,<27",
     "PyYAML>=6,<7",
