@@ -3675,7 +3675,8 @@ class ProblemBoardHostRelayAdapter:
             except Exception as exc:  # noqa: BLE001 - a refused key refuses the edit, with its code
                 key_code = str(getattr(exc, "code", "") or type(exc).__name__)
                 logger.info(
-                    "[relay.file_edit] owner's GitHub key refused step=file_edit repository=%s code=%s",
+                    "[relay.file_edit] owner's GitHub key refused step=file_edit project=%s repository=%s code=%s",
+                    f"work:project:{self.config.project_id}",
                     repository,
                     key_code,
                 )

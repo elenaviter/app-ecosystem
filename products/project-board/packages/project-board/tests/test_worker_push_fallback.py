@@ -202,4 +202,22 @@ def test_a_failed_push_is_logged_with_its_code_and_step(tmp_path, monkeypatch, c
     _deploy, _clone = _setup(tmp_path, monkeypatch, code="http_502", availability=True)
     with caplog.at_level(logging.WARNING, logger=cli.__name__):
         assert _push() != 0
-    assert any("pb push failed step=push code=work_push_failed remote=origin" in r.getMessage() for r in caplog.records)
+    assert any("pb push failed step=push code=work_push_failed worker=" in r.getMessage()
+               and " remote=origin exit=" in r.getMessage() for r in caplog.records)
+
+
+def test_every_push_log_line_names_the_worker_and_the_project(caplog):
+    """Review of #1047: the push refusal logs carried the remote but no worker or project id."""
+
+    import logging
+
+    args = SimpleNamespace(git_args=["--", "--repo=https://github.com/o/r.git", "main"], runtime_kind="claude-code",
+                           runtime_session_id="a7b7935d-a064-43ec-937e-2b94f1660b68",
+                           project_ref="work:project:demo-project-0a1b2c3d")
+    worker = cli._identity(args).worker_name  # noqa: SLF001
+    assert worker
+    with caplog.at_level(logging.WARNING, logger=cli.__name__):
+        assert cli._push_command(args) == 2  # noqa: SLF001
+    [line] = [r.getMessage() for r in caplog.records if "pb push refused" in r.getMessage()]
+    assert line == (f"pb push refused step=push code=work_push_repo_option worker={worker} "
+                    "project=work:project:demo-project-0a1b2c3d ")

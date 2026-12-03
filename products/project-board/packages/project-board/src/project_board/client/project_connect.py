@@ -50,7 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from .github_key import _github_host, clone_config
+from .github_key import GITHUB_HOST, _github_host, clone_config
 from .workspace_report import comparable_url
 
 CONNECT_STATES = ("reachable", "needs_github_grant", "unreachable", "left_unchanged")
@@ -150,7 +150,10 @@ def github_repository(url: str) -> str:
     if not match:
         return ""
     host, path = (match.group(2), match.group(3)) if match.re is _URL_FORM else (match.group(1), match.group(2))
-    if not _github_host(host):
+    # Review of #1047: the `github-<alias>` host is an SSH alias only (scp form or ssh://), as in
+    # ``github_key.repository_name``; any other scheme must name github.com itself.
+    ssh = match.re is _SCP_FORM or match.group(1).lower() in {"ssh", "git+ssh"}
+    if not (_github_host(host) if ssh else host.lower() == GITHUB_HOST):
         return ""
     path = path.strip("/")
     if path.endswith(".git"):
