@@ -116,6 +116,17 @@ agent attends, and names under `servable` the ones whose package is on this
 machine (`present`): those are the projects one knowledge viewer here can
 serve, each at its `knowledge_local_path`.
 
+For a Git package with a local branch and remote-tracking upstream, the
+listing also gives `core_checkout` with `path`, `branch` and `upstream`.
+When the upstream's `project.yaml` names a results home that matches the
+Card's experiment-results repository and path, `results_home` gives the
+repository alias, path and branch. The results checkout supplies the branch
+when the settings omit it and the checkout has a current branch. These
+are local discovery fields. Discovery uses existing refs and carries out no fetch.
+For each present Git package, `core_view_diagnostics` reports the discovery
+outcomes with stable codes and reasons, including an unavailable upstream or
+an omitted results home.
+
 The installed package must be the release the card pins: an installed
 `<release>.postN` (the same content rebuilt) matches `<release>`. pb refuses
 by name otherwise:

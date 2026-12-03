@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -311,6 +312,49 @@ def test_knowledge_projects_lists_what_a_viewer_here_can_serve(tmp_path, monkeyp
     assert row["knowledge_release"] == "0.2.0"
 
 
+def test_core_view_discovery_uses_the_upstream_and_card_results_route(tmp_path, caplog):
+    from project_board.client.experiment_settings import core_view_sources
+
+    clone = tmp_path / "applications"
+    clone.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(clone), *args], text=True).strip()
+
+    git("init", "--initial-branch=main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.test")
+    git("remote", "add", "origin", str(tmp_path / "upstream"))
+    settings = clone / "project" / "data" / "project.yaml"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("experiments:\n  results: {repository: results, path: projects/demo, branch: records}\n")
+    git("add", "project/data/project.yaml")
+    git("commit", "-m", "Upstream settings")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("branch", "--set-upstream-to=origin/main")
+    settings.write_text("experiments:\n  results: {repository: elsewhere, path: projects/demo, branch: draft}\n")
+
+    row = kl.knowledge_context(str(tmp_path), _record("git:applications/project"), "worker")
+    row["project_ref"] = "work:project:demo"
+    card = {"role": "experiment-results", "alias": "results", "path": "projects/demo"}
+    expected_checkout = {"path": str(clone), "branch": "main", "upstream": "refs/remotes/origin/main"}
+    caplog.set_level("INFO", logger="project_board.client.experiment_settings")
+    discovery = core_view_sources(str(tmp_path), row, [card], worker_name="worker")
+    assert discovery["core_checkout"] == expected_checkout
+    assert discovery["results_home"] == {"repository": "results", "path": "projects/demo", "branch": "records"}
+    assert discovery["core_view_diagnostics"][-1]["code"] == "work_core_view_results_ready"
+    mismatch = core_view_sources(str(tmp_path), row, [{**card, "path": "another/project"}], worker_name="worker")
+    assert mismatch["core_checkout"] == expected_checkout
+    assert "results_home" not in mismatch
+    reason = mismatch["core_view_diagnostics"][-1]
+    assert reason["code"] == "work_core_view_results_route_mismatch"
+    assert f"code={reason['code']} step=core_view_discovery project_ref=work:project:demo worker=worker reason={reason['reason']}" in caplog.text
+    git("checkout", "--detach")
+    detached = core_view_sources(str(tmp_path), row, [card], worker_name="worker")
+    assert "core_checkout" not in detached
+    assert detached["core_view_diagnostics"][0]["code"] == "work_core_view_upstream_unavailable"
+
+
 def test_knowledge_projects_reads_a_further_project_in_its_own_folder(tmp_path):
     # W1065 review F2: a further project's package is found in <alias>/<project>/, not the common folder.
     from types import SimpleNamespace
@@ -336,6 +380,7 @@ def test_knowledge_projects_reads_a_further_project_in_its_own_folder(tmp_path):
         read_project_knowledge=lambda _id: section,
         read_project=lambda project_id: {"title": project_id},
         read_project_files=lambda _id: {"files": []},
+        read_project_repositories=lambda _id: {"repositories": []},
     )
     listed = cli._knowledge_projects(host, field, identity)
     rows = {row["project_ref"]: row for row in listed["projects"]}
