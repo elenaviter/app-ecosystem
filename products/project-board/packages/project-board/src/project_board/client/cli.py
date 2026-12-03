@@ -896,6 +896,14 @@ def build_parser() -> argparse.ArgumentParser:
     _agent_identity(command)
 
     command = worker_commands.add_parser(
+        "fixture-volumes", help="Preview stale local Docker test-fixture volumes."
+    )
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--work-ref", required=True)
+    command.add_argument("--inventory", type=Path, help="Reviewed anonymous-volume inventory TSV.")
+
+    command = worker_commands.add_parser(
         "list",
         help=(
             "List this host's workers with local relay diagnostics; host-local only, "
@@ -6982,6 +6990,24 @@ def _busy_until_payload(args: Any) -> dict[str, Any]:
     return {"busy_until": args.until, "note": _prose_from(args.note, None), **project}
 
 
+def _worker_fixture_volumes(args: Any, config: Any, field: Any) -> dict[str, Any]:
+    from . import fixture_volumes
+
+    work_identity = plan_node_identity_ref(args.work_ref)
+    scope = f"{args.project_ref}:{work_identity}"
+    inventory = fixture_volumes.read_inventory(args.inventory) if args.inventory else None
+    selection = fixture_volumes.plan(
+        fixture_volumes.LocalDockerVolumes(), host=config.host_id, inventory=inventory,
+        now=datetime.now(timezone.utc), scope=scope,
+    )
+    plan_path = field.control / "fixture-volumes" / f"{selection['digest']}.plan.json"
+    atomic_write_json(plan_path, selection)
+    return {
+        "mode": "dry_run", "digest": selection["digest"], "host": config.host_id,
+        "eligible": len(selection["candidates"]), "plan_file": str(plan_path),
+    }
+
+
 def _worker_command(args: Any) -> dict[str, Any]:
     if args.worker_command == "authorize":
         path = resolve_host_config_path(getattr(args, "config", None))
@@ -7066,6 +7092,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
     config = HostRelayConfig.load(path)
     channel = config.worker(identity)
     field = SharedFieldStore(config.field_root)
+    if args.worker_command == "fixture-volumes":
+        return _worker_fixture_volumes(args, config, field)
     if args.worker_command == "listen":
         from .agent_session import default_profile_name
 
