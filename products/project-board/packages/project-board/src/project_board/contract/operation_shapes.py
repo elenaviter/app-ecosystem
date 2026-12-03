@@ -697,10 +697,18 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                                                                                             'explanation'}}}}},
     'project.control.update': {   'description': "Update the project's version-control choice or "
                                                  'AND/OR access rule on its current Connection Hub '
-                                                 'Card revision. Manage concrete access in '
-                                                 'Connection Hub.',
+                                                 'Card revision, or (person-only) add catalog '
+                                                 'operations to its selection. Manage concrete '
+                                                 'access in Connection Hub.',
                                   'object_ref': 'work:project:<project_id>',
                                   'payload': {   'expected_revision': 'integer',
+                                                 'add_operations': 'list of catalog operation names to add to '
+                                                                   "the project's Control Card, add-only; only "
+                                                                   'the signed-in owner or a project admin may '
+                                                                   'send it, and a worker Card is refused '
+                                                                   '(use this or changes)',
+                                                 'control_id': "the project's Control Card id, with add_operations",
+                                                 'idempotency_key': 'stable retry key, with add_operations',
                                                  'changes': {   'composition_mode': 'and|or',
                                                                 'properties': {   'coordination': {   'version_control': {   'model': 'shared-main|isolated-branch',
                                                                                                                              'reason': 'operator '
