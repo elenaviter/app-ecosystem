@@ -773,7 +773,8 @@ def test_operator_runtime_and_conduct_rules() -> None:
     assert "Keep apart what happened, what is happening now, and what comes next" in report
     assert "Keep a measured problem apart from a thought" in report
     assert "done, in progress, planned, or blocked, and blocked names what on" in report
-    assert "Project Board infrastructure problems are the most critical unless the operator has prioritised something else" in report
+    # W1112: criticality follows the items' priority (the person's, else the team's), not a fixed rule.
+    assert "from the items' priority: the person's where set, else the team's, with its reason" in report
     assert "by key with its title" in report
     assert "every number in it came from a command run in that pass" in report
     assert "Coordination does not waive this duty" in words
@@ -2863,3 +2864,39 @@ def test_lab_role_is_a_shipped_conditional_procedure_with_host_and_authority_bou
     assert "The role grants no host access" in lab
     assert "Lab currently owns no Board operation" in lab
     assert "current active, attending holder, its stored host binding and its live own Card" in lab
+
+
+def test_the_team_keeps_the_work_moving_and_asks_a_person_only_when_needed() -> None:
+    """W1112: the team carries work to done without new board gates, sets priority when no person did,
+    follows the person's focus and grants, and every part names what it replaces."""
+
+    index = _read("references/coordinator.md")
+    module = _words(_read("references/coordinator/keep-the-work-moving.md"))
+    assert "[Keep the work moving](coordinator/keep-the-work-moving.md)" in index
+    # Five parts, each saying what it replaces, so the procedure gets simpler, not longer.
+    for part in ("1. A triage, twice a day and after each runtime window.", "2. Priority: the person's, else the team's.",
+                 "3. The current focus, in the person's words.", "4. What the team may do alone.",
+                 "5. An item waits on a person only for what needs them:"):
+        assert part in module
+    assert module.count("Replaces:") == 5
+    assert "The board enforces none of this; the team does it, and the coordinator keeps it up." in module
+    assert "When a person has set an item's priority, it stands." in module
+    assert "a one-line reason on the item" in module
+    # Triage reuses the reconcile read and the regular status; it never hides an ALL CLEAR.
+    assert "It is the [reconcile](reconcile-the-work-not-the-inbox.md) read you already do" in module
+    assert "wait until its ALL CLEAR has had its 30 minutes on the board" in module
+    assert "It adds no schedule" in module
+    # Focus orders dispatch; it does not retag items or override a person's priority.
+    assert "The focus changes the **order of dispatch**, not the items' tags" in module
+    assert "A priority the person set on an item still stands" in module
+    assert "record it verbatim, with its date and source, in the project files' **Current focus** line" in module
+    assert "**Allowed without asking** list" in module
+    assert "A grant never covers a credential, a payment or a change to how the product works" in module
+    assert "an approval on their own device, a password or secret only they hold, or a real decision" in module
+    # The report's criticality now follows the items' priority, not a fixed rule.
+    report = _words(_read("references/project-report.md"))
+    assert "until a priority field exists" not in report
+    assert "from the items' priority: the person's where set, else the team's, with its reason" in report
+    # Every agent reads the grants and the focus before asking a person.
+    skill = _words(_read("SKILL.md"))
+    assert "Before you ask a person for something, read the project's **Allowed without asking** list and **Current focus**" in skill
