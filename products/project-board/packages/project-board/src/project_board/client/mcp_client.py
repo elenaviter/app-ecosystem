@@ -225,6 +225,11 @@ class ProblemBoardDataBusClient:
         """Public socket epoch; display snapshots cannot span reconnects."""
         return getattr(self.client, "connection_generation", 0)
 
+    @property
+    def transport_recovering(self) -> bool:
+        """W1116: the socket is repairing a plain transport drop by itself (the relay keeps the Card then)."""
+        return bool(getattr(self.client, "transport_recovering", False))
+
     async def wait_until_connected(self, timeout_seconds: float) -> bool:
         """Wait for the socket's own reconnect, up to ``timeout_seconds``."""
 

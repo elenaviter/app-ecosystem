@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+from contextlib import AsyncExitStack
 from types import SimpleNamespace
 
 import pytest
@@ -107,12 +108,11 @@ async def test_a_missing_further_card_is_retried_in_the_live_session_on_a_backof
     attempts: list[str] = []
     outcomes = iter([False, True])
 
-    async def open_project_clients(host, channel, stack, *, replacement_epoch):
-        [ref] = channel.project_profiles
+    async def open_project_card(host, channel, ref, profile, *, replacement_epoch):
         attempts.append(ref)
-        return {ref: "the-project-client"} if next(outcomes) else {}
+        return ("the-project-client", AsyncExitStack()) if next(outcomes) else None
 
-    supervisor._open_project_clients = open_project_clients  # noqa: SLF001
+    supervisor._open_project_card = open_project_card  # noqa: SLF001
     from project_board.client.relay_channel_status import ChannelStatusBook
 
     supervisor._channel_status = book = ChannelStatusBook(clock=lambda: 0.0)  # noqa: SLF001
@@ -120,7 +120,8 @@ async def test_a_missing_further_card_is_retried_in_the_live_session_on_a_backof
     monkeypatch.setattr(relay.time, "monotonic", lambda: clock[0])
     channel = SimpleNamespace(worker_name="w", project_profiles={PROJECT_REF: "p-further"})
     adapter = SimpleNamespace(project_clients={})
-    session = SimpleNamespace(project_clients={}, adapter=adapter, stack=None, replacement_epoch=1)
+    session = SimpleNamespace(project_clients={}, adapter=adapter, stack=AsyncExitStack(), replacement_epoch=1,
+                              project_stacks={})
     host = SimpleNamespace()
     replace = relay.replace
     monkeypatch.setattr(relay, "replace", lambda obj, **changes: SimpleNamespace(**{**vars(obj), **changes}))
@@ -274,29 +275,36 @@ async def test_the_repair_drops_a_down_card_lists_a_recovering_one_and_reopens(m
     supervisor._channel_status = book = ChannelStatusBook(clock=lambda: 0.0)  # noqa: SLF001
     opened = []
 
-    async def open_project_clients(host, channel, stack, *, replacement_epoch):
-        [ref] = channel.project_profiles
+    async def open_project_card(host, channel, ref, profile, *, replacement_epoch):
         opened.append(ref)
-        return {ref: SimpleNamespace(connected=True)}
+        return SimpleNamespace(connected=True), AsyncExitStack()
 
-    supervisor._open_project_clients = open_project_clients  # noqa: SLF001
+    supervisor._open_project_card = open_project_card  # noqa: SLF001
     monkeypatch.setattr(relay, "replace", lambda obj, **changes: SimpleNamespace(**{**vars(obj), **changes}))
     clock = [1000.0]
     monkeypatch.setattr(relay.time, "monotonic", lambda: clock[0])
     other = "work:project:other-two"
     down, recovering = SimpleNamespace(connected=False), SimpleNamespace(connected=False, transport_recovering=True)
     clients = {PROJECT_REF: down, other: recovering}
+    closed = []
+    stale = AsyncExitStack()
+    stale.push_async_callback(lambda: _record(closed, "stale"))
+    parent = AsyncExitStack()
+    parent.push_async_callback(stale.aclose)
     session = SimpleNamespace(project_clients=clients, adapter=SimpleNamespace(project_clients=dict(clients)),
-                              stack=None, replacement_epoch=1)
+                              stack=parent, replacement_epoch=1, project_stacks={PROJECT_REF: stale})
     channel = SimpleNamespace(worker_name="w", project_profiles={PROJECT_REF: "p1", other: "p2"})
 
     await supervisor._repair_project_clients(SimpleNamespace(), channel, session)  # noqa: SLF001
+    assert closed == ["stale"], "the replaced Card's connection is closed now, not with the session"
     assert PROJECT_REF not in session.project_clients and session.project_clients[other] is recovering
     assert book.take_snapshot()["channels"]["w"]["project_cards_unavailable"] == sorted([PROJECT_REF, other])
     clock[0] += relay.PROJECT_CARD_RETRY_SECONDS[0]
     await supervisor._repair_project_clients(SimpleNamespace(), channel, session)  # noqa: SLF001
     assert opened == [PROJECT_REF] and session.project_clients[PROJECT_REF].connected is True
     assert session.adapter.project_clients[PROJECT_REF] is session.project_clients[PROJECT_REF]
+    await parent.aclose()
+    assert closed == ["stale"], "closed exactly once: the parent's later close is a no-op"
 
 
 @pytest.mark.asyncio
@@ -308,18 +316,18 @@ async def test_the_repair_runs_in_the_background_once_per_worker_and_each_open_i
     never = asyncio.Event()
     started = []
 
-    async def open_project_clients(host, channel, stack, *, replacement_epoch):
+    async def open_project_card(host, channel, ref, profile, *, replacement_epoch):
         started.append(1)
         await never.wait()
 
-    supervisor._open_project_clients = open_project_clients  # noqa: SLF001
+    supervisor._open_project_card = open_project_card  # noqa: SLF001
     monkeypatch.setattr(relay, "replace", lambda obj, **changes: SimpleNamespace(**{**vars(obj), **changes}))
     monkeypatch.setattr(relay, "PROJECT_CARD_OPEN_SECONDS", 0.05)
     # Not by patching time.monotonic: asyncio's own clock reads it, and the bound must still fire.
     supervisor._project_card_retries = {"w": {PROJECT_REF: (0.0, 1)}}  # noqa: SLF001 - due now
     channel = SimpleNamespace(worker_name="w", project_profiles={PROJECT_REF: "p1"})
-    session = SimpleNamespace(project_clients={}, adapter=SimpleNamespace(project_clients={}), stack=None,
-                              replacement_epoch=1)
+    session = SimpleNamespace(project_clients={}, adapter=SimpleNamespace(project_clients={}), stack=AsyncExitStack(),
+                              replacement_epoch=1, project_stacks={})
     task = supervisor._schedule_project_card_repair(SimpleNamespace(), channel, session)  # noqa: SLF001
     assert not task.done(), "the poll that scheduled it returned at once"
     again = supervisor._schedule_project_card_repair(SimpleNamespace(), channel, session)  # noqa: SLF001
@@ -327,3 +335,100 @@ async def test_the_repair_runs_in_the_background_once_per_worker_and_each_open_i
     await asyncio.wait_for(task, 2.0)
     assert started == [1]
     assert any("cause=open_timeout" in r.getMessage() for r in caplog.records)
+
+
+
+async def _record(closed, name):
+    closed.append(name)
+
+
+def test_the_production_data_bus_wrapper_reports_a_self_repairing_card_as_recovering():
+    """Review of #1060: the CLI's ProblemBoardDataBusClient forwards the real transport state."""
+
+    from project_board.client.mcp_client import ProblemBoardDataBusClient
+
+    inner = SimpleNamespace(connected=False, transport_recovering=True, connection_generation=3)
+    wrapper = ProblemBoardDataBusClient(inner, partition_ref="work:worker-stream:x")
+    assert wrapper.transport_recovering is True
+    assert relay.project_card_state(wrapper) == "recovering"
+    inner.transport_recovering = False
+    assert relay.project_card_state(wrapper) == "down"
+
+
+@pytest.mark.asyncio
+async def test_a_card_opened_after_its_session_was_replaced_is_closed_and_never_registered(monkeypatch):
+    supervisor = relay.ProblemBoardRelaySupervisor.__new__(relay.ProblemBoardRelaySupervisor)
+    closed = []
+    replaced = SimpleNamespace()
+
+    async def open_project_card(host, channel, ref, profile, *, replacement_epoch):
+        supervisor._sessions = {"w": replaced}  # noqa: SLF001 - the session moved on while the Card opened
+        fresh = AsyncExitStack()
+        fresh.push_async_callback(lambda: _record(closed, "stale-new"))
+        return SimpleNamespace(connected=True), fresh
+
+    supervisor._open_project_card = open_project_card  # noqa: SLF001
+    supervisor._project_card_retries = {"w": {PROJECT_REF: (0.0, 1)}}  # noqa: SLF001
+    parent = AsyncExitStack()
+    session = SimpleNamespace(project_clients={}, adapter=SimpleNamespace(project_clients={}), stack=parent,
+                              replacement_epoch=1, project_stacks={}, closing=False)
+    channel = SimpleNamespace(worker_name="w", project_profiles={PROJECT_REF: "p1"})
+    await supervisor._repair_project_clients(SimpleNamespace(), channel, session)  # noqa: SLF001
+    assert closed == ["stale-new"] and session.project_clients == {} and session.project_stacks == {}
+    await parent.aclose()
+    assert closed == ["stale-new"], "closed once; nothing was registered on the old session"
+
+
+@pytest.mark.asyncio
+async def test_dropping_a_session_cancels_its_in_flight_repair_and_nothing_is_registered(monkeypatch):
+    """Review of #1060: a slow open is cancelled with its session, never registered on a closing stack."""
+
+    supervisor = relay.ProblemBoardRelaySupervisor.__new__(relay.ProblemBoardRelaySupervisor)
+    entered, closed = asyncio.Event(), []
+
+    class SlowConnector:
+        async def __aenter__(self):
+            entered.set()
+            await asyncio.Event().wait()
+
+        async def __aexit__(self, *exc):
+            closed.append("partial")
+
+    supervisor.connector = lambda host, channel, *, replacement_epoch: SlowConnector()
+    monkeypatch.setattr(relay, "replace", lambda obj, **changes: SimpleNamespace(**{**vars(obj), **changes}))
+    supervisor._project_card_retries = {"w": {PROJECT_REF: (0.0, 1)}}  # noqa: SLF001
+    channel = SimpleNamespace(worker_name="w", project_profiles={PROJECT_REF: "p1"})
+    session = SimpleNamespace(project_clients={}, adapter=SimpleNamespace(project_clients={}), stack=AsyncExitStack(),
+                              replacement_epoch=1, project_stacks={}, closing=False)
+    task = supervisor._schedule_project_card_repair(SimpleNamespace(), channel, session)  # noqa: SLF001
+    await asyncio.wait_for(entered.wait(), 2.0)
+    repair = supervisor.__dict__["_project_card_repairs"].pop("w")
+    assert repair is task
+    repair.cancel()  # what _drop_session does for this worker's repair
+    await asyncio.gather(repair, return_exceptions=True)
+    assert session.project_clients == {} and session.project_stacks == {}
+    import inspect
+
+    drop = inspect.getsource(relay.ProblemBoardRelaySupervisor._drop_session)  # noqa: SLF001
+    assert drop.index('_project_card_repairs", {}).pop(worker_name') < drop.index("session.closing = True") + 400
+    assert "repair.cancel()" in drop
+
+
+@pytest.mark.asyncio
+async def test_a_failed_opens_backoff_starts_when_the_attempt_ends(monkeypatch):
+    supervisor = relay.ProblemBoardRelaySupervisor.__new__(relay.ProblemBoardRelaySupervisor)
+    clock = [1000.0]
+
+    async def open_project_card(host, channel, ref, profile, *, replacement_epoch):
+        clock[0] += 50.0  # a slow failure
+        return None
+
+    supervisor._open_project_card = open_project_card  # noqa: SLF001
+    monkeypatch.setattr(relay.time, "monotonic", lambda: clock[0])
+    supervisor._project_card_retries = {"w": {PROJECT_REF: (0.0, 1)}}  # noqa: SLF001
+    channel = SimpleNamespace(worker_name="w", project_profiles={PROJECT_REF: "p1"})
+    session = SimpleNamespace(project_clients={}, adapter=SimpleNamespace(project_clients={}), stack=AsyncExitStack(),
+                              replacement_epoch=1, project_stacks={})
+    await supervisor._repair_project_clients(SimpleNamespace(), channel, session)  # noqa: SLF001
+    due, attempt = supervisor._project_card_retries["w"][PROJECT_REF]  # noqa: SLF001
+    assert attempt == 2 and due == 1050.0 + relay.PROJECT_CARD_RETRY_SECONDS[2]
