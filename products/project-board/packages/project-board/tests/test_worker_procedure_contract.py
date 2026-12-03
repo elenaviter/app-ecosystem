@@ -173,6 +173,7 @@ def test_package_manifest_ships_every_reference_the_skill_opens() -> None:
             "references/brief-output.md",
             "references/pb-command-interface.md",
             "references/project-workspace.md",
+            "references/project-mind.md",
         "references/journaling.md",
         "references/start-or-resume.md",
         "references/source-and-review.md",

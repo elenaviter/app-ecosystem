@@ -1,7 +1,7 @@
 {
   "schema": "problem-board.procedure-source.v1",
   "package_id": "problem-board-worker",
-  "revision": "2026.12.03.10",
+  "revision": "2026.12.03.11",
   "entrypoint": "SKILL.md",
   "references": [
     "references/identity-and-authorization.md",
@@ -59,6 +59,7 @@
     "references/brief-output.md",
     "references/pb-command-interface.md",
     "references/project-workspace.md",
+    "references/project-mind.md",
     "references/journaling.md",
     "references/knowledge-keeper.md",
     "references/lab-role.md",
