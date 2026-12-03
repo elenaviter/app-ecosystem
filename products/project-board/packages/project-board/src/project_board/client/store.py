@@ -853,18 +853,6 @@ def _team_wake_record(value: Any, fields: tuple[str, ...]) -> dict[str, Any]:
     return record
 
 
-def _team_other_projects(value: Any) -> list[dict[str, str]]:
-    """A teammate's other projects the viewer may see (W1070), bounded for the local team record."""
-
-    if not isinstance(value, list):
-        return []
-    rows = []
-    for item in value[:20]:
-        if isinstance(item, Mapping) and str(item.get("project_ref") or ""):
-            rows.append({"project_ref": str(item["project_ref"])[:256], "title": str(item.get("title") or "")[:120]})
-    return rows
-
-
 def _team_other_project_count(value: Any) -> int:
     try:
         count = int(value)
@@ -10298,9 +10286,9 @@ class SharedFieldStore:
                     # their source and observation time for compact reads.
                     "runtime_model": runtime_model,
                     "runtime_account": runtime_account,
-                    # W1070: the teammate's other projects the viewer is also on
-                    # (named) and how many more it attends (counted, never named).
-                    "other_projects": _team_other_projects(member.get("other_projects")),
+                    # W1070: how many other projects the teammate attends. The board
+                    # sends the same count to every viewer and never names them, so
+                    # it can live in this shared team record.
                     "other_project_count": _team_other_project_count(member.get("other_project_count")),
                     # W330: the teammate's own line about itself; empty when none.
                     "info_text": str(member.get("info_text") or ""),

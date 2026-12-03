@@ -2776,24 +2776,13 @@ def _team_row(member: Mapping[str, Any], shared: Mapping[str, int], project_ref:
 
 
 def _team_shared_fact(member: Mapping[str, Any]) -> str:
-    """Whether a teammate also works in other projects (W1070): titles the viewer may see, the rest counted."""
+    """Whether a teammate also works in other projects (W1070): a count only, never their names."""
 
-    named = [
-        " ".join(str(item.get("title") or item.get("project_ref") or "").split())
-        for item in member.get("other_projects") or []
-        if isinstance(item, Mapping)
-    ]
-    named = [title for title in named if title]
     try:
-        hidden = max(0, int(member.get("other_project_count") or 0))
+        count = max(0, int(member.get("other_project_count") or 0))
     except (TypeError, ValueError):
-        hidden = 0
-    if named:
-        more = f" (+{hidden} other{'s' if hidden != 1 else ''})" if hidden else ""
-        return "shared: " + ", ".join(named[:5]) + (f" (+{len(named) - 5} more)" if len(named) > 5 else "") + more
-    if hidden:
-        return f"shared: {hidden} other project{'s' if hidden != 1 else ''}"
-    return ""
+        count = 0
+    return f"shared: {count} other project{'s' if count != 1 else ''}" if count else ""
 
 
 def _gigabytes(value: Any) -> str:
