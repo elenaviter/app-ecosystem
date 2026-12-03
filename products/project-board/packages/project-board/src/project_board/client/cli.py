@@ -1108,7 +1108,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # W918: the services this worker's Card allows, through Connection Hub.
     service_project_help = (
-        "The project whose Card the call carries (W1098); a multi-project agent outside that project's folder "
+        "The project whose Card the call carries; a multi-project agent outside that project's folder "
         "must name it."
     )
     command = worker_commands.add_parser(
