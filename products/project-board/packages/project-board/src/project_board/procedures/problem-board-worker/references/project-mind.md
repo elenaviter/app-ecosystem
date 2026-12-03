@@ -22,21 +22,31 @@ do not rename them or a saved location as a documentation shortcut.
 
 ## Enter the actual project source
 
-Use `pb worker context --project-ref <project-ref>` for the current project's
-location, source and managed workspace instructions. Start with its
-`data/wiki/start.md`, then the read-first set and applicable skills the context
-actually identifies. The entry point is navigation; the current implemented
-read-first set starts at `data/wiki/project/instructions.md` and the Markdown
-pages linked from its first section. Do not invent a `project.yaml` read-first
-field or assume a title alone makes a page a startup instruction.
+Use `pb worker context --project-ref <project-ref>` and decide which source is
+active before choosing a file. While the Card still lists project files, follow
+those declared read-first files. A separate Mind entry point does not replace
+that source before the reviewed transition.
 
-The transition state matters. While the Card still lists project files, that
-list remains the context source. For a migrated `git:` project whose old list
-is empty, the supported client reads an immutable view at the data repository's
-current default-branch commit, names that source in the managed block, and
-supplies project skill links from the same view. It reads no mutable working-tree
-substitute. Source merge, Card-list retirement and successful context refresh are
-separate evidence; a migration is not complete because new files exist.
+For a migrated `git:` project whose old list is empty, follow the generated
+**Read first** block and the applicable linked project skills from its successful
+immutable context view. The current implemented read-first set starts at
+`data/wiki/project/instructions.md` and the eligible relative Markdown pages
+linked from its first section. The block names the actual source/default-branch
+commit. It is not a mutable checkout and does not declare a new `project.yaml`
+read-first field.
+
+That startup view contains `data/project.yaml`, `data/wiki/project` and
+`data/skills`; it does **not** contain the root `data/wiki/start.md`. Where the
+project exposes Start here through its separate Mind reader/console, use it as
+an optional navigation entry to the full product tree and resources. Do not
+instruct an arriving worker to open an absent startup-snapshot path.
+
+A `host:` location does not enter the Git context branch, even when its Card
+list is empty. Follow the actual declared context and supported host-reader
+route, or report its unset/unreadable state and clearing actor. Do not assume
+the Git snapshot or skill-link behavior applies there. Source merge, Card-list
+retirement and successful context refresh are separate evidence; new files alone
+do not complete a migration.
 
 The current automatic project-skill discovery covers
 `data/skills/<owner>/project/**/SKILL.md`. It shows each declared owner and uses
