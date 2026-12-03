@@ -8927,10 +8927,13 @@ class ProblemBoardRelaySupervisor:
         if repair is not None and not repair.done() and repair is not asyncio.current_task():
             repair.cancel()
             await asyncio.gather(repair, return_exceptions=True)
-        # Review of #1060: a project Card close the repair started is joined, never cut short.
+        # Review of #1060: a project Card close the repair started is joined, never cut short. The join is
+        # shielded: a cancelled drop (a session mismatch, or the turn wrapper cancelling its body) would
+        # otherwise cancel gather's children, the session-owned closes themselves. They keep running, and a
+        # retried drop joins whatever is still in flight.
         closes = list(getattr(session, "project_closes", ()) or ())
         if closes:
-            await asyncio.gather(*closes, return_exceptions=True)
+            await asyncio.shield(asyncio.gather(*closes, return_exceptions=True))
         # A drain beside the cycle may be using this session's client. Closing
         # marks the session so no new drain starts; the running one finishes
         # its request and writes the response before the client closes.

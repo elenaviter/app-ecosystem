@@ -479,4 +479,46 @@ def test_dropping_a_session_joins_its_project_card_closes_after_cancelling_the_r
     drop = inspect.getsource(relay.ProblemBoardRelaySupervisor._drop_session)  # noqa: SLF001
     cancel = drop.index("repair.cancel()")
     join = drop.index('closes = list(getattr(session, "project_closes", ()) or ())')
-    assert cancel < join < drop.index("await asyncio.gather(*closes, return_exceptions=True)")
+    assert cancel < join < drop.index("await asyncio.shield(asyncio.gather(*closes, return_exceptions=True))")
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_drop_never_cuts_a_project_card_close_short_and_a_retry_completes(monkeypatch):
+    """Review of #1060 at 15abaca0: the drop itself can be cancelled (a session mismatch, the turn wrapper). The
+    session-owned close survives the cancelled drop; the retried drop joins it, and its cleanup runs exactly once."""
+
+    supervisor = relay.ProblemBoardRelaySupervisor.__new__(relay.ProblemBoardRelaySupervisor)
+    started, release, closed, stopped = asyncio.Event(), asyncio.Event(), [], []
+
+    async def blocking_close():
+        started.set()
+        await release.wait()
+        closed.append("down")
+
+    stale = AsyncExitStack()
+    stale.push_async_callback(blocking_close)
+
+    async def aclose():
+        stopped.append("session")
+
+    session = SimpleNamespace(close_failure=None, closing=False, project_closes=set(), worker_name="w",
+                              channel_identity="ci", replacement_epoch=1, aclose=aclose)
+    supervisor._sessions = {"w": session}  # noqa: SLF001
+    supervisor._coordinate_draining, supervisor._outbox_draining = {}, {}  # noqa: SLF001
+    channel = SimpleNamespace(worker_name="w")
+    close = supervisor._spawn_project_close(session, channel, PROJECT_REF, stale)  # noqa: SLF001
+    await asyncio.wait_for(started.wait(), 2.0)
+    drop = asyncio.get_running_loop().create_task(supervisor._drop_session("w"))  # noqa: SLF001
+    await asyncio.sleep(0.05)   # the drop is joining the close
+    drop.cancel()
+    await asyncio.gather(drop, return_exceptions=True)
+    assert drop.cancelled() and not close.done() and not close.cancelled(), "the close outlives the cancelled drop"
+    assert stopped == [] and supervisor._sessions["w"] is session  # noqa: SLF001 - nothing half-dropped
+    retry = asyncio.get_running_loop().create_task(supervisor._drop_session("w"))  # noqa: SLF001
+    await asyncio.sleep(0.05)
+    assert not retry.done(), "the retried drop waits for the close in flight"
+    release.set()
+    await asyncio.wait_for(retry, 2.0)
+    assert closed == ["down"] and stopped == ["session"] and "w" not in supervisor._sessions  # noqa: SLF001
+    await stale.aclose()
+    assert closed == ["down"], "the cleanup callback ran exactly once"
