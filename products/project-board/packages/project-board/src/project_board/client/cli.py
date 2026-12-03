@@ -8796,6 +8796,9 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
     fallback to the card: a migrated card has nothing left to fall back to.
     """
 
+    from dataclasses import replace as _replace
+
+    from .core_skills import core_skills, ensure_skill_links, remove_skill_links, render_skills
     from .project_area import read_area_at
     from .project_files import listed_file
     from .relay_core_view import CoreViewError
@@ -8820,7 +8823,7 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
         # Only a git: package is read here; a host: location keeps the card's behaviour (amendment 1, F1).
         if not listed and location.startswith("git:"):
             state_name = str((knowledge_fields or {}).get("knowledge_state") or "missing")
-            code, step = "", "context"
+            code, step, skills_linked = "", "context", False
             if state_name == "unset":
                 # No Core configured: no block, as with no files at all.
                 body = ""
@@ -8840,8 +8843,16 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                     local_root = PurePosixPath(os.path.relpath(view.data_root, workspace))
                     area = read_area_at(view.data_root, local_root)
                     if area is not None:
-                        body = render_package_body(area, runtime_kind, location=location,
-                                                   commit=view.commit, branch=view.branch)
+                        # W1082 B3/B4: skills get their own section, each with its owner, linked where this
+                        # runtime discovers skills; they leave the further-files list.
+                        links = ensure_skill_links(workspace, runtime_kind, core_skills(view.data_root,
+                                                                                        Path(workspace)))
+                        area = _replace(area, further=tuple(item for item in area.further
+                                                            if item.path.parts[:1] != ("skills",)))
+                        body = "\n".join([render_package_body(area, runtime_kind, location=location,
+                                                               commit=view.commit, branch=view.branch),
+                                          *render_skills(links)])
+                        skills_linked = True
                     elif not int(files.get("files_revision") or 0):
                         # A new project that never listed files and has no project area yet: no block
                         # (operator, 2026-10-13: "and in case of new project even NONE").
@@ -8856,6 +8867,9 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                 body = render_package_absent_body(
                     location=location, state=state_name, code=code,
                     reason=_PACKAGE_ABSENT_REASONS.get(state_name, "it is not readable from this host."))
+            if not skills_linked:
+                # No Core view was read: no pb skill link may outlive it (never a stale retired skill).
+                remove_skill_links(workspace)
             if code:
                 logging.getLogger(__name__).warning(
                     "pb worker context step=%s code=%s project=%s state=%s location=%s",
@@ -8866,6 +8880,8 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                 knowledge_revision=int((knowledge or {}).get("knowledge_revision") or 0),
             )
             return {key: state[key] for key in ("state", "written") if key in state} | {"source": "package"}
+        # The card's files, or no Core read: pb's links to Core skills go (W1082 B3).
+        remove_skill_links(workspace)
         rows = [listed_file(workspace, row) for row in listed]
         state = ensure_project_files_block(
             workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,

@@ -79,7 +79,8 @@ def _summary(path: Path) -> str:
         value = _front_matter(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return ""
-    return " ".join(str(value.get("summary") or "").split())[:300]
+    # A Core skill's front matter names it ``description`` (adopting-the-package.md, section 5).
+    return " ".join(str(value.get("summary") or value.get("description") or "").split())[:300]
 
 
 def _first_section(text: str) -> str:

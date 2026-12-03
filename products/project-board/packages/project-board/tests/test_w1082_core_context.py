@@ -26,7 +26,10 @@ LOCATION = "git:apps/projects/demo"
 CLAUDE = SimpleNamespace(runtime_kind="claude-code", worker_alias="alias")
 INSTRUCTIONS = "---\nsummary: What every agent reads first\n---\n# Instructions\n\nRead [the rules](rules.md).\n"
 RULES = "---\nsummary: House rules\n---\n# Rules\n"
-SKILL = "---\nname: route-work\nsummary: How the coordinator routes work\n---\n# Route work\n"
+# A Core skill's front matter names its summary ``description`` (adopting-the-package.md, section 5).
+SKILL = "---\nname: route-work\ndescription: How the coordinator routes work\n---\n# Route work\n"
+SKILL_PATH = "projects/demo/data/skills/coordinator/project/route-work/SKILL.md"
+CODEX = SimpleNamespace(runtime_kind="codex", worker_alias="alias")
 
 
 def _git(*args: str, cwd: Path) -> str:
@@ -88,8 +91,8 @@ def _knowledge():
     return {"known": True, "location": LOCATION, "release": "0.2.3", "keeper_host": "", "knowledge_revision": 4}
 
 
-def _block(world, resolver, revision=5):
-    return _project_files_block(str(world.workspace), CLAUDE, "demo",
+def _block(world, resolver, revision=5, channel=CLAUDE):
+    return _project_files_block(str(world.workspace), channel, "demo",
                                 {"known": True, "files": [], "files_revision": revision, "goal": ""},
                                 knowledge=_knowledge(), knowledge_fields={"knowledge_state": "present"},
                                 core_context=resolver)
@@ -115,7 +118,9 @@ def test_the_block_names_the_commit_and_imports_the_view(world):
     key = cv._context_key(REPOSITORY, "projects/demo", world.newest)  # noqa: SLF001
     assert f"@.pb/context/demo/{key}/projects/demo/data/wiki/project/instructions.md" in text
     assert f"@.pb/context/demo/{key}/projects/demo/data/wiki/project/rules.md" in text
-    assert "SKILL.md`: How the coordinator routes work" in text
+    assert ("- `route-work` (owner `coordinator`, not declared in knowledge.skill_owners; linked as "
+            "`.claude/skills/route-work`): How the coordinator routes work") in text
+    assert "SKILL.md`: How" not in text  # skills left the further-files list
     assert "Dirty working tree" not in text and "@apps/" not in text
 
 
@@ -223,3 +228,79 @@ def test_an_unanswered_owner_key_is_a_coded_refusal(world, monkeypatch):
 def test_a_host_location_has_no_resolver(world):
     knowledge = dict(_knowledge(), location="host:build-1/projects/demo")
     assert _core_context_resolver(SimpleNamespace(), str(world.workspace), "demo", knowledge, []) is None
+
+
+
+def _link(world, name="route-work", folder=".claude/skills"):
+    return world.workspace / folder / name
+
+
+def test_claude_code_gets_each_skill_linked_into_the_view(world):
+    _block(world, lambda: _snapshot(world))
+    link = _link(world)
+    assert link.is_symlink() and not os.path.isabs(os.readlink(link))
+    assert (link / "SKILL.md").read_text(encoding="utf-8") == SKILL
+    assert ".pb/context/demo/" in str(link.resolve().relative_to(world.workspace.resolve()))
+    assert not (world.workspace / ".agents").exists()
+
+
+def test_codex_gets_them_under_agents_skills(world):
+    _block(world, lambda: _snapshot(world), channel=CODEX)
+    assert (_link(world, folder=".agents/skills") / "SKILL.md").read_text(encoding="utf-8") == SKILL
+    assert not (world.workspace / ".claude").exists()
+    text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "linked as `.agents/skills/route-work`" in text
+
+
+def test_a_new_commit_re_points_the_link_and_the_old_view_stays_readable(world):
+    _block(world, lambda: _snapshot(world))
+    old = _link(world).resolve()
+    _commit(world.seed, {SKILL_PATH: SKILL.replace("# Route work", "# Route work v2")}, "skill v2")
+    _block(world, lambda: _snapshot(world))
+    assert "v2" in (_link(world) / "SKILL.md").read_text(encoding="utf-8")
+    assert _link(world).resolve() != old
+    assert (old / "SKILL.md").read_text(encoding="utf-8") == SKILL  # a running session's read stays valid
+
+
+def test_a_name_another_folder_holds_is_refused_never_overwritten(world):
+    mine = _link(world)
+    mine.mkdir(parents=True)
+    (mine / "SKILL.md").write_text("mine\n", encoding="utf-8")
+    _block(world, lambda: _snapshot(world))
+    assert not mine.is_symlink() and (mine / "SKILL.md").read_text(encoding="utf-8") == "mine\n"
+    text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "`route-work` (owner `coordinator`, not declared in knowledge.skill_owners; not linked (skill_name_taken))" in text
+
+
+def test_two_skills_with_one_name_are_both_refused_never_renamed(world):
+    _commit(world.seed, {"projects/demo/data/skills/ops/project/environment/route-work/SKILL.md": SKILL}, "dup")
+    _block(world, lambda: _snapshot(world))
+    assert not _link(world).exists() and not _link(world).is_symlink()
+    text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert text.count("not linked (skill_name_duplicate)") == 2
+    assert "owner `coordinator`" in text and "owner `ops`" in text
+
+
+def test_a_skill_gone_from_the_core_loses_its_link(world):
+    _block(world, lambda: _snapshot(world))
+    assert _link(world).is_symlink()
+    _commit(world.seed, {SKILL_PATH: None}, "skill retired")
+    _block(world, lambda: _snapshot(world))
+    assert not _link(world).is_symlink()
+
+
+def test_a_refusal_removes_pb_links_but_never_the_agents_own(world):
+    _block(world, lambda: _snapshot(world))
+    own = world.workspace / ".claude" / "skills" / "my-own"
+    own.mkdir(parents=True)
+    _git("remote", "set-url", "origin", "https://github.com/example/elsewhere.git", cwd=world.clone)
+    _block(world, lambda: _snapshot(world))
+    assert not _link(world).is_symlink() and own.is_dir()
+
+
+def test_declared_owners_are_shown_as_declared(world):
+    _commit(world.seed, {"projects/demo/data/project.yaml": "knowledge:\n  namespace: demo\n  skill_owners:\n"
+                         "    - {id: coordinator, title: The coordinator}\n"}, "owners")
+    _block(world, lambda: _snapshot(world))
+    text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "- `route-work` (owner `coordinator`; linked as `.claude/skills/route-work`)" in text
