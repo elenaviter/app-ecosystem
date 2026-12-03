@@ -124,7 +124,7 @@ and the person said yes:
   - For a host location, *the agent* checks first that the host id is an entry
     of the project's `hosts/hosts.yaml`, and says that such a folder has no git
     history, so the person keeps its backup.
-- **Release:** the release the installed pb-knowledge-base names. When this
+- **Release:** the release the installed Project Core package names. When this
   machine has none, the person names the release or leaves it unset. Project
   creation never waits on it.
 - **Keeper's host:** the machine where the person wants the project's knowledge
