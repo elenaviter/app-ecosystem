@@ -763,6 +763,30 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                    'pr_url': 'https pull request or compare link',
                                                    'reason': 'string',
                                                    'reason_code': 'string'}},
+    'project.core.view.request': {   'description': 'W1068: ask an online relay that holds this '
+                                                    "project's Project Core for one console read; the "
+                                                    'answer goes to the asking page session only.',
+                                     'object_ref': 'work:project:<project_id>',
+                                     'payload': {   'tool': 'viewer_version|viewer_bootstrap|knowledge_snapshot|'
+                                                            'knowledge_browse|knowledge_search|knowledge_read|'
+                                                            'knowledge_neighbours|test_read|test_history|'
+                                                            'experiments_list|experiment_view|run_view|'
+                                                            'artifact_read|viewer_artifact_chunk',
+                                                    'input': 'object: the viewer tool input',
+                                                    'page_request_id': 'optional page correlation id'}},
+    'project.core.view.publish': {   'description': "Answer the caller relay's pending Project Core "
+                                                    "console read with the package viewer's MCP result, "
+                                                    'unchanged.',
+                                     'object_ref': 'work:project:<project_id>',
+                                     'payload': {   'request_id': 'cv_<hex> from the core.view control',
+                                                    'answer': 'object: the MCP tool result',
+                                                    'source_commit': 'optional commit the answer was read at'}},
+    'project.core.view.fail': {   'description': "Settle the caller relay's pending Project Core console "
+                                                 'read with a coded, safe failure.',
+                                  'object_ref': 'work:project:<project_id>',
+                                  'payload': {   'request_id': 'cv_<hex> from the core.view control',
+                                                 'code': 'lower_snake_case code',
+                                                 'reason': 'safe text, at most 500 characters'}},
     'journal.view.close': {   'description': 'Erase an expiring journal snapshot after the '
                                              'requesting user closes it.',
                               'object_ref': 'work:journal_view:<created-at>:<view-id>:<semantic-name>',

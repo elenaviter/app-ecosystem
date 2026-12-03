@@ -503,6 +503,12 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "description": "Close and erase an expiring project-journal view.",
         "grants": ("work:observe",),
     },
+    # W1068: the Project Core console. One read of the project's Project Core, passed by the board to an online
+    # relay that serves it; the answer goes to the asking page only and is never stored.
+    "project.core.view.request": {
+        "description": "Ask an online relay that holds the project's Project Core for one console read.",
+        "grants": ("work:observe",),
+    },
     "project.link_worker": {
         "description": "Link an idle worker to a project.",
         "grants": ("work:coordinate",),
@@ -671,6 +677,14 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "description": "Report a bounded failure for a requested journal view.",
         "grants": ("work:relay", "work:journal:view"),
     },
+    "project.core.view.publish": {
+        "description": "Return the package viewer's answer to one requested Project Core console read, unchanged.",
+        "grants": ("work:relay",),
+    },
+    "project.core.view.fail": {
+        "description": "Report a coded, safe failure for one requested Project Core console read.",
+        "grants": ("work:relay",),
+    },
     "project.file.edit.result": {
         "description": "Report the outcome of a project-file edit made on the board (W370): committed, pull request opened, branch pushed, or refused.",
         "grants": ("work:relay", "work:journal:view"),
@@ -828,6 +842,9 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "plan.index.embed",
         "event.publish",
         "journal.view.request",
+        "project.core.view.request",
+        "project.core.view.publish",
+        "project.core.view.fail",
         "attachment.request_upload",
     ),
     "work.worker": (

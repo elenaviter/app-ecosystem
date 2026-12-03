@@ -223,6 +223,7 @@ at consent", which sent the team to the catalog.
 | `project.control.update` | `work:coordinate` | no | optional | yes | Change the project Control Card's access rule (`composition_mode`: `and` or `or`) on its current revision (`expected_revision`). An optional `properties` object is still validated but nothing reads it, and the board no longer shows it. | A person edits it as a project admin, by role; see [Cards](cards.md). Each edit is in People History with who made it. |
 | `journal.view.request` | `work:observe` | yes | yes | yes | Ask a linked local relay for one expiring journal catalog page or a complete Markdown entry. |  |
 | `journal.view.close` | `work:observe` | yes | yes | yes | Erase the requesting user's temporary journal snapshot. |  |
+| `project.core.view.request` | `work:observe` | yes | yes | yes | W1068: ask an online relay that holds the project's Project Core for one console read; the answer goes to your page only and is never stored. |  |
 | `project.link_worker` | `work:coordinate` | no | yes | yes | Link an idle published worker to this project. | When the project has no Control Card yet, linking its first coordinator creates it, so a person must be a project admin. The Control Card attaches through the project when the caller did not create it (see [Cards](cards.md)). |
 | `project.unlink_worker` | `work:coordinate` | no | yes | yes | End one worker's current project attendance. | The agent's owner unlinks it, or a project admin unlinks any agent; the project's Control Card comes off after the attendance stops (`detach_failed` is retried by unlinking again). See [Cards](cards.md). |
 | `project.coordinator.get` | `work:observe` | no | yes | yes | Read who holds the coordinator role now, the home coordinator, and whether the home coordinator is available. | Workers also get it on every heartbeat as `coordinator`. |
@@ -262,6 +263,8 @@ at consent", which sent the team to the catalog.
 | `event.publish` | `work:relay` | yes | yes | no | Publish one bounded project service event. |  |
 | `journal.view.publish` | `work:relay`, `work:journal:view` | yes | yes | no | Publish one requested journal page or complete entry, including its next-page cursor. | Runs on the worker's host. |
 | `journal.view.fail` | `work:relay`, `work:journal:view` | yes | yes | no | Report a bounded failure for a requested journal view. |  |
+| `project.core.view.publish` | `work:relay` | yes | yes | no | Answer one requested Project Core console read with the package viewer's result, unchanged. | Runs on the worker's host. |
+| `project.core.view.fail` | `work:relay` | yes | yes | no | Report a coded, safe failure for one requested Project Core console read. |  |
 | `note.view.publish` | `work:relay` | yes | yes | no | Publish one requested page of work-item notes. | Runs on the worker's host. |
 | `note.view.fail` | `work:relay` | yes | yes | no | Report a bounded failure for a requested note page. |  |
 | `project.report.publish` | `work:relay` | yes | yes | no | Publish one immutable project progress report and its evidence refs. |  |
