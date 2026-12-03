@@ -469,7 +469,7 @@ def test_with_the_owners_github_key_the_edit_pushes_over_https_and_gh_needs_no_s
     assert "ghu_owner" not in (clone / ".git" / "config").read_text(encoding="utf-8")
 
 
-def test_the_relay_asks_its_cards_github_key_and_passes_a_refusal_code_on(tmp_path, monkeypatch):
+def test_the_relay_asks_its_cards_github_key_and_passes_a_refusal_code_on(tmp_path, monkeypatch, caplog):
     """W371: the relay's Card asks Connection Hub for the owner's key. W1098: a refusal is passed to the edit with
     its code and project, and the edit is refused (needs_github_grant); there is no old path."""
 
@@ -521,7 +521,9 @@ def test_the_relay_asks_its_cards_github_key_and_passes_a_refusal_code_on(tmp_pa
     control = {"kind": "project.file.edit", "project_ref": "work:project:demo-project-0a1b2c3d",
                "payload": payload, "payload_hash": content_hash(payload)}
 
+    caplog.set_level("INFO", logger="project_board.client.relay")
     for refuse, expected in ((False, "the-owners-token"), (True, None)):
+        caplog.clear()
         client = Client(refuse)
         scoped = relay.ProblemBoardHostRelayAdapter(
             config=dataclasses.replace(config, project_id="demo-project-0a1b2c3d", workspace=str(workspace), worker_alias="claude-coord@host"),
@@ -533,6 +535,15 @@ def test_the_relay_asks_its_cards_github_key_and_passes_a_refusal_code_on(tmp_pa
         assert applied[-1]["github_token"] == expected
         assert applied[-1]["project_ref"] == "work:project:demo-project-0a1b2c3d"
         assert applied[-1]["key_code"] == ("github_not_linked" if refuse else "")
+        # Review of #1047: the refusal is logged with step, project, repository and code; never the token.
+        refusals = [r.getMessage() for r in caplog.records if "owner's GitHub key refused" in r.getMessage()]
+        if refuse:
+            assert refusals == ["[relay.file_edit] owner's GitHub key refused step=file_edit "
+                                "project=work:project:demo-project-0a1b2c3d repository=example-org/app-ecosystem "
+                                "code=github_not_linked"]
+        else:
+            assert refusals == []
+        assert "the-owners-token" not in caplog.text
 
 
 def test_the_relay_runs_gh_by_absolute_path_and_names_where_it_looked_when_it_is_missing(tmp_path):

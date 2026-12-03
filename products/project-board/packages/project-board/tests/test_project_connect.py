@@ -645,3 +645,23 @@ def test_an_old_deploykey_remote_is_removed_when_origin_moves_to_https(tmp_path)
                     alias_name=ALIAS).connect({"alias": "app-ecosystem", "url": "git@github.com:example-org/app-ecosystem.git"})
     assert row["deploykey_removed"] is True
     assert subprocess.run(["git", "remote", "get-url", "deploykey"], cwd=str(clone), capture_output=True).returncode != 0
+
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("git@github-applications:example-org/applications.git", "example-org/applications"),
+    ("github-applications:example-org/applications.git", "example-org/applications"),
+    ("ssh://git@github-applications/example-org/applications.git", "example-org/applications"),
+    ("https://github.com/example-org/applications.git", "example-org/applications"),
+    ("https://github-applications/example-org/applications.git", ""),
+    ("http://github-applications/example-org/applications.git", ""),
+    ("https://gitlab.com/example-org/applications.git", ""),
+])
+def test_the_github_alias_host_names_a_repository_only_in_ssh_forms(url, expected):
+    """Review of #1047: as github_key.repository_name, a `github-<alias>` host counts only over SSH."""
+
+    from project_board.client.project_connect import github_repository
+    from project_board.client.github_key import repository_name
+
+    assert github_repository(url) == expected
+    assert repository_name(url) == expected

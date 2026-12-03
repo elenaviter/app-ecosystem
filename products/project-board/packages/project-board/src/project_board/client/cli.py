@@ -6071,10 +6071,17 @@ def _push_command(args: Any) -> int:
     # every push goes over HTTPS with the owner's key, as --owner-key-only did. The flag stays as a no-op for old
     # scripts; no push ever goes over SSH or through the machine's deploy key.
     log = logging.getLogger(__name__)
+    # Review of #1047: every push log line names the worker and the project, read locally (no network call).
+    try:
+        worker = _identity(args).worker_name
+    except Exception:  # noqa: BLE001 - an unresolved session is logged as "-"
+        worker = ""
+    project = str(getattr(args, "project_ref", "") or "")
+    who = f"worker={worker or '-'} project={project or '-'}"
 
     def refuse(code: str, text: str, **ids: str) -> int:
         detail = " ".join(f"{key}={value}" for key, value in ids.items() if value)
-        log.warning("pb push refused step=push code=%s %s", code, detail)
+        log.warning("pb push refused step=push code=%s %s %s", code, who, detail)
         print(f"pb GitHub key: {text}; nothing was pushed ({code})", file=sys.stderr)
         return 2
 
@@ -6099,9 +6106,9 @@ def _push_command(args: Any) -> int:
         return refuse("work_push_card_refused", refused, remote=target, card_code=card_code)
     first = subprocess.call(["git", "push", *push_args])
     if first == 0:
-        log.info("pb push done remote=%s", target)
+        log.info("pb push done %s remote=%s", who, target)
         return 0
-    log.warning("pb push failed step=push code=work_push_failed remote=%s exit=%s", target, first)
+    log.warning("pb push failed step=push code=work_push_failed %s remote=%s exit=%s", who, target, first)
 
     remotes = set(git_out("remote").split())
     target = next((arg for arg in push_args if not arg.startswith("-") and arg in remotes), "origin")
