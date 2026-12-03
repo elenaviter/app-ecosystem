@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
 
 from ..contract.errors import DomainError, permanent_credential_refusal
@@ -1105,6 +1106,38 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--message-ref", required=True)
     command.add_argument("--lease-id", required=True)
     command.add_argument("--file-ref", required=True)
+
+    # W1067 (b): an experiment's requests to ops agents as board mail, and their replies written back.
+    command = worker_commands.add_parser(
+        "experiment-relay",
+        help=(
+            "Mail an experiment run's open PROVISION, EXTEND and RELEASE requests to their ops agents, or, with "
+            "--message-ref and --lease-id, write one leased READY/FAILED/EXTENDED/RELEASED/KEPT reply back to the run."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True, help="The project whose team the ops agents attend.")
+    command.add_argument("--root", required=True, help="The experiment run's artifact root (experiment --root).")
+    command.add_argument("--message-ref", default="", help="A leased reply from an ops agent to write back.")
+    command.add_argument("--lease-id", default="", help="That reply's lease id.")
+
+    command = worker_commands.add_parser(
+        "experiment-reply",
+        help=(
+            "As an experiment host's ops agent, answer one leased PROVISION, EXTEND or RELEASE request with a "
+            "checked reply: kind, receipt or reason, and no secrets."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True, help="The project the request came in.")
+    command.add_argument("--message-ref", required=True, help="The leased request.")
+    command.add_argument("--lease-id", required=True, help="Its lease id.")
+    command.add_argument(
+        "--reply-file", required=True,
+        help="A JSON object: {kind: ready, receipt}, {kind: failed|kept, reason} or {kind: extended|released}.",
+    )
 
     # W918: the services this worker's Card allows, through Connection Hub.
     service_project_help = (
@@ -4777,6 +4810,512 @@ _ATTACHMENT_LIST_DEFAULT = 20
 _ATTACHMENT_LIST_MAXIMUM = 100
 
 
+EXPERIMENT_PROGRAM_TIMEOUT_SECONDS = 120
+
+
+def _experiment_program(root: str, by: str) -> Callable[[Sequence[str]], Any]:
+    """Run the installed Project Core ``experiment`` program (pb-knowledge-base) on one run's artifact root (W1067 b).
+
+    Its output is untrusted for diagnostics: a failure is reported by command and exit status only, never by what
+    the program printed.
+    """
+
+    from .knowledge_install import resolve
+
+    install = resolve()
+
+    def run(arguments: Sequence[str]) -> Any:
+        command = str(arguments[0]) if arguments else ""
+        try:
+            completed = subprocess.run(
+                [install.experiment, "--root", root, "--package-root", install.package_root, "--by", by, *arguments],
+                capture_output=True, text=True, timeout=EXPERIMENT_PROGRAM_TIMEOUT_SECONDS, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            # The exception's text carries the argument vector, which can hold a reply's free-text reason.
+            raise DomainError(
+                "work_relay_experiment_program_timeout",
+                f"experiment {command} did not finish within {EXPERIMENT_PROGRAM_TIMEOUT_SECONDS} seconds.",
+                status=504, details={"command": command, "timeout_seconds": EXPERIMENT_PROGRAM_TIMEOUT_SECONDS},
+            ) from None
+        except OSError as error:
+            raise DomainError(
+                "work_relay_experiment_program_failed", f"experiment {command} could not be started.", status=502,
+                details={"command": command, "error": type(error).__name__},
+            ) from None
+        if completed.returncode != 0:
+            raise DomainError(
+                "work_relay_experiment_program_failed",
+                f"experiment {command} exited with status {completed.returncode}; run it in a terminal to see why.",
+                status=502,
+                details={"command": command, "exit_status": completed.returncode},
+            )
+        try:
+            return json.loads(completed.stdout or "{}")
+        except json.JSONDecodeError:
+            raise DomainError(
+                "work_relay_experiment_program_output", f"experiment {command} printed no JSON.", status=502,
+                details={"command": command},
+            ) from None
+
+    return run
+
+
+def _leased_json_attachment(
+    field: SharedFieldStore, project_id: str, identity: Any, message: Mapping[str, Any], message_ref: str,
+    lease_id: str, *, what: str,
+) -> Any:
+    from .mail_attachments import stored_attachment_manifest
+
+    files = [a for a in stored_attachment_manifest(message) if str(a.get("filename") or "").endswith(".json")]
+    if len(files) != 1:
+        raise DomainError(
+            "work_relay_experiment_reply_invalid" if what == "reply" else "work_relay_experiment_request_invalid",
+            f"An experiment {what} mail attaches exactly one JSON file.", status=422,
+            details={"json_attachments": len(files)},
+        )
+    read = field.read_worker_mail_attachment(
+        project_id, worker_name=identity.worker_name, message_ref=message_ref, lease_id=lease_id,
+        lease_owner=identity.runtime_session_id, file_ref=str(files[0].get("file_ref") or ""),
+    )
+    try:
+        return json.loads(Path(read["attachment"]["local_path"]).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise DomainError(
+            "work_relay_experiment_reply_invalid" if what == "reply" else "work_relay_experiment_request_invalid",
+            f"The attached {what} is not JSON.", status=422,
+        ) from None
+
+
+def _application_payload(message: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The sender's own payload of a delivered mail: ``materialize_control`` keeps it under ``payload.payload``."""
+
+    envelope = message.get("payload") if isinstance(message.get("payload"), Mapping) else {}
+    inner = envelope.get("payload")
+    return inner if isinstance(inner, Mapping) else {}
+
+
+def _source_ref(message: Mapping[str, Any]) -> str:
+    payload = message.get("payload") if isinstance(message.get("payload"), Mapping) else {}
+    route = message.get("admitted_mail_route") if isinstance(message.get("admitted_mail_route"), Mapping) else {}
+    return str(payload.get("source_message_ref") or route.get("source_message_ref") or "")
+
+
+EXPERIMENT_RELAY_LOG_FILENAME = "experiment-relay.log"
+_EXPERIMENT_LOGGERS = (__name__, "project_board.client.experiment_relay")
+
+
+_SAFE_MESSAGE_REF = re.compile(r"^work:mail:[A-Za-z0-9][A-Za-z0-9:._-]{0,250}$")
+
+
+def _safe_message_ref(value: Any) -> str:
+    """A message ref fit for a log line: itself when it has the board's shape, else a fixed placeholder."""
+
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return text if _SAFE_MESSAGE_REF.match(text) else "(invalid)"
+
+
+def _experiment_reason(error: DomainError) -> str:
+    """The fixed sentence logged for a refusal: the experiment module's own fixed message, else a generic one."""
+
+    if str(error.code or "").startswith("work_relay_experiment_"):
+        return str(error)
+    return "The command was refused; nothing was written."
+
+
+def _worker_experiment_relay(
+    args: Any, *, path: Any, channel: Any, field: SharedFieldStore, identity: Any, project_id: str,
+    program: Callable[[Sequence[str]], Any] | None = None,
+) -> dict[str, Any]:
+    """W1067 (b): the send pass, or the write-back of one leased reply. See ``experiment_relay``.
+
+    Every decision is logged by the command itself, to ``logs/experiment-relay.log`` beside the host config (bounded
+    and rotated like the relay's own log, which only the relay process writes), whatever the caller configured. A
+    refusal that leaves the command is logged here with its code, step and safe ids unless its path logged it.
+    """
+
+    from . import relay_logging
+
+    handler = None
+    loggers = [logging.getLogger(name) for name in _EXPERIMENT_LOGGERS]
+    levels = [logger.level for logger in loggers]
+    if path:
+        handler = relay_logging.rotating_relay_handler(
+            relay_logging.relay_log_path(path).with_name(EXPERIMENT_RELAY_LOG_FILENAME))
+        for logger in loggers:
+            logger.addHandler(handler)
+            if logger.getEffectiveLevel() > logging.INFO:
+                logger.setLevel(logging.INFO)
+    message_ref = str(getattr(args, "message_ref", "") or "").strip()
+    try:
+        return _experiment_relay_command(args, path=path, channel=channel, field=field, identity=identity,
+                                         project_id=project_id, program=program)
+    except DomainError as refused:
+        if not getattr(refused, "experiment_logged", False):
+            logging.getLogger(__name__).info(
+                'experiment %s refused code=%s step=%s project=%s worker=%s message=%s reason="%s"',
+                "write-back" if message_ref else "send pass", refused.code,
+                "experiment.write_back" if message_ref else "experiment.send", project_id,
+                identity.worker_name, _safe_message_ref(message_ref), _experiment_reason(refused))
+        raise
+    finally:
+        if handler is not None:
+            for logger, level in zip(loggers, levels):
+                logger.removeHandler(handler)
+                logger.setLevel(level)
+            handler.close()
+
+
+def _experiment_relay_command(
+    args: Any, *, path: Any, channel: Any, field: SharedFieldStore, identity: Any, project_id: str,
+    program: Callable[[Sequence[str]], Any] | None = None,
+) -> dict[str, Any]:
+
+    import hashlib
+    import tempfile
+
+    from . import experiment_relay as relay
+
+    if not project_id:
+        raise DomainError("work_relay_experiment_project_required", "experiment-relay needs --project-ref.")
+    root = str(Path(args.root).expanduser().resolve())
+    program = program or _experiment_program(root, identity.worker_name)
+    me = identity.worker_name
+
+    def admission(request: Mapping[str, Any]) -> dict[str, Any]:
+        return field.mail_admission(project_id, sender=me, idempotency_key=relay.idempotency_key(request)) or {}
+
+    message_ref = str(args.message_ref or "").strip()
+    if not message_ref:
+        # The channel is checked once for the pass: a channel or host failure stops the pass, while a refusal of
+        # one request (its recipient, its admission) is reported for that request and the pass goes on.
+        if channel is not None:
+            _raise_if_channel_not_usable(path, channel, sending=True, idempotency_key="experiment-relay")
+            _raise_if_send_channel_reconnecting(path, me, idempotency_key="experiment-relay")
+        sends = _ExperimentSends(field, project_id, me)
+
+        def send(request, subject, body, key, attachment):
+            recipient = str(field.resolve_mail_recipient(project_id, str(request["to"]))["worker_name"])
+            with tempfile.TemporaryDirectory(prefix="pb-exp-") as folder:
+                file = Path(folder) / f"{request['kind']}-{request['correlation']}.json"
+                file.write_text(attachment, encoding="utf-8")
+                queued = field.enqueue_remote_mail(
+                    project_id, sender=me, recipient=recipient, kind="request",
+                    subject=subject, body=body, payload={}, correlation_id=str(request["correlation"]),
+                    idempotency_key=key, attachments=[{"path": str(file)}],
+                )
+            sends.record(key, str(queued.get("outbox_id") or ""))
+            return queued
+
+        admitted = lambda key: field.mail_admission(project_id, sender=me, idempotency_key=key) is not None  # noqa: E731
+        return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "send",
+                **relay.send_pass(program, send, admitted=admitted, held=sends.held,
+                                  context={"project": project_id, "worker": me})}
+    if not str(args.lease_id or "").strip():
+        raise DomainError("work_relay_experiment_lease_required", "--message-ref needs its --lease-id.")
+    message = field.read_worker_mail_lease(
+        project_id, worker_name=me, message_ref=message_ref, lease_id=args.lease_id,
+        lease_owner=identity.runtime_session_id,
+    )
+    envelope = {"kind": message.get("kind"), "sender": message.get("sender"),
+                "correlation_id": message.get("correlation_id"),
+                "request_ref": _application_payload(message).get(relay.REQUEST_REF_FIELD)}
+    # The envelope binds the reply to the request this agent sent before its attachment is read.
+    request = relay.bind_reply(program, envelope, sent_ref=lambda r: str(admission(r).get("message_ref") or ""))
+    log = logging.getLogger(__name__)
+
+    def decided(outcome: str, code: str, correlation: str, reason: str, *, step: str = "experiment.write_back") -> None:
+        # Every write-back decision logs its code, step, safe ids and the fixed reason the answer shows; never
+        # receipt fields, reply text or the package's output.
+        log.info('experiment write-back %s code=%s step=%s project=%s worker=%s message=%s correlation=%s reason="%s"',
+                 outcome, code, step, project_id, me, _safe_message_ref(message_ref), correlation, reason)
+
+    if request is None:
+        code = "work_relay_experiment_reply_without_open_request"
+        reason = "no open request with this correlation: the run holds its reply already"
+        decided("skipped", code, relay.safe_correlation(envelope.get("correlation_id")), reason)
+        return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
+                "message_ref": message_ref, "state": "skipped", "code": code,
+                "reason": reason,
+                "instruction": "Settle this lease; nothing was written."}
+    reply = _leased_json_attachment(field, project_id, identity, message, message_ref, args.lease_id, what="reply")
+    with tempfile.TemporaryDirectory(prefix="pb-exp-") as folder:
+        def write_receipt(receipt):
+            file = Path(folder) / "receipt.json"
+            file.write_text(json.dumps(receipt), encoding="utf-8")
+            return str(file)
+
+        try:
+            result = relay.apply_reply(program, request, reply, write_receipt=write_receipt)
+        except DomainError as refused:
+            if refused.code.startswith("work_relay_experiment_program_"):
+                # The package failed, timed out or could not start: no proof it refused the reply, nor that it did
+                # not store it. Reconcile before saying anything: written if the request is no longer open;
+                # otherwise the failure stands, the ops agent is not told to correct anything, and this lease stays
+                # for a later try.
+                # The request leaving the open list is not proof: another valid reply may have won. Only the
+                # package's stored reply decides: this reply (written), another one (already answered), or none
+                # readable (the original error stands).
+                stored = _stored_ops_reply(root, request)
+                if stored is None:
+                    decided("left for a later try", refused.code, str(request["correlation"]),
+                            _experiment_reason(refused), step="experiment.write_back.reconcile")
+                    refused.experiment_logged = True
+                    raise refused from None
+                clean = relay.checked_reply(request, reply)
+                same = stored.get("kind") == clean["kind"] and all(
+                    stored.get(name) == clean[name] for name in ("receipt", "reason") if name in clean)
+                code = ("work_relay_experiment_reply_reconciled_written" if same
+                        else "work_relay_experiment_reply_already_answered")
+                reason = ("The package stored this reply before it failed." if same else
+                          "The package holds another reply for this request.")
+                decided("reconciled", code, str(request["correlation"]), reason,
+                        step="experiment.write_back.reconcile")
+                return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
+                        "message_ref": message_ref, "state": "written" if same else "already_answered",
+                        "code": code, "reason": reason,
+                        "reconciled": True, "correlation": str(request["correlation"]),
+                        "request_kind": str(request["kind"]),
+                        **({} if same else {"stored_kind": str(stored.get("kind") or "")}),
+                        "instruction": ("Settle this lease now; the run holds this reply." if same else
+                                        "Settle this lease; the run holds another reply for this request.")}
+            # The bound ops agent is told why (a fixed code, and sanitized paths for a secret), once per reply mail.
+            # The request stays open, so a corrected reply (a new send, by its content) can still be written.
+            fields = list((refused.details or {}).get("fields") or []) if refused.code == relay.SECRET_CODE else []
+            what = (
+                "these fields carry or name a secret: " + ", ".join(fields)
+                + ". A receipt names references only (the host, the instance id, URLs, the path of a secret file "
+                "you keep, secret names)"
+                if fields else f"it was refused with {refused.code}"
+            )
+            told = field.enqueue_remote_mail(
+                project_id, sender=me, recipient=str(request["to"]).lower(), kind="reply",
+                subject=f"Refused: {relay.reply_subject(request, 'reply')}",
+                body=(
+                    f"Your reply was not written to the run: {what}. Send a corrected reply with "
+                    "pb worker experiment-reply; the request is still open."
+                ),
+                payload={}, correlation_id=str(request["correlation"]), reply_to=message_ref,
+                idempotency_key="exp-refused-" + hashlib.sha256(message_ref.encode("utf-8")).hexdigest()[:32],
+            )
+            decided("refused, sender told", refused.code, str(request["correlation"]), _experiment_reason(refused))
+            told_error = DomainError(
+                refused.code, str(refused), status=422,
+                details={**(refused.details or {}), "told": str(told.get("message_ref") or "")},
+            )
+            told_error.experiment_logged = True
+            raise told_error from None
+    code, reason = "work_relay_experiment_reply_written", "The run holds this reply."
+    decided("written", code, str(request["correlation"]), reason)
+    return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
+            "message_ref": message_ref, **result, "code": code, "reason": reason,
+            "instruction": "Settle this lease now; the run holds the reply."}
+
+
+def _stored_ops_reply(root: str, request: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The reply the package stored for this request, validated as the package itself would, or None.
+
+    Read only to reconcile an uncertain package write. Only the exact scoped record counts: the runner keeps a
+    request's reply at ``asks/<its experiment, the plan scope>/provision/<correlation>.reply.json``
+    (runner/opsagent.go, ``StoreRelay.Reply``). Every path part must be a real folder or file (no symlink), the file
+    regular and at most 1 MiB, the record of schema ``project-mgmt.provision-reply/v1`` with this exact correlation,
+    and a kind and body valid for this request. Anything else is no proof (None), so the original error stands.
+    """
+
+    import stat as stat_module
+
+    from . import experiment_relay as relay
+
+    scope = str(request.get("experiment") or "")
+    correlation = str(request.get("correlation") or "")
+    if not relay._SAFE_ID.match(scope) or not relay._SAFE_ID.match(correlation):
+        return None
+    limit = 1024 * 1024
+    # Opened part by part, each relative to the folder opened before it and never through a link, so the file
+    # checked is the file read; the read itself is capped on that same handle.
+    folders: list[int] = []
+    try:
+        folders.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
+        for part in ("asks", scope, "provision"):
+            folders.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folders[-1]))
+        # Non-blocking, so a named pipe in its place cannot hold the open before the regular-file check; for a
+        # regular file the flag changes nothing about the read.
+        handle = os.open(f"{correlation}.reply.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=folders[-1])
+        try:
+            if not stat_module.S_ISREG(os.fstat(handle).st_mode):
+                return None
+            data = b""
+            while len(data) <= limit:
+                chunk = os.read(handle, limit + 1 - len(data))
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(handle)
+    except OSError:
+        return None
+    finally:
+        for folder in reversed(folders):
+            os.close(folder)
+    if len(data) > limit:
+        return None
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(value, dict) or value.get("schema") != relay.REPLY_SCHEMA:
+        return None
+    if str(value.get("correlation") or "") != correlation:
+        return None
+    try:
+        return relay.checked_reply(request, value)  # the kind and its body, as this request allows them
+    except DomainError:
+        return None
+
+
+class _ExperimentSends:
+    """W1067 (b): which experiment requests this agent mailed, and which the board refused, per project.
+
+    A refusal releases the key, so the next pass would mail the same request again at once and, refused every time,
+    it would take the pass's budget forever. A request whose last mail the board refused is held back with a
+    growing wait (15 min, doubling, at most 6 h). Kept beside the field's other local state.
+    """
+
+    FIRST_WAIT_SECONDS = 15 * 60
+    MAX_WAIT_SECONDS = 6 * 3600
+
+    def __init__(self, field: SharedFieldStore, project_id: str, sender: str) -> None:
+        from .io import component
+
+        self.field, self.project_id, self.sender = field, project_id, sender
+        # Scoped like admission: per project and per sender (several agents share a host's field, and two running
+        # the same plan make the same correlations). Every update is a locked read and write of this one file.
+        self.path = (Path(field.control) / "experiment-relay" / component(project_id, field="project_id")
+                     / f"{component(sender, field='sender').lower()}.json")
+        self.lock = self.path.with_suffix(".lock")
+
+    def _load(self) -> dict[str, Any]:
+        try:
+            value = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _save(self, value: Mapping[str, Any]) -> None:
+        from .io import atomic_write_json
+
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write_json(self.path, dict(value))
+
+    def record(self, key: str, outbox_id: str) -> None:
+        from .io import exclusive_lock
+
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with exclusive_lock(self.lock):
+            state = self._load()
+            entry = dict(state.get(key) or {})
+            entry.update(outbox_id=outbox_id, sent_at=utc_now())
+            state[key] = entry
+            self._save(state)
+
+    def held(self, key: str) -> str:
+        from .io import exclusive_lock
+
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with exclusive_lock(self.lock):
+            return self._held(key)
+
+    def _held(self, key: str) -> str:
+        from ..contract.refs import make_ref
+        from .io import parse_utc
+
+        state = self._load()
+        entry = dict(state.get(key) or {})
+        outbox_id = str(entry.get("outbox_id") or "")
+        if not outbox_id:
+            return ""
+        if entry.get("refused_outbox_id") != outbox_id:
+            settled = self.field._outbox.find_settled(
+                outbox_id, worker_name=self.sender, project_ref=make_ref("project", self.project_id))
+            if settled is None or settled[1] not in {"refused", "ignored"}:
+                return ""
+            entry.update(refused_outbox_id=outbox_id, refusals=int(entry.get("refusals") or 0) + 1,
+                         refused_at=utc_now())
+            state[key] = entry
+            self._save(state)
+        wait = min(self.FIRST_WAIT_SECONDS * 2 ** (int(entry.get("refusals") or 1) - 1), self.MAX_WAIT_SECONDS)
+        if (datetime.now(timezone.utc) - parse_utc(str(entry.get("refused_at") or utc_now()))).total_seconds() < wait:
+            return "work_relay_experiment_request_refused_by_board"
+        return ""
+
+
+def _worker_experiment_reply(
+    args: Any, *, path: Any, channel: Any, field: SharedFieldStore, identity: Any, project_id: str,
+) -> dict[str, Any]:
+    """W1067 (b), the ops agent's side: answer one leased experiment request, checked before it is queued."""
+
+    import tempfile
+
+    from . import experiment_relay as relay
+
+    if not project_id:
+        raise DomainError("work_relay_experiment_project_required", "experiment-reply needs --project-ref.")
+    me = identity.worker_name
+    message_ref = str(args.message_ref or "").strip()
+    message = field.read_worker_mail_lease(
+        project_id, worker_name=me, message_ref=message_ref, lease_id=args.lease_id,
+        lease_owner=identity.runtime_session_id,
+    )
+    if str(message.get("kind") or "") != "request":
+        raise DomainError("work_relay_experiment_request_invalid", "Only a request mail is answered this way.",
+                          status=409, details={"field": "kind"})
+    request = _leased_json_attachment(field, project_id, identity, message, message_ref, args.lease_id,
+                                      what="request")
+    bad = relay.request_problem(request) if isinstance(request, Mapping) else "schema"
+    if bad:
+        raise DomainError("work_relay_experiment_request_invalid", "The attached request is malformed.",
+                          status=422, details={"field": bad})
+    if str(request["to"]).strip().lower() != me.lower():
+        raise DomainError("work_relay_experiment_request_invalid", "The request is addressed to another ops agent.",
+                          status=409, details={"field": "to"})
+    if str(message.get("correlation_id") or "") != str(request["correlation"]):
+        raise DomainError("work_relay_experiment_request_invalid",
+                          "The mail's correlation differs from its request's.", status=409,
+                          details={"field": "correlation"})
+    source_ref = _source_ref(message)
+    if not source_ref:
+        raise DomainError("work_relay_experiment_request_invalid", "The request mail names no source ref.",
+                          status=409, details={"field": "source_message_ref"})
+    try:
+        reply = json.loads(Path(args.reply_file).expanduser().read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise DomainError("work_relay_experiment_reply_invalid", "--reply-file is not a JSON file.",
+                          status=422) from None
+    clean = relay.checked_reply(request, reply)  # secrets and bad receipts are refused here, before queueing
+    key = relay.reply_key(request, source_ref, clean)
+    if channel is not None:
+        _raise_if_channel_not_usable(path, channel, sending=True, idempotency_key=key)
+        _raise_if_send_channel_reconnecting(path, me, idempotency_key=key)
+    with tempfile.TemporaryDirectory(prefix="pb-exp-") as folder:
+        file = Path(folder) / f"{clean['kind']}-{request['correlation']}.json"
+        file.write_text(json.dumps(clean, indent=2, sort_keys=True), encoding="utf-8")
+        queued = field.enqueue_remote_mail(
+            project_id, sender=me, recipient=str(message.get("sender") or ""), kind="reply",
+            subject=relay.reply_subject(request, clean["kind"]),
+            body=f"{clean['kind'].upper()} for {relay.reply_subject(request, clean['kind']).split(' ', 1)[1]}; "
+                 "the checked reply is attached.",
+            payload={relay.REQUEST_REF_FIELD: source_ref}, correlation_id=str(request["correlation"]),
+            reply_to=message_ref, idempotency_key=key, attachments=[{"path": str(file)}],
+        )
+    return {"schema": "problem-board.worker.experiment-reply.v1", "correlation": str(request["correlation"]),
+            "kind": clean["kind"], "message_ref": str(queued.get("message_ref") or ""),
+            "instruction": "Settle the request's lease once its instance is provisioned, extended or released."}
+
+
+
 def _worker_item_attachment_list(args: Any) -> dict[str, Any]:
     """One page of an item's files by name and file ref.
 
@@ -7106,6 +7645,14 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "outcomes": ["acknowledged", "refused", "obsolete"],
             },
         }
+    if args.worker_command == "experiment-reply":
+        return _worker_experiment_reply(
+            args, path=path, channel=channel, field=field, identity=identity, project_id=project_id
+        )
+    if args.worker_command == "experiment-relay":
+        return _worker_experiment_relay(
+            args, path=path, channel=channel, field=field, identity=identity, project_id=project_id
+        )
     if args.worker_command == "attachment-read":
         return field.read_worker_mail_attachment(
             _leased_message_project(field, identity, args, project_id),
