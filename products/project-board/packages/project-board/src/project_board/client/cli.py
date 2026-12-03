@@ -7288,6 +7288,10 @@ def _worker_command(args: Any) -> dict[str, Any]:
             work_ref=args.work_ref,
             backlog=args.backlog,
         )
+        # W1116: a further project whose own Card the relay cannot connect gets no mail; receive says so.
+        unavailable = list((channel_status(path, identity.worker_name) or {}).get("project_cards_unavailable") or [])
+        if unavailable:
+            received = {**received, "project_cards_unavailable": unavailable}
         return _with_project_files_signals(received, config, field, identity)
     if args.worker_command == "backlog-mark":
         if args.clear:
@@ -7508,6 +7512,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
             "last_success_at": str(status.get("last_success_at") or ""),
             "last_outcome": str(status.get("last_outcome") or ""),
             "last_code": str(status.get("last_code") or ""),
+            "project_cards_unavailable": list(status.get("project_cards_unavailable") or []),
             "recorded_at": str(status.get("recorded_at") or ""),
             "backoff": (
                 {
