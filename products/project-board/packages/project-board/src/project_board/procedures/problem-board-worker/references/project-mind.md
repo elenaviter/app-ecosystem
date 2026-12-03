@@ -3,7 +3,7 @@ id: project-board.worker-reference.project-mind
 title: Work Through The Project Mind
 summary: Enter the project's maintained index, find resources on its product tree, and hand changes back to their one owning home.
 tags: [procedure, problem-board, knowledge, project-mind]
-keywords: [Project Core, Project Mind, read-first, context view, skills, product tree, mind map, resource filters, keeper, one home, journal binding, core_unreadable, core_instructions_missing]
+keywords: [Project Mind, Project Mind, read-first, context view, skills, product tree, mind map, resource filters, keeper, one home, journal binding, core_unreadable, core_instructions_missing]
 see_also:
   - knowledge-keeper.md
   - journaling.md
@@ -17,7 +17,7 @@ or setting up a project's knowledge. **The project's Mind is the index of where
 its resources are.** Its product tree locates knowledge, concepts, skills,
 procedures, tests, documentation, operations, project data and the journal route.
 Keep one editable home for each thing. Current client fields and program/package
-identifiers still use Core names until their coordinated compatibility transition;
+identifiers still use Mind names until their coordinated compatibility transition;
 do not rename them or a saved location as a documentation shortcut.
 
 ## Enter the actual project source
