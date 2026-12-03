@@ -7544,7 +7544,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
         return _knowledge_migrate(args, config, field, identity)
     if args.worker_command == "context":
         context = _worker_project_context(
-            config, field, str(args.project_ref), channel=config.worker(identity)
+            config, field, str(args.project_ref), channel=config.worker(identity), args=args
         )
         # W370: reading the context is reading the project files; receive
         # names what changes after this.
@@ -8463,8 +8463,12 @@ def _worker_project_context(
     project_ref: str,
     *,
     channel: Any = None,
+    args: Any = None,
 ) -> dict[str, Any]:
     """Where this worker's project stands on this host: its team first, then its journal (W304 finding 39).
+
+    ``args`` (the command's) gives the owner's GitHub key session that reads the project's Core (W1082 track B);
+    without it a Core location shows ``core_view_context_unresolved``.
 
     A just-linked agent could not see its coordinator or teammates: the
     command returned only the journal, and failed when the journal was not
@@ -8573,8 +8577,8 @@ def _worker_project_context(
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
     rules = (_project_files_block(
         workspace, channel, parsed.object_id, files, knowledge=knowledge, knowledge_fields=files_fields,
-        core_context=_core_context_resolver(args, workspace, parsed.object_id, knowledge,
-                                            repositories.get("repositories") or []),
+        core_context=(_core_context_resolver(args, workspace, parsed.object_id, knowledge,
+                                             repositories.get("repositories") or []) if args is not None else None),
     ) if on_host else {})
     if files.get("known"):
         card_fields: dict[str, Any] = {"project_card": "known", "project_goal": files["goal"]}
