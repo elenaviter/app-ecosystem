@@ -96,7 +96,7 @@ These pages are what the procedures lean on when a person or an agent sets up
 and operates a machine:
 
 - [Docker test fixture volume cleanup](fixture-volume-cleanup.md) explains
-  how to review a local cleanup plan and record its results on the Board.
+  how to preview local test-fixture volumes and inspect the saved plan.
 - [Topology and flows](topology-and-flows.md): what runs on each machine and
   in the deployment, how a command reaches one coding-agent session and how its
   reply returns, heartbeats, Git handoff, and authority changes.
