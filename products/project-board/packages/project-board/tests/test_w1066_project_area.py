@@ -159,17 +159,18 @@ def test_a_package_not_readable_here_is_one_line_and_never_the_card(tmp_path, st
     assert f"(`{state}`, core_unreadable)" in text and words in text and "@apps/" not in text
 
 
-def test_a_present_package_without_a_project_area_writes_no_block_review_f2(tmp_path):
-    """A new project (its card never listed files): a package here but no project area yet; "and in case of new
-    project even NONE" (operator, 2026-10-13)."""
+def test_a_configured_core_without_instructions_is_coded_even_for_a_new_project(tmp_path):
+    """Contract review of track B, F1 (A's contract, adopting-the-package.md section 4): a configured Core with no
+    instructions is a visible coded failure at files revision 0 too; this replaces W1066 review F2's empty block for
+    a configured Core. Only an unset Core keeps writing nothing (the next test)."""
     workspace = _workspace(tmp_path)
     _package(workspace, instructions=False)
     (workspace / "AGENTS.md").write_text("# Mine\n", encoding="utf-8")
     state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=0), knowledge=_knowledge(),
                                  knowledge_fields={"knowledge_state": "present"}, core_context=_view(workspace))
-    assert state["state"] == "none"
-    assert (workspace / "AGENTS.md").read_text(encoding="utf-8") == "# Mine\n"
-    assert not (workspace / "CLAUDE.md").exists()
+    assert state["state"] == "written"
+    text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert text.startswith("# Mine\n") and "(core_instructions_missing)" in text
 
 
 @pytest.mark.parametrize("state", ["present", "elsewhere"])
@@ -236,12 +237,13 @@ def test_the_knowledge_is_read_under_data_never_at_the_project_root(tmp_path):
 
 
 
+@pytest.mark.parametrize("revision", [0, 5])
 @pytest.mark.parametrize(("data", "code", "step"), [
     (True, "core_instructions_missing", "migrate the project's Card files"),
     (False, "core_not_initialized", "initialize the Core first"),
 ])
 def test_retired_card_files_and_a_core_without_instructions_is_a_visible_coded_failure(tmp_path, caplog, data,
-                                                                                       code, step):
+                                                                                       code, step, revision):
     """W1082 track B (A's contract): once the card's files are retired, a configured Core without instructions is
     never a silent empty block; it names the step that is missing, and the log names its code."""
 
@@ -253,7 +255,7 @@ def test_retired_card_files_and_a_core_without_instructions_is_a_visible_coded_f
         _package(workspace, instructions=False)
     else:
         (workspace / "apps" / "projects" / "demo").mkdir(parents=True)
-    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=5), knowledge=_knowledge(),
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=revision), knowledge=_knowledge(),
                                  knowledge_fields={"knowledge_state": "present"}, core_context=_view(workspace))
     assert state["state"] == "written" and state["source"] == "package"
     text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
@@ -262,8 +264,9 @@ def test_retired_card_files_and_a_core_without_instructions_is_a_visible_coded_f
                for r in caplog.records)
 
 
-def test_an_unset_core_stays_the_legacy_flow_with_no_block(tmp_path):
+@pytest.mark.parametrize("revision", [0, 5])
+def test_an_unset_core_stays_the_legacy_flow_with_no_block(tmp_path, revision):
     workspace = _workspace(tmp_path)
-    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=5), knowledge=_knowledge(),
+    state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=revision), knowledge=_knowledge(),
                                  knowledge_fields={"knowledge_state": "unset"})
     assert state["state"] == "none" and not (workspace / "AGENTS.md").exists()

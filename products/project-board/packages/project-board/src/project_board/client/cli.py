@@ -8857,13 +8857,11 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                                                                commit=view.commit, branch=view.branch),
                                           *render_skills(links)])
                         skills_linked = True
-                    elif not int(files.get("files_revision") or 0):
-                        # A new project that never listed files and has no project area yet: no block
-                        # (operator, 2026-10-13: "and in case of new project even NONE").
-                        body = ""
                     else:
-                        # A's contract: the card's files were retired but the Core holds no instructions, so the
-                        # agents would silently work without them. Say which step is missing.
+                        # A's contract (adopting-the-package.md, section 4): a configured Core without instructions
+                        # is a visible coded failure whatever the card's files revision, so the agents never
+                        # silently work without them; only an unset Core writes no block (the operator's "and in
+                        # case of new project even NONE", 2026-10-13, for a project with nothing configured).
                         code = "core_instructions_missing" if view.data_root.is_dir() else "core_not_initialized"
                         body = render_package_uninitialized_body(location=location, code=code)
             else:
