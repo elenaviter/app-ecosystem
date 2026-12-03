@@ -6508,6 +6508,9 @@ class _ChannelSession:
     # W1116: each further project's own exit stack, so a replaced Card is closed at once (the parent's callback
     # for it is then a no-op).
     project_stacks: dict[str, AsyncExitStack] = field(default_factory=dict)
+    # W1116 (review of #1060): closes of replaced project Cards, owned by the session so that cancelling the
+    # repair never interrupts one; the session joins them before its own stack closes.
+    project_closes: set[asyncio.Task[Any]] = field(default_factory=set)
 
     async def aclose(self) -> None:
         try:
@@ -7733,6 +7736,28 @@ class ProblemBoardRelaySupervisor:
             return None
         return client, own_stack
 
+    def _spawn_project_close(
+        self, session: Any, channel: WorkerChannelConfig, project_ref: str, stack: AsyncExitStack,
+    ) -> asyncio.Task[Any]:
+        """Close one project Card's stack in a task the session owns (review of #1060).
+
+        AsyncExitStack consumes a callback before awaiting it, and the Data Bus client marks itself closed
+        before its own awaits, so an interrupted close could never be retried: the close must outlive a
+        cancelled repair. The session joins these tasks before its own stack closes.
+        """
+
+        closes = getattr(session, "project_closes", None)
+        if closes is None:
+            closes = set()
+            try:
+                session.project_closes = closes
+            except AttributeError:
+                pass
+        task = asyncio.get_running_loop().create_task(self._close_project_stack(channel, project_ref, stack))
+        closes.add(task)
+        task.add_done_callback(closes.discard)
+        return task
+
     async def _close_project_stack(self, channel: WorkerChannelConfig, project_ref: str, stack: AsyncExitStack) -> None:
         try:
             await asyncio.wait_for(stack.aclose(), timeout=PROJECT_CARD_OPEN_SECONDS)
@@ -7795,7 +7820,7 @@ class ProblemBoardRelaySupervisor:
                 adapter_clients.pop(ref, None)
                 stale = getattr(session, "project_stacks", {}).pop(ref, None)
                 if stale is not None:
-                    await self._close_project_stack(channel, ref, stale)
+                    await asyncio.shield(self._spawn_project_close(session, channel, ref, stale))
                 logger.warning(
                     "Problem Board project Card dropped worker=%s project=%s code=work_relay_project_card_unavailable "
                     "cause=down",
@@ -7829,7 +7854,7 @@ class ProblemBoardRelaySupervisor:
             if result is not None and (getattr(session, "closing", False)
                                        or getattr(self, "_sessions", {}).get(channel.worker_name, session) is not session):
                 # Review of #1060: the session was replaced or is closing while the Card opened; never register on it.
-                await self._close_project_stack(channel, ref, result[1])
+                await asyncio.shield(self._spawn_project_close(session, channel, ref, result[1]))
                 return
             if result is not None:
                 client, own_stack = result
@@ -8508,6 +8533,10 @@ class ProblemBoardRelaySupervisor:
         if repair is not None and not repair.done() and repair is not asyncio.current_task():
             repair.cancel()
             await asyncio.gather(repair, return_exceptions=True)
+        # Review of #1060: a project Card close the repair started is joined, never cut short.
+        closes = list(getattr(session, "project_closes", ()) or ())
+        if closes:
+            await asyncio.gather(*closes, return_exceptions=True)
         # A drain beside the cycle may be using this session's client. Closing
         # marks the session so no new drain starts; the running one finishes
         # its request and writes the response before the client closes.

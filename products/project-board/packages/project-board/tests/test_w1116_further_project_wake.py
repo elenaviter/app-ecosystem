@@ -432,3 +432,51 @@ async def test_a_failed_opens_backoff_starts_when_the_attempt_ends(monkeypatch):
     await supervisor._repair_project_clients(SimpleNamespace(), channel, session)  # noqa: SLF001
     due, attempt = supervisor._project_card_retries["w"][PROJECT_REF]  # noqa: SLF001
     assert attempt == 2 and due == 1050.0 + relay.PROJECT_CARD_RETRY_SECONDS[2]
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_repair_mid_close_never_cuts_the_close_short(monkeypatch):
+    """Review of #1060: AsyncExitStack consumes a callback before awaiting it, so an interrupted close is lost.
+
+    The repair is cancelled (as _drop_session does) while a down Card's close is in flight; the close, owned by
+    the session, still completes exactly once, and the parent's later close is a no-op.
+    """
+
+    supervisor = relay.ProblemBoardRelaySupervisor.__new__(relay.ProblemBoardRelaySupervisor)
+    supervisor._project_card_retries = {"w": {PROJECT_REF: (10**9, 1)}}  # noqa: SLF001 - no reopen in this test
+    started, release, closed = asyncio.Event(), asyncio.Event(), []
+
+    async def blocking_close():
+        started.set()
+        await release.wait()
+        closed.append("down")
+
+    stale = AsyncExitStack()
+    stale.push_async_callback(blocking_close)
+    parent = AsyncExitStack()
+    parent.push_async_callback(stale.aclose)
+    down = SimpleNamespace(connected=False)
+    session = SimpleNamespace(project_clients={PROJECT_REF: down}, adapter=SimpleNamespace(project_clients={}),
+                              stack=parent, replacement_epoch=1, project_stacks={PROJECT_REF: stale},
+                              project_closes=set(), closing=False)
+    channel = SimpleNamespace(worker_name="w", project_profiles={PROJECT_REF: "p1"})
+    repair = asyncio.get_running_loop().create_task(
+        supervisor._repair_project_clients(SimpleNamespace(), channel, session))  # noqa: SLF001
+    await asyncio.wait_for(started.wait(), 2.0)
+    repair.cancel()  # the session is being dropped
+    await asyncio.gather(repair, return_exceptions=True)
+    assert closed == [] and len(session.project_closes) == 1, "the close is still running, owned by the session"
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*session.project_closes), 2.0)
+    assert closed == ["down"]
+    await parent.aclose()
+    assert closed == ["down"], "closed exactly once"
+
+
+def test_dropping_a_session_joins_its_project_card_closes_after_cancelling_the_repair():
+    import inspect
+
+    drop = inspect.getsource(relay.ProblemBoardRelaySupervisor._drop_session)  # noqa: SLF001
+    cancel = drop.index("repair.cancel()")
+    join = drop.index('closes = list(getattr(session, "project_closes", ()) or ())')
+    assert cancel < join < drop.index("await asyncio.gather(*closes, return_exceptions=True)")
