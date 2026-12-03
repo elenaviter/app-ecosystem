@@ -108,6 +108,7 @@ from .relay_faults import (
     LOSE_REPLY_CODE,
     LOSE_REPLY_MODE,
     consume_relay_fault,
+    consume_relay_fault_after,
     pending_relay_faults,
     relay_fault_may_be_armed,
 )
@@ -526,44 +527,60 @@ class ReceiptPending(DomainError):
     """The board admitted the request and has not settled it yet (W574)."""
 
 
-class _ReplyDropped(Exception):
-    """The relay discarded a reply on a host operator's lose_reply fault (W574)."""
-
-
-def _drop_reply_and_defer(
+def _complete_or_drop_reply(
     queue: Any,
     request: Mapping[str, Any],
+    result: Mapping[str, Any],
     config_path: Path,
     worker_name: str,
-) -> dict[str, Any] | None:
-    """Take an armed lose_reply fault and defer the request as unknown, together.
+) -> dict[str, Any]:
+    """One store-thread step: drop the answer on an armed lose_reply fault, else complete (W574).
 
-    Runs in the channel's store thread as one call. The request must still
-    hold its lease, or the fault stays armed and the answer is delivered. The
-    fault is taken only with the request's unknown outcome recorded right
-    after it in the same call, so a reclaimed request always enters receipt
-    recovery.
+    The request is deferred as an unknown outcome first, under the fault
+    lock and through ``defer_after_unknown``, which checks this exact lease
+    under the queue's lock; only then is the fault record removed. So a
+    replaced lease or a failed queue write leaves the fault armed, and the
+    answer is completed here instead (a lost lease raises as for any
+    completion). Once the deferral is durable the answer is never completed,
+    even if removing the fault fails: the next drain settles the request by
+    its receipt.
     """
 
-    if not queue.holds(worker_name=worker_name, request_id=str(request.get("request_id") or "")):
-        return None
-    injected = consume_relay_fault(config_path, worker_name=worker_name, mode=LOSE_REPLY_MODE)
-    if injected is None:
-        return None
-    queue.defer_after_unknown(
-        request,
-        error=DomainError(
-            LOSE_REPLY_CODE,
-            "A host operator injected one lost reply after the board answered, for live acceptance.",
-            status=504,
-            details={
-                "fault_id": str(injected["fault_id"]),
-                "worker_name": worker_name,
-                "source": "host_operator_live_acceptance",
-            },
-        ),
-    )
-    return injected
+    deferred = False
+
+    def defer_first(record: Mapping[str, Any]) -> None:
+        nonlocal deferred
+        queue.defer_after_unknown(
+            request,
+            error=DomainError(
+                LOSE_REPLY_CODE,
+                "A host operator injected one lost reply after the board answered, for live acceptance.",
+                status=504,
+                details={
+                    "fault_id": str(record.get("fault_id") or ""),
+                    "worker_name": worker_name,
+                    "source": "host_operator_live_acceptance",
+                },
+            ),
+        )
+        deferred = True
+
+    fault: dict[str, Any] | None = None
+    check_error = ""
+    try:
+        fault = consume_relay_fault_after(
+            config_path, worker_name=worker_name, mode=LOSE_REPLY_MODE, before=defer_first,
+        )
+    except DomainError as exc:
+        if exc.code == COORDINATE_LEASE_LOST:
+            raise
+        check_error = exc.code
+    except Exception as exc:  # noqa: BLE001 - the board's answer is kept
+        check_error = type(exc).__name__
+    if deferred:
+        return {"dropped": True, "fault": fault, "check_error": check_error}
+    queue.complete(request, result=dict(result))
+    return {"dropped": False, "fault": None, "check_error": check_error}
 
 
 async def _settle_unknown_by_receipt(
@@ -8789,6 +8806,9 @@ class ProblemBoardRelaySupervisor:
         for request in requests:
             request_scope.enter(str(request.get("request_id") or ""))
             relay_started = time.monotonic()
+            # W574: only a fresh send's answer may meet a lose_reply fault.
+            fresh_send = False
+            arguments: Mapping[str, Any] = {}
             governed_action_seconds = 0.0
             outcome = "refused"
             queue_window = _coordinate_queue_window(request)
@@ -8950,10 +8970,7 @@ class ProblemBoardRelaySupervisor:
                                 **arguments,
                                 transport_request_id=str(request.get("request_id") or ""),
                             )
-                            if await self._lose_reply_if_armed(
-                                channel, request, arguments, queue, store_executor
-                            ):
-                                raise _ReplyDropped()
+                            fresh_send = True
                     finally:
                         governed_action_seconds = time.monotonic() - action_started
                 if not isinstance(result, Mapping):
@@ -8962,11 +8979,6 @@ class ProblemBoardRelaySupervisor:
                         "The governed operation returned no response object.",
                         status=502,
                     )
-            except _ReplyDropped:
-                # W574: the reply was discarded and the request already
-                # deferred as an unknown outcome, in one store-thread step.
-                counts["deferred"] += 1
-                outcome = "outcome_unknown_deferred"
             except Exception as exc:  # noqa: BLE001 - becomes a bounded response
                 if (
                     isinstance(exc, DomainError)
@@ -8999,15 +9011,20 @@ class ProblemBoardRelaySupervisor:
                     outcome = "refused"
             else:
                 try:
-                    await run_off_loop(
-                        queue.complete, request, result=dict(result), executor=store_executor
+                    dropped = await self._complete_or_lose_reply(
+                        channel, request, arguments, dict(result), queue, store_executor,
+                        fresh_send=fresh_send,
                     )
                 except DomainError as exc:
                     if exc.code == COORDINATE_LEASE_LOST:
                         continue
                     raise
-                counts["completed"] += 1
-                outcome = "completed"
+                if dropped:
+                    counts["deferred"] += 1
+                    outcome = "outcome_unknown_deferred"
+                else:
+                    counts["completed"] += 1
+                    outcome = "completed"
             log_stages(
                 request,
                 outcome=outcome,
@@ -9017,67 +9034,73 @@ class ProblemBoardRelaySupervisor:
             )
         return counts
 
-    async def _lose_reply_if_armed(
+    async def _complete_or_lose_reply(
         self,
         channel: WorkerChannelConfig,
         request: Mapping[str, Any],
         arguments: Mapping[str, Any],
+        result: dict[str, Any],
         queue: Any,
         store_executor: Any,
+        *,
+        fresh_send: bool,
     ) -> bool:
-        """Discard this reply when a host operator armed one lost reply (W574).
+        """Complete the request with the board's answer, or drop it on a lose_reply fault (W574).
 
-        True when the reply was discarded and the request deferred as an
-        unknown outcome; the next drain settles it by operation.receipt.get,
-        never by a resend. Only a keyed mutation's first answer qualifies: a
-        read, a keyless mutation or the receipt read leaves the fault armed.
+        Returns True when the answer was discarded and the request deferred as
+        an unknown outcome; the next drain settles it by operation.receipt.get,
+        never by a resend. Only a fresh send of a keyed mutation qualifies: a
+        read, a keyless mutation, the receipt read and a receipt-settled answer
+        complete as always.
 
-        The board has already answered, so nothing here may cost that answer:
-        with no fault file this is one existence check, and a failure of the
-        check is logged and the board's answer kept. Taking the fault and
-        deferring the request run as one store-thread call, which a
-        cancellation waits for (run_off_loop), so the request is never left
-        holding a consumed fault without its unknown outcome recorded.
+        Either way this is exactly one store-thread call, as the plain
+        completion was, and a cancellation waits for it (run_off_loop): the
+        fault step adds no await between the answer and its recording. With no
+        fault file the call is the plain completion.
         """
 
         action = str(arguments.get("action") or "")
         payload = arguments.get("payload") if isinstance(arguments.get("payload"), Mapping) else {}
-        if (
-            operation_is_read(action)
-            or action == RECEIPT_READ_OPERATION
-            or not str(payload.get("idempotency_key") or "").strip()
-        ):
-            return False
+        eligible = (
+            fresh_send
+            and not operation_is_read(action)
+            and action != RECEIPT_READ_OPERATION
+            and bool(str(payload.get("idempotency_key") or "").strip())
+        )
         try:
-            if not relay_fault_may_be_armed(self.config_path, worker_name=channel.worker_name):
-                return False
-            injected = await run_off_loop(
-                _drop_reply_and_defer,
-                queue,
-                request,
-                self.config_path,
-                channel.worker_name,
-                executor=store_executor,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the board's answer is kept
+            armed = eligible and relay_fault_may_be_armed(self.config_path, worker_name=channel.worker_name)
+        except Exception:  # noqa: BLE001 - the board's answer is kept
+            armed = False
+        if not armed:
+            await run_off_loop(queue.complete, request, result=result, executor=store_executor)
+            return False
+        outcome = await run_off_loop(
+            _complete_or_drop_reply,
+            queue,
+            request,
+            result,
+            self.config_path,
+            channel.worker_name,
+            executor=store_executor,
+        )
+        failure = outcome.get("check_error")
+        if failure:
             logger.warning(
                 "Problem Board relay lose-reply check failed code=work_relay_fault_check_failed "
-                "worker=%s request_id=%s operation=%s error=%s; the board's reply is kept",
+                "worker=%s request_id=%s operation=%s error=%s; %s",
                 channel.worker_name,
                 str(request.get("request_id") or ""),
                 action,
-                getattr(exc, "code", type(exc).__name__),
+                failure,
+                "the request was already deferred" if outcome["dropped"] else "the board's reply is kept",
             )
-            return False
-        if injected is None:
+        if not outcome["dropped"]:
             return False
         logger.warning(
             "Problem Board relay discarded a reply for live acceptance code=%s "
             "fault_id=%s worker=%s request_id=%s operation=%s",
             LOSE_REPLY_CODE,
-            str(injected["fault_id"]),
+            str((outcome.get("fault") or {}).get("fault_id") or ""),
             channel.worker_name,
             str(request.get("request_id") or ""),
             action,

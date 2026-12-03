@@ -188,7 +188,7 @@ def test_a_failing_fault_check_keeps_the_board_answer(tmp_path, monkeypatch, cap
     def broken(*_args, **_kwargs):
         raise PermissionError("synthetic: fault store unreadable")
 
-    monkeypatch.setattr(relay, "consume_relay_fault", broken)
+    monkeypatch.setattr(relay, "consume_relay_fault_after", broken)
 
     async def scenario():
         request = submit_request(queue, channel, action="plan.item.update", payload=KEYED)
@@ -214,7 +214,7 @@ def test_with_no_fault_armed_the_fault_store_is_not_touched(tmp_path, monkeypatc
     queue = CoordinateQueue(host.field_root)
     _board_with_a_ledger(client)
     touched: list = []
-    monkeypatch.setattr(relay, "consume_relay_fault", lambda *a, **k: touched.append(k) or None)
+    monkeypatch.setattr(relay, "consume_relay_fault_after", lambda *a, **k: touched.append(k) or None)
 
     async def scenario():
         request = submit_request(queue, channel, action="plan.item.update", payload=KEYED)
@@ -247,7 +247,7 @@ def test_a_cancelled_drain_after_the_fault_is_taken_still_settles_by_receipt(tmp
     )
     taken = threading.Event()
     release = threading.Event()
-    real_consume = relay.consume_relay_fault
+    real_consume = relay.consume_relay_fault_after
 
     def paused_consume(*args, **kwargs):
         fault = real_consume(*args, **kwargs)
@@ -255,7 +255,7 @@ def test_a_cancelled_drain_after_the_fault_is_taken_still_settles_by_receipt(tmp
         release.wait(timeout=10)
         return fault
 
-    monkeypatch.setattr(relay, "consume_relay_fault", paused_consume)
+    monkeypatch.setattr(relay, "consume_relay_fault_after", paused_consume)
 
     async def scenario():
         request = submit_request(queue, channel, action="plan.item.update", payload=KEYED)
@@ -287,3 +287,91 @@ def test_a_cancelled_drain_after_the_fault_is_taken_still_settles_by_receipt(tmp
     assert len(_receipt_reads(client)) == 1
     assert second is not None and second["ok"] is True
     assert second["result"]["receipt_read"]["state"] == "applied"
+
+
+def test_a_replaced_lease_leaves_the_fault_armed(tmp_path, monkeypatch):
+    # Review on #1067 (8f03e6bd): the old check accepted any copy of the
+    # request. The deferral now checks this exact lease under the queue lock
+    # before the fault record is touched.
+    from project_board.client import relay
+    from project_board.client.coordinate_queue import COORDINATE_LEASE_LOST, COORDINATE_LEASE_SECONDS
+
+    host, _identity, channel, supervisor, _session, _client = _fixture(tmp_path)
+    queue = CoordinateQueue(host.field_root)
+    submit_request(queue, channel, action="plan.item.update", payload=KEYED)
+    [old] = queue.claim(worker_name=channel.worker_name)
+    later = datetime.now(timezone.utc) + timedelta(seconds=COORDINATE_LEASE_SECONDS + 5)
+    monkeypatch.setattr(coordinate_queue, "utc_now", lambda: later.isoformat())
+    monkeypatch.setattr(coordinate_queue.time, "time", lambda: later.timestamp())
+    [current] = queue.claim(worker_name=channel.worker_name)
+    assert current["request_id"] == old["request_id"]
+    assert current.get("lease_id") != old.get("lease_id"), "the request was reclaimed under a new lease"
+    inject_relay_fault(
+        supervisor.config_path, worker_name=channel.worker_name,
+        code="data_bus_outcome_unknown", mode=LOSE_REPLY_MODE,
+    )
+
+    with pytest.raises(DomainError) as lost:
+        relay._complete_or_drop_reply(
+            queue, old, {"ok": True, "object": {"saved": True}}, supervisor.config_path, channel.worker_name,
+        )
+
+    assert lost.value.code == COORDINATE_LEASE_LOST
+    assert [f["mode"] for f in pending_relay_faults(supervisor.config_path)] == [LOSE_REPLY_MODE]
+
+
+def test_a_failed_deferral_under_cancellation_keeps_the_fault_and_delivers_the_answer(tmp_path, monkeypatch):
+    # Review on #1067 (8f03e6bd): with the defer write failing while the
+    # drain was cancelled, the fault was gone and the reclaimed request was
+    # sent again. The fault is now removed only after the deferral is
+    # durable; a failed deferral keeps it armed and completes the answer in
+    # the same store-thread call.
+    import threading
+
+    from project_board.client.coordinate_queue import COORDINATE_LEASE_SECONDS
+
+    host, _identity, channel, supervisor, _session, client = _fixture(tmp_path)
+    queue = CoordinateQueue(host.field_root)
+    rows = _board_with_a_ledger(client)
+    inject_relay_fault(
+        supervisor.config_path, worker_name=channel.worker_name,
+        code="data_bus_outcome_unknown", mode=LOSE_REPLY_MODE,
+    )
+    reached = threading.Event()
+    release = threading.Event()
+
+    def failing_defer(self, request, *, error):
+        reached.set()
+        release.wait(timeout=10)
+        raise PermissionError("synthetic: queue write refused")
+
+    monkeypatch.setattr(CoordinateQueue, "defer_after_unknown", failing_defer)
+
+    async def scenario():
+        request = submit_request(queue, channel, action="plan.item.update", payload=KEYED)
+        supervisor.serve_coordinate_once()
+        tasks = list(supervisor._coordinate_draining.values())
+        for _ in range(500):
+            if reached.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert reached.is_set(), "the drain reached the deferral"
+        for task in tasks:
+            task.cancel()
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        first = queue.take_response(worker_name=channel.worker_name, request_id=request["request_id"])
+        later = datetime.now(timezone.utc) + timedelta(seconds=COORDINATE_LEASE_SECONDS + 5)
+        monkeypatch.setattr(coordinate_queue, "utc_now", lambda: later.isoformat())
+        monkeypatch.setattr(coordinate_queue.time, "time", lambda: later.timestamp())
+        supervisor.serve_coordinate_once()
+        await asyncio.gather(*supervisor._coordinate_draining.values())
+        return first
+
+    first = asyncio.run(scenario())
+
+    assert first is not None and first["ok"] is True, "the board's answer was completed in the same step"
+    assert len(rows) == 1
+    assert len(_mutation_sends(client)) == 1, "the request is never sent again"
+    assert len(_receipt_reads(client)) == 0
+    assert [f["mode"] for f in pending_relay_faults(supervisor.config_path)] == [LOSE_REPLY_MODE]

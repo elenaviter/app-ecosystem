@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from ..contract.errors import DomainError
 from .io import (
@@ -264,6 +264,24 @@ def consume_relay_fault(
     takes a channel_open one.
     """
 
+    return consume_relay_fault_after(config_path, worker_name=worker_name, mode=mode)
+
+
+def consume_relay_fault_after(
+    config_path: str | Path,
+    *,
+    worker_name: str,
+    mode: str,
+    before: Callable[[Mapping[str, Any]], None] | None = None,
+) -> dict[str, Any] | None:
+    """Take this worker's armed fault of ``mode`` once ``before(record)`` succeeded.
+
+    ``before`` runs under the fault lock with the armed record and records the
+    fault's effect durably (W574: the request's unknown outcome). If it raises,
+    the record stays armed and the error propagates, so an effect that was not
+    recorded never spends the one-shot fault.
+    """
+
     path = _fault_path(config_path, worker_name)
     with exclusive_lock(_lock_path(config_path)):
         try:
@@ -286,6 +304,8 @@ def consume_relay_fault(
             return None
         if record["mode"] != mode:
             return None
+        if before is not None:
+            before(record)
         path.unlink()
     return {
         **record,
@@ -305,6 +325,7 @@ __all__ = [
     "RELAY_FAULT_SCHEMA",
     "clear_relay_fault",
     "consume_relay_fault",
+    "consume_relay_fault_after",
     "relay_fault_may_be_armed",
     "inject_relay_fault",
     "pending_relay_faults",
