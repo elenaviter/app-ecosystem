@@ -853,3 +853,65 @@ def test_a_pin_label_that_is_not_plain_is_refused_before_any_git_call(tmp_path, 
         asyncio.run(cv.git_pin(clone=tmp_path, core_path="core", state_root=tmp_path / "s", project_id="demo",
                                label="../elsewhere"))
     assert refused.value.code == "core_view_location_invalid" and calls == []
+
+
+
+def test_a_console_input_pushed_before_its_adapter_registers_is_dropped_not_queued(tmp_path, caplog):
+    """Review of #1051 (codex-app, 02:39Z): at startup or reconnect the guard set before connect consumes the
+    push; once the project's adapter registers (the real hook), the input is held as usual."""
+
+    from app_foundation.data_bus.client import FederatedDataBusClient
+
+    caplog.set_level("INFO", logger="project_board.relay.core_view")
+
+    async def scenario():
+        client = FederatedDataBusClient.__new__(FederatedDataBusClient)
+        client._events = asyncio.Queue(maxsize=8)  # noqa: SLF001
+        client._event_hooks = {}  # noqa: SLF001
+        cv.guard_input_events(client)
+        # Before any adapter: dropped with code and size, never queued, never held.
+        client._queue_event(_input_event("knowledge_search", {"query": "early words"}))  # noqa: SLF001
+        client._queue_event(_input_event("knowledge_search", "not an object"))  # noqa: SLF001
+        assert client._events.empty() and cv.INPUT_STORE._held == {}  # noqa: SLF001
+        # The adapter registers its real hook on this client (as its constructor does).
+        adapter = _adapter(Board([]), FakeField(tmp_path, location=None), tmp_path)
+        client.set_event_hook(f"{cv.INPUT_HOOK_PREFIX}{PROJECT_REF}", adapter._on_core_view_input)  # noqa: SLF001
+        caplog.clear()
+        client._queue_event(_input_event("knowledge_search", {"query": "q"}))  # noqa: SLF001
+        assert client._events.empty()  # noqa: SLF001
+        assert "core_view_input_unregistered" not in caplog.text
+        held = await cv.INPUT_STORE.take(PROJECT_REF, REQUEST_ID, "knowledge_search", wait=0)
+        # Any other push still reaches wait_for_event.
+        client._queue_event({"type": "problem_board.worker.event.v1", "data": {"kind": "control.available"}})  # noqa: SLF001
+        return held, client._events.qsize()  # noqa: SLF001
+
+    held, queued = asyncio.run(scenario())
+    assert held == {"query": "q"} and queued == 1
+
+
+def test_the_guard_logs_each_early_drop_with_its_code_and_never_the_input(caplog):
+    from app_foundation.data_bus.client import FederatedDataBusClient
+
+    caplog.set_level("INFO", logger="project_board.relay.core_view")
+    client = FederatedDataBusClient.__new__(FederatedDataBusClient)
+    client._events = asyncio.Queue(maxsize=8)  # noqa: SLF001
+    client._event_hooks = {}  # noqa: SLF001
+    cv.guard_input_events(client)
+    client._queue_event(_input_event("knowledge_search", {"query": "early words"}))  # noqa: SLF001
+    client._queue_event(_input_event("knowledge_search", "not an object"))  # noqa: SLF001
+    assert "outcome=dropped code=core_view_input_unregistered" in caplog.text
+    assert "outcome=dropped code=core_view_input_invalid" in caplog.text
+    assert "early words" not in caplog.text
+
+
+def test_every_card_socket_is_guarded_before_it_connects():
+    """The guard is set in open_bus before bus.connect(), so no event can arrive before it."""
+
+    import inspect
+
+    from project_board.client import cli
+
+    source = inspect.getsource(cli)
+    guard = source.index("guard_input_events(bus)")
+    connect = source.index("await bus.connect()", guard - 2000)
+    assert guard < connect and source.count("await bus.connect()") == 1

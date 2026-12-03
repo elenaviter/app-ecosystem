@@ -46,3 +46,13 @@ def test_a_hook_that_returns_true_consumes_the_event_but_every_hook_still_sees_i
         assert client._events.empty()  # noqa: SLF001
 
     asyncio.run(scenario())
+
+
+def test_has_event_hook_names_what_is_set_now():
+    client = DataBusClient.__new__(DataBusClient)
+    client._event_hooks = {}  # noqa: SLF001
+    assert client.has_event_hook("a") is False
+    client.set_event_hook("a", lambda event: None)
+    assert client.has_event_hook("a") is True
+    client.set_event_hook("a", None)
+    assert client.has_event_hook("a") is False

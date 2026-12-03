@@ -310,6 +310,39 @@ class InputStore:
 
 INPUT_STORE = InputStore()
 
+# Review of #1051 (codex-app, 02:39Z): set on every Card's Data Bus client before it connects, so a console input
+# pushed before its project's adapter registers (startup, reconnect, a scoped client not ready) is consumed and
+# dropped, never left in the generic event queue. A read whose input was dropped fails core_view_input_unavailable.
+INPUT_GUARD_KEY = "problem-board.core-view-input-guard"
+
+
+def guard_input_events(client: Any) -> None:
+    """Consume every ``core.view.input`` push on ``client``; log a drop when no adapter of its project holds it."""
+
+    def registered(key: str) -> bool:
+        check = getattr(client, "has_event_hook", None)
+        return bool(check(key)) if callable(check) else False
+
+    def guard(event: Mapping[str, Any]) -> bool:
+        try:
+            parsed = input_event(event)
+        except CoreViewError as exc:
+            # The project's adapter logs a refusal it receives; with none registered the guard says it.
+            LOGGER.warning("Problem Board core view input outcome=dropped code=%s reason=refused_unregistered",
+                           exc.code)
+            return True
+        if parsed is None:
+            return False
+        project_ref, request_id, _tool, _value, size = parsed
+        if not registered(f"{INPUT_HOOK_PREFIX}{project_ref}"):
+            LOGGER.warning("Problem Board core view input outcome=dropped code=core_view_input_unregistered "
+                           "project=%s request=%s bytes=%d", project_ref, request_id, size)
+        return True
+
+    setter = getattr(client, "set_event_hook", None)
+    if callable(setter):
+        setter(INPUT_GUARD_KEY, guard)
+
 
 def tool_arguments(request: CoreViewRequest) -> dict[str, Any]:
     """The ``tools/call`` arguments the viewer expects (its README, "Tool calls")."""
@@ -833,6 +866,6 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 __all__ = [
     "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
     "PUBLISH_ACTION", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
-    "core_location", "git_pin", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
+    "core_location", "git_pin", "guard_input_events", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
     "project_config", "serves_some_core", "tool_arguments", "with_input",
 ]

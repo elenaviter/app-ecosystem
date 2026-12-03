@@ -8690,6 +8690,11 @@ async def _relay(args: Any) -> Any:
                     # channel on (W461 C4 fix 1).
                     refusal_classifier=permanent_credential_refusal,
                 )
+                # W1068: console inputs are consumed from this socket's first event on, before any adapter of
+                # this Card registers its hook (review of #1051).
+                from .relay_core_view import guard_input_events
+
+                guard_input_events(bus)
                 try:
                     await bus.connect()
                 except BaseException:

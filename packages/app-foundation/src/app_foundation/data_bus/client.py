@@ -952,6 +952,11 @@ class FederatedDataBusClient:
         else:
             self._event_hooks[key] = hook
 
+    def has_event_hook(self, key: str) -> bool:
+        """Whether a hook is set under ``key`` now."""
+
+        return key in getattr(self, "_event_hooks", {})
+
     def _queue_event(self, event: Mapping[str, Any]) -> None:
         consumed = False
         for hook in list(getattr(self, "_event_hooks", {}).values()):
