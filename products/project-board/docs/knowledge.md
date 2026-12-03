@@ -256,3 +256,125 @@ runner prepares) needs no hosts index. The state is `unset`, `not_git`,
 `package_not_here`, `no_settings` or `no_experiments` when there is nothing to
 check here.
 
+
+## Experiments: requests to ops agents as board mail
+
+The package has no board identity, so the agent running an experiment carries
+its requests to the experiment hosts' ops agents. The board's mail kinds stay
+as they are: PROVISION, EXTEND and RELEASE go as a `request`, and READY,
+FAILED, EXTENDED, RELEASED and KEPT come back as a `reply` to it.
+
+- **Sending:** `pb worker experiment-relay --project-ref P --root RUN` lists
+  the run's open requests (`experiment provisions`) and mails each one to its
+  `to`, the ops agent's stable name:
+  - the subject is `PROVISION <experiment>/<fold>` (EXTEND and RELEASE add the
+    instance);
+  - the correlation id is the request's `correlation`;
+  - the request's JSON is attached whole.
+
+  Each request is sent once under the idempotency key `exp-<verb>-<correlation>`.
+  A request already sent is listed as `already_sent` and does not count
+  against the pass's 50 new sends, so a request still waiting, or a refused
+  one, never holds back the requests after it. Queuing is durable across a
+  stop: the receipt is written before the outbox row, so a retry after a crash
+  queues that same mail, not a second one. A request whose ops agent cannot be
+  reached (a retired or unlinked worker) is refused for that request alone,
+  with its code, and the pass goes on to the next one. A request whose last mail
+  the board refused waits before it is mailed again: 15 minutes, doubling up to
+  6 hours. It is listed as `held` and never takes the pass's budget.
+- **Answering (ops agent):** `pb worker experiment-reply --project-ref P
+  --message-ref <the request> --lease-id L --reply-file reply.json`. The file
+  is one JSON object: `{kind: ready, receipt}`, `{kind: failed|kept, reason}`
+  or `{kind: extended|released}`. Before anything is queued, the command
+  checks:
+  - that the leased mail is a `request` addressed to you, on its request's
+    correlation;
+  - the kind against the request's kind;
+  - that a `ready` receipt is one the package accepts: its instance, each
+    commit it was built from, and a location with a `url` or a `path`
+    relative to the experiment agent's workspaces folder (never absolute,
+    never through `..`);
+  - that nothing names a secret.
+
+  Then it replies to the request with the checked JSON attached and the
+  request's source ref in the payload (`experiment_request_ref`). The same
+  reply sent twice is one mail. A corrected reply, with different content, is
+  a new mail.
+- **Writing back:** with the leased reply, `pb worker experiment-relay
+  --project-ref P --root RUN --message-ref M --lease-id L`. Before the
+  attachment is read, the mail must be a `reply`, from the request's `to`, on
+  its correlation, and naming the source ref of the request this agent sent.
+  Then the reply is checked again and handed to the run
+  (`experiment provision <correlation> …`); you settle the lease. A
+  correlation the run already holds a reply for is skipped (`state: skipped`),
+  so the first reply the run accepts is kept. When the package itself fails,
+  times out or cannot start, that proves nothing about the reply: the relay
+  reads the reply the run stored for that request (only its exact record under
+  the request's plan, with the reply schema and a kind valid for it). If it is this reply, the
+  state is `written` (`reconciled: true`). If it is another one (a second valid
+  reply won), the state is `already_answered`. If there is none, the error
+  stands, the ops agent is told nothing, and the same lease can be written back
+  later. A reply refused at this step
+  draws one notice to the ops agent with the refusal's code. The request stays
+  open for a corrected reply.
+- **No secrets in requests or receipts.** A receipt names references only:
+  the host, the instance id, URLs, the path of a secret file the ops agent
+  keeps, and secret names. These are refused with
+  `work_relay_experiment_secret_in_receipt`:
+  - a field named `password`, `passwd`, `token`, `credential`, `secret`,
+    `bearer`, `api_key`, `apikey`, `access_key`, `secret_key` or `private_key`,
+    or ending `_password`, `_token`, `_credential` or `_secret`;
+  - a value holding a URL with a password (`scheme://user:pass@host`), also
+    inside a command or a note.
+
+  Nothing is sent or written. A reply refused at write-back draws one notice
+  to its sender naming the field paths.
+- **Diagnostics carry no untrusted values.** Refusals give a fixed code, this
+  agent's own values (the request's correlation and `to`) and sanitized field
+  paths. They never give a value from the reply, and never the `experiment`
+  program's output or arguments: a program failure names only the command and
+  its exit status, and a program that runs past 120 seconds is
+  `work_relay_experiment_program_timeout`.
+- **Every decision is logged and shown with the same code and reason.** The
+  command writes its own bounded log, `logs/experiment-relay.log` beside the
+  host config (rotated like `relay.log`, which only the relay process writes).
+  Each send pass entry under `refused` or `held` carries its `code` and a fixed
+  `reason`, logged as `experiment request refused|held code=…
+  step=experiment.send project=… worker=… correlation=… reason="…"`. Each
+  write-back outcome logs `experiment write-back <outcome> code=… step=…
+  project=… worker=… message=… correlation=… reason="…"`, and the answer
+  carries the same code and reason. A refusal raised before a write-back
+  decision (the sender binding, a malformed attachment) is logged as
+  `experiment write-back refused` with its code and fixed message. The codes:
+  `work_relay_experiment_reply_without_open_request` (skipped),
+  `work_relay_experiment_reply_reconciled_written` or
+  `work_relay_experiment_reply_already_answered` (reconciled),
+  `work_relay_experiment_reply_written`, or the refusal's own code, also when a
+  package failure leaves the lease for a later try. No receipt field, reply text
+  or program output is logged.
+
+Other refusals are named too:
+- `work_relay_experiment_reply_not_a_reply`: the mail is not a reply;
+- `work_relay_experiment_reply_sender_mismatch`: the sender is not the
+  request's `to`;
+- `work_relay_experiment_reply_request_mismatch`: the reply does not name the
+  request this agent sent;
+- `work_relay_experiment_reply_correlation_mismatch`: the reply names another
+  correlation;
+- `work_relay_experiment_reply_kind_invalid`: for example, `released` to a
+  PROVISION;
+- `work_relay_experiment_reply_invalid`: no JSON attachment, a receipt the
+  package would refuse (the field is named), or no reason;
+- `work_relay_experiment_request_invalid`: the request has an unknown schema or
+  kind, a malformed correlation or `to`, or is addressed to another agent;
+- `work_relay_experiment_program_failed`: the package's `experiment` program
+  exited with an error.
+
+**Running an experiment on a host** needs no new operation. The coordinator
+names or files an item and sends a `request` "run experiment E: plan <path>
+<sha256>" to an attending worker on a host that `experiments.hosts` lists.
+That worker reports on the item.
+
+The relay service will run the sending pass by itself, and wake the agent
+when its own run waits for it (W1067 PR c). Until then, run the sending pass
+by hand after each wait for a host.
