@@ -2757,6 +2757,9 @@ def _team_row(member: Mapping[str, Any], shared: Mapping[str, int], project_ref:
         facts.append(usage)
     else:
         facts.append("usage not reported")
+    shared = _team_shared_fact(member)
+    if shared:
+        facts.append(shared)
     info = " ".join(str(member.get("info_text") or "").split())
     if info:
         size = len(info.encode("utf-8"))
@@ -2770,6 +2773,16 @@ def _team_row(member: Mapping[str, Any], shared: Mapping[str, int], project_ref:
     if disk:
         lines.append(disk)
     return lines
+
+
+def _team_shared_fact(member: Mapping[str, Any]) -> str:
+    """Whether a teammate also works in other projects (W1070): a count only, never their names."""
+
+    try:
+        count = max(0, int(member.get("other_project_count") or 0))
+    except (TypeError, ValueError):
+        count = 0
+    return f"shared: {count} other project{'s' if count != 1 else ''}" if count else ""
 
 
 def _gigabytes(value: Any) -> str:

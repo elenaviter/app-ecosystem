@@ -19,6 +19,9 @@ capacity.
 
 - Refresh the project, holder, team, quotas, repositories and workspace with
   `pb worker context --project-ref <project-ref> --format brief`.
+- A team row that says `shared:` is an agent that also works in other
+  projects (counted, never named). Check whose agent it is and what it serves
+  there before you route other work to it or ask its owner to lend it (W1070).
 - Search only the named subject in the journal with
   `pb worker journal-search --project-ref <project-ref> --query <subject>
   --limit <small-number> --format brief`.
