@@ -28,6 +28,7 @@ see_also:
   - ./operations-by-actor.md
   - ./operations-and-rules.md
   - ./delivery.md
+  - ./fixture-volume-cleanup.md
   - repo:app-ecosystem/products/project-board/packages/project-board/README.md
 ---
 
@@ -94,6 +95,8 @@ only this repository can open every page.
 These pages are what the procedures lean on when a person or an agent sets up
 and operates a machine:
 
+- [Docker test fixture volume cleanup](fixture-volume-cleanup.md) explains
+  how to review a local cleanup plan and record its results on the Board.
 - [Topology and flows](topology-and-flows.md): what runs on each machine and
   in the deployment, how a command reaches one coding-agent session and how its
   reply returns, heartbeats, Git handoff, and authority changes.
