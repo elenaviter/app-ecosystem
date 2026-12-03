@@ -547,6 +547,7 @@ def _complete_or_drop_reply(
     """
 
     deferred = False
+    used: dict[str, Any] = {}
 
     def defer_first(record: Mapping[str, Any]) -> None:
         nonlocal deferred
@@ -564,6 +565,7 @@ def _complete_or_drop_reply(
             ),
         )
         deferred = True
+        used.update(record)
 
     fault: dict[str, Any] | None = None
     check_error = ""
@@ -578,7 +580,8 @@ def _complete_or_drop_reply(
     except Exception as exc:  # noqa: BLE001 - the board's answer is kept
         check_error = type(exc).__name__
     if deferred:
-        return {"dropped": True, "fault": fault, "check_error": check_error}
+        # The fault that decided it, even when retiring its record failed.
+        return {"dropped": True, "fault": fault or dict(used), "check_error": check_error}
     queue.complete(request, result=dict(result))
     return {"dropped": False, "fault": None, "check_error": check_error}
 

@@ -304,9 +304,39 @@ def consume_relay_fault_after(
             return None
         if record["mode"] != mode:
             return None
-        if before is not None:
-            before(record)
-        path.unlink()
+        if before is None:
+            path.unlink()
+        else:
+            # The decision is persisted before its effect: the record is
+            # retired first (a spent record is never eligible again), then the
+            # effect is recorded. A failed effect re-arms it; a failed removal
+            # afterwards leaves an inert spent record, so one fault never
+            # affects a second request (W574 review).
+            atomic_write_json(path, {**record, "state": "spent", "spent_at": utc_now()})
+            try:
+                before(record)
+            except BaseException:
+                try:
+                    atomic_write_json(path, record)
+                except Exception:  # noqa: BLE001 - the fault stays spent, with no effect
+                    logger.warning(
+                        "Could not re-arm a host-local relay fault after its effect failed "
+                        "worker=%s fault_id=%s; it stays spent",
+                        worker_name,
+                        record.get("fault_id"),
+                        exc_info=True,
+                    )
+                raise
+            try:
+                path.unlink()
+            except OSError:
+                logger.warning(
+                    "Could not remove a spent host-local relay fault record worker=%s "
+                    "fault_id=%s; it is inert",
+                    worker_name,
+                    record.get("fault_id"),
+                    exc_info=True,
+                )
     return {
         **record,
         "state": "consumed",

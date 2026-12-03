@@ -375,3 +375,63 @@ def test_a_failed_deferral_under_cancellation_keeps_the_fault_and_delivers_the_a
     assert len(_mutation_sends(client)) == 1, "the request is never sent again"
     assert len(_receipt_reads(client)) == 0
     assert [f["mode"] for f in pending_relay_faults(supervisor.config_path)] == [LOSE_REPLY_MODE]
+
+
+def test_a_failed_record_removal_never_lets_one_fault_drop_a_second_reply(tmp_path, monkeypatch, caplog):
+    # Review on #1067 (39ea9abb): with removal of the fault file failing once,
+    # one fault id discarded the replies of two keyed mutations, and the first
+    # discard logged no fault id. The record is now retired as "spent" before
+    # its effect, so it is inert even when its removal fails.
+    import pathlib
+
+    host, _identity, channel, supervisor, _session, client = _fixture(tmp_path)
+    queue = CoordinateQueue(host.field_root)
+    rows = _board_with_a_ledger(client)
+    fault = inject_relay_fault(
+        supervisor.config_path, worker_name=channel.worker_name,
+        code="data_bus_outcome_unknown", mode=LOSE_REPLY_MODE,
+    )
+    real_unlink = pathlib.Path.unlink
+    failures = []
+
+    def unlink_failing_once(self, *args, **kwargs):
+        if self.parent.name == "relay-faults" and self.suffix == ".json" and not failures:
+            failures.append(str(self))
+            raise PermissionError("synthetic: cannot remove the fault record")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "unlink", unlink_failing_once)
+    second_key = {"idempotency_key": "w574-lose-reply-second", "changes": {"title": "Second"}}
+
+    async def scenario():
+        one = submit_request(queue, channel, action="plan.item.update", payload=KEYED)
+        supervisor.serve_coordinate_once()
+        await asyncio.gather(*supervisor._coordinate_draining.values())
+        first = queue.take_response(worker_name=channel.worker_name, request_id=one["request_id"])
+        later = datetime.now(timezone.utc) + timedelta(seconds=3)
+        monkeypatch.setattr(coordinate_queue, "utc_now", lambda: later.isoformat())
+        monkeypatch.setattr(coordinate_queue.time, "time", lambda: later.timestamp())
+        supervisor.serve_coordinate_once()
+        await asyncio.gather(*supervisor._coordinate_draining.values())
+        settled = queue.take_response(worker_name=channel.worker_name, request_id=one["request_id"])
+        two = submit_request(queue, channel, action="plan.item.update", payload=second_key)
+        supervisor.serve_coordinate_once()
+        await asyncio.gather(*supervisor._coordinate_draining.values())
+        answered = queue.take_response(worker_name=channel.worker_name, request_id=two["request_id"])
+        return first, settled, answered
+
+    with caplog.at_level("WARNING", logger="project_board.client.relay"):
+        first, settled, answered = asyncio.run(scenario())
+
+    assert failures, "the removal failed once"
+    assert first is None
+    assert settled is not None and settled["result"]["receipt_read"]["state"] == "applied"
+    assert answered is not None and answered["ok"] is True, "the second request gets its original answer"
+    assert "receipt_read" not in answered["result"]
+    assert len(rows) == 2 and len(_mutation_sends(client)) == 2
+    reads = _receipt_reads(client)
+    assert [r["payload"]["idempotency_key"] for r in reads] == [KEYED["idempotency_key"]]
+    discarded = [r.getMessage() for r in caplog.records if "discarded a reply" in r.getMessage()]
+    assert len(discarded) == 1, "one fault discards one reply"
+    assert f"fault_id={fault['fault_id']}" in discarded[0]
+    assert pending_relay_faults(supervisor.config_path) == []
