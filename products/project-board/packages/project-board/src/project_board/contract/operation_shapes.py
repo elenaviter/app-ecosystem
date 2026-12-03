@@ -708,6 +708,8 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                                    'send it, and a worker Card is refused '
                                                                    '(use this or changes)',
                                                  'control_id': "the project's Control Card id, with add_operations",
+                                                 'catalog_version': 'the catalog version the Control was shown '
+                                                                    'at, with add_operations',
                                                  'idempotency_key': 'stable retry key, with add_operations',
                                                  'changes': {   'composition_mode': 'and|or',
                                                                 'properties': {   'coordination': {   'version_control': {   'model': 'shared-main|isolated-branch',
@@ -1347,6 +1349,11 @@ def _unknown_key_problems(
 # object, not a string placeholder for every field. Each is a valid call once
 # the angle-bracket values are filled in.
 _EXAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
+    # The add-only selector, complete (the changes selector is its own call).
+    "project.control.update": {
+        "control_id": "<control_id>", "expected_revision": 1, "catalog_version": "<catalog_version>",
+        "add_operations": ["<operation>"], "idempotency_key": "<idempotency_key>",
+    },
     "plan.item.create": {
         "item": {
             "title": "<title>", "acceptance": ["<acceptance>"],
@@ -1549,6 +1556,8 @@ def operation_call_problems(
         for field, minimum in (("expected_revision", 1), ("expected_ownership_version", 0)):
             if field in payload and (type(payload[field]) is not int or payload[field] < minimum):
                 problems.append({"field": field, "problem": "type", "message": f"{field} must be an integer at least {minimum}."})
+    if operation == "project.control.update":
+        problems.extend(_project_control_update_problems(payload))
     if (operation == "work.status.set" and payload.get("status") not in (None, "")) or (operation == "work.item.save" and "status" in payload):
         status = canonical_work_status(payload.get("status"))
         if status not in CANONICAL_WORK_STATUSES:
@@ -1560,6 +1569,28 @@ def operation_call_problems(
                     + ", ".join(CANONICAL_WORK_STATUSES) + "."
                 ),
             })
+    return problems
+
+
+def _project_control_update_problems(payload: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The selector pair is decided by presence: add_operations (with its target, catalog and key) or changes."""
+
+    if "add_operations" not in payload:
+        return []
+    # The pair itself is the shape's one_of group ("use this or changes"), checked by presence above.
+    problems: list[dict[str, str]] = []
+    operations = payload.get("add_operations")
+    if type(operations) is not list or not operations or not all(isinstance(name, str) and name.strip()
+                                                                  for name in operations):
+        problems.append({"field": "add_operations", "problem": "type",
+                         "message": "add_operations must be a non-empty list of operation names."})
+    for field in ("control_id", "catalog_version", "idempotency_key"):
+        if not isinstance(payload.get(field), str) or not payload[field].strip():
+            problems.append({"field": field, "problem": "missing",
+                             "message": f"add_operations needs {field}."})
+    if type(payload.get("expected_revision")) is not int or payload["expected_revision"] < 1:
+        problems.append({"field": "expected_revision", "problem": "type",
+                         "message": "expected_revision must be the integer revision the Control was shown at."})
     return problems
 
 
