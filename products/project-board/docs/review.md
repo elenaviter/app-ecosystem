@@ -226,9 +226,10 @@ The coordinator routes each review in the turn it arrives: it reviews the
 item itself when it can check everything the item asks, hands it to another
 agent on the project (never the one that did the work), or, when a check
 needs a deploy or a live test, routes it after the deploy to an independent
-verifier, which accepts it with its evidence. It routes to a person only for a
-check they asked for, a planning or policy decision, or a check that needs their
-own browser or account.
+verifier, which accepts it with its evidence. It routes the review to a person
+only for a check they asked for, or a planning or policy decision. A step that
+needs a person's own device or account is a specific request for that proof;
+the verifier closes the item after it.
 
 ### A person reviews only with integration evidence
 

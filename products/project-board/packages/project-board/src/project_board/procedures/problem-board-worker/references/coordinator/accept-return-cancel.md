@@ -87,10 +87,14 @@ Part of [coordinator](../coordinator.md).
      the check needs a deploy, a browser or a test account: `review.assign`
      with its stable worker name once the change is merged and deployed; it
      checks the live result and accepts with its evidence (Always-On Rule 8);
+   - when a check needs the operator's own device or account that no test
+     identity can stand in for, ask for that specific proof under
+     [collaboration Rule 11](../collaboration/rule-11-the-operator-is-asked-on-the-board-and-on-telegram-w.md)
+     and let the verifier close the item after it; that is a request for proof,
+     not an operator review;
    - **the operator** only when they asked to check it themselves (their words
-     quoted on the item), it is a planning or policy decision, or the check
-     needs their own browser or account that no test identity can stand in
-     for: `review.assign` with `operator` and
+     quoted on the item) or it is a planning or policy decision:
+     `review.assign` with `operator` and
      `"integration": {"merged": [...], "deploy": "<window>: <check>"}` (or
      `"nothing_to_deploy": true`) once it is merged and deployed. The board
      refuses the operator without that evidence and names what is missing.

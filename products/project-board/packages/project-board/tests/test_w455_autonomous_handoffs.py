@@ -276,8 +276,13 @@ def test_the_team_carries_approved_work_to_completion() -> None:
     """Operator, 2026-12-03 (W1112): "that ruling is the board essence"; "its a genreal direction of board"."""
     skill = _words("SKILL.md")
     assert "executed work is accepted by independent review and verification, and goes to the person only when they asked to check it themselves" in skill
-    # Operator, 2026-12-03 about 19:18Z: cross-project messages name only agents that attend both projects.
-    assert "it names no agent of your project and plans none of theirs, except an agent that attends both projects" in skill
+    # Operator, 2026-12-03: soft guidance for cross-project messages, not an Always-On Rule.
+    assert "it names no agent of your project and plans none of theirs" not in skill
+    neighbours = _words("references/neighbour-projects.md")
+    assert "## Write a cross-project message about the matter" in neighbours
+    assert "Name only an agent that attends both projects" in neighbours
+    assert "by its `host_id` from the projects' hosts lists" in neighbours
+    assert "\"this is soft message which must be included in the board skill, about cross-project collaboration\"" in neighbours
     rule2 = _words("references/collaboration/rule-2-work-on-a-branch-exchange-through-a-change-request.md")
     assert "So ask the coordinator to make such an item operator-final (W414" not in rule2
     assert "the coordinator routes the Review to an independent verifier" in rule2
@@ -294,6 +299,7 @@ def test_the_team_carries_approved_work_to_completion() -> None:
     assert "An item is operator-final only when the operator asked to check it themselves" in accept
     assert "whenever `review.look_at` or `review.could_not_verify` needs a person's browser or account" not in accept
     assert "**an independent verifier**, an agent that did not do the work" in accept
+    assert "that is a request for proof, not an operator review" in accept
     review_doc = " ".join((Path(__file__).resolve().parents[3] / "docs" / "review.md").read_text(encoding="utf-8").split())
     assert "An item whose acceptance needs a deploy, a live test or the operator's proof is **operator-final**" not in review_doc
     assert "An item is **operator-final** only when the operator asked to check it themselves" in review_doc

@@ -72,6 +72,34 @@ merge, deployment, edits to another project's Cards or project files, or
 operation of its hosts. Any such act needs its own authority under that
 project's instructions and holds. See [source and review](source-and-review.md).
 
+## Write a cross-project message about the matter
+
+Guidance, not a gate: how to write a message to another project, sent
+directly, relayed, or as an exchange file.
+
+- Write about the matter: what is needed, decided, delivered or blocked, with
+  refs and evidence.
+- Name only an agent that attends both projects, so both teams know which
+  one is meant. Leave the other team's agents and routing to that team: do not
+  plan or assign them, and do not name your own project's agents.
+- A host both projects work on may be named, by its `host_id` from the
+  projects' hosts lists, which both teams resolve the same way, not by a local
+  alias or label.
+- When you relay a source whose words name an agent that does not attend both
+  projects, keep the source ref and pass a clearly marked excerpt that leaves
+  the name out, or ask the source coordinator for a shareable version. Your
+  own framing and subject follow the same guidance.
+
+The operator, 2026-12-03: "i think when the agents that serve as integrators
+pass the informatin to the other projecs that should omit naming the agents
+that belong to the "source" command and in overal the subject of such "shared
+messages" is not about naming some agents or plan them. its other shared with
+this same porjects agents can be mentioned, otherwise teams can be confused
+which agent it goes about"; "this is soft message which must be included in
+the board skill, about cross-project collaboration"; "the messahge also can
+talk in hosts if the shared agent know that both projects work on same host";
+"hosts have aliases i believe".
+
 ## Keep the agreement current
 
 The authorised project owner or admin adds, changes or removes the record
