@@ -1013,3 +1013,15 @@ def test_a_console_read_on_a_too_old_package_fails_with_that_code(tmp_path, pack
     [fail] = board.named("project.core.view.fail")
     assert fail["payload"]["code"] == "core_view_package_too_old"
     assert not (package / "started").exists(), "the viewer was never started"
+
+
+
+@pytest.mark.parametrize("content", ["[1, 2]", "not json", '"a string"'])
+def test_a_console_fixture_that_is_not_a_readable_object_is_too_old_too(package, content):
+    """Review of #1062: the capability gate and the built-in source share one check, so they never disagree."""
+
+    (package / "package" / "fixtures" / "console" / "viewer.json").write_text(content, encoding="utf-8")
+    assert cv.package_available() is False
+    with pytest.raises(cv.CoreViewError) as refused:
+        cv.package_paths()
+    assert refused.value.code == "core_view_package_too_old"

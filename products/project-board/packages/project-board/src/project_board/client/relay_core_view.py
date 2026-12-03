@@ -399,9 +399,10 @@ def package_paths() -> dict[str, str]:
         ) from exc
     if not found.get("project_viewer") or not found.get("package_root"):
         raise CoreViewError("core_view_package_incomplete", "The Project Core install names no viewer.", step="package")
-    if not (Path(found["package_root"]) / CONSOLE_FIXTURE / "viewer.json").is_file():
-        # W1068 (found on a live host, 3 Dec): Project Core 0.2.1 ships no console fixture, and its viewer
-        # refuses the package itself as a project (unsafe_path), so no console read can be answered with it.
+    if _console_fixture(Path(found["package_root"])) is None:
+        # W1068 (found on a live host, 3 Dec): Project Core 0.2.1 ships no console fixture, and its viewer refuses
+        # the package itself as a project (unsafe_path). So this relay requires a readable console fixture
+        # (0.2.2 or later) before it advertises core-view.
         raise CoreViewError(
             "core_view_package_too_old",
             "This machine's Project Core cannot serve the console (it ships no console fixture); install "
@@ -409,6 +410,19 @@ def package_paths() -> dict[str, str]:
             step="package",
         )
     return dict(found)
+
+
+def _console_fixture(package_root: Path) -> Mapping[str, Any] | None:
+    """The package's console fixture settings (``viewer.json``, a JSON object), or None when absent or unreadable.
+
+    The one check behind both the core-view capability and the built-in source, so they never disagree.
+    """
+
+    try:
+        shipped = json.loads((package_root / CONSOLE_FIXTURE / "viewer.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return shipped if isinstance(shipped, Mapping) else None
 
 
 _PACKAGE_REFUSALS_LOGGED: set[str] = set()
@@ -778,11 +792,8 @@ def builtin_source(package_root: Path) -> CoreSource:
     without one, core_view_package_too_old)."""
 
     fixture = package_root / CONSOLE_FIXTURE
-    try:
-        shipped = json.loads((fixture / "viewer.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        shipped = None
-    if not isinstance(shipped, Mapping):
+    shipped = _console_fixture(package_root)
+    if shipped is None:
         raise CoreViewError(
             "core_view_package_too_old",
             "This machine's Project Core ships no readable console fixture; install pb-project-core 0.2.3 or later.",
