@@ -10774,7 +10774,7 @@ class SharedFieldStore:
     ) -> dict[str, Any] | None:
         """Keep the optional roles the board carries, as the board said (W517).
 
-        Per role: its state, holder, the holder's availability, its revision
+        Per role: its state, holder(s), stored host bindings, availability, revision
         and its pending hand-overs (count, oldest, overdue). A heartbeat
         answered earlier never replaces a role at a later revision.
         """
@@ -10787,6 +10787,7 @@ class SharedFieldStore:
             holder = value.get("holder") if isinstance(value.get("holder"), Mapping) else None
             pending = value.get("pending_handovers")
             pending = pending if isinstance(pending, Mapping) else {}
+            holders = value.get("holders") if isinstance(value.get("holders"), list) else []
             return {
                 "state": str(value.get("state") or ""),
                 "address": str(value.get("address") or ""),
@@ -10806,6 +10807,19 @@ class SharedFieldStore:
                     "oldest_at": str(pending.get("oldest_at") or ""),
                     "overdue": bool(pending.get("overdue")),
                 },
+                **({"holders": [
+                    {
+                        "worker_name": str(member.get("worker_name") or "").lower(),
+                        "worker_alias": str(member.get("worker_alias") or ""),
+                        "host_id": str(member.get("host_id") or ""),
+                        "current_host_id": str(member.get("current_host_id") or ""),
+                        "host_label": str(member.get("host_label") or ""),
+                        "online": bool(member.get("online")),
+                        "unavailable_reason": str(member.get("unavailable_reason") or ""),
+                        **({"eligible": bool(member["eligible"])} if "eligible" in member else {}),
+                    }
+                    for member in holders if isinstance(member, Mapping) and member.get("worker_name")
+                ]} if "holders" in value else {}),
             }
 
         incoming = {

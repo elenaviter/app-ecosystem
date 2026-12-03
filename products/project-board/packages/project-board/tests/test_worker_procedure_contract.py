@@ -178,6 +178,7 @@ def test_package_manifest_ships_every_reference_the_skill_opens() -> None:
         "references/source-and-review.md",
         "references/foundations-and-procedure-gaps.md",
         "references/knowledge-keeper.md",
+        "references/lab-role.md",
         "references/signals.md",
         "references/neighbour-projects.md",
     }
@@ -2850,3 +2851,15 @@ def test_an_integration_suggestion_is_once_and_needs_the_persons_explicit_yes() 
         "not permission to join, link Cards or change files",
     ):
         assert boundary in rule, boundary
+def test_lab_role_is_a_shipped_conditional_procedure_with_host_and_authority_boundaries() -> None:
+    skill = _words(_read("SKILL.md"))
+    lab = _words(_read("references/lab-role.md"))
+    manifest = json.loads(_read("package.json"))
+    assert "references/lab-role.md" in manifest["references"]
+    assert "When asked to act as Lab, or to declare or assign that role, read [the Lab role](references/lab-role.md) before acting" in skill
+    assert "one Lab agent per logical host" in lab
+    assert "there is no unqualified `lab` mail address" in lab
+    assert "Undeclaring Lab ends its assignments; declaring it again revives none" in lab
+    assert "The role grants no host access" in lab
+    assert "Lab currently owns no Board operation" in lab
+    assert "current active, attending holder, its stored host binding and its live own Card" in lab
