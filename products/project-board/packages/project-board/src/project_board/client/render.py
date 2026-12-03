@@ -2757,6 +2757,9 @@ def _team_row(member: Mapping[str, Any], shared: Mapping[str, int], project_ref:
         facts.append(usage)
     else:
         facts.append("usage not reported")
+    shared = _team_shared_fact(member)
+    if shared:
+        facts.append(shared)
     info = " ".join(str(member.get("info_text") or "").split())
     if info:
         size = len(info.encode("utf-8"))
@@ -2770,6 +2773,27 @@ def _team_row(member: Mapping[str, Any], shared: Mapping[str, int], project_ref:
     if disk:
         lines.append(disk)
     return lines
+
+
+def _team_shared_fact(member: Mapping[str, Any]) -> str:
+    """Whether a teammate also works in other projects (W1070): titles the viewer may see, the rest counted."""
+
+    named = [
+        " ".join(str(item.get("title") or item.get("project_ref") or "").split())
+        for item in member.get("other_projects") or []
+        if isinstance(item, Mapping)
+    ]
+    named = [title for title in named if title]
+    try:
+        hidden = max(0, int(member.get("other_project_count") or 0))
+    except (TypeError, ValueError):
+        hidden = 0
+    if named:
+        more = f" (+{hidden} other{'s' if hidden != 1 else ''})" if hidden else ""
+        return "shared: " + ", ".join(named[:5]) + (f" (+{len(named) - 5} more)" if len(named) > 5 else "") + more
+    if hidden:
+        return f"shared: {hidden} other project{'s' if hidden != 1 else ''}"
+    return ""
 
 
 def _gigabytes(value: Any) -> str:
