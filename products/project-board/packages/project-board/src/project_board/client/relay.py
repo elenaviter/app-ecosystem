@@ -6063,7 +6063,7 @@ class ProblemBoardHostRelayAdapter:
             extra_capabilities=self._extra_capabilities,
         )
 
-    def _note_project_card_missing(self, project_ref: str, *, missing: bool) -> None:
+    def _note_project_card_missing(self, project_ref: str, *, missing: bool, cause: str = "") -> None:
         """Log once when a further project starts and stops being skipped for want of its own Card (W1116)."""
 
         skipped = self.__dict__.setdefault("_card_missing_projects", set())
@@ -6071,8 +6071,8 @@ class ProblemBoardHostRelayAdapter:
             skipped.add(project_ref)
             logger.warning(
                 "Problem Board relay project skipped worker_name=%s project=%s code=work_relay_project_card_unavailable "
-                "step=attendance",
-                self.config.worker_name, project_ref,
+                "step=attendance cause=%s",
+                self.config.worker_name, project_ref, cause or "-",
             )
         elif not missing and project_ref in skipped:
             skipped.discard(project_ref)
@@ -6180,15 +6180,31 @@ class ProblemBoardHostRelayAdapter:
             parsed = parse_ref(str(attendance["project_ref"]))
             if parsed.kind != "project":
                 continue
+            project_ref = str(attendance["project_ref"])
             try:
                 adapter = self._attended_project_adapter(parsed.object_id)
             except DomainError as exc:
                 if exc.code != "work_relay_project_card_unavailable":
                     raise
-                self._note_project_card_missing(str(attendance["project_ref"]), missing=True)
+                self._note_project_card_missing(project_ref, missing=True, cause="absent")
                 continue
-            self._note_project_card_missing(str(attendance["project_ref"]), missing=False)
-            project = await adapter._poll_project_once(agent_sessions=sessions)
+            further = adapter.client is not self.own_client
+            state = project_card_state(adapter.client) if further else "up"
+            if state != "up":
+                # A further project's Card that dropped is never polled, so its failure cannot end the channel.
+                self._note_project_card_missing(project_ref, missing=True, cause=state)
+                continue
+            try:
+                project = await adapter._poll_project_once(agent_sessions=sessions)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - review of #1060: a further project's failure is that project's
+                if not further:
+                    raise
+                self._note_project_card_missing(project_ref, missing=True,
+                                                cause=str(getattr(exc, "code", "") or type(exc).__name__))
+                continue
+            self._note_project_card_missing(project_ref, missing=False)
             if project.get("attendance") == "linked":
                 projects.append(project)
         observed_attendances = [
@@ -6497,8 +6513,22 @@ class _ChannelSession:
             await self.stack.aclose()
 
 
+def project_card_state(client: Any) -> str:
+    """W1116: a further project's Card client is "up", "recovering" (its transport repairs itself) or "down".
+
+    A client that reports no connection state (a test double) is up.
+    """
+
+    connected = getattr(client, "connected", None)
+    if connected is None or connected:
+        return "up"
+    return "recovering" if getattr(client, "transport_recovering", False) else "down"
+
+
 # W1116: every scope is pulled again at least this often, besides once per connection (W875 B3).
 SCOPE_REPULL_SECONDS = 180.0
+# W1116: the longest one further-project Card open may take inside the background repair.
+PROJECT_CARD_OPEN_SECONDS = 30.0
 # W1116: how long a further project's Card waits between retries inside a live session.
 PROJECT_CARD_RETRY_SECONDS = (30.0, 60.0, 120.0, 300.0, 600.0)
 
@@ -7682,6 +7712,29 @@ class ProblemBoardRelaySupervisor:
             stack.push_async_callback(own_stack.aclose)
         return clients
 
+    def _schedule_project_card_repair(
+        self, host: HostRelayConfig, channel: WorkerChannelConfig, session: "_ChannelSession",
+    ) -> asyncio.Task[Any] | None:
+        """Start the repair for this worker unless one is running; never awaited by the channel poll (W1116)."""
+
+        if not getattr(channel, "project_profiles", None):
+            return None
+        tasks = self.__dict__.setdefault("_project_card_repairs", {})
+        running = tasks.get(channel.worker_name)
+        if running is not None and not running.done():
+            return running
+        task = asyncio.get_running_loop().create_task(self._repair_project_clients(host, channel, session))
+        tasks[channel.worker_name] = task
+
+        def finished(done: asyncio.Task[Any]) -> None:
+            if not done.cancelled() and done.exception() is not None:
+                logger.warning(
+                    "Problem Board project Card repair failed worker=%s code=work_relay_project_card_repair_failed "
+                    "error=%s", channel.worker_name, type(done.exception()).__name__)
+
+        task.add_done_callback(finished)
+        return task
+
     async def _repair_project_clients(
         self, host: HostRelayConfig, channel: WorkerChannelConfig, session: "_ChannelSession",
     ) -> None:
@@ -7702,6 +7755,17 @@ class ProblemBoardRelaySupervisor:
             if book is not None:
                 book.note_project_cards_unavailable(channel.worker_name, [])
             return
+        adapter_clients = getattr(session.adapter, "project_clients", {})
+        for ref in sorted(profiles):
+            if ref in clients and project_card_state(clients[ref]) == "down":
+                # Review of #1060: a Card that opened and then dropped past its own recovery is replaced.
+                clients.pop(ref, None)  # type: ignore[attr-defined]
+                adapter_clients.pop(ref, None)
+                logger.warning(
+                    "Problem Board project Card dropped worker=%s project=%s code=work_relay_project_card_unavailable "
+                    "cause=down",
+                    channel.worker_name, ref,
+                )
         missing = sorted(ref for ref in profiles if ref not in clients)
         retries = self.__dict__.setdefault("_project_card_retries", {}).setdefault(channel.worker_name, {})
         for ref in list(retries):
@@ -7714,13 +7778,24 @@ class ProblemBoardRelaySupervisor:
                 retries[ref] = (due, attempt)  # the failure at open is the first attempt
             if now < due:
                 continue
-            opened = await self._open_project_clients(
-                host, replace(channel, project_profiles={ref: profiles[ref]}), session.stack,
-                replacement_epoch=session.replacement_epoch,
-            )
+            try:
+                opened = await asyncio.wait_for(
+                    self._open_project_clients(
+                        host, replace(channel, project_profiles={ref: profiles[ref]}), session.stack,
+                        replacement_epoch=session.replacement_epoch,
+                    ),
+                    timeout=PROJECT_CARD_OPEN_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Problem Board project Card unavailable worker=%s project=%s code=work_relay_project_card_unavailable "
+                    "cause=open_timeout",
+                    channel.worker_name, ref,
+                )
+                opened = {}
             if ref in opened:
                 clients[ref] = opened[ref]  # type: ignore[index]
-                getattr(session.adapter, "project_clients", {})[ref] = opened[ref]
+                adapter_clients[ref] = opened[ref]
                 retries.pop(ref, None)
                 logger.info(
                     "Problem Board project Card reconnected worker=%s project=%s code=work_relay_project_card_reconnected "
@@ -7733,7 +7808,8 @@ class ProblemBoardRelaySupervisor:
         book = getattr(self, "_channel_status", None)
         if book is not None:
             book.note_project_cards_unavailable(
-                channel.worker_name, [ref for ref in profiles if ref not in clients])
+                channel.worker_name,
+                [ref for ref in profiles if ref not in clients or project_card_state(clients[ref]) != "up"])
 
     def _observe_project_attendance(self, channel: WorkerChannelConfig, attending: Sequence[str]) -> list[str]:
         """Forget the profile of a further project the agent left (W1060 R1); the session then reopens."""
@@ -9076,8 +9152,9 @@ class ProblemBoardRelaySupervisor:
                     status=503,
                     details={"worker_name": channel.worker_name},
                 )
-        # W1116: a further project's Card that failed to open is retried inside the live session.
-        await self._repair_project_clients(host, channel, session)
+        # W1116: a further project's Card that failed to open, or dropped, is retried inside the live session, in
+        # the background: a slow project Card never holds up the agent's own channel.
+        self._schedule_project_card_repair(host, channel, session)
         # A socket the client is reconnecting on its own is given its grace
         # before anything is asked of it. When the grace expires the drain and
         # the poll below fail as they always did, and the cycle records the

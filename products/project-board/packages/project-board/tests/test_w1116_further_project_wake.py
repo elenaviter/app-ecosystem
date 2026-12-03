@@ -90,7 +90,7 @@ def test_a_further_project_whose_card_is_missing_is_skipped_never_served_with_th
         assert payload.get("project_ref") != PROJECT_REF, (name, "a further project went out on the own Card")
     skipped = [r.getMessage() for r in caplog.records if "project skipped" in r.getMessage()]
     assert skipped == [f"Problem Board relay project skipped worker_name={adapter.config.worker_name} "
-                       f"project={PROJECT_REF} code=work_relay_project_card_unavailable step=attendance"]
+                       f"project={PROJECT_REF} code=work_relay_project_card_unavailable step=attendance cause=absent"]
 
 
 def test_a_project_without_a_profile_keeps_the_own_card(tmp_path, monkeypatch):
@@ -142,15 +142,16 @@ async def test_a_missing_further_card_is_retried_in_the_live_session_on_a_backof
     monkeypatch.setattr(relay, "replace", replace)
 
 
-def test_every_channel_poll_repairs_missing_further_cards_after_its_session_is_settled():
-    """The retry runs on each poll of a live session, after the session is opened or kept, before it is used."""
+def test_every_channel_poll_schedules_the_repair_and_never_waits_for_it():
+    """Review of #1060: the retry is started on each poll of a live session, in the background."""
 
     import inspect
 
     source = inspect.getsource(relay.ProblemBoardRelaySupervisor._poll_channel)  # noqa: SLF001
-    repair = source.index("await self._repair_project_clients(host, channel, session)")
-    assert source.index("session = await self._open_session(host, channel)") < repair
-    assert repair < source.index("A socket the client is reconnecting on its own")
+    schedule = source.index("self._schedule_project_card_repair(host, channel, session)")
+    assert source.index("session = await self._open_session(host, channel)") < schedule
+    assert "await self._schedule_project_card_repair" not in source
+    assert "await self._repair_project_clients" not in source
 
 
 def test_the_status_book_records_unavailable_project_cards_and_their_return(tmp_path):
@@ -209,3 +210,120 @@ def test_receive_attaches_the_relays_unavailable_project_cards():
     receive = source.index('if args.worker_command == "receive":')
     attach = source.index('received = {**received, "project_cards_unavailable": unavailable}', receive)
     assert attach < source.index("return _with_project_files_signals(received, config, field, identity)", receive)
+
+
+
+class _Transport(RecordingBoard):
+    """A project Card client with a Data Bus connection state."""
+
+    def __init__(self, *args, connected=True, recovering=False, fails=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.connected = connected
+        self.transport_recovering = recovering
+        self.fails = fails
+
+    async def action(self, *, object_ref, action, payload=None):
+        if self.fails:
+            self.actions.append((action, dict(payload or {})))
+            raise relay.DomainError("data_bus_not_connected", "The Data Bus socket is down.", status=503)
+        return await super().action(object_ref=object_ref, action=action, payload=payload)
+
+
+def _world_with(tmp_path, monkeypatch, **transport):
+    identity, field, config, _workspace = _host(tmp_path, monkeypatch)
+    remote = _seeded_remote(tmp_path / "remotes", "applications", {"docs/release-notes.md": "# Notes\n"})
+    own = RecordingBoard(identity.worker_name, remote, files=FILES)
+    project = _Transport(identity.worker_name, remote, files=FILES, **transport)
+    adapter = relay.ProblemBoardHostRelayAdapter(
+        config=dataclasses.replace(config, project_id="attendance"), field=field, client=own,
+        project_clients={PROJECT_REF: project}, project_profiles={PROJECT_REF: "p-further"})
+    return adapter, own, project
+
+
+@pytest.mark.parametrize("transport, cause", [({"connected": False}, "down"),
+                                              ({"connected": False, "recovering": True}, "recovering")])
+def test_a_further_card_that_dropped_is_never_polled_and_the_own_card_keeps_working(tmp_path, monkeypatch, caplog,
+                                                                                   transport, cause):
+    """Review of #1060: a scoped Card that opened and then disconnected cannot end the healthy own channel."""
+
+    caplog.set_level(logging.INFO, logger=relay.logger.name)
+    adapter, own, project = _world_with(tmp_path, monkeypatch, **transport)
+    asyncio.run(adapter.poll_attendances_once())
+    asyncio.run(adapter.poll_attendances_once())
+    assert project.actions == [], "nothing is sent on a Card that is not up"
+    assert any(name == "worker.heartbeat" for name, _ in own.actions), "the own Card is still served"
+    assert any(f"project={PROJECT_REF} code=work_relay_project_card_unavailable step=attendance cause={cause}"
+               in r.getMessage() for r in caplog.records)
+
+
+def test_a_further_projects_poll_failure_is_that_projects_and_the_cycle_goes_on(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=relay.logger.name)
+    adapter, own, project = _world_with(tmp_path, monkeypatch, fails=True)
+    asyncio.run(adapter.poll_attendances_once())  # discovery
+    asyncio.run(adapter.poll_attendances_once())  # the further project fails; nothing escapes
+    assert project.actions, "the further project was tried"
+    assert any("cause=data_bus_not_connected" in r.getMessage() and PROJECT_REF in r.getMessage()
+               for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_the_repair_drops_a_down_card_lists_a_recovering_one_and_reopens(monkeypatch):
+    from project_board.client.relay_channel_status import ChannelStatusBook
+
+    supervisor = relay.ProblemBoardRelaySupervisor.__new__(relay.ProblemBoardRelaySupervisor)
+    supervisor._channel_status = book = ChannelStatusBook(clock=lambda: 0.0)  # noqa: SLF001
+    opened = []
+
+    async def open_project_clients(host, channel, stack, *, replacement_epoch):
+        [ref] = channel.project_profiles
+        opened.append(ref)
+        return {ref: SimpleNamespace(connected=True)}
+
+    supervisor._open_project_clients = open_project_clients  # noqa: SLF001
+    monkeypatch.setattr(relay, "replace", lambda obj, **changes: SimpleNamespace(**{**vars(obj), **changes}))
+    clock = [1000.0]
+    monkeypatch.setattr(relay.time, "monotonic", lambda: clock[0])
+    other = "work:project:other-two"
+    down, recovering = SimpleNamespace(connected=False), SimpleNamespace(connected=False, transport_recovering=True)
+    clients = {PROJECT_REF: down, other: recovering}
+    session = SimpleNamespace(project_clients=clients, adapter=SimpleNamespace(project_clients=dict(clients)),
+                              stack=None, replacement_epoch=1)
+    channel = SimpleNamespace(worker_name="w", project_profiles={PROJECT_REF: "p1", other: "p2"})
+
+    await supervisor._repair_project_clients(SimpleNamespace(), channel, session)  # noqa: SLF001
+    assert PROJECT_REF not in session.project_clients and session.project_clients[other] is recovering
+    assert book.take_snapshot()["channels"]["w"]["project_cards_unavailable"] == sorted([PROJECT_REF, other])
+    clock[0] += relay.PROJECT_CARD_RETRY_SECONDS[0]
+    await supervisor._repair_project_clients(SimpleNamespace(), channel, session)  # noqa: SLF001
+    assert opened == [PROJECT_REF] and session.project_clients[PROJECT_REF].connected is True
+    assert session.adapter.project_clients[PROJECT_REF] is session.project_clients[PROJECT_REF]
+
+
+@pytest.mark.asyncio
+async def test_the_repair_runs_in_the_background_once_per_worker_and_each_open_is_bounded(monkeypatch, caplog):
+    """Review of #1060: a slow project Card open never holds up the channel poll that started it."""
+
+    caplog.set_level(logging.INFO, logger=relay.logger.name)
+    supervisor = relay.ProblemBoardRelaySupervisor.__new__(relay.ProblemBoardRelaySupervisor)
+    never = asyncio.Event()
+    started = []
+
+    async def open_project_clients(host, channel, stack, *, replacement_epoch):
+        started.append(1)
+        await never.wait()
+
+    supervisor._open_project_clients = open_project_clients  # noqa: SLF001
+    monkeypatch.setattr(relay, "replace", lambda obj, **changes: SimpleNamespace(**{**vars(obj), **changes}))
+    monkeypatch.setattr(relay, "PROJECT_CARD_OPEN_SECONDS", 0.05)
+    # Not by patching time.monotonic: asyncio's own clock reads it, and the bound must still fire.
+    supervisor._project_card_retries = {"w": {PROJECT_REF: (0.0, 1)}}  # noqa: SLF001 - due now
+    channel = SimpleNamespace(worker_name="w", project_profiles={PROJECT_REF: "p1"})
+    session = SimpleNamespace(project_clients={}, adapter=SimpleNamespace(project_clients={}), stack=None,
+                              replacement_epoch=1)
+    task = supervisor._schedule_project_card_repair(SimpleNamespace(), channel, session)  # noqa: SLF001
+    assert not task.done(), "the poll that scheduled it returned at once"
+    again = supervisor._schedule_project_card_repair(SimpleNamespace(), channel, session)  # noqa: SLF001
+    assert again is task, "at most one repair per worker"
+    await asyncio.wait_for(task, 2.0)
+    assert started == [1]
+    assert any("cause=open_timeout" in r.getMessage() for r in caplog.records)
