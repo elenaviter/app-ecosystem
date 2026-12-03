@@ -8975,7 +8975,7 @@ def _publish_lock_failed(workspace: str, *, alias: str, runtime_kind: str, proje
     body = render_package_absent_body(
         location=location or "the project's files", state="lock", code=code,
         reason=f"this workspace's publish lock could not be taken ({type(error).__name__}); run pb worker context "
-               "again once .pb/context is writable.")
+               "again once the workspace folder can be locked.")
     try:
         state = ensure_project_files_block(
             workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
@@ -9008,7 +9008,7 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
 
     from .core_skills import remove_skill_links
     from .project_files import listed_file
-    from .relay_core_view import context_lock
+    from . import relay_core_view
     from .workspace_instructions import ensure_project_files_block, remove_legacy_rules, workspace_refusal
 
     runtime_kind = str(getattr(channel, "runtime_kind", "") or "")
@@ -9032,8 +9032,8 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
             return {"state": refusal, "written": []} | ({"source": "package"} if core_branch else {})
         # Both branches publish under one workspace lock (review of #1065): a Core read never overwrites card files
         # written after it began, nor the reverse; each re-checks the card at its final decision.
-        lock = context_lock(Path(workspace) / ".pb" / "context" / ".publish.lock")
         try:
+            lock = relay_core_view.directory_lock(Path(workspace))
             lock.__enter__()
         except OSError as exc:
             return _publish_lock_failed(workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,

@@ -768,6 +768,22 @@ def _locked(path: Path):
 context_lock = _locked
 
 
+@contextlib.contextmanager
+def directory_lock(directory: Path):
+    """An exclusive lock on an existing folder itself, creating nothing in it (review of #1065, W779: a workspace
+    pb writes nothing into stays empty)."""
+
+    descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+
 def _build_view(archive: bytes | None, project_state: Path, commit: str, target: Path) -> None:
     """Extract one view and publish it by rename, with its cleanup in the same worker.
 
@@ -1069,6 +1085,6 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 __all__ = [
     "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
     "PUBLISH_ACTION", "CoreContext", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
-    "context_lock", "context_snapshot", "core_location", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
+    "context_lock", "context_snapshot", "directory_lock", "core_location", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
     "project_config", "serves_some_core", "tool_arguments", "with_input",
 ]

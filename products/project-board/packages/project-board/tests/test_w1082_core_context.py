@@ -570,17 +570,23 @@ def test_a_publish_failure_is_reported(world, monkeypatch, caplog):
     assert any("step=publish code=core_view_publish_failed project=demo" in r.getMessage() for r in caplog.records)
 
 
-def test_a_lock_that_cannot_be_taken_after_a_success_retires_the_core_state(world, caplog):
+def _unlockable(monkeypatch):
+    """The workspace folder cannot be locked (as on a share that refuses flock)."""
+
+    def refused(_directory):
+        raise OSError(37, "No locks available")
+
+    monkeypatch.setattr(cv, "directory_lock", refused)
+
+
+def test_a_lock_that_cannot_be_taken_after_a_success_retires_the_core_state(world, caplog, monkeypatch):
     """Finding 1: the refresh fails visibly; pb's links go and the block says why; nothing new is published."""
 
     import logging
-    import shutil
 
     _block(world, lambda: _snapshot(world))
     assert _link(world).is_symlink()
-    lock = world.workspace / ".pb" / "context" / ".publish.lock"
-    lock.unlink()
-    lock.mkdir()   # an unusable lock: opening it fails
+    _unlockable(monkeypatch)
     caplog.set_level(logging.WARNING)
     calls = []
     state = _block(world, lambda: calls.append(1))
@@ -588,16 +594,13 @@ def test_a_lock_that_cannot_be_taken_after_a_success_retires_the_core_state(worl
     text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
     assert "core_context_lock_failed" in text and "Read first" not in text and not _link(world).is_symlink()
     assert any("step=lock code=core_context_lock_failed project=demo" in r.getMessage() for r in caplog.records)
-    shutil.rmtree(lock)
 
 
 def test_what_a_failed_lock_could_not_retire_is_named(world, monkeypatch):
     from project_board.client import core_skills, workspace_instructions
 
     _block(world, lambda: _snapshot(world))
-    lock = world.workspace / ".pb" / "context" / ".publish.lock"
-    lock.unlink()
-    lock.mkdir()
+    _unlockable(monkeypatch)
 
     def denied(*_args, **_kwargs):
         raise PermissionError("denied")
