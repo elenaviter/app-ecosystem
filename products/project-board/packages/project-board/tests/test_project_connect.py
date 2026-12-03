@@ -652,6 +652,8 @@ def test_an_old_deploykey_remote_is_removed_when_origin_moves_to_https(tmp_path)
     ("git@github-applications:example-org/applications.git", "example-org/applications"),
     ("github-applications:example-org/applications.git", "example-org/applications"),
     ("ssh://git@github-applications/example-org/applications.git", "example-org/applications"),
+    ("git+ssh://git@github-applications/example-org/applications.git", "example-org/applications"),
+    ("git+ssh://git@github.com/example-org/applications.git", "example-org/applications"),
     ("https://github.com/example-org/applications.git", "example-org/applications"),
     ("https://github-applications/example-org/applications.git", ""),
     ("http://github-applications/example-org/applications.git", ""),

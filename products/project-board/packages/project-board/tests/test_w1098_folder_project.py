@@ -172,3 +172,33 @@ def test_the_coordinate_command_applies_the_folder_project_before_either_route()
     window = source[start:start + 600]
     resolved = window.index("card_project_ref = _coordinate_folder_project(")
     assert resolved < window.index('if str(getattr(args, "route", "relay") or "relay") == "direct":')
+
+
+
+def test_a_push_from_a_project_folder_logs_that_project_without_the_flag(tmp_path, monkeypatch, caplog):
+    """Review of #1055: the push log names the project the push goes with (the clone's folder), not only the flag."""
+
+    config, identity, channel, root = _setup(tmp_path, monkeypatch)
+    config = SimpleNamespace(worker=config.worker, field_root=tmp_path / "field")
+    monkeypatch.setattr(cli.HostRelayConfig, "load", staticmethod(lambda path: config))
+    monkeypatch.setattr(cli, "resolve_host_config_path", lambda value: tmp_path / "host.json")
+    monkeypatch.setattr(cli, "SharedFieldStore", lambda root_path: Field([FIRST, FURTHER]))
+    monkeypatch.setattr(cli, "_identity", lambda args: identity)
+    monkeypatch.chdir(root / "beta" / "clone")
+    with caplog.at_level(logging.WARNING, logger=cli.__name__):
+        assert cli._push_command(SimpleNamespace(git_args=["--", "--repo=https://github.com/o/r.git", "main"])) == 2
+    [line] = [r.getMessage() for r in caplog.records if "pb push refused" in r.getMessage()]
+    assert f"worker={identity.worker_name} project={FURTHER} " in line
+
+
+def test_a_push_log_whose_project_cannot_be_resolved_keeps_the_push_outcome(tmp_path, monkeypatch, caplog):
+    def broken(path):
+        raise OSError("no host config")
+
+    monkeypatch.setattr(cli.HostRelayConfig, "load", staticmethod(broken))
+    monkeypatch.chdir(tmp_path)
+    with caplog.at_level(logging.WARNING, logger=cli.__name__):
+        assert cli._push_command(SimpleNamespace(git_args=["--", "--repo=https://github.com/o/r.git", "main"],
+                                                 project_ref=FURTHER)) == 2
+    [line] = [r.getMessage() for r in caplog.records if "pb push refused" in r.getMessage()]
+    assert f"project={FURTHER} " in line and "code=work_push_repo_option" in line
