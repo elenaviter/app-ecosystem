@@ -223,7 +223,7 @@ def test_each_actor_hands_on_along_the_route_including_to_the_operator() -> None
     """Operator, 2026-10-03: workers assign along the concluded route, the operator included."""
     collaboration = _words("references/collaboration.md")
     assert "hands the item to the next actor the route names itself, the operator included" in collaboration
-    assert "When the next action is the operator's (a test, a decision, an approval, a choice of behaviour), assign the item to the operator yourself, without waiting for the coordinator" in collaboration
+    assert "When the next action is the operator's (a planning or policy decision, a choice of behaviour, new cost, or a check they asked for; Rule 11), assign the item to the operator yourself, without waiting for the coordinator" in collaboration
 
 
 def test_the_skill_names_the_always_on_rules_the_workspace_keeps() -> None:
@@ -275,7 +275,14 @@ def test_no_place_sends_the_operator_to_an_agent_terminal() -> None:
 def test_the_team_carries_approved_work_to_completion() -> None:
     """Operator, 2026-12-03 (W1112): "that ruling is the board essence"; "its a genreal direction of board"."""
     skill = _words("SKILL.md")
-    assert "executed work is accepted by independent review and verification, not by the person" in skill
+    assert "executed work is accepted by independent review and verification, and goes to the person only when they asked to check it themselves" in skill
+    rule2 = _words("references/collaboration/rule-2-work-on-a-branch-exchange-through-a-change-request.md")
+    assert "So ask the coordinator to make such an item operator-final (W414" not in rule2
+    assert "the coordinator routes the Review to an independent verifier" in rule2
+    rule6 = _words("references/collaboration/rule-6-your-visible-state-says-where-you-are-and-what-you-ar.md")
+    assert "(a test, a decision, an approval, a choice of behaviour)" not in rule6
+    index = _words("references/collaboration.md")
+    assert "for a test, a decision, an approval, a choice or an acceptance" not in index
     rule11 = _words("references/collaboration/rule-11-the-operator-is-asked-on-the-board-and-on-telegram-w.md")
     assert "for a test, a decision, an approval, a choice or an acceptance" not in rule11
     assert "Executed work is not one of these" in rule11
@@ -283,6 +290,11 @@ def test_the_team_carries_approved_work_to_completion() -> None:
     accept = _words("references/coordinator/accept-return-cancel.md")
     assert "is accepted on an independent verifier's PASS against its acceptance lines" in accept
     assert "An item is operator-final only when the operator asked to check it themselves" in accept
+    assert "whenever `review.look_at` or `review.could_not_verify` needs a person's browser or account" not in accept
+    assert "**an independent verifier**, an agent that did not do the work" in accept
+    review_doc = " ".join((Path(__file__).resolve().parents[3] / "docs" / "review.md").read_text(encoding="utf-8").split())
+    assert "An item whose acceptance needs a deploy, a live test or the operator's proof is **operator-final**" not in review_doc
+    assert "An item is **operator-final** only when the operator asked to check it themselves" in review_doc
 
 def test_older_directives_agree_with_the_route_split() -> None:
     """Infra review return, 13:16Z: Rule 2 and round-2 items 7 and 8 named the coordinator for every step."""

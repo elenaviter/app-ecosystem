@@ -16,8 +16,9 @@ Part of [coordinator](../coordinator.md).
    not one.
 4. An item whose acceptance needs a deploy or a live test is accepted on an
    independent verifier's PASS against its acceptance lines, recorded on the
-   item, and closed by its route; it does not go to the operator (Always-On
-   Rule 8). An item is operator-final only when the operator asked to check it
+   item, and closed by its route (Always-On Rule 8): the coordinator routes the
+   Review to the verifier with `review.assign` after the verified deploy, and
+   the verifier accepts it with its evidence. An item is operator-final only when the operator asked to check it
    themselves (their words quoted on the item) or it is a planning or policy
    decision: set `review_requirement` to `{"kind": "operator"}`
    when you create or route it (`plan.item.update`). Its source reviewer
@@ -82,8 +83,14 @@ Part of [coordinator](../coordinator.md).
      work, with `review.assign` (`pb coordinate review.assign --object-ref
      <project> --payload-json '{"work_ref": "<item ref>", "reviewer":
      "<stable worker name>"}'`);
-   - **the operator**, whenever `review.look_at` or `review.could_not_verify`
-     needs a person's browser or account: `review.assign` with `operator` and
+   - **an independent verifier**, an agent that did not do the work, whenever
+     the check needs a deploy, a browser or a test account: `review.assign`
+     with its stable worker name once the change is merged and deployed; it
+     checks the live result and accepts with its evidence (Always-On Rule 8);
+   - **the operator** only when they asked to check it themselves (their words
+     quoted on the item), it is a planning or policy decision, or the check
+     needs their own browser or account that no test identity can stand in
+     for: `review.assign` with `operator` and
      `"integration": {"merged": [...], "deploy": "<window>: <check>"}` (or
      `"nothing_to_deploy": true`) once it is merged and deployed. The board
      refuses the operator without that evidence and names what is missing.

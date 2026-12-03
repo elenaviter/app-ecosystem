@@ -1819,7 +1819,7 @@ def test_a_review_is_routed_in_the_turn_it_arrives():
     coordinator = " ".join(_read("references/coordinator.md").split())
     assert "**Route the reviews an author could not place (W326), in the turn they arrive.**" in coordinator
     assert "board mail of kind `decision`, so it reaches their Telegram" in coordinator
-    assert "whenever `review.look_at` or `review.could_not_verify` needs a person's browser or account" in coordinator
+    assert "**an independent verifier**, an agent that did not do the work, whenever the check needs a deploy, a browser or a test account" in coordinator
     assert "tell the operator at once with a notifying kind (`blocked`)" in coordinator
     assert "never mention it only inside a longer list" in coordinator
 
