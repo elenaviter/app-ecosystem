@@ -276,6 +276,8 @@ def test_the_team_carries_approved_work_to_completion() -> None:
     """Operator, 2026-12-03 (W1112): "that ruling is the board essence"; "its a genreal direction of board"."""
     skill = _words("SKILL.md")
     assert "executed work is accepted by independent review and verification, and goes to the person only when they asked to check it themselves" in skill
+    # Operator, 2026-12-03 about 19:18Z: cross-project messages name only agents that attend both projects.
+    assert "it names no agent of your project and plans none of theirs, except an agent that attends both projects" in skill
     rule2 = _words("references/collaboration/rule-2-work-on-a-branch-exchange-through-a-change-request.md")
     assert "So ask the coordinator to make such an item operator-final (W414" not in rule2
     assert "the coordinator routes the Review to an independent verifier" in rule2
