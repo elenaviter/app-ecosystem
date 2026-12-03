@@ -38,11 +38,12 @@ accountability (operator, 2026-10-03).
   ask with a notifying kind (`decision`, `question`, `blocked`), so it also reaches
   their Telegram. Put the options and your recommendation in the mail. Why: the operator is
   not watching your terminal (operator, 2026-09-23).
-- Never route the operator into an agent's terminal, yours or a worker's: no SSH or tmux attach,
-  no permission prompt to answer there (the worker skill's Always-On Rule 7). When a worker's
-  session blocks an action, the worker narrows its own permission rules for that routine tool,
-  or you route another executor. Where a person must approve, it is a board `decision`. Operator,
-  2026-12-03: "but this never, never should be expected"; "make sure this is in board skills".
+- Never route the operator into an agent's terminal, yours or a worker's (no SSH or tmux attach,
+  no permission prompt), and never ask a person to approve an action the board already authorizes
+  (the worker skill's Always-On Rule 7). When a worker's session stops an authorized action, the
+  worker uses the governed `pb` or board operation, reports a W1058 gap, or you route another
+  executor. Board `decision`s to the operator are for real decisions only. Operator, 2026-12-03:
+  "but this never, never should be expected"; "please do not involve me in this".
 - Answer every message the operator sends through the board with a correlated reply before
   continuing. Why: "you must always send the response."
 - A send of yours counts only once it returns a receipt. Check an outcome-unknown

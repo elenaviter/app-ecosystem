@@ -1355,7 +1355,7 @@ def test_an_agent_acts_on_the_projects_hosts_before_asking_the_person() -> None:
     # the coordination with the other agents on a shared host.
     assert "It never replaces the coordination: a relay restart or a `pb source` switch on a shared host still needs the notice to, and the readiness of, the other agents on that host" in skill
     assert "It is not the other agents' agreement: a relay restart or a `pb source` switch on a shared host is still announced to them and waits for their readiness." in skill
-    assert "you do not capture or read that session's screen (`tmux capture-pane`) while the prompt is open" in skill
+    assert "you never capture or read the screen (`tmux capture-pane`) of a session where a person types one" in skill
     assert "its owner's **allowed without asking** list, set and dated by that owner and naming whose agents may use its route" in skill
     assert "**Read the host's page before you hand the person a command for that host.**" in skill
     assert "that list is the owner's approval for exactly those steps" in skill
@@ -1364,7 +1364,10 @@ def test_an_agent_acts_on_the_projects_hosts_before_asking_the_person() -> None:
     assert "`ssh <route> tmux new -d -s <name> '<command>'`" in skill
     assert "This works the same from Claude Code and from Codex." in skill
     assert "Never borrow another owner's access." in skill
-    assert "You never type, read, print or store a password or credential: the person types it into the prompt you started, and" in skill
+    assert "You never type, read, print or store a password or credential, and" in skill
+    # Operator, 2026-12-03 (Always-On Rule 7): a person's own typing starts in their own terminal or device.
+    assert "the person types it into the prompt you started" not in skill
+    assert "send a board `decision` with the exact command for their own terminal or device, never an attach to a session you started" in skill
     assert "End a process only by its exact PID." in skill
     assert "A step on no page keeps the approval the Authority Boundary above requires." in skill
     assert "add one dated line to the host's page when the step taught something" in skill

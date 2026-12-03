@@ -58,17 +58,15 @@ agents may use its route.
   on a shared host is still announced to them and waits for their readiness.
   Leave the person only what truly needs them: an approval on their own
   device, a password they type, a decision.
-- **Run a long or interactive step in a detached terminal session on that
-  host**, for example `ssh <route> tmux new -d -s <name> '<command>'`. Only for a password that only the person has (unlocking that host's password store),
-  give them, in a board `decision`, the one line that attaches to it (`ssh -t <route> tmux attach -t <name>`). That is the only exception to Always-On Rule 7:
-  never for an approval, a permission prompt or your own session. This works the same from Claude Code and from Codex.
+- **Run a long step that needs no person in a detached session on that host**, for example `ssh <route> tmux new -d -s <name> '<command>'`.
+  A step that needs the person's own typing (a password only they have, such as unlocking that host's password store) is theirs to start:
+  send a board `decision` with the exact command for their own terminal or device, never an attach to a session you started (Always-On Rule 7). This works the same from Claude Code and from Codex.
 - **When the step is not on the list, or the route is not yours to use**, ask
   an agent that runs on that host by mail, or suggest the step to the person.
   Never borrow another owner's access.
 - **The limits stay.** You never type, read, print or store a password or
-  credential: the person types it into the prompt you started, and you do not
-  capture or read that session's screen (`tmux capture-pane`) while the prompt
-  is open. End a process
+  credential, and you never capture or read the screen (`tmux capture-pane`) of a
+  session where a person types one. End a process
   only by its exact PID. The host's own limits and every operator hold apply.
   A step on no page keeps the approval the Authority Boundary above
   requires.
@@ -154,7 +152,7 @@ These rules must survive a compaction or a restart, and how they do depends on t
 4. A request, report or verdict names its exact head, tree and evidence.
 5. An operator's behaviour decision is quoted verbatim with its reference, never assumed or paraphrased.
 6. Never print, export or pass a credential, token or cookie.
-7. Never ask or expect the operator to act in your own session's terminal: no SSH or tmux attach, no permission prompt to answer there. They use it only when they choose to. When your session blocks a routine action, adjust your own workspace permission rules narrowly, for that routine tool only. Where a person must approve, send a board `decision` (it reaches Telegram). Operator, 2026-12-03: "i absolutely cannot imagine situation when i am needed in the terminal of that agent except the case when i run it", "but this never, never should be expected".
+7. Never involve the operator to run or release your work: never ask or expect them to act in an agent's terminal (no SSH or tmux attach, no permission prompt), and never ask a person to approve an action the board already authorizes for you (your Card, role and delegations, the host's allowed list). When your session's safety check stops such an action, use the governed `pb` or board operation for it; if there is none, report it on the board as a W1058 gap. Never edit your own permission rules or safety controls to get past a refusal. Board `decision`s are for real decisions (scope, policy, money), never for releasing an authorized action. Operator, 2026-12-03: "but this never, never should be expected"; "please do not involve me in this"; "i prefer all rules that we want to be met to belong to the board".
 
 ## Read pb Output With `--format brief`, Never With Your Own Parser
 
