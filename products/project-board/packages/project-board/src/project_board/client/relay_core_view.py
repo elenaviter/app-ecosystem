@@ -196,6 +196,16 @@ INPUT_WAIT_SECONDS = 5.0
 INPUT_MAX_HELD = 256
 
 
+def is_input_event(event: Any) -> bool:
+    """Whether ``event`` is a ``core.view.input`` push; never raises (the hooks consume what this names)."""
+
+    try:
+        data = event.get("data") if isinstance(event.get("data"), Mapping) else event
+        return str(data.get("kind") or "") == INPUT_EVENT_KIND
+    except Exception:  # noqa: BLE001 - not a mapping, or a hostile one: not a console input
+        return False
+
+
 def input_event(event: Mapping[str, Any]) -> tuple[str, str, str, Any, int] | None:
     """(project_ref, request_id, tool, input, size) of a ``core.view.input`` push, or None for any other event.
 
@@ -214,7 +224,11 @@ def input_event(event: Mapping[str, Any]) -> tuple[str, str, str, Any, int] | No
     payload = data.get("payload") if isinstance(data.get("payload"), Mapping) else None
     if payload is None or not isinstance(payload.get("input"), Mapping):
         raise CoreViewError("core_view_input_invalid", "The pushed input is not an object.", step="input")
-    size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    try:
+        size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    except Exception:  # noqa: BLE001 - review of #1051: UnicodeError, RecursionError, unserializable values
+        raise CoreViewError("core_view_input_invalid", "The pushed input cannot be measured.",
+                            step="input") from None
     if size > INPUT_MAX_BYTES:
         raise CoreViewError("core_view_input_too_large", "The pushed input is larger than 16 KB.", step="input")
     return project_ref, request_id, str(payload.get("tool") or "")[:64], dict(payload["input"]), size
@@ -324,12 +338,14 @@ def guard_input_events(client: Any) -> None:
         return bool(check(key)) if callable(check) else False
 
     def guard(event: Mapping[str, Any]) -> bool:
+        if not is_input_event(event):
+            return False
         try:
             parsed = input_event(event)
-        except CoreViewError as exc:
+        except Exception as exc:  # noqa: BLE001 - every console input is consumed, parsable or not
             # The project's adapter logs a refusal it receives; with none registered the guard says it.
             LOGGER.warning("Problem Board core view input outcome=dropped code=%s reason=refused_unregistered",
-                           exc.code)
+                           getattr(exc, "code", "") or "core_view_input_invalid")
             return True
         if parsed is None:
             return False
@@ -866,6 +882,6 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 __all__ = [
     "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
     "PUBLISH_ACTION", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
-    "core_location", "git_pin", "guard_input_events", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
+    "core_location", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
     "project_config", "serves_some_core", "tool_arguments", "with_input",
 ]

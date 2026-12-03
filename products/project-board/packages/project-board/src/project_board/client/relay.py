@@ -2761,11 +2761,14 @@ class ProblemBoardHostRelayAdapter:
         generic event queue (review of #1051), so the only copy is the expiring one in ``INPUT_STORE``.
         """
 
+        if not relay_core_view.is_input_event(event):
+            return False
         try:
             parsed = relay_core_view.input_event(event)
-        except relay_core_view.CoreViewError as exc:
+        except Exception as exc:  # noqa: BLE001 - review of #1051: consumed whatever the parse raised
             relay_core_view.LOGGER.warning("Problem Board core view input outcome=refused code=%s project=%s",
-                                           exc.code, f"work:project:{self.config.project_id}")
+                                           getattr(exc, "code", "") or "core_view_input_invalid",
+                                           f"work:project:{self.config.project_id}")
             return True
         if parsed is None:
             return False

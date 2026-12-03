@@ -915,3 +915,66 @@ def test_every_card_socket_is_guarded_before_it_connects():
     guard = source.index("guard_input_events(bus)")
     connect = source.index("await bus.connect()", guard - 2000)
     assert guard < connect and source.count("await bus.connect()") == 1
+
+
+
+def _guarded_client(tmp_path, *, with_adapter):
+    from app_foundation.data_bus.client import FederatedDataBusClient
+
+    client = FederatedDataBusClient.__new__(FederatedDataBusClient)
+    client._events = asyncio.Queue(maxsize=8)  # noqa: SLF001
+    client._event_hooks = {}  # noqa: SLF001
+    cv.guard_input_events(client)
+    if with_adapter:
+        adapter = _adapter(Board([]), FakeField(tmp_path, location=None), tmp_path)
+        client.set_event_hook(f"{cv.INPUT_HOOK_PREFIX}{PROJECT_REF}", adapter._on_core_view_input)  # noqa: SLF001
+    return client
+
+
+@pytest.mark.parametrize("with_adapter", [False, True])
+def test_an_input_that_cannot_be_measured_is_consumed_and_never_queued(tmp_path, caplog, with_adapter):
+    """Review of #1051 (codex-app, 03:06Z): a lone surrogate makes the UTF-8 sizing raise UnicodeEncodeError."""
+
+    caplog.set_level("INFO", logger="project_board.relay.core_view")
+    client = _guarded_client(tmp_path, with_adapter=with_adapter)
+    client._queue_event(_input_event("knowledge_search", {"query": "bad \ud800 words"}))  # noqa: SLF001
+    assert client._events.empty() and cv.INPUT_STORE._held == {}  # noqa: SLF001
+    assert "core_view_input_invalid" in caplog.text and "bad" not in caplog.text
+    client._queue_event({"type": "problem_board.worker.event.v1", "data": {"kind": "control.available"}})  # noqa: SLF001
+    assert client._events.qsize() == 1  # noqa: SLF001
+
+
+@pytest.mark.parametrize("with_adapter", [False, True])
+def test_any_parser_failure_still_consumes_a_console_input(tmp_path, monkeypatch, caplog, with_adapter):
+    """A mocked parser failure outside CoreViewError (RecursionError): both hooks still consume the push, and
+    neither fails (a failing hook would log a traceback)."""
+
+    caplog.set_level("WARNING")
+
+    def broken(event):
+        raise RecursionError("deep")
+
+    monkeypatch.setattr(cv, "input_event", broken)
+    client = _guarded_client(tmp_path, with_adapter=with_adapter)
+    client._queue_event(_input_event("knowledge_search", {"query": "q"}))  # noqa: SLF001
+    assert client._events.empty()  # noqa: SLF001
+    assert "hook failed" not in caplog.text and "Traceback" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+    client._queue_event({"type": "problem_board.worker.event.v1", "data": {"kind": "control.available"}})  # noqa: SLF001
+    assert client._events.qsize() == 1  # noqa: SLF001
+
+
+def test_is_input_event_never_raises():
+    class Hostile(dict):
+        def get(self, key, default=None):
+            raise RuntimeError("hostile")
+
+    assert cv.is_input_event(_input_event("knowledge_search", {"query": "q"})) is True
+    assert cv.is_input_event({"data": {"kind": "control.available"}}) is False
+    assert cv.is_input_event(Hostile()) is False and cv.is_input_event(None) is False
+
+
+def test_a_sizing_failure_is_a_named_invalid_input():
+    with pytest.raises(cv.CoreViewError) as refused:
+        cv.input_event(_input_event("knowledge_search", {"query": "bad \ud800"}))
+    assert refused.value.code == "core_view_input_invalid" and refused.value.__cause__ is None
