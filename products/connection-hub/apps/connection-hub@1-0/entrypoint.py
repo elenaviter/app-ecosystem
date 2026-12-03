@@ -48,7 +48,12 @@ from kdcube_ai_app.apps.chat.sdk.solutions.named_services_providers import (
     dispatch_named_service_api_request,
 )
 from kdcube_ai_app.infra.plugin.bundle_loader import api, bundle_entrypoint, bundle_id, cron, mcp, ui_widget
-from kdcube_ai_app.infra.secrets import ephemeral_secret_store
+from kdcube_ai_app.infra.namespaces import ns_key
+from kdcube_ai_app.infra.redis.one_time_state import (
+    OneTimeStateUnavailable,
+    RedisOneTimeStatePayloadStore,
+    is_custody_failure,
+)
 from connection_hub.delegated_credentials.cards.cache import DelegatedCardRuntimeCache
 from connection_hub.delegated_credentials.cards.composition import (
     CardTransactionsUnavailable,
@@ -217,6 +222,8 @@ from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_to_kdcube
     state_digest,
 )
 import connection_hub.delegated_to_kdcube.providers  # noqa: F401
+from connection_hub.delegated_to_kdcube.oauth import OAuthStateStore
+from connection_hub.one_time_state import OneTimeStateError
 from connection_hub.delegated_to_kdcube.refresh_lock import RedisRefreshLock
 from connection_hub.delegated_credentials.credential_view import DelegatedCredentialView
 from connection_hub.project_github_key import AgentGitHubTokenIssuer, ProjectGitHubKey
@@ -2278,18 +2285,92 @@ def _delegated_to_kdcube_operations(entrypoint: Any, platform_user_id: str) -> A
     )
 
 
-def _delegated_to_kdcube_oauth_state_store(entrypoint: Any) -> RedisOAuthStateStore:
+ACCOUNT_CONNECT_STATE_UNAVAILABLE = "account_connect_state_unavailable"
+ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE = "account_connect_attempt_unavailable"
+_ACCOUNT_CONNECT_STATE_REASON = (
+    "The connection attempt could not be stored or read right now. Start the connection again."
+)
+_ACCOUNT_CONNECT_ATTEMPT_REASON = (
+    "This connection attempt is unknown, expired or already used. Start the connection again."
+)
+
+
+class _AccountConnectStateStore(OAuthStateStore):
+    """Account-connect state with coded, safe outcomes.
+
+    A custody failure (Redis unreachable or erroring, the state secret
+    missing) becomes ``account_connect_state_unavailable``; an attempt that is
+    unknown, expired, already used, fenced by a Redis restart, or written by an
+    older release to the secret provider becomes
+    ``account_connect_attempt_unavailable``. Both carry a short reason for the
+    person and are logged with the code and the error type only.
+    """
+
+    def __init__(self, inner: OAuthStateStore) -> None:
+        self._inner = inner
+
+    @staticmethod
+    def _unavailable(exc: BaseException, *, operation: str) -> OneTimeStateUnavailable:
+        LOGGER.warning(
+            "[connection-hub.delegated_to_kdcube] account-connect state unavailable code=%s operation=%s error=%s",
+            ACCOUNT_CONNECT_STATE_UNAVAILABLE,
+            operation,
+            type(exc).__name__,
+        )
+        return OneTimeStateUnavailable(ACCOUNT_CONNECT_STATE_UNAVAILABLE, reason=_ACCOUNT_CONNECT_STATE_REASON)
+
+    async def put(self, state: str, payload: Mapping[str, Any], *, ttl_seconds: int) -> None:
+        try:
+            await self._inner.put(state, payload, ttl_seconds=ttl_seconds)
+        except Exception as exc:
+            if is_custody_failure(exc, OneTimeStateError):
+                raise self._unavailable(exc, operation="put") from exc
+            raise
+
+    async def pop(self, state: str) -> dict[str, Any] | None:
+        try:
+            payload = await self._inner.pop(state)
+        except Exception as exc:
+            if is_custody_failure(exc, OneTimeStateError):
+                raise self._unavailable(exc, operation="pop") from exc
+            raise
+        if payload is None:
+            LOGGER.info(
+                "[connection-hub.delegated_to_kdcube] account-connect attempt unavailable code=%s state=%s",
+                ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE,
+                state_digest(state) if state else "",
+            )
+            raise OneTimeStateUnavailable(ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE, reason=_ACCOUNT_CONNECT_ATTEMPT_REASON)
+        return payload
+
+
+def _delegated_to_kdcube_oauth_state_store(entrypoint: Any) -> OAuthStateStore:
     tenant, project = _runtime_tenant_project(entrypoint)
     settings = get_settings()
     redis = getattr(entrypoint, "redis", None) or get_async_redis_client(settings.REDIS_URL)
-    return RedisOAuthStateStore(
-        redis,
-        prefix=f"kdcube:connection-hub:{tenant}:{project}:delegated-to-kdcube:oauth-state",
-        secret_store=ephemeral_secret_store(
-            namespace="login-attempts",
-            settings=settings,
-            bundle_id=_entrypoint_bundle_id(entrypoint),
-        ),
+    # The pointer keeps its established prefix, so attempts in flight during an
+    # upgrade are still found (and then refused, see _AccountConnectStateStore).
+    pointer_prefix = f"kdcube:connection-hub:{tenant}:{project}:delegated-to-kdcube:oauth-state"
+    # The payload is new and app-owned: tenant-first through the SDK helper.
+    # It stays in Redis with the attempt's TTL, sealed with the account-connect
+    # state secret; never the deployment's secret provider, which has no expiry,
+    # bills per record, and accumulates abandoned attempts.
+    payload_prefix = ns_key(
+        "kdcube:connection-hub:delegated-to-kdcube:oauth-state",
+        tenant=tenant,
+        project=project,
+    )
+    return _AccountConnectStateStore(
+        RedisOAuthStateStore(
+            redis,
+            prefix=pointer_prefix,
+            secret_store=RedisOneTimeStatePayloadStore(
+                redis,
+                prefix=payload_prefix,
+                namespace="account-connect",
+                seal_secret=lambda: _delegated_to_kdcube_oauth_state_secret(entrypoint),
+            ),
+        )
     )
 
 
@@ -8361,6 +8442,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 state_store=_delegated_to_kdcube_oauth_state_store(self),
                 state_secret=await _delegated_to_kdcube_oauth_state_secret(self),
             )
+        except OneTimeStateUnavailable as exc:
+            return {"ok": False, "error": exc.code, "message": exc.reason}
         except Exception as exc:
             LOGGER.warning("[connection-hub.delegated_to_kdcube] start OAuth failed: %s", exc, exc_info=True)
             return {"ok": False, "error": "invalid_delegated_to_kdcube_oauth_request", "message": str(exc)}
@@ -8455,6 +8538,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     "account_id": str(account.get("account_id") or ""),
                     "provider_id": str(account.get("provider_id") or ""),
                 },
+            )
+        except OneTimeStateUnavailable as exc:
+            return _delegated_to_kdcube_html_done(
+                title="Connection failed",
+                body=f"{exc.reason} Reason code: {exc.code}.",
+                link=_request_origin(request),
             )
         except Exception as exc:
             LOGGER.warning("[connection-hub.delegated_to_kdcube] OAuth callback failed", exc_info=True)
