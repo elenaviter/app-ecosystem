@@ -178,6 +178,7 @@ def test_package_manifest_ships_every_reference_the_skill_opens() -> None:
         "references/source-and-review.md",
         "references/foundations-and-procedure-gaps.md",
         "references/knowledge-keeper.md",
+        "references/lab-role.md",
         "references/signals.md",
         "references/neighbour-projects.md",
     }
