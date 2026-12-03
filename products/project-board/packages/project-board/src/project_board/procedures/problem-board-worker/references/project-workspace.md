@@ -347,7 +347,7 @@ disturb the work in hand, and a disk does not fill with forgotten copies
 
 - A further project uses its folder from the start. `pb worker context --project-ref <B>` names it as `workspace`.
 - Your first project stays in `<agent folder>/` until you move it, once: `pb worker workspace-migrate --project-ref <first project>` shows the plan, and `--apply` moves its clones, `wt/`, `rv/` and `scratch/` into `<agent folder>/<project id>/` and repairs every moved worktree link. It moves nothing while a worktree has uncommitted changes, a target name exists, or a live process (an agent session, a job) works in a moved path. Commit or park work, stop the other sessions using the folder, then apply. A failed move puts back what had moved; a failed repair is reported, and running the same command again repairs it.
-- Work in one project folder at a time, and name `--project-ref` on every project-scoped command.
+- Work in one project folder at a time, and name `--project-ref` on every project-scoped command. Two exceptions take the project for you (W1098): a command on a leased message (`lease-read`, `renew`, `forward`, `attachment-read`) acts in the message's own project, and refuses a different named one with `field_mail_lease_scope_mismatch`. `pb worker services`, `service-describe` and `service-call` carry the Card of the project you name or whose folder you are in; outside your folder they are refused with `field_project_ref_required` until you name one.
 
 - **Nothing goes to a temporary or hidden folder outside the workspace.** A
   copy there is invisible to the person, and nothing cleans it up.

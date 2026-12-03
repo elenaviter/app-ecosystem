@@ -310,6 +310,12 @@ def _stub_message(row: Mapping[str, Any], marker: Mapping[str, Any]) -> dict[str
     return stub
 
 
+def _project_id_of(project_ref: str) -> str:
+    """The project id of a ``work:project:`` ref, else "" (the direct worker mailbox)."""
+
+    return parse_ref(project_ref).object_id if project_ref.startswith("work:project:") else ""
+
+
 def _delivered_view(row: Mapping[str, Any]) -> dict[str, Any]:
     """A stored message as a worker receives it: whole, or its stub."""
 
@@ -6690,13 +6696,20 @@ class SharedFieldStore:
                                 status=403,
                             )
                         continue
-                    if scope != clean_project:
+                    if clean_project and scope != clean_project:
+                        # W1098: a project named that is not where the lease lives is refused; with none named,
+                        # a further project's lease is read where it lives (the message names its project).
                         actual_scope = actual_ref or "the direct worker mailbox"
                         requested_scope = requested_ref or "the direct worker mailbox"
                         retry = (
                             f"Use --project-ref {actual_ref}."
                             if actual_ref
                             else "Omit --project-ref for direct mail."
+                        )
+                        _LOGGER.warning(
+                            "pb mail lease refused worker_name=%s code=field_mail_lease_scope_mismatch "
+                            "message_ref=%s requested_project=%s actual_project=%s",
+                            clean_worker, message_ref, requested_ref, actual_ref or "direct",
                         )
                         raise DomainError(
                             "field_mail_lease_scope_mismatch",
@@ -6712,7 +6725,7 @@ class SharedFieldStore:
                             },
                         )
                     # A stubbed lease reads back as the same stub, never the full body.
-                    return _delivered_view(dict(row))
+                    return {**_delivered_view(dict(row)), "lease_project_ref": actual_ref}
                 for mailbox_state, code, guidance in (
                     (
                         "inbox",
@@ -6794,11 +6807,13 @@ class SharedFieldStore:
             lease_id=lease_id,
             lease_owner=lease_owner,
         )
+        # W1098: with no project named, the files are where the lease lives (the message names its project).
+        scope = clean_project or _project_id_of(str(message.get("lease_project_ref") or ""))
         attachment = attachment_by_ref(message, file_ref=file_ref)
         attachment = verified_attachment(
             attachment,
             attachment_root=(
-                self._mail_root(clean_project, clean_worker) / "attachments"
+                self._mail_root(scope, clean_worker) / "attachments"
             ),
             message_ref=message_ref,
             verify_hash=True,
@@ -6845,6 +6860,8 @@ class SharedFieldStore:
             project_id, worker_name=worker_name, message_ref=message_ref,
             lease_id=lease_id, lease_owner=lease_owner,
         )
+        # W1098: with no project named, the forward goes out in the project the leased message lives in.
+        project_id = project_id or _project_id_of(str(message.get("lease_project_ref") or ""))
         files = []
         for entry in stored_attachment_manifest(message):
             verified = self.read_worker_mail_attachment(

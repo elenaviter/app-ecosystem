@@ -8539,13 +8539,40 @@ class ProblemBoardRelaySupervisor:
                 if is_agent_services_action(str(request.get("action") or "")):
                     # W918: the services this Card allows, through Connection Hub's
                     # gateway with this channel's Card; never the board's Data Bus.
-                    agent_services = getattr(session.adapter.client, "agent_services", None)
+                    # W1098: a call naming a further project goes with that project's Card,
+                    # and is refused (work_relay_project_card_unavailable) when it is not open.
+                    card_project = str(request.get("card_project_ref") or "").strip()
+                    try:
+                        card_project = _request_project(request)
+                        services_client = _request_client(session, request)
+                    except DomainError as exc:
+                        logger.warning(
+                            "Problem Board agent services refused worker=%s request_id=%s action=%s "
+                            "project=%s code=%s",
+                            channel.worker_name, str(request.get("request_id") or ""),
+                            str(request.get("action") or ""), card_project or "own", exc.code,
+                        )
+                        raise
+                    agent_services = getattr(services_client, "agent_services", None)
                     if not callable(agent_services):
+                        logger.warning(
+                            "Problem Board agent services refused worker=%s request_id=%s action=%s "
+                            "project=%s code=work_agent_services_unavailable",
+                            channel.worker_name, str(request.get("request_id") or ""),
+                            str(request.get("action") or ""), card_project or "own",
+                        )
                         raise DomainError(
                             "work_agent_services_unavailable",
                             "This relay cannot reach the services the Card allows.",
                             status=503,
+                            details={"project_ref": card_project},
                         )
+                    logger.info(
+                        "Problem Board agent services card worker=%s request_id=%s action=%s card=%s",
+                        channel.worker_name, str(request.get("request_id") or ""),
+                        str(request.get("action") or ""),
+                        card_project if services_client is not session.adapter.client else "own",
+                    )
                     action_started = time.monotonic()
                     try:
                         result = await agent_services(

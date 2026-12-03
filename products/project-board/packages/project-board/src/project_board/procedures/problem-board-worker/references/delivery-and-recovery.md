@@ -178,9 +178,14 @@ required visible response, and final settlement result.
 - `pb worker lease-read --message-ref ... --lease-id ...` replays one held
   message without changing its lease or waiting for expiry.
 - `pb worker renew --message-ref ... --lease-id ...` derives the field, worker,
-  and lease owner from this exact session. Supply `--project-ref` for project
-  mail and omit it for direct mail. The low-level `pb mail-renew` command stays
-  field-scoped and is not a worker operating procedure.
+  and lease owner from this exact session. The low-level `pb mail-renew`
+  command stays field-scoped and is not a worker operating procedure.
+- `lease-read`, `renew`, `forward` and `attachment-read` act in the leased
+  message's own project when no `--project-ref` is named (the direct mailbox
+  for direct mail), so a multi-project agent need not repeat it. A named
+  project that is not the message's is refused with
+  `field_mail_lease_scope_mismatch`, naming the project the lease lives in
+  (W1098).
 - Renewal changes the expiry of an existing lease. It does not check direct or
   project mail. During active work, run `pb worker receive` separately at safe
   work boundaries.
