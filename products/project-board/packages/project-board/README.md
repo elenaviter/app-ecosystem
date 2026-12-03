@@ -83,15 +83,15 @@ These four App Ecosystem distributions ship at the same version:
 - `app-foundation` and `service-foundation`: the shared foundations both use.
 
 On macOS ARM64, Linux x86_64, and Linux ARM64, the client also installs
-`pb-mind==0.2.3` with the Project Mind programs and console.
+`pb-mind==0.2.4` with the Project Mind programs and console.
 Project Mind has its own release version. A regular install or client update
 resolves the dependency.
 
-### Start using Project Mind 0.2.3
+### Start using Project Mind 0.2.4
 
 Update pb through the regular install procedure below. On an enrolled
 machine, select the released client in the host's coordinated update window.
-Set the project's Core location and release `0.2.3` on its Card. Run
+Set the project's Mind location and release `0.2.4` on its Card. Run
 `pb worker knowledge-migrate --project-ref <project-ref>` to check the release
 and preview the move. Review the plan before applying it.
 
