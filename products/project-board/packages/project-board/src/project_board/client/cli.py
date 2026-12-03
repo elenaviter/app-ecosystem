@@ -6919,6 +6919,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
             },
         }
     if args.worker_command == "knowledge-projects":
+        logging.basicConfig(level=logging.INFO, format="%(message)s")
         return _knowledge_projects(config, field, identity)
     if args.worker_command == "workspace-migrate":
         from .host_config import WORKSPACE_LAYOUT_PER_PROJECT, set_worker_workspace_layout
@@ -7570,7 +7571,7 @@ def _knowledge_projects(config: Any, field: SharedFieldStore, identity: Any) -> 
                                          str(getattr(channel, "worker_alias", "") or "")))
             if row["knowledge_state"] == "present" and row["knowledge_kind"] == "git":
                 repos = field.read_project_repositories(project_id)
-                row.update(core_view_sources(workspace, row, repos["repositories"]))
+                row.update(core_view_sources(workspace, row, repos["repositories"], worker_name=identity.worker_name))
         rows.append(row)
     servable = [row["project_ref"] for row in rows if row.get("knowledge_state") == "present"]
     return {"projects": rows, "servable": servable}

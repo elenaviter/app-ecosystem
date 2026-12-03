@@ -14,6 +14,8 @@ experiments with no hosts) needs no hosts index. It reads files and writes nothi
 
 from __future__ import annotations
 
+import logging
+import os
 import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Sequence
@@ -51,6 +53,7 @@ def _read_git(checkout: Path, *args: str) -> str:
         return subprocess.check_output(
             ["git", "-C", str(checkout), "-c", "core.fsmonitor=false", "--no-pager", *args],
             stderr=subprocess.DEVNULL, encoding="utf-8", timeout=3,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
         ).strip()
     except (OSError, UnicodeError, subprocess.SubprocessError):
         return ""
@@ -71,41 +74,55 @@ def _card_route(card: Mapping[str, Any]) -> tuple[str, str]:
     return str(card.get("alias") or ""), PurePosixPath(str(card.get("path") or "").strip("/")).as_posix()
 
 
-def core_view_sources(workspace: str, row: Mapping[str, Any],
-                      repositories: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, str]]:
+def core_view_sources(workspace: str, row: Mapping[str, Any], repositories: Sequence[Mapping[str, Any]],
+                      *, worker_name: str) -> dict[str, Any]:
     """Local source discovery; no fetch, checkout, or read of uncommitted settings."""
-    if row.get("knowledge_kind") != "git" or row.get("knowledge_state") != "present":
-        return {}
+    diagnostics: list[dict[str, str]] = []
+    sources: dict[str, Any] = {"core_view_diagnostics": diagnostics}
+    log = logging.getLogger(__name__)
+
+    def outcome(code: str, reason: str) -> dict[str, Any]:
+        diagnostics.append({"code": code, "reason": reason})
+        log.info("code=%s step=core_view_discovery project_ref=%s worker=%s reason=%s",
+                 code, row.get("project_ref", ""), worker_name, reason)
+        return sources
+
     clone = Path(workspace) / row["knowledge_alias"]
     branch = _read_git(clone, "symbolic-ref", "--quiet", "--short", "HEAD")
     upstream = _read_git(clone, "rev-parse", "--symbolic-full-name", "@{upstream}") if branch else ""
     if not upstream.startswith("refs/remotes/"):
-        return {}
-    sources = {"core_checkout": {"path": str(clone), "branch": branch, "upstream": upstream}}
+        return outcome("work_core_view_upstream_unavailable", "The Core checkout needs a local branch with a remote-tracking upstream.")
+    sources["core_checkout"] = {"path": str(clone), "branch": branch, "upstream": upstream}
+    outcome("work_core_view_checkout_ready", "The Core checkout has a remote-tracking upstream.")
     card = _results_card(repositories)
     if card is None:
-        return sources
+        return outcome("work_core_view_results_role_missing", "The project Card lists no separate experiment-results repository.")
     package = PurePosixPath(row["knowledge_path"])
     settings = _read_git(clone, "show", f"{upstream}:{package / 'data/project.yaml'}")
     if not settings:
+        outcome("work_core_view_settings_root_fallback", "Reading project.yaml at the upstream package root.")
         settings = _read_git(clone, "show", f"{upstream}:{package / 'project.yaml'}")
+    if not settings:
+        return outcome("work_core_view_settings_unavailable", "Could not read project.yaml at the Core upstream.")
     try:
         config = yaml.safe_load(settings)
     except yaml.YAMLError:
-        return sources
+        return outcome("work_core_view_settings_invalid", "The Core upstream project.yaml is invalid YAML.")
     experiments = config.get("experiments") if isinstance(config, Mapping) else None
     results = experiments.get("results") if isinstance(experiments, Mapping) else None
     if not isinstance(results, Mapping) or _results_route(results) != _card_route(card):
-        return sources
+        return outcome("work_core_view_results_route_mismatch", "The upstream results home must match the project Card repository and path.")
     repository, path = _card_route(card)
     if not ALIAS.fullmatch(repository) or ".." in PurePosixPath(path).parts:
-        return sources
+        return outcome("work_core_view_results_route_invalid", "The results home needs a valid repository alias and relative path.")
     branch = str(results.get("branch") or "").strip()
     if not branch:
+        outcome("work_core_view_results_branch_fallback", "Looking up the branch in the local results checkout.")
         branch = _read_git(Path(workspace) / repository, "symbolic-ref", "--quiet", "--short", "HEAD")
-    if branch and not branch.startswith("-") and _read_git(clone, "check-ref-format", "--branch", branch) == branch:
-        sources["results_home"] = {"repository": repository, "path": path, "branch": branch}
-    return sources
+    if not branch or branch.startswith("-") or _read_git(clone, "check-ref-format", "--branch", branch) != branch:
+        return outcome("work_core_view_results_branch_unavailable", "The results home needs a valid configured or local branch.")
+    sources["results_home"] = {"repository": repository, "path": path, "branch": branch}
+    return outcome("work_core_view_results_ready", "The upstream results home matches the project Card.")
 
 
 def experiments_check(workspace: str, *, knowledge: Mapping[str, Any], files: Sequence[Mapping[str, Any]],
