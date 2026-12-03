@@ -382,6 +382,8 @@ def serves_some_core(field: Any, worker_name: str, *, workspace: str, alias: str
 
 # The only transport a Core fetch may use (git's GIT_ALLOW_PROTOCOL), enforced after any url rewrite.
 GIT_ALLOWED_PROTOCOLS = "https"
+# Tests only: a local bare repository standing in for github.com through url.insteadOf. Empty when shipped.
+TEST_REWRITE_TARGETS: frozenset[str] = frozenset()
 
 
 async def _git(args: list[str], *, cwd: Path, token: str = "", askpass: Path | None = None,
@@ -488,16 +490,30 @@ async def git_snapshot(*, clone: Path, core_path: str, state_root: Path, project
         raise CoreViewError("core_view_project_invalid", "The project id is not a plain identifier.", step="snapshot")
     # The configured address itself (not "remote get-url", which applies url.insteadOf rewrites).
     origin = (await _git(["config", "--get", "remote.origin.url"], cwd=clone)).decode("utf-8", errors="replace").strip()
-    if expected_repository and _github_repository(origin) != expected_repository.lower():
-        # Review of #1051: the clone's origin must be the exact repository the project card approves.
-        raise CoreViewError("core_view_origin_mismatch",
-                            "This machine's copy of the Core points at another repository than the project card "
-                            "lists; run pb worker connect-project for this project.", step="snapshot")
     if not origin.startswith("https://"):
         raise CoreViewError("core_view_origin_not_https",
                             "This machine's copy of the Core is not connected over HTTPS with the owner's key; run "
                             "pb worker connect-project for this project, then open the console again.",
                             step="snapshot")
+    if not expected_repository and _github_repository(origin):
+        # A GitHub origin the card does not list is never fetched (nothing to bind the destination to).
+        raise CoreViewError("core_view_origin_unlisted",
+                            "The project card lists no GitHub repository for this machine's copy of the Core; ask "
+                            "the project admin to add it.", step="snapshot")
+    if expected_repository and _github_repository(origin) != expected_repository.lower():
+        # Review of #1051: the clone's origin must be the exact repository the project card approves.
+        raise CoreViewError("core_view_origin_mismatch",
+                            "This machine's copy of the Core points at another repository than the project card "
+                            "lists; run pb worker connect-project for this project.", step="snapshot")
+    # Review of #1051: the destination git will actually use (after any url.insteadOf rewrite) must be github.com
+    # over HTTPS naming the card's repository; the configured value alone is not what git dials.
+    effective = (await _git(["remote", "get-url", "origin"], cwd=clone)).decode("utf-8", errors="replace").strip()
+    if expected_repository and effective not in TEST_REWRITE_TARGETS and (
+            not effective.startswith("https://github.com/")
+            or _github_repository(effective) != expected_repository.lower()):
+        raise CoreViewError("core_view_origin_mismatch",
+                            "This machine's copy of the Core is rewritten to another destination than the project "
+                            "card lists; run pb worker connect-project for this project.", step="snapshot")
     secret = await token() if token is not None else ""
     askpass = _askpass(state_root) if secret else None
     head = (await _git(["ls-remote", "--symref", "origin", "HEAD"], cwd=clone, token=secret, askpass=askpass)).decode(

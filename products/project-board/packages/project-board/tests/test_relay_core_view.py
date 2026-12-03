@@ -99,6 +99,7 @@ def core_clone(tmp_path):
     https = "https://github.com/example/core.git"
     _git("remote", "set-url", "origin", https, cwd=workspace / "applications")
     _git("config", f"url.{remote}.insteadOf", https, cwd=workspace / "applications")
+    _REWRITE_TARGETS.add(str(remote))
     newest = _commit(seed, {"core/data/wiki/start.md": "newest\n"}, "second")
     # The working tree is dirty too: it must not matter.
     (workspace / "applications" / "core" / "data" / "wiki" / "start.md").write_text("dirty\n", encoding="utf-8")
@@ -139,7 +140,8 @@ class FakeField:
         return {"files": []}
 
     def read_project_repositories(self, project_id):
-        return {"repositories": [{"alias": "applications", "url": "/not/github"}]}
+        # The card lists the Core's GitHub repository, so the relay binds its fetch to it (review of #1051).
+        return {"repositories": [{"alias": "applications", "url": "https://github.com/example/core.git"}]}
 
     def read_worker(self, worker_name):
         return {"attended_project_refs": self.attended}
@@ -185,6 +187,9 @@ def _adapter(client, field, workspace):
     return adapter
 
 
+_REWRITE_TARGETS: set[str] = set()
+
+
 @pytest.fixture(autouse=True)
 def _fresh_input_store(monkeypatch):
     """The live-channel input store is per process; each test starts with an empty one."""
@@ -192,6 +197,8 @@ def _fresh_input_store(monkeypatch):
     monkeypatch.setattr(cv, "INPUT_STORE", cv.InputStore())
     # The fixtures play github.com over HTTPS with a url.insteadOf to a local bare repository (a file transport).
     monkeypatch.setattr(cv, "GIT_ALLOWED_PROTOCOLS", "https:file")
+    # The fixture's url.insteadOf target (the local bare repository) stands in for github.com.
+    monkeypatch.setattr(cv, "TEST_REWRITE_TARGETS", _REWRITE_TARGETS)  # read live: the clone fixture adds to it
 
 
 def _input_event(tool, inputs, *, request_id=REQUEST_ID, project_ref=PROJECT_REF):
@@ -626,3 +633,31 @@ def test_a_cancelled_git_call_kills_and_reaps_its_child(tmp_path, monkeypatch):
 
     assert asyncio.run(run()) == "cancelled"
     assert killed == ["kill", "wait"]
+
+
+
+def test_a_rewrite_to_another_destination_is_refused_before_any_fetch(tmp_path, package, core_clone, monkeypatch):
+    """Review of #1051 (codex-app): the destination git dials, after url.insteadOf, must be the card's repository."""
+
+    monkeypatch.setattr(cv, "TEST_REWRITE_TARGETS", frozenset())  # the fixture's rewrite now counts as foreign
+    board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_origin_mismatch"
+
+
+def test_a_github_origin_the_card_does_not_list_is_never_fetched(tmp_path):
+    calls = []
+
+    async def fake_git(args, *, cwd, token="", askpass=None, output=True):
+        calls.append(args)
+        return b"https://github.com/example/core.git\n"
+
+    original = cv._git  # noqa: SLF001
+    cv._git = fake_git  # noqa: SLF001
+    try:
+        with pytest.raises(cv.CoreViewError) as refused:
+            asyncio.run(cv.git_snapshot(clone=tmp_path, core_path="core", state_root=tmp_path / "s", project_id="demo"))
+    finally:
+        cv._git = original  # noqa: SLF001
+    assert refused.value.code == "core_view_origin_unlisted"
+    assert calls == [["config", "--get", "remote.origin.url"]]
