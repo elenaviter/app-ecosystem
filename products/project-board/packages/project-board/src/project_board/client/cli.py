@@ -4914,7 +4914,8 @@ def _worker_experiment_relay(
 
         admitted = lambda key: field.mail_admission(project_id, sender=me, idempotency_key=key) is not None  # noqa: E731
         return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "send",
-                **relay.send_pass(program, send, admitted=admitted, held=sends.held)}
+                **relay.send_pass(program, send, admitted=admitted, held=sends.held,
+                                  context={"project": project_id, "worker": me})}
     if not str(args.lease_id or "").strip():
         raise DomainError("work_relay_experiment_lease_required", "--message-ref needs its --lease-id.")
     message = field.read_worker_mail_lease(
@@ -4926,9 +4927,19 @@ def _worker_experiment_relay(
                 "request_ref": _application_payload(message).get(relay.REQUEST_REF_FIELD)}
     # The envelope binds the reply to the request this agent sent before its attachment is read.
     request = relay.bind_reply(program, envelope, sent_ref=lambda r: str(admission(r).get("message_ref") or ""))
+    log = logging.getLogger(__name__)
+
+    def decided(outcome: str, code: str, correlation: str, *, step: str = "experiment.write_back") -> None:
+        # The operator's 20:46Z rule: every write-back decision logs its code, step and safe ids; never receipt
+        # fields, reply text or the package's output.
+        log.info("experiment write-back %s code=%s step=%s project=%s worker=%s message=%s correlation=%s",
+                 outcome, code, step, project_id, me, message_ref, correlation)
+
     if request is None:
+        code = "work_relay_experiment_reply_without_open_request"
+        decided("skipped", code, relay.safe_correlation(envelope.get("correlation_id")))
         return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
-                "message_ref": message_ref, "state": "skipped",
+                "message_ref": message_ref, "state": "skipped", "code": code,
                 "reason": "no open request with this correlation: the run holds its reply already",
                 "instruction": "Settle this lease; nothing was written."}
     reply = _leased_json_attachment(field, project_id, identity, message, message_ref, args.lease_id, what="reply")
@@ -4951,12 +4962,20 @@ def _worker_experiment_relay(
                 # readable (the original error stands).
                 stored = _stored_ops_reply(root, request)
                 if stored is None:
+                    decided("left for a later try", refused.code, str(request["correlation"]),
+                            step="experiment.write_back.reconcile")
                     raise refused from None
                 clean = relay.checked_reply(request, reply)
                 same = stored.get("kind") == clean["kind"] and all(
                     stored.get(name) == clean[name] for name in ("receipt", "reason") if name in clean)
+                code = ("work_relay_experiment_reply_reconciled_written" if same
+                        else "work_relay_experiment_reply_already_answered")
+                decided("reconciled", code, str(request["correlation"]), step="experiment.write_back.reconcile")
                 return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
                         "message_ref": message_ref, "state": "written" if same else "already_answered",
+                        "code": code,
+                        "reason": ("The package stored this reply before it failed." if same else
+                                   "The package holds another reply for this request."),
                         "reconciled": True, "correlation": str(request["correlation"]),
                         "request_kind": str(request["kind"]),
                         **({} if same else {"stored_kind": str(stored.get("kind") or "")}),
@@ -4981,10 +5000,12 @@ def _worker_experiment_relay(
                 payload={}, correlation_id=str(request["correlation"]), reply_to=message_ref,
                 idempotency_key="exp-refused-" + hashlib.sha256(message_ref.encode("utf-8")).hexdigest()[:32],
             )
+            decided("refused, sender told", refused.code, str(request["correlation"]))
             raise DomainError(
                 refused.code, str(refused), status=422,
                 details={**(refused.details or {}), "told": str(told.get("message_ref") or "")},
             ) from None
+    decided("written", "work_relay_experiment_reply_written", str(request["correlation"]))
     return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
             "message_ref": message_ref, **result,
             "instruction": "Settle this lease now; the run holds the reply."}

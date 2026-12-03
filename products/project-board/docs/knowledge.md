@@ -324,6 +324,18 @@ FAILED, EXTENDED, RELEASED and KEPT come back as a `reply` to it.
   program's output or arguments: a program failure names only the command and
   its exit status, and a program that runs past 120 seconds is
   `work_relay_experiment_program_timeout`.
+- **Every decision is logged and shown with the same code.** Each send pass
+  entry under `refused` or `held` carries its `code` and a fixed `reason`, and
+  the relay logs one line for it (`experiment request refused|held code=…
+  step=experiment.send project=… worker=… correlation=…`). Each write-back
+  outcome logs `experiment write-back <outcome> code=… step=… project=…
+  worker=… message=… correlation=…`, and the answer carries the same code:
+  `work_relay_experiment_reply_without_open_request` (skipped),
+  `work_relay_experiment_reply_reconciled_written` or
+  `work_relay_experiment_reply_already_answered` (reconciled),
+  `work_relay_experiment_reply_written`, or the refusal's own code, also when a
+  package failure leaves the lease for a later try. No receipt field, reply text
+  or program output is logged.
 
 Other refusals are named too:
 - `work_relay_experiment_reply_not_a_reply`: the mail is not a reply;

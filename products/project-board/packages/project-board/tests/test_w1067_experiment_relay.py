@@ -381,7 +381,8 @@ def test_an_unreachable_ops_agent_is_refused_for_its_request_and_the_pass_goes_o
     me.resolve_mail_recipient = resolve
     program = FakeExperiment([_request("c-1", to="claude-code-retired-ops"), _request("c-2")])
     result = _relay(me, program)
-    assert result["refused"] == [{"code": "work_worker_not_found", "correlation": "c-1"}]
+    assert result["refused"] == [{"code": "work_worker_not_found", "reason": relay.reason_for("work_worker_not_found"),
+                                  "correlation": "c-1"}]
     assert [s["correlation"] for s in result["sent"]] == ["c-2"]
 
 
@@ -399,7 +400,9 @@ def test_a_request_the_board_refused_is_held_back_and_never_takes_the_budget(tmp
 
     again = _relay(me, program)
     assert again["sent"] == [] and again["already_sent"] == ["c-2"]
-    assert again["held"] == [{"code": "work_relay_experiment_request_refused_by_board", "correlation": "c-1"}]
+    assert again["held"] == [{"code": "work_relay_experiment_request_refused_by_board",
+                              "reason": relay.reason_for("work_relay_experiment_request_refused_by_board"),
+                              "correlation": "c-1"}]
     assert _relay(me, program)["held"] == again["held"]  # still held: one refusal counted, its wait running
 
 
@@ -680,3 +683,86 @@ def test_an_oversized_or_non_regular_reply_record_is_no_proof(agents, tmp_path):
     (folder / "c-1.reply.json").unlink()
     (folder / "c-1.reply.json").write_text(json.dumps(record))
     assert cli._stored_ops_reply(str(root), request)["kind"] == "ready"
+
+
+
+# codex-01a213cc's review of #1018 (the operator's 20:46Z rule): every per-request decision of a send pass, and every
+# write-back outcome, logs its code, step and safe ids, and the visible answer carries the same code and a fixed reason.
+def _decision_lines(caplog, prefix):
+    return [record.getMessage() for record in caplog.records if record.getMessage().startswith(prefix)]
+
+
+def test_each_send_pass_refusal_and_hold_is_logged_with_the_code_and_reason_the_answer_shows(tmp_path, caplog):
+    me = _store(tmp_path / "me", ME)
+    known = me.resolve_mail_recipient
+
+    def resolve(project_id, recipient):
+        if recipient == "claude-code-retired-ops":
+            raise DomainError("work_worker_not_found", "The address is not a stable worker name.", status=404)
+        return known(project_id, recipient)
+
+    me.resolve_mail_recipient = resolve
+    invalid = _request("c-bad")
+    invalid.pop("kind")
+    secret = _request("c-secret", password=SECRET)
+    program = FakeExperiment([invalid, secret, _request("c-gone", to="claude-code-retired-ops"), _request("c-ok")])
+    with caplog.at_level(logging.INFO, logger=relay.__name__):
+        result = _relay(me, program)
+    lines = _decision_lines(caplog, "experiment request ")
+    for entry in result["refused"]:
+        assert entry["reason"] == relay.reason_for(entry["code"]) and entry["reason"]
+        [line] = [line for line in lines if f"correlation={entry['correlation']}" in line]
+        assert line.startswith("experiment request refused ")
+        assert f"code={entry['code']} step=experiment.send project={PROJECT} worker={ME} " in line
+    assert {e["code"] for e in result["refused"]} == {
+        "work_relay_experiment_request_invalid", relay.SECRET_CODE, "work_worker_not_found"}
+    assert SECRET not in caplog.text and "password" not in caplog.text
+
+    for row in me.pull_outbox(relay_id="relay-01", kinds={"mail.route"}):  # the board refuses c-ok
+        me.settle_outbox(row["outbox_id"], relay_id="relay-01", outcome="refused", remote_disposition="refused_by_board")
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=relay.__name__):
+        again = _relay(me, program)
+    [held] = again["held"]
+    assert held["reason"] == relay.reason_for(held["code"])
+    assert (f"experiment request held code={held['code']} step=experiment.send project={PROJECT} worker={ME} "
+            "correlation=c-ok") in _decision_lines(caplog, "experiment request held ")
+
+
+def test_each_write_back_outcome_is_logged_with_the_code_the_answer_shows(agents, tmp_path, caplog):
+    me, ops = agents
+    program = FakeExperiment([_request("c-1")], timeout="after_write", root=tmp_path / "run")
+    _request_mail, leased_request = _request_at_ops(me, ops, program)
+    _reply_mail, leased_reply = _reply_at_me(me, ops, leased_request, {"kind": "ready", "receipt": RECEIPT}, tmp_path)
+    with caplog.at_level(logging.INFO, logger=cli.__name__):
+        reconciled = _relay(me, program, leased_reply)
+    assert reconciled["code"] == "work_relay_experiment_reply_reconciled_written" and reconciled["reason"]
+    [line] = _decision_lines(caplog, "experiment write-back reconciled ")
+    assert (f"code={reconciled['code']} step=experiment.write_back.reconcile project={PROJECT} worker={ME} "
+            f"message={leased_reply['message_ref']} correlation=c-1") in line
+
+    _later, leased_later = _reply_at_me(me, ops, leased_request, {"kind": "failed", "reason": "later"}, tmp_path)
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=cli.__name__):
+        skipped = _relay(me, program, leased_later)
+    assert (skipped["state"], skipped["code"]) == ("skipped", "work_relay_experiment_reply_without_open_request")
+    [line] = _decision_lines(caplog, "experiment write-back skipped ")
+    assert f"code={skipped['code']} step=experiment.write_back project={PROJECT} worker={ME} " in line
+    assert json.dumps(RECEIPT["commits"]) not in caplog.text and "kdcube-7" not in caplog.text
+
+
+def test_a_package_failure_left_for_a_later_try_is_logged_with_its_code(agents, tmp_path, caplog):
+    me, ops = agents
+    program = FakeExperiment([_request("c-1")], refuse=1)
+    _request_mail, leased_request = _request_at_ops(me, ops, program)
+    _first, leased = _reply_at_me(me, ops, leased_request, {"kind": "ready", "receipt": RECEIPT}, tmp_path)
+    with caplog.at_level(logging.INFO, logger=cli.__name__), pytest.raises(DomainError) as failed:
+        _relay(me, program, leased)
+    [line] = _decision_lines(caplog, "experiment write-back left for a later try ")
+    assert (f"code={failed.value.code} step=experiment.write_back.reconcile project={PROJECT} worker={ME} "
+            f"message={leased['message_ref']} correlation=c-1") in line
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=cli.__name__):
+        assert _relay(me, program, leased)["state"] == "written"
+    assert any("code=work_relay_experiment_reply_written " in line
+               for line in _decision_lines(caplog, "experiment write-back written "))

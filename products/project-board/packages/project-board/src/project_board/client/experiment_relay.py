@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from typing import Any, Callable, Mapping, Sequence
 
@@ -43,6 +44,34 @@ SECRET_CODE = "work_relay_experiment_secret_in_receipt"
 REQUEST_REF_FIELD = "experiment_request_ref"
 MAX_REQUESTS_PER_PASS = 50
 MAX_REASON = 2000
+
+LOGGER = logging.getLogger(__name__)
+# A fixed, safe sentence per refusal code (the operator's 20:46Z rule: the person sees the same code and reason that
+# is logged). Never built from the request, the receipt or a program's output.
+REASONS = {
+    "work_relay_experiment_request_invalid": "The run's request is incomplete or malformed; it was not sent.",
+    SECRET_CODE: "The run's request carries or names a secret; it was not sent.",
+    "work_worker_not_found": "Its recipient is not a stable worker name on this project; it was not sent.",
+    "work_relay_experiment_request_refused_by_board": (
+        "The board refused its mail; it is held back and sent again after a wait."),
+}
+GENERIC_REASON = "The board refused this request's mail; it was not sent."
+
+
+def reason_for(code: str) -> str:
+    """The fixed sentence the person sees next to ``code``."""
+
+    return REASONS.get(str(code or ""), GENERIC_REASON)
+
+
+def _log_decision(outcome: str, code: str, *, step: str, context: Mapping[str, Any] | None, correlation: str) -> None:
+    """One line per per-request decision: its code, step and safe ids, never request content or receipt fields."""
+
+    context = context or {}
+    LOGGER.info(
+        "experiment request %s code=%s step=%s project=%s worker=%s correlation=%s",
+        outcome, code, step, str(context.get("project") or ""), str(context.get("worker") or ""), correlation,
+    )
 MAX_PATHS = 20
 
 _SECRET_KEYS = {
@@ -54,6 +83,13 @@ _SECRET_SUFFIXES = ("_token", "_credential", "_secret", "_password")
 # anywhere in a value, so a credential URL inside a command or a note is caught too
 _URL_PASSWORD = re.compile(r"\b[a-z][a-z0-9+.-]*://[^/?#@\s:]*:[^/?#@\s]*@", re.IGNORECASE)
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+
+
+def safe_correlation(value: Any) -> str:
+    """A correlation fit for a log line or an answer: itself when it is a safe id, else "(invalid)"."""
+
+    text = str(value or "")
+    return text if _SAFE_ID.match(text) else "(invalid)"
 _SAFE_WORKER = re.compile(r"^[a-z0-9][a-z0-9._@-]{0,127}$")
 
 Program = Callable[[Sequence[str]], Any]  # runs ``experiment ... <args>``, returns its parsed JSON output
@@ -149,7 +185,8 @@ def open_requests(program: Program) -> list[dict[str, Any]]:
 
 def send_pass(program: Program, send: Send, *, admitted: Callable[[str], bool],
               held: Callable[[str], str] = lambda key: "",
-              limit: int = MAX_REQUESTS_PER_PASS) -> dict[str, Any]:
+              limit: int = MAX_REQUESTS_PER_PASS,
+              context: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Mail each open request not admitted yet, at most ``limit`` new ones; name every refusal by code.
 
     A refusal that belongs to one request (its recipient cannot be reached, its mail is not admitted) is reported
@@ -164,17 +201,21 @@ def send_pass(program: Program, send: Send, *, admitted: Callable[[str], bool],
     refused: list[dict[str, Any]] = []
     waiting: list[dict[str, Any]] = []
     deferred = 0
+    def refuse(code: str, correlation: str, **extra: Any) -> None:
+        refused.append({"code": code, "reason": reason_for(code), "correlation": correlation, **extra})
+        _log_decision("refused", code, step="experiment.send", context=context, correlation=correlation)
+
     for request in rows:
         bad = request_problem(request)
         if bad:
             correlation = str(request.get("correlation") or "")
-            refused.append({"code": "work_relay_experiment_request_invalid", "field": bad,
-                            "correlation": correlation if _SAFE_ID.match(correlation) else "(invalid)"})
+            refuse("work_relay_experiment_request_invalid",
+                   correlation if _SAFE_ID.match(correlation) else "(invalid)", field=bad)
             continue
         correlation = str(request["correlation"])
         fields = secret_fields(request)
         if fields:
-            refused.append({"code": SECRET_CODE, "correlation": correlation, "fields": fields})
+            refuse(SECRET_CODE, correlation, fields=fields)
             continue
         key = idempotency_key(request)
         if admitted(key):
@@ -182,7 +223,8 @@ def send_pass(program: Program, send: Send, *, admitted: Callable[[str], bool],
             continue
         reason = held(key)
         if reason:
-            waiting.append({"code": reason, "correlation": correlation})
+            waiting.append({"code": reason, "reason": reason_for(reason), "correlation": correlation})
+            _log_decision("held", reason, step="experiment.send", context=context, correlation=correlation)
             continue
         if len(sent) >= limit:
             deferred += 1
@@ -191,7 +233,7 @@ def send_pass(program: Program, send: Send, *, admitted: Callable[[str], bool],
             receipt = send(request, subject(request), body(request), key,
                            json.dumps(request, indent=2, sort_keys=True))
         except DomainError as error:  # this request's own refusal: report it and go on with the next
-            refused.append({"code": error.code, "correlation": correlation})
+            refuse(error.code, correlation)
             continue
         sent.append({"correlation": correlation, "kind": request["kind"], "to": str(request["to"]).lower(),
                      "idempotency_key": key, "message_ref": str(receipt.get("message_ref") or ""),
