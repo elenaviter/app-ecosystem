@@ -14,8 +14,12 @@ Part of [coordinator](../coordinator.md).
    occurring. A claim is derived from the observation that would falsify it
    and carries that observation's timestamp. A name, a timer or a threshold is
    not one.
-4. An item whose acceptance needs a deploy, a live test or the operator's
-   proof is operator-final: set `review_requirement` to `{"kind": "operator"}`
+4. An item whose acceptance needs a deploy or a live test is accepted on an
+   independent verifier's PASS against its acceptance lines, recorded on the
+   item, and closed by its route; it does not go to the operator (Always-On
+   Rule 8). An item is operator-final only when the operator asked to check it
+   themselves (their words quoted on the item) or it is a planning or policy
+   decision: set `review_requirement` to `{"kind": "operator"}`
    when you create or route it (`plan.item.update`). Its source reviewer
    records source approval as a change-request verdict and an item note
    (`Source approved: <repository> <head> .... Outstanding: <proof>.`), not

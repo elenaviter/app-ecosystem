@@ -253,6 +253,7 @@ def test_the_skill_names_the_always_on_rules_the_workspace_keeps() -> None:
         "quoted verbatim with its reference",
         "Never print, export or pass a credential",
         "Never involve the operator to run or release your work",
+        "The operator plans; the team finishes.",
     ):
         assert requirement in section, requirement
 
@@ -269,6 +270,19 @@ def test_no_place_sends_the_operator_to_an_agent_terminal() -> None:
     assert "ask the operator to run" not in handover
     assert "never by sending them to a terminal (Always-On Rule 7)" in handover
 
+
+
+def test_the_team_carries_approved_work_to_completion() -> None:
+    """Operator, 2026-12-03 (W1112): "that ruling is the board essence"; "its a genreal direction of board"."""
+    skill = _words("SKILL.md")
+    assert "executed work is accepted by independent review and verification, not by the person" in skill
+    rule11 = _words("references/collaboration/rule-11-the-operator-is-asked-on-the-board-and-on-telegram-w.md")
+    assert "for a test, a decision, an approval, a choice or an acceptance" not in rule11
+    assert "Executed work is not one of these" in rule11
+    assert "a finished change the operator asked to check themselves" in rule11
+    accept = _words("references/coordinator/accept-return-cancel.md")
+    assert "is accepted on an independent verifier's PASS against its acceptance lines" in accept
+    assert "An item is operator-final only when the operator asked to check it themselves" in accept
 
 def test_older_directives_agree_with_the_route_split() -> None:
     """Infra review return, 13:16Z: Rule 2 and round-2 items 7 and 8 named the coordinator for every step."""
@@ -295,7 +309,7 @@ def test_a_window_retries_only_available_workers() -> None:
 def test_an_operator_request_says_how_to_report_respects_refusals_and_is_not_repeated() -> None:
     """Root GO 13:24Z with the operator instruction: acceptance included, report path, permission caps, no duplicates."""
     rule = _section("references/collaboration.md", "## Rule 11.")
-    assert "a test, a decision, an approval, a choice or an acceptance" in rule
+    assert "needs them only for what only they can give: a planning decision (scope, behaviour, policy), new cost, an irreversible step beyond the approved plan, or something only they can do" in rule
     assert "and how to report the result with the controls the person has (below)" in rule
     assert "When the routing or the message is refused, never work around the permission" in rule
     assert "report the refused action, its code and who can clear it" in rule
