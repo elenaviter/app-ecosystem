@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -4874,6 +4875,18 @@ EXPERIMENT_RELAY_LOG_FILENAME = "experiment-relay.log"
 _EXPERIMENT_LOGGERS = (__name__, "project_board.client.experiment_relay")
 
 
+_SAFE_MESSAGE_REF = re.compile(r"^work:mail:[A-Za-z0-9][A-Za-z0-9:._-]{0,250}$")
+
+
+def _safe_message_ref(value: Any) -> str:
+    """A message ref fit for a log line: itself when it has the board's shape, else a fixed placeholder."""
+
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return text if _SAFE_MESSAGE_REF.match(text) else "(invalid)"
+
+
 def _experiment_reason(error: DomainError) -> str:
     """The fixed sentence logged for a refusal: the experiment module's own fixed message, else a generic one."""
 
@@ -4915,7 +4928,7 @@ def _worker_experiment_relay(
                 'experiment %s refused code=%s step=%s project=%s worker=%s message=%s reason="%s"',
                 "write-back" if message_ref else "send pass", refused.code,
                 "experiment.write_back" if message_ref else "experiment.send", project_id,
-                identity.worker_name, message_ref, _experiment_reason(refused))
+                identity.worker_name, _safe_message_ref(message_ref), _experiment_reason(refused))
         raise
     finally:
         if handler is not None:
@@ -4987,7 +5000,7 @@ def _experiment_relay_command(
         # Every write-back decision logs its code, step, safe ids and the fixed reason the answer shows; never
         # receipt fields, reply text or the package's output.
         log.info('experiment write-back %s code=%s step=%s project=%s worker=%s message=%s correlation=%s reason="%s"',
-                 outcome, code, step, project_id, me, message_ref, correlation, reason)
+                 outcome, code, step, project_id, me, _safe_message_ref(message_ref), correlation, reason)
 
     if request is None:
         code = "work_relay_experiment_reply_without_open_request"

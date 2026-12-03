@@ -830,3 +830,21 @@ def test_the_command_itself_logs_every_decision_to_its_host_log_whatever_the_cal
             f'worker={ME} message={leased_reply["message_ref"]} correlation=c-1 reason="{written["reason"]}"') in text
     assert "kdcube-7" not in text and json.dumps(RECEIPT["commits"]) not in text
     assert logging.getLogger(cli.__name__).handlers == []  # the command detached its log
+
+
+
+@pytest.mark.parametrize("bad_ref", ["work:mail:x\nforged line code=fake", "not-a-ref token=abc", "work:mail:" + "a" * 400])
+def test_a_malformed_message_ref_is_logged_as_a_placeholder_before_the_lease_resolves(tmp_path, bad_ref):
+    """The early-refusal line names only safe ids: a --message-ref the board never issued is not echoed."""
+
+    config = tmp_path / "host" / "config.toml"
+    log_file = tmp_path / "host" / "logs" / cli.EXPERIMENT_RELAY_LOG_FILENAME
+    me = _store(tmp_path / "me", ME)
+    args = SimpleNamespace(root="/runs/r1", message_ref=bad_ref, lease_id="lease_0123")
+    with pytest.raises(DomainError):
+        cli._worker_experiment_relay(args, path=str(config), channel=None, field=me, identity=_identity(ME),
+                                     project_id=PROJECT, program=FakeExperiment([_request("c-1")]))
+    text = log_file.read_text(encoding="utf-8")
+    assert "experiment write-back refused code=" in text and " message=(invalid) " in text
+    assert bad_ref not in text and "forged line" not in text and "token=abc" not in text
+    assert len(text.strip().splitlines()) == 1
