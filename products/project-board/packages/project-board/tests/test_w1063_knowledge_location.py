@@ -373,6 +373,7 @@ def test_knowledge_projects_reads_a_further_project_in_its_own_folder(tmp_path):
         read_project_knowledge=lambda _id: section,
         read_project=lambda project_id: {"title": project_id},
         read_project_files=lambda _id: {"files": []},
+        read_project_repositories=lambda _id: {"repositories": []},
     )
     listed = cli._knowledge_projects(host, field, identity)
     rows = {row["project_ref"]: row for row in listed["projects"]}
