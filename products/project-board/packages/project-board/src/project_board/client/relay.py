@@ -3584,6 +3584,13 @@ class ProblemBoardHostRelayAdapter:
                           (self.field.read_project_repositories(project_id).get("repositories") or [])
                           if str(row.get("alias") or "") == alias), ""))
         repository = github_repository(listed)
+        if relay_core_view.pins_supported():
+            # Project Core 0.2.2: the viewer reads the fetched commit itself; the relay extracts nothing.
+            return await relay_core_view.git_pin(
+                clone=clone, core_path=str(location.get("knowledge_path") or ""),
+                state_root=self._core_view_state_root(), project_id=project_id, label=alias,
+                token=self._core_view_token(project_ref, repository), expected_repository=repository,
+            )
         root, commit = await relay_core_view.git_snapshot(
             clone=clone, core_path=str(location.get("knowledge_path") or ""),
             state_root=self._core_view_state_root(), project_id=project_id,

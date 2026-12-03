@@ -84,6 +84,8 @@ CORE_VIEW_TOOLS = OP_TOOLS | EMPTY_TOOLS | NATIVE_TOOLS
 _REQUEST_ID = re.compile(r"^cv_[0-9a-f]{8,64}$")
 _PROJECT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _COMMIT = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+# A repository label as the card names it (the clone's alias): the viewer's ``repositories`` key.
+_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 # Environment the viewer never needs: credentials stay with the relay.
 _SECRET_ENV = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_KEY)$|^(GIT_|GH_|GITHUB_|PB_PROJECT_FILE_)", re.I)
 _ASKPASS = (
@@ -122,6 +124,10 @@ class CoreSource:
     source_commit: str
     builtin: bool
     config_base: Mapping[str, Any]
+    # A pinned read (Project Core 0.2.2): the viewer reads the commit's objects itself into ``snapshot_root``.
+    source_pins: Mapping[str, Any] | None = None
+    repositories: Mapping[str, str] | None = None
+    snapshot_root: str = ""
 
 
 def log_outcome(outcome: str, code: str, step: str, *, project: str, tool: str, request: str, commit: str = "",
@@ -505,10 +511,9 @@ def _prune(project_state: Path, keep: str) -> None:
             continue
 
 
-async def git_snapshot(*, clone: Path, core_path: str, state_root: Path, project_id: str,
-                       token: Callable[[], Awaitable[str]] | None = None,
-                       expected_repository: str = "") -> tuple[Path, str]:
-    """The Core folder at the remote default branch's newest commit, extracted under ``state_root``; and the commit."""
+async def _fetch_newest(*, clone: Path, core_path: str, state_root: Path, project_id: str,
+                        token: Callable[[], Awaitable[str]] | None, expected_repository: str) -> tuple[str, str]:
+    """(commit, branch): the remote default branch's newest commit, fetched over the verified address only."""
 
     if not _PROJECT_ID.fullmatch(project_id):
         raise CoreViewError("core_view_project_invalid", "The project id is not a plain identifier.", step="snapshot")
@@ -559,16 +564,30 @@ async def git_snapshot(*, clone: Path, core_path: str, state_root: Path, project
     commit = (await _git(["rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}"], cwd=clone)).decode().strip()
     if not _COMMIT.fullmatch(commit):
         raise CoreViewError("core_view_git_failed", "The default branch did not resolve to a commit.", step="snapshot")
+    listed = await _git(["ls-tree", "-d", "--name-only", commit, "--", str(PurePosixPath(core_path))], cwd=clone)
+    if not listed.strip():
+        raise CoreViewError(
+            "core_view_core_missing_at_commit",
+            f"The project's Core folder is not on {branch} at {commit[:12]}; push it, or correct the card's "
+            "knowledge location.", step="snapshot")
+    return commit, branch
+
+
+async def git_snapshot(*, clone: Path, core_path: str, state_root: Path, project_id: str,
+                       token: Callable[[], Awaitable[str]] | None = None,
+                       expected_repository: str = "") -> tuple[Path, str]:
+    """The Core folder at the remote default branch's newest commit, extracted under ``state_root``; and the commit.
+
+    The route for a Project Core without pinned reads (0.2.1); :func:`git_pin` replaces it from 0.2.2.
+    """
+
+    commit, _branch = await _fetch_newest(clone=clone, core_path=core_path, state_root=state_root,
+                                          project_id=project_id, token=token,
+                                          expected_repository=expected_repository)
     project_state = state_root / "snapshots" / project_id
     target = project_state / commit
     relative = PurePosixPath(core_path)
     if not (target / ".complete").is_file():
-        listed = await _git(["ls-tree", "-d", "--name-only", commit, "--", str(relative)], cwd=clone)
-        if not listed.strip():
-            raise CoreViewError(
-                "core_view_core_missing_at_commit",
-                f"The project's Core folder is not on {branch} at {commit[:12]}; push it, or correct the card's "
-                "knowledge location.", step="snapshot")
         archive = await _git(["archive", "--format=tar", commit, "--", str(relative)], cwd=clone)
         project_state.mkdir(parents=True, exist_ok=True)
         building = Path(tempfile.mkdtemp(prefix=f".{commit[:12]}.", dir=project_state))
@@ -585,6 +604,59 @@ async def git_snapshot(*, clone: Path, core_path: str, state_root: Path, project
     os.utime(target)
     await asyncio.to_thread(_prune, project_state, commit)
     return target / Path(*relative.parts), commit
+
+
+async def git_pin(*, clone: Path, core_path: str, state_root: Path, project_id: str, label: str,
+                  token: Callable[[], Awaitable[str]] | None = None, expected_repository: str = "") -> CoreSource:
+    """The Core pinned at the remote default branch's newest commit, for a viewer that reads Git objects itself.
+
+    Project Core 0.2.2 (applications #1237, viewer/service/README.md "Read at Git commits"): the relay fetches and
+    names ``{repository, commit, path}``; the viewer copies those objects into ``snapshot_root`` and refuses
+    writes. Nothing is extracted here, and the working tree is never read: the project's settings come from the
+    commit too.
+    """
+
+    if not _LABEL.fullmatch(label or ""):
+        raise CoreViewError("core_view_location_invalid", "The Core's repository alias is not a plain label.",
+                            step="snapshot")
+    commit, _branch = await _fetch_newest(clone=clone, core_path=core_path, state_root=state_root,
+                                          project_id=project_id, token=token,
+                                          expected_repository=expected_repository)
+    relative = PurePosixPath(core_path)
+    settings: dict[str, Any] = {}
+    for candidate in (relative / PACKAGE_DATA / "project.yaml", relative / "project.yaml"):
+        try:
+            text = (await _git(["show", f"{commit}:{candidate}"], cwd=clone)).decode("utf-8", errors="replace")
+        except CoreViewError:
+            continue
+        try:
+            value = yaml.safe_load(text)
+        except yaml.YAMLError:
+            value = None
+        settings = dict(value) if isinstance(value, Mapping) else {}
+        break
+    snapshot_root = state_root / "pins" / project_id
+    snapshot_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(snapshot_root, 0o700)
+    return CoreSource(
+        project_root=(clone / Path(*relative.parts)).resolve(), source_commit=commit, builtin=False,
+        config_base=_config_from_settings(settings),
+        source_pins={"core": {"repository": label, "commit": commit, "path": str(relative)}},
+        repositories={label: str(clone.resolve())}, snapshot_root=str(snapshot_root.resolve()),
+    )
+
+
+def pins_supported() -> bool:
+    """Whether the installed Project Core reads at Git commits (its ``capabilities()`` names ``source_pins``).
+
+    The probe codex-infra set for 0.2.2; a package without the function (0.2.1) keeps the archive route.
+    """
+
+    try:
+        module = importlib.import_module("pb_project_core")
+        return "source_pins" in tuple(getattr(module, "capabilities", lambda: ())())
+    except Exception:  # noqa: BLE001 - an unreadable probe is the older route, never a failed read
+        return False
 
 
 # --- the source and the viewer's configuration ----------------------------------------------------------------------
@@ -608,7 +680,10 @@ def project_config(project_root: Path) -> dict[str, Any]:
     the index in a private copy when none is pinned (the package author, W1068).
     """
 
-    settings = _project_settings(project_root)
+    return _config_from_settings(_project_settings(project_root))
+
+
+def _config_from_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     viewer = settings.get("viewer") if isinstance(settings.get("viewer"), Mapping) else {}
     knowledge = settings.get("knowledge") if isinstance(settings.get("knowledge"), Mapping) else {}
     audiences = viewer.get("audiences") or knowledge.get("audiences") or ["public"]
@@ -641,7 +716,11 @@ def builtin_source(package_root: Path) -> CoreSource:
 
 
 def viewer_config(source: CoreSource, package_root: Path) -> dict[str, Any]:
-    return {**dict(source.config_base), "package_root": str(package_root), "project_root": str(source.project_root)}
+    config = {**dict(source.config_base), "package_root": str(package_root), "project_root": str(source.project_root)}
+    if source.source_pins:
+        config.update(source_pins=dict(source.source_pins), repositories=dict(source.repositories or {}),
+                      snapshot_root=source.snapshot_root)
+    return config
 
 
 # --- the viewer ----------------------------------------------------------------------------------------------------
@@ -754,6 +833,6 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 __all__ = [
     "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
     "PUBLISH_ACTION", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
-    "core_location", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request",
+    "core_location", "git_pin", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
     "project_config", "serves_some_core", "tool_arguments", "with_input",
 ]

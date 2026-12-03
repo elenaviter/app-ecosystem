@@ -54,10 +54,20 @@ for line in sys.stdin:
             time.sleep(60)
         root = Path(config["project_root"])
         wiki = root / "data" / "wiki" / "start.md"
+        pins = config.get("source_pins")
+        if pins:
+            import subprocess
+            core = pins["core"]
+            text = subprocess.run(["git", "-C", config["repositories"][core["repository"]], "show",
+                                   core["commit"] + ":" + core["path"] + "/data/wiki/start.md"],
+                                  capture_output=True, text=True).stdout
+        else:
+            text = wiki.read_text() if wiki.exists() else None
         send({"jsonrpc": "2.0", "id": message["id"], "result": {
             "content": [{"type": "text", "text": "ok"}],
             "structuredContent": {"tool": message["params"]["name"], "arguments": message["params"]["arguments"],
-                                  "wiki": wiki.read_text() if wiki.exists() else None,
+                                  "wiki": text, "source_pins": pins, "snapshot_root": config.get("snapshot_root"),
+                                  "repositories": config.get("repositories"),
                                   "demo": config.get("demo", False), "sources": config.get("sources"),
                                   "tests_visible": config.get("tests_visible"),
                                   "project_root": config["project_root"], "package_root": config["package_root"]},
@@ -775,3 +785,71 @@ def test_a_stale_timer_never_expires_a_newer_input_for_the_same_read():
     store.put(PROJECT_REF, REQUEST_ID, "knowledge_search", {"query": "new"}, 12)
     store._expire_one((PROJECT_REF, REQUEST_ID), first_until)  # noqa: SLF001
     assert store._held[(PROJECT_REF, REQUEST_ID)][2] == {"query": "new"}  # noqa: SLF001
+
+
+
+# --- Project Core 0.2.2: pinned reads (applications #1237, "Read at Git commits") ------------------------------------
+
+def test_pins_are_used_exactly_when_the_package_names_the_capability(monkeypatch):
+    module = types.ModuleType("pb_project_core")
+    monkeypatch.setitem(sys.modules, "pb_project_core", module)
+    assert cv.pins_supported() is False  # 0.2.1: no capabilities()
+    module.capabilities = lambda: ()  # type: ignore[attr-defined]
+    assert cv.pins_supported() is False
+    module.capabilities = lambda: ("source_pins",)  # type: ignore[attr-defined]
+    assert cv.pins_supported() is True
+    module.capabilities = lambda: (_ for _ in ()).throw(RuntimeError("broken"))  # type: ignore[attr-defined]
+    assert cv.pins_supported() is False
+
+
+def test_a_pinned_read_names_the_fetched_commit_and_the_relay_extracts_nothing(tmp_path, package, core_clone,
+                                                                               monkeypatch):
+    package_module = sys.modules["pb_project_core"]
+    monkeypatch.setattr(package_module, "capabilities", lambda: ("source_pins",), raising=False)
+    clone = core_clone.workspace / "applications"
+    # A dirty project.yaml in the working tree must not reach the viewer: the settings come from the commit.
+    (clone / "core" / "data" / "project.yaml").write_text("viewer:\n  tests_visible: false\n", encoding="utf-8")
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}))
+    [publish] = board.named("project.core.view.publish")
+    assert publish["payload"]["source_commit"] == core_clone.newest
+    seen = publish["payload"]["answer"]["structuredContent"]
+    assert seen["wiki"] == "newest\n"  # read from the pinned commit, not the dirty working tree
+    assert seen["tests_visible"] is True
+    assert seen["source_pins"] == {"core": {"repository": "applications", "commit": core_clone.newest,
+                                            "path": "core"}}
+    assert seen["repositories"] == {"applications": str(clone.resolve())}
+    assert seen["project_root"] == str((clone / "core").resolve())
+    snapshot_root = Path(seen["snapshot_root"])
+    assert snapshot_root.is_absolute() and snapshot_root.name == PROJECT_ID
+    assert snapshot_root.stat().st_mode & 0o777 == 0o700
+    state = snapshot_root.parent.parent
+    assert not (state / "snapshots").exists()  # no archive extracted
+
+
+def test_a_pinned_read_keeps_every_origin_binding(tmp_path, package, core_clone, monkeypatch):
+    monkeypatch.setattr(sys.modules["pb_project_core"], "capabilities", lambda: ("source_pins",), raising=False)
+    monkeypatch.setattr(cv, "TEST_REWRITE_TARGETS", frozenset())  # the fixture's rewrite now counts as foreign
+    board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_origin_mismatch"
+
+
+def test_without_the_capability_the_archive_route_is_unchanged(tmp_path, package, core_clone):
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}))
+    [publish] = board.named("project.core.view.publish")
+    seen = publish["payload"]["answer"]["structuredContent"]
+    assert seen["wiki"] == "newest\n" and seen["source_pins"] is None and seen["snapshot_root"] is None
+
+
+def test_a_pin_label_that_is_not_plain_is_refused_before_any_git_call(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake_git(args, **kwargs):
+        calls.append(args)
+        return b""
+
+    monkeypatch.setattr(cv, "_git", fake_git)
+    with pytest.raises(cv.CoreViewError) as refused:
+        asyncio.run(cv.git_pin(clone=tmp_path, core_path="core", state_root=tmp_path / "s", project_id="demo",
+                               label="../elsewhere"))
+    assert refused.value.code == "core_view_location_invalid" and calls == []
