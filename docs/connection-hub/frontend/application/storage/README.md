@@ -337,18 +337,50 @@ affected OAuth credential or in-flight protocol. It must never produce an
 implicit allow. Durable card/catalog state can restore authority documents,
 but it cannot recreate a lost bearer binding or credential handle.
 
-Account-connect state is a split record rather than Redis protocol authority.
-Its secret-bearing payload is stored under the deployment's short-lived
-`login-attempts` namespace. The Redis pointer is transactionally claimed once
-and includes the creating server `run_id`. Local deployments use the host
-vault. AWS deployments use one Secrets Manager record per attempt under
-`<deployment-prefix>/runtime/login-attempts/`, deleted with
-`ForceDeleteWithoutRecovery` after claim or expiry.
-Expiry cleanup is bounded background work: one scan per namespace and runtime
-process every five minutes, with at most three AWS Secrets Manager pages per
-pass. The host-vault inventory is sorted and refuses inventories above its
-1,024-name response limit instead of silently returning a partial cleanup set.
-Direct claim and deletion remain independent of this best-effort sweep.
+Account-connect state is a split record of two Redis keys, both with the
+attempt's TTL:
+
+- **The pointer**, `kdcube:connection-hub:{tenant}:{project}:delegated-to-kdcube:oauth-state:<state-sha256>`,
+  keeps its established prefix. It is transactionally claimed once and records
+  the creating Redis server `run_id`.
+- **The payload**, `{tenant}:{project}:kdcube:connection-hub:delegated-to-kdcube:oauth-state:payload:account-connect:<ref>`,
+  is new and app-owned, so it is scoped tenant-first through the platform's
+  `ns_key`. It is sealed with AES-GCM under a key derived from the
+  account-connect state secret (`connections.delegated_to_kdcube.oauth_state_secret`),
+  using the platform's `RedisOneTimeStatePayloadStore` (namespace
+  `account-connect`), and it is deleted after the claim.
+
+An abandoned attempt simply expires. The payload is deliberately not kept in
+the deployment's secret provider: a secret manager has no expiry and bills each
+record for a month, so attempts nobody completes would accumulate there.
+
+**Failure outcomes** are coded and safe. The start route returns
+`{"ok": false, "error": <code>, "message": <reason>}`, and the callback page
+shows the reason and `Reason code: <code>`. The server logs the code and the
+error type, never the error text.
+
+| Code | When | What the person does |
+| --- | --- | --- |
+| `account_connect_state_unavailable` | Redis is unreachable or errors, or the state secret is missing | Starts the connection again once the service recovers |
+| `account_connect_attempt_unavailable` | The attempt is unknown, expired, already used, fenced by a Redis restart, or was written by an older release | Starts the connection again |
+
+**Moving a deployment from an older release:**
+
+- **Attempts in flight during the upgrade:** older releases kept the payload
+  in the `login-attempts` runtime namespace of the secret provider. The pointer
+  prefix is unchanged, so such an attempt is still found, but its payload is
+  not in Redis. The callback answers `account_connect_attempt_unavailable`, and
+  the person starts the connection again. No pointer moves, so nothing needs to
+  drain.
+- **The leftover `login-attempts` records** are no longer purged by anything:
+  the purge ran through this store. The deployment's operator owns them and
+  removes them once, after the release is live, by the bounded steps in the
+  platform's
+  [server-side login README](https://github.com/kdcube/kdcube/blob/main/app/ai-app/docs/service/auth/server-side-login-and-platform-session-README.md)
+  ("Moving a deployment from an older release").
+
+This version needs a platform release that ships
+`kdcube_ai_app.infra.redis.one_time_state`. Deploy that platform first.
 
 Connection Hub also uses Redis as a short-lived selector cache for
 request-authenticator metadata:
