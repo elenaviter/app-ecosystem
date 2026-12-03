@@ -362,7 +362,10 @@ error type, never the error text.
 | Code | When | What the person does |
 | --- | --- | --- |
 | `account_connect_state_unavailable` | Redis is unreachable or errors, or the state secret is missing | Starts the connection again once the service recovers |
-| `account_connect_attempt_unavailable` | The attempt is unknown, expired, already used, fenced by a Redis restart, or was written by an older release | Starts the connection again |
+| `account_connect_state_secret_unavailable` | The account-connect state secret (`connections.delegated_to_kdcube.oauth_state_secret`) is not configured, so a state can be neither signed (start) nor verified (callback) | Waits for the operator to configure it |
+| `account_connect_attempt_unavailable` | The attempt is unreadable, unknown, already used, fenced by a Redis restart, or was written by an older release | Starts the connection again |
+| `account_connect_attempt_expired` | The signed state's own expiry has passed when the callback arrives | Starts the connection again |
+| `account_connect_failed` | Any other callback failure, for example a state whose signature does not verify, or a provider exchange error. The page never shows the exception text, and the server log keeps the detail | Starts the connection again |
 
 **Moving a deployment from an older release:**
 
