@@ -1367,7 +1367,7 @@ def test_an_agent_acts_on_the_projects_hosts_before_asking_the_person() -> None:
     assert "You never type, read, print or store a password or credential, and" in skill
     # Operator, 2026-12-03 (Always-On Rule 7): a person's own typing starts in their own terminal or device.
     assert "the person types it into the prompt you started" not in skill
-    assert "send a board `decision` with the exact command for their own terminal or device, never an attach to a session you started" in skill
+    assert "send a board `decision` for them to do it in their own session or device, or as that host's page says, never an attach to a session you started" in skill
     assert "End a process only by its exact PID." in skill
     assert "A step on no page keeps the approval the Authority Boundary above requires." in skill
     assert "add one dated line to the host's page when the step taught something" in skill

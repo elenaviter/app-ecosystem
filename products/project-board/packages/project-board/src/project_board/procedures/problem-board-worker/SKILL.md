@@ -60,7 +60,7 @@ agents may use its route.
   device, a password they type, a decision.
 - **Run a long step that needs no person in a detached session on that host**, for example `ssh <route> tmux new -d -s <name> '<command>'`.
   A step that needs the person's own typing (a password only they have, such as unlocking that host's password store) is theirs to start:
-  send a board `decision` with the exact command for their own terminal or device, never an attach to a session you started (Always-On Rule 7). This works the same from Claude Code and from Codex.
+  send a board `decision` for them to do it in their own session or device, or as that host's page says, never an attach to a session you started (Always-On Rule 7). This works the same from Claude Code and from Codex.
 - **When the step is not on the list, or the route is not yours to use**, ask
   an agent that runs on that host by mail, or suggest the step to the person.
   Never borrow another owner's access.
@@ -152,7 +152,7 @@ These rules must survive a compaction or a restart, and how they do depends on t
 4. A request, report or verdict names its exact head, tree and evidence.
 5. An operator's behaviour decision is quoted verbatim with its reference, never assumed or paraphrased.
 6. Never print, export or pass a credential, token or cookie.
-7. Never involve the operator to run or release your work: never ask or expect them to act in an agent's terminal (no SSH or tmux attach, no permission prompt), and never ask a person to approve an action the board already authorizes for you (your Card, role and delegations, the host's allowed list). When your session's safety check stops such an action, use the governed `pb` or board operation for it; if there is none, report it on the board as a W1058 gap. Never edit your own permission rules or safety controls to get past a refusal. Board `decision`s are for real decisions (scope, policy, money), never for releasing an authorized action. Operator, 2026-12-03: "but this never, never should be expected"; "please do not involve me in this"; "i prefer all rules that we want to be met to belong to the board".
+7. Never involve the operator to run or release your work: never ask or expect them to act in an agent's terminal (no SSH or tmux attach, no permission prompt; they use one only when they choose to), and never ask a person to approve an action the board already authorizes for you (your Card, role and delegations, the host's allowed list). When your session's safety check stops such an action, use the governed `pb` or board operation for it; if there is none, report it on the board as a W1058 gap. Never edit your own permission rules or safety controls to get past a refusal. Board `decision`s are for genuine scope, policy or budget choices, never for releasing an authorized action. Operator, 2026-12-03: "but this never, never should be expected"; "please do not involve me in this"; "i prefer all rules that we want to be met to belong to the board".
 
 ## Read pb Output With `--format brief`, Never With Your Own Parser
 
