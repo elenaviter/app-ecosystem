@@ -216,7 +216,7 @@ async def _callback(module, entrypoint, state):
 
 
 def _assert_coded_page(body, code):
-    assert f"Reason code: {code}." in body
+    assert f"Reason code: {code}" in body
     for leak in ("Connection refused", "Traceback", "OAuth state", "signature", "ValueError"):
         assert leak not in body
 
@@ -260,35 +260,99 @@ async def test_a_missing_state_secret_is_coded_at_start_and_at_callback(routes, 
 
     result = await _start(module, entrypoint)
     assert result["ok"] is False
-    assert result["error"] == module.ACCOUNT_CONNECT_STATE_SECRET_UNAVAILABLE
-    _assert_coded_page(await _callback(module, entrypoint, started["state"]), module.ACCOUNT_CONNECT_STATE_SECRET_UNAVAILABLE)
+    assert result["error"] == module.ACCOUNT_CONNECT_STATE_UNAVAILABLE
+    _assert_coded_page(await _callback(module, entrypoint, started["state"]), module.ACCOUNT_CONNECT_STATE_UNAVAILABLE)
 
 
-@pytest.mark.asyncio
-async def test_an_expired_signed_state_is_coded_at_callback(routes):
+def _signed(exp_offset: int, *, secret: str = "account-connect-state-secret") -> str:
     import time as _time
 
     from connection_hub.delegated_to_kdcube.oauth import sign_state
 
-    module, entrypoint, _redis = routes
-    expired = sign_state(
-        {"v": 1, "user_id": "u1", "provider_id": "google", "connector_app_id": "google-app", "nonce": "n", "exp": int(_time.time()) - 5},
-        "account-connect-state-secret",
+    return sign_state(
+        {"v": 1, "user_id": "u1", "provider_id": "google", "connector_app_id": "google-app", "nonce": "n", "exp": int(_time.time()) + exp_offset},
+        secret,
     )
-
-    _assert_coded_page(await _callback(module, entrypoint, expired), module.ACCOUNT_CONNECT_ATTEMPT_EXPIRED)
 
 
 @pytest.mark.asyncio
-async def test_a_tampered_or_unreadable_state_never_shows_exception_text(routes):
+async def test_an_authentic_expired_state_is_classified_after_verification(routes):
+    module, entrypoint, _redis = routes
+    _assert_coded_page(await _callback(module, entrypoint, _signed(-5)), module.ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE)
+
+
+@pytest.mark.asyncio
+async def test_an_inauthentic_state_is_refused_even_when_its_payload_says_expired(routes):
+    module, entrypoint, _redis = routes
+    forged_expired = _signed(-5, secret="someone-else")
+    forged_live = _signed(600, secret="someone-else")
+    for state in (forged_expired, forged_live, "not-a-state"):
+        _assert_coded_page(await _callback(module, entrypoint, state), module.ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE)
+
+
+@pytest.mark.asyncio
+async def test_a_state_expiring_during_the_exchange_is_classified_from_the_verified_payload(routes, monkeypatch):
+    """The package's own verification runs after ours; a state that crosses
+    its expiry in between reaches the same coded outcome."""
+    import time as _time
+
     module, entrypoint, _redis = routes
     started = await _start(module, entrypoint)
-    encoded, _signature = started["state"].rsplit(".", 1)
+    real_time = _time.time
 
-    _assert_coded_page(await _callback(module, entrypoint, f"{encoded}.{'0' * 64}"), module.ACCOUNT_CONNECT_FAILED)
-    _assert_coded_page(await _callback(module, entrypoint, "not-a-state"), module.ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE)
+    class _LateOperations(_Operations):
+        async def complete_oauth(self, **kwargs):
+            monkeypatch.setattr(module.time, "time", lambda: real_time() + 3600)
+            monkeypatch.setattr("connection_hub.delegated_to_kdcube.oauth.time.time", lambda: real_time() + 3600)
+            return await super().complete_oauth(**kwargs)
+
+    monkeypatch.setattr(module, "_delegated_to_kdcube_operations", lambda _entrypoint, _user: _LateOperations())
+
+    _assert_coded_page(await _callback(module, entrypoint, started["state"]), module.ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE)
 
 
+@pytest.mark.asyncio
+async def test_unexpected_callback_failures_log_only_code_type_and_incident(routes, monkeypatch, caplog):
+    import logging
+
+    module, entrypoint, _redis = routes
+    started = await _start(module, entrypoint)
+
+    class _BrokenOperations(_Operations):
+        async def complete_oauth(self, **kwargs):
+            raise RuntimeError("provider said: secret client id ABC123 rejected at /internal/path")
+
+    monkeypatch.setattr(module, "_delegated_to_kdcube_operations", lambda _entrypoint, _user: _BrokenOperations())
+    with caplog.at_level(logging.INFO):
+        body = await _callback(module, entrypoint, started["state"])
+
+    _assert_coded_page(body, module.ACCOUNT_CONNECT_FAILED)
+    assert "ABC123" not in body and "incident " in body
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert "code=account_connect_failed" in logged and "error=RuntimeError" in logged
+    assert "ABC123" not in logged and "/internal/path" not in logged
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_unexpected_start_failures_return_and_log_no_exception_text(routes, monkeypatch, caplog):
+    import logging
+
+    module, entrypoint, _redis = routes
+
+    class _BrokenOperations(_Operations):
+        async def start_oauth(self, payload, **kwargs):
+            raise RuntimeError("database at 10.0.0.5 refused user kdcube")
+
+    monkeypatch.setattr(module, "_delegated_to_kdcube_operations", lambda _entrypoint, _user: _BrokenOperations())
+    with caplog.at_level(logging.INFO):
+        result = await _start(module, entrypoint)
+
+    assert result["ok"] is False and result["error"] == "invalid_delegated_to_kdcube_oauth_request"
+    assert "10.0.0.5" not in result["message"] and "incident " in result["message"]
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert "10.0.0.5" not in logged and "error=RuntimeError" in logged
+    assert all(record.exc_info is None for record in caplog.records)
 @pytest.mark.asyncio
 async def test_callback_is_coded_when_the_state_store_is_unreachable(routes):
     module, entrypoint, _redis = routes
