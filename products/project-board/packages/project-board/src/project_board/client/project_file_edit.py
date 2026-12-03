@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import re
 import subprocess
@@ -30,7 +31,9 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .github_key import GH_LOCATIONS, find_gh
-from .project_connect import github_repository, local_path
+from .project_connect import github_repository, grant_step, local_path
+
+LOGGER = logging.getLogger(__name__)
 
 FILE_EDIT_KIND = "project.file.edit"
 FILE_EDIT_POLICIES = ("direct", "pull_request")
@@ -121,6 +124,8 @@ def apply_file_edit(
     run: Runner | None = None,
     github_token: Any = None,
     gh_path: str | None = None,
+    project_ref: str = "",
+    key_code: str = "",
 ) -> dict[str, Any]:
     """Apply one edit; never raises for a git or gh failure, which is a ``refused`` outcome.
 
@@ -147,6 +152,13 @@ def apply_file_edit(
         return run(argv, cwd, timeout, extra_env=key_env) if key_env is not None else run(argv, cwd, timeout)
 
     remote = f"https://github.com/{repo}.git" if key_env is not None else "origin"
+
+    if repo and key_env is None:
+        # W1098 (the operator, 2 Dec 2026, on the deploy-key fallback: "ohh yes remove that backdoor"): a GitHub
+        # repository is edited only with the owner's key; never through origin's SSH/deploy key or the machine's gh.
+        LOGGER.warning("file edit refused code=needs_github_grant step=file_edit edit_id=%s alias=%s repository=%s "
+                       "project=%s key_code=%s", edit_id, alias, repo, project_ref or "-", key_code or "-")
+        return refused("needs_github_grant", grant_step(project_ref, key_code))
 
     if not _EDIT_ID.match(edit_id):
         return refused("edit_invalid", "The edit id is not a plain name.")
@@ -229,21 +241,7 @@ def apply_file_edit(
                         + "): install it there, and until then the coordinator opens the pull request"
                     ),
                 }
-            # A relay service (launchd, systemd) cannot open the login keychain
-            # where an interactive `gh auth login` keeps its token: ask first,
-            # so the result says why no pull request was opened (first use,
-            # 2026-09-28).
-            try:
-                # With the owner's key gh needs no sign-in of its own (W371).
-                signed_in = None if key_env is not None else run([gh_path, "auth", "status", "--hostname", "github.com"], tree, timeout)
-            except (OSError, subprocess.TimeoutExpired):
-                return {**result, "reason_code": "gh_unavailable", "reason": "gh is not available on the coordinator's machine"}
-            if signed_in is not None and signed_in.returncode != 0:
-                return {
-                    **result,
-                    "reason_code": "gh_unavailable",
-                    "reason": f"gh is not signed in for the relay service: {_first_line(signed_in)}. {GH_SERVICE_FIX}",
-                }
+            # W1098: a GitHub repository reaches here only with the owner's key, so gh needs no sign-in of its own.
             try:
                 opened = call(
                     [

@@ -3,7 +3,7 @@ id: app-ecosystem.project-board.procedure.create-a-project
 title: Create A Project And Connect Your Agents
 summary: An enrolled agent guides a person from "I want to create a project and connect you and other agents to it" to a working project, with its repositories, this machine's access to them, a second agent as worker, and a first reviewed item.
 tags: [procedure, problem-board, project, onboarding, repositories, coordinator]
-keywords: [new project, add agent as coordinator, Fit to role, coordinator, project repositories, deploy keys, grant sheet, add agent, first item, shared machine]
+keywords: [new project, add agent as coordinator, Fit to role, coordinator, project repositories, GitHub grant, add agent, first item, shared machine]
 see_also:
   - ./enroll-an-agent.md
   - ./add-a-worker-host.md
@@ -144,25 +144,20 @@ the **Path** from step 0: that pair is the project's journal home.
 
 ## 3. Give this machine access to exactly those repositories
 
-*The person links GitHub once; deploy keys only where that does not reach.*
+*The person links GitHub once; there is no other route (W1098).*
 
 First, the person presses **Set up GitHub** on their card on the board: it
 opens their My Card in Connection Hub, where they connect GitHub (the
 deployment's GitHub App) and set their commit email for the project. Their
-agents then push and open pull requests under that key, over HTTPS, with no
-deploy key for the repositories the App covers; the card shows each one as
-covered, or the link that installs the App ([GitHub access for
+agents then clone, push and open pull requests under that key, over HTTPS; the
+card shows each repository as covered, or the link that installs the App ([GitHub access for
 agents](repo:app-ecosystem/products/project-board/docs/github.md)).
 
-For a repository the key does not reach yet, deploy keys are the fallback:
-
-The agent runs [add a worker host](add-a-worker-host.md) step 7 on this
-machine. It makes one deploy key per repository on the project card and
-prints one **grant** block per repository.
-
-*The person*, for each grant block (they must be an admin of that
-repository): open the page it names, **Add deploy key**, paste the key, tick
-**Allow write access**, **Add key**.
+A repository the key does not serve yet is not cloned at all: no deploy key,
+SSH route or other credential stands in for it. The agent's setup names it as
+`needs_github_grant` ([add a worker host](add-a-worker-host.md) step 7), with the
+grant step: Use GitHub on the agent's Card for the project and on the project's Control Card, GitHub and a commit email on My Card,
+and the GitHub App installed on the repository.
 
 *The agent* then sets up its workspace ([project
 workspace](problem-board-worker/references/project-workspace.md)): it clones
@@ -188,7 +183,7 @@ named, with the grant block to add; repeat until none is left.
    coordinator shape (the coordinator profile).
 4. **It sets up its workspace.** *The new agent* clones the project's
    repositories into its own folder and reports them. On another machine,
-   step 3 runs there too: that machine needs its own deploy keys.
+   step 3 holds there too: the agent's owner's GitHub key serves it.
 
 *The coordinator agent* welcomes it by board mail and names the project's
 facts page.
@@ -209,12 +204,12 @@ coordinator and a worker, and one reviewed result.
 
 ## A machine where another person set up pb
 
-The relay, the deploy keys and the SSH aliases on a machine belong to the
-**operating-system user** that runs the agents, not to a person:
+The relay and the workspaces on a machine belong to the **operating-system
+user** that runs the agents, not to a person:
 
 - every agent of that user shares the one relay;
-- every agent of that user can reach every repository on the card of any
-  project an agent of that user attends, whoever approved that agent's Card;
+- the clones of every agent of that user sit in that user's home, readable by
+  the others, though each agent pushes only with its own owner's GitHub key;
 - a Card still belongs to the person who approved it (always with
   `--device`), and each person's agents act for that person on the board.
 
@@ -225,6 +220,4 @@ set up:
   sets pb up for it: [install, update, roll back pb](install-update-rollback.md),
   then this procedure. Their relay, keys and repositories are then theirs.
 - **sharing the first person's user** means sharing repository access with
-  that person's agents, both ways. Do it only when both people agree, and
-  know that a deploy key added for one project serves every agent of that
-  user.
+  that person's agents, both ways. Do it only when both people agree.

@@ -108,48 +108,39 @@ def test_a_file_changed_since_it_was_opened_is_refused_never_merged(tmp_path):
     assert unknown["reason_code"] == "changed_since_opened"
 
 
-def test_a_remote_repository_gets_a_pull_request_or_a_pushed_branch_without_gh(tmp_path):
+def test_a_github_repository_without_the_owners_key_is_refused_before_any_git_call(tmp_path, caplog):
+    """W1098 review (the operator, 2 Dec 2026: "ohh yes remove that backdoor"): an edit of a GitHub repository is
+    never pushed through origin's SSH/deploy key nor opened with the machine's gh."""
+
+    import logging
+
     bare = tmp_path / "remote.git"
     seed = _local_repository(tmp_path)
     _git("clone", "-q", "--bare", str(seed), str(bare), cwd=tmp_path)
     workspace = tmp_path / "workspace"
     clone = _clone(bare, workspace, "applications")
+    _git("remote", "set-url", "origin", "git@github.com:kdcube/applications.git", cwd=clone)
     base = _out("rev-parse", "HEAD", cwd=clone)
-    url = "git@github.com:kdcube/applications.git"
     seen: list[list[str]] = []
 
-    def with_gh(argv, cwd, timeout):
-        if argv[0] == "gh":
-            seen.append(list(argv))
-            return subprocess.CompletedProcess(argv, 0, "Creating pull request\nhttps://github.com/kdcube/applications/pull/999\n", "")
+    def recording(argv, cwd, timeout):
+        seen.append(list(argv))
         return project_file_edit._run(argv, cwd, timeout)  # noqa: SLF001
 
-    opened = apply_file_edit(
-        workspace=str(workspace), alias="applications", path="facts.md", url=url, branch="main",
-        base_commit=base, content="# Facts\n\nNew.\n", requested_by="Ana", edit_id="e5", run=with_gh, **IDENTITY,
-    )
-    assert opened["outcome"] == "pr_opened" and opened["policy"] == "pull_request"
-    assert opened["pr_url"] == "https://github.com/kdcube/applications/pull/999"
-    assert opened["branch"] == "file-edit/e5" and opened["base"] == "main"
-    assert _out("rev-parse", "refs/heads/file-edit/e5", cwd=bare) == opened["commit"]
-    # main itself is untouched: the coordinator merges the pull request.
+    with caplog.at_level(logging.WARNING, logger=project_file_edit.LOGGER.name):
+        result = apply_file_edit(
+            workspace=str(workspace), alias="applications", path="facts.md",
+            url="git@github.com:kdcube/applications.git", branch="main", base_commit=base, content="# Facts\n\nNew.\n",
+            requested_by="Ana", edit_id="e5", run=recording, github_token=None, project_ref="work:project:beta",
+            key_code="github_not_linked", **IDENTITY,
+        )
+
+    assert result["outcome"] == "refused" and result["reason_code"] == "needs_github_grant"
+    assert "project.github.use" in result["reason"] and "work:project:beta" in result["reason"]
+    assert seen == [], "no git fetch, push or gh call"
     assert _out("rev-parse", "refs/heads/main", cwd=bare) == base
-    # gh is asked whether it is signed in first, then opens the pull request.
-    assert seen[0][:3] == ["gh", "auth", "status"]
-    assert seen[1][:9] == ["gh", "pr", "create", "--repo", "kdcube/applications", "--base", "main", "--head", "file-edit/e5"]
-
-    def without_gh(argv, cwd, timeout):
-        if argv[0] == "gh":
-            raise FileNotFoundError("gh")
-        return project_file_edit._run(argv, cwd, timeout)  # noqa: SLF001
-
-    pushed = apply_file_edit(
-        workspace=str(workspace), alias="applications", path="facts.md", url=url, branch="main",
-        base_commit=base, content="# Facts\n\nOther.\n", requested_by="Ana", edit_id="e6", run=without_gh, **IDENTITY,
-    )
-    assert pushed["outcome"] == "branch_pushed"
-    assert pushed["compare_url"] == "https://github.com/kdcube/applications/compare/main...file-edit/e6"
-    assert "gh is not available" in pushed["reason"] and pushed["reason_code"] == "gh_unavailable"
+    line = next(r.getMessage() for r in caplog.records if "file edit refused" in r.getMessage())
+    assert "code=needs_github_grant step=file_edit edit_id=e5" in line and "key_code=github_not_linked" in line
 
 
 @pytest.mark.parametrize(
@@ -321,8 +312,8 @@ def test_the_edit_opt_in_is_named_where_a_coordinator_machine_is_set_up_or_hande
     assert command in readme
 
 
-def test_gh_signed_out_under_the_relay_service_is_named_with_its_fix(tmp_path):
-    """First use, 2026-09-28: the launchd relay could not read the login keychain, so no pull request."""
+def test_without_the_key_gh_is_never_asked_even_when_signed_out(tmp_path):
+    """First use, 2026-09-28, a signed-out relay gh; W1098: without the owner's key nothing reaches gh at all."""
 
     bare = tmp_path / "remote.git"
     seed = _local_repository(tmp_path)
@@ -330,22 +321,17 @@ def test_gh_signed_out_under_the_relay_service_is_named_with_its_fix(tmp_path):
     workspace = tmp_path / "workspace"
     clone = _clone(bare, workspace, "applications")
 
-    def keychain_locked(argv, cwd, timeout):
-        if argv[:3] == ["gh", "auth", "status"]:
-            return subprocess.CompletedProcess(argv, 1, "", "You are not logged into any GitHub hosts. To log in, run: gh auth login\n")
+    def no_gh(argv, cwd, timeout):
         if argv[0] == "gh":
-            raise AssertionError("no pull request is attempted when gh is signed out")
+            raise AssertionError("gh is never asked without the owner's key")
         return project_file_edit._run(argv, cwd, timeout)  # noqa: SLF001
 
     result = apply_file_edit(
         workspace=str(workspace), alias="applications", path="facts.md", url="git@github.com:kdcube/applications.git",
         branch="main", base_commit=_out("rev-parse", "HEAD", cwd=clone), content="# Facts\n\nX.\n",
-        requested_by="Ana", edit_id="e9", run=keychain_locked, **IDENTITY,
+        requested_by="Ana", edit_id="e9", run=no_gh, **IDENTITY,
     )
-    assert result["outcome"] == "branch_pushed" and result["reason_code"] == "gh_unavailable"
-    assert result["reason"].startswith("gh is not signed in for the relay service: You are not logged into any GitHub hosts.")
-    assert "the coordinator opens the pull request" in result["reason"]
-    assert result["compare_url"].endswith("/compare/main...file-edit/e9")
+    assert result["outcome"] == "refused" and result["reason_code"] == "needs_github_grant"
 
 
 def test_an_applied_edit_the_board_refuses_reaches_the_coordinator_once_on_receive(tmp_path, monkeypatch):
@@ -483,8 +469,9 @@ def test_with_the_owners_github_key_the_edit_pushes_over_https_and_gh_needs_no_s
     assert "ghu_owner" not in (clone / ".git" / "config").read_text(encoding="utf-8")
 
 
-def test_the_relay_asks_its_cards_github_key_for_a_github_repository_and_goes_on_without_it(tmp_path, monkeypatch):
-    """W371: the relay's Card asks Connection Hub for the owner's key; a refusal leaves the old path."""
+def test_the_relay_asks_its_cards_github_key_and_passes_a_refusal_code_on(tmp_path, monkeypatch):
+    """W371: the relay's Card asks Connection Hub for the owner's key. W1098: a refusal is passed to the edit with
+    its code and project, and the edit is refused (needs_github_grant); there is no old path."""
 
     import asyncio
     import dataclasses
@@ -544,6 +531,8 @@ def test_the_relay_asks_its_cards_github_key_for_a_github_repository_and_goes_on
         asyncio.run(scoped._serve_file_edit(control))  # noqa: SLF001
         assert client.asked == [("work:project:demo-project-0a1b2c3d", "example-org/app-ecosystem")]
         assert applied[-1]["github_token"] == expected
+        assert applied[-1]["project_ref"] == "work:project:demo-project-0a1b2c3d"
+        assert applied[-1]["key_code"] == ("github_not_linked" if refuse else "")
 
 
 def test_the_relay_runs_gh_by_absolute_path_and_names_where_it_looked_when_it_is_missing(tmp_path):

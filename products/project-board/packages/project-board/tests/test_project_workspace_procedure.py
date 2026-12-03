@@ -267,7 +267,10 @@ def test_a_clone_through_the_host_s_ssh_alias_matches_the_declared_url(tmp_path,
 
 
 @pytest.mark.parametrize("shell", ("bash", "zsh"))
-def test_a_new_clone_uses_the_host_s_ssh_alias(tmp_path, remote, shell):
+def test_a_new_github_clone_is_never_made_by_hand_over_ssh(tmp_path, remote, shell):
+    """W1098: even with a host SSH alias that reaches it, a GitHub repository is cloned only by
+    pb worker connect-project, over HTTPS with the owner's key."""
+
     env = _alias_host(tmp_path, remote)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -279,10 +282,9 @@ def test_a_new_clone_uses_the_host_s_ssh_alias(tmp_path, remote, shell):
         shell=shell,
     )
 
-    assert result.returncode == 0, result.stderr
-    origin = subprocess.run(["git", "-C", str(workspace / "applications"), "config", "--get", "remote.origin.url"],
-                            env=env, capture_output=True, text=True).stdout.strip()
-    assert origin == "github-applications:kdcube/applications.git"
+    assert result.returncode == 5
+    assert "run pb worker connect-project" in result.stderr
+    assert not (workspace / "applications").exists()
 
 
 @pytest.mark.parametrize("shell", ("bash", "zsh"))
