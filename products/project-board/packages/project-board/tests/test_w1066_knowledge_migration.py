@@ -9,10 +9,12 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
+from project_board.client import cli, knowledge_install
 from project_board.client import knowledge_migration as km
 from project_board.client.project_area import read_project_area
 from project_board.contract.errors import DomainError
@@ -197,10 +199,10 @@ def test_apply_commits_on_a_branch_and_pb_then_reads_the_package(tmp_path):
 def test_generated_front_matter_matches_the_package_article_schema(tmp_path):
     """Checked against the package's own schema when it is installed with pb; the shape is fixed otherwise."""
     jsonschema = pytest.importorskip("jsonschema")
-    install = pytest.importorskip("pb_knowledge_base")
-    schema_path = Path(install.__file__).parent / "package" / "knowledge" / "schema" / "article.schema.json"
+    install = pytest.importorskip("pb_mind")
+    schema_path = Path(install.paths()["package_root"]) / "knowledge" / "schema" / "article.schema.json"
     if not schema_path.is_file():
-        pytest.skip("the installed pb-knowledge-base has no article schema at the expected place")
+        pytest.skip("the installed pb-mind has no article schema at the expected place")
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     workspace, files, knowledge = _world(tmp_path)
     plan = km.plan_migration(str(workspace), files, knowledge)
@@ -262,3 +264,64 @@ def test_the_namespace_is_read_from_data_project_yaml(tmp_path):
     assert km._namespace(project) == "stale"  # noqa: SLF001 - a package laid out before the move
     (project / "project.yaml").unlink()
     assert km._namespace(project) == "knowledge"  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    ("pin", "expected_code"),
+    [
+        ("0.2.1", "knowledge_release_verified"),
+        ("0.2.0", "knowledge_release_mismatch"),
+        ("", "knowledge_release_unpinned"),
+        ("invalid-private-pin", "knowledge_release_invalid"),
+    ],
+)
+def test_migration_reports_and_logs_the_core_release_without_writing(
+    tmp_path, monkeypatch, capsys, pin, expected_code,
+):
+    workspace, files, knowledge = _world(tmp_path)
+    channel = SimpleNamespace(working_directory=str(workspace), worker_alias="alias", worker_name="codex-test")
+    config = SimpleNamespace(worker=lambda _identity: channel)
+    field = SimpleNamespace(
+        read_project_files=lambda _project, **_kwargs: {**files, "known": True},
+        read_project_knowledge=lambda _project: {**knowledge, "known": True, "release": pin},
+    )
+    args = SimpleNamespace(project_ref="work:project:demo", apply=False)
+    monkeypatch.setattr(cli, "agent_workspace", lambda *_args, **_kwargs: (workspace, "", ""))
+    monkeypatch.setattr(cli, "_project_folder", lambda *_args: str(workspace))
+    monkeypatch.setattr(knowledge_install, "resolve", lambda: SimpleNamespace(release="0.2.1"))
+    repo = workspace / "apps"
+    original_head = _git(repo, "rev-parse", "HEAD")
+
+    monkeypatch.setattr(cli, "_worker_command", lambda _args: cli._knowledge_migrate(args, config, field, None))
+    argv = ["worker", "knowledge-migrate", "--project-ref", args.project_ref]
+    if expected_code == "knowledge_release_verified":
+        assert cli.main([*argv, "--format", "json"]) == 0
+        captured = capsys.readouterr()
+        result = json.loads(captured.out)["result"]
+        logged = json.loads(captured.err)
+        assert not result["applied"] and result["ready"]
+        assert logged["release"] == result["project_core_release"]["release"] == "0.2.1"
+        assert logged["code"] == result["project_core_release"]["code"] == expected_code
+        assert logged["reason"] == result["project_core_release"]["reason"]
+        assert logged["step"] == "project_core_release_check"
+        assert logged["worker_id"] == "codex-test" and logged["project_id"] == "demo"
+    else:
+        # Even apply must refuse before creating a branch or writing the clone.
+        args.apply = True
+        assert cli.main([*argv, "--apply", "--format", "brief"]) == 1
+        captured = capsys.readouterr()
+        logged_error = json.loads(captured.err)["error"]
+        assert logged_error["code"] == expected_code
+        assert expected_code in captured.out
+        assert logged_error["message"] in captured.out
+        details = logged_error["details"]
+        assert (details["step"], details["project_id"], details["worker_id"]) == (
+            "project_core_release_check", "demo", "codex-test",
+        )
+        assert "invalid-private-pin" not in captured.err + captured.out
+        assert cli.main([*argv, "--apply", "--format", "json"]) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert json.loads(captured.err)["error"] == logged_error
+    assert _git(repo, "rev-parse", "HEAD") == original_head
+    assert _git(repo, "status", "--porcelain") == ""

@@ -16,10 +16,11 @@ Read this when starting project work, finding a resource, integrating a handover
 or setting up a project's knowledge. **The project's Mind is the index of where
 its resources are.** Its product tree locates knowledge, concepts, skills,
 procedures, tests, documentation, operations, project data and the journal route.
-Keep one editable home for each thing. The Mind package currently ships as
-`pb-project-core` and imports as `pb_project_core`. Preserve current client
-fields, program/package identifiers and saved locations until their coordinated
-compatibility transition; do not rename them as a documentation shortcut.
+Keep one editable home for each thing. The Mind package ships as `pb-mind` and imports as `pb_mind`. The canonical
+viewer command is `project-mind`; its `project-viewer` compatibility command
+uses the same payload. Preserve client fields, native program/package
+identifiers and saved locations under their coordinated compatibility contract;
+do not rename them as a documentation shortcut.
 
 ## Enter the actual project source
 

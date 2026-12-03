@@ -3229,6 +3229,7 @@ def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dic
 
     import datetime as _datetime
 
+    from .knowledge_install import check_release, resolve
     from .knowledge_location import hosts_index_path
     from .knowledge_migration import (
         PACKAGE_HOSTS_INDEX, apply_migration, merged_targets_missing, plan_migration, plan_report, slug,
@@ -3251,6 +3252,24 @@ def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dic
                           "This host has not received the project's files and knowledge section yet; "
                           "run pb worker receive or wait for the next heartbeat.", status=409)
     plan = plan_migration(workspace, files, knowledge)
+    diagnostic = {
+        "step": "project_core_release_check",
+        "project_id": parsed.object_id,
+        "worker_id": channel.worker_name,
+    }
+    try:
+        installed = resolve()
+        check_release(installed, str(knowledge.get("release") or ""))
+    except DomainError as exc:
+        exc.details.update(diagnostic)
+        exc.log_in_brief = True
+        raise
+    release_check = {
+        "code": "knowledge_release_verified",
+        "reason": "Installed Project Mind matches the Card release.",
+        "release": installed.release,
+    }
+    print(json.dumps({**diagnostic, **release_check}), file=sys.stderr)
     if getattr(args, "retire_card_files", False):
         # After the merge the pages exist and the tree may hold the merge: only those two refusals are expected.
         blocking = [r for r in plan.refusals if r["reason"] not in {"target_exists", "package_tree_dirty"}]
@@ -3270,8 +3289,9 @@ def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dic
                               status=409)
         result = _coordinate_invoke(args, action="project.set_files", object_ref=project_ref,
                                     payload={"files": [], "expected_revision": int(files.get("files_revision") or 0)})
-        return {"retired": True, "previous_files": files.get("files") or [], "board": result}
-    report = plan_report(plan)
+        return {"retired": True, "previous_files": files.get("files") or [], "board": result,
+                "project_core_release": release_check}
+    report = {**plan_report(plan), "project_core_release": release_check}
     if not getattr(args, "apply", False):
         return {"applied": False, **report}
     today = _datetime.datetime.now(_datetime.timezone.utc).date().isoformat()
@@ -4835,7 +4855,7 @@ EXPERIMENT_PROGRAM_TIMEOUT_SECONDS = 120
 
 
 def _experiment_program(root: str, by: str) -> Callable[[Sequence[str]], Any]:
-    """Run the installed Project Core ``experiment`` program (pb-knowledge-base) on one run's artifact root (W1067 b).
+    """Run the installed Project Mind ``experiment`` program (pb-mind) on one run's artifact root (W1067 b).
 
     Its output is untrusted for diagnostics: a failure is reported by command and exit status only, never by what
     the program printed.
@@ -10021,6 +10041,9 @@ def main(argv: list[str] | None = None) -> int:
         payload = with_actionable_refusal(payload, profile=_channel_profile(args))
         envelope = {"ok": False, "error": payload}
         if output_format == FORMAT_BRIEF:
+            # Only explicitly safe diagnostics are also logged in brief mode.
+            if isinstance(exc, DomainError) and exc.log_in_brief:
+                print(json.dumps(envelope, sort_keys=True), file=sys.stderr)
             # Brief mode puts the error on stdout: a reader of stdout must see it.
             print(render_envelope(envelope, worker_flags=worker_flags), end="")
         else:

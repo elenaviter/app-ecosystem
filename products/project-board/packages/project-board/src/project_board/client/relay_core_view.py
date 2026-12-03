@@ -1,20 +1,20 @@
-"""Project Core console reads served by the relay (W1068 step 2b).
+"""Project Mind console reads served by the relay (W1068 step 2b).
 
-The board passes one read of the Project Core console to a relay that holds the
+The board passes one read of the Project Mind console to a relay that holds the
 project's Core: a ``core.view`` control with ``{"request_id", "tool", "input"}``.
 The relay runs the package's ``project_viewer`` (MCP over stdio) on this machine
 for that one read and hands the MCP ``tools/call`` result back unchanged with
 ``project.core.view.publish``, or a code and a safe reason with
 ``project.core.view.fail``. The board stores neither (W1054).
 
-- **Package.** Project Core is the ``pb-project-core`` wheel, installed in the
-  relay's interpreter. ``pb_project_core.paths()`` names the programs and the
+- **Package.** Project Mind is the ``pb-mind`` wheel, installed in the
+  relay's interpreter. ``pb_mind.paths()`` names the programs and the
   package folder. Without it every read fails ``core_view_package_missing``.
 - **Where the Core is.** The card's knowledge location, resolved for this agent
   exactly as ``pb worker knowledge-projects`` does (``knowledge_location``). A
   ``git:`` location is read from this agent's clone; ``host:`` from the folder
   on this host. The location is the project root: the folder holding ``data/``.
-- **Freshness.** Project Core 0.2.1 has no Git ref selector. For a ``git:``
+- **Freshness.** Project Mind 0.2.1 has no Git ref selector. For a ``git:``
   location the relay fetches the remote's default branch into the agent's clone
   first, then extracts the Core folder at that commit (``git archive``) into a
   snapshot keyed by the commit, under the relay's own state, never the working
@@ -132,7 +132,7 @@ class CoreSource:
     source_commit: str
     builtin: bool
     config_base: Mapping[str, Any]
-    # A pinned read (Project Core 0.2.2): the viewer reads the commit's objects itself into ``snapshot_root``.
+    # A pinned read (Project Mind 0.2.2): the viewer reads the commit's objects itself into ``snapshot_root``.
     source_pins: Mapping[str, Any] | None = None
     repositories: Mapping[str, str] | None = None
     snapshot_root: str = ""
@@ -380,19 +380,19 @@ def tool_arguments(request: CoreViewRequest) -> dict[str, Any]:
 
 # --- the package ---------------------------------------------------------------------------------------------------
 
-# The package's console fixture (Project Core 0.2.2, W1103): the built-in content, and the sign a package serves.
+# The package's console fixture (Project Mind 0.2.2, W1103): the built-in content, and the sign a package serves.
 CONSOLE_FIXTURE = Path("fixtures") / "console"
 
 
 def package_paths() -> dict[str, str]:
-    """``pb_project_core.paths()``, or ``core_view_package_missing`` naming what to install."""
+    """``pb_mind.paths()``, or ``core_view_package_missing`` naming what to install."""
 
     try:
-        module = importlib.import_module("pb_project_core")
+        module = importlib.import_module("pb_mind")
     except ImportError as exc:
         raise CoreViewError(
             "core_view_package_missing",
-            "Project Core (the pb-project-core package) is not installed in this machine's pb; install it into the "
+            "Project Mind (the pb-mind package) is not installed in this machine's pb; install it into the "
             "interpreter pb runs from and restart the relay.",
             step="package",
         ) from exc
@@ -402,19 +402,19 @@ def package_paths() -> dict[str, str]:
         detail = str(getattr(exc, "code", "") or type(exc).__name__)[:80]
         raise CoreViewError(
             "core_view_package_incomplete",
-            f"The Project Core install on this machine is incomplete ({detail}); reinstall pb-project-core.",
+            f"The Project Mind install on this machine is incomplete ({detail}); reinstall pb-mind.",
             step="package",
         ) from exc
     if not found.get("project_viewer") or not found.get("package_root"):
-        raise CoreViewError("core_view_package_incomplete", "The Project Core install names no viewer.", step="package")
+        raise CoreViewError("core_view_package_incomplete", "The Project Mind install names no viewer.", step="package")
     if _console_fixture(Path(found["package_root"])) is None:
-        # W1068 (found on a live host, 3 Dec): Project Core 0.2.1 ships no console fixture, and its viewer refuses
+        # W1068 (found on a live host, 3 Dec): Project Mind 0.2.1 ships no console fixture, and its viewer refuses
         # the package itself as a project (unsafe_path). So this relay requires a readable console fixture
         # (0.2.2 or later) before it advertises core-view.
         raise CoreViewError(
             "core_view_package_too_old",
-            "This machine's Project Core cannot serve the console (it ships no console fixture); install "
-            "pb-project-core 0.2.3 or later into the interpreter pb runs from and restart the relay.",
+            "This machine's Project Mind cannot serve the console (it ships no console fixture); install "
+            "pb-mind 0.2.4 or later into the interpreter pb runs from and restart the relay.",
             step="package",
         )
     return dict(found)
@@ -437,7 +437,7 @@ _PACKAGE_REFUSALS_LOGGED: set[str] = set()
 
 
 def package_available() -> bool:
-    """Whether the relay may advertise ``core-view``: a Project Core that can serve the console is installed.
+    """Whether the relay may advertise ``core-view``: a Project Mind that can serve the console is installed.
 
     A refusal is logged once per code per process, so a relay that cannot serve says why.
     """
@@ -673,7 +673,7 @@ async def git_snapshot(*, clone: Path, core_path: str, state_root: Path, project
                        expected_repository: str = "") -> tuple[Path, str]:
     """The Core folder at the remote default branch's newest commit, extracted under ``state_root``; and the commit.
 
-    The route for a Project Core without pinned reads (0.2.1); :func:`git_pin` replaces it from 0.2.2.
+    The route for a Project Mind without pinned reads (0.2.1); :func:`git_pin` replaces it from 0.2.2.
     """
 
     commit, _branch = await _fetch_newest(clone=clone, core_path=core_path, state_root=state_root,
@@ -875,7 +875,7 @@ async def git_pin(*, clone: Path, core_path: str, state_root: Path, project_id: 
                   token: Callable[[], Awaitable[str]] | None = None, expected_repository: str = "") -> CoreSource:
     """The Core pinned at the remote default branch's newest commit, for a viewer that reads Git objects itself.
 
-    Project Core 0.2.2 (applications #1237, viewer/service/README.md "Read at Git commits"): the relay fetches and
+    Project Mind 0.2.2 (applications #1237, viewer/service/README.md "Read at Git commits"): the relay fetches and
     names ``{repository, commit, path}``; the viewer copies those objects into ``snapshot_root`` and refuses
     writes. Nothing is extracted here, and the working tree is never read: the project's settings come from the
     commit too.
@@ -912,13 +912,13 @@ async def git_pin(*, clone: Path, core_path: str, state_root: Path, project_id: 
 
 
 def pins_supported() -> bool:
-    """Whether the installed Project Core reads at Git commits (its ``capabilities()`` names ``source_pins``).
+    """Whether the installed Project Mind reads at Git commits (its ``capabilities()`` names ``source_pins``).
 
     The probe codex-infra set for 0.2.2; a package without the function (0.2.1) keeps the archive route.
     """
 
     try:
-        module = importlib.import_module("pb_project_core")
+        module = importlib.import_module("pb_mind")
         return "source_pins" in tuple(getattr(module, "capabilities", lambda: ())())
     except Exception:  # noqa: BLE001 - an unreadable probe is the older route, never a failed read
         return False
@@ -974,7 +974,7 @@ def builtin_source(package_root: Path) -> CoreSource:
     if shipped is None:
         raise CoreViewError(
             "core_view_package_too_old",
-            "This machine's Project Core ships no readable console fixture; install pb-project-core 0.2.3 or later.",
+            "This machine's Project Mind ships no readable console fixture; install pb-mind 0.2.4 or later.",
             step="package",
         )
     base = {key: value for key, value in shipped.items() if key not in {"package_root", "project_root", "native"}}
@@ -999,7 +999,7 @@ async def _read_response(stdout: asyncio.StreamReader, wanted: int) -> dict[str,
     while True:
         line = await stdout.readline()
         if not line:
-            raise CoreViewError("core_view_viewer_exited", "The Project Core viewer ended before it answered.",
+            raise CoreViewError("core_view_viewer_exited", "The Project Mind viewer ended before it answered.",
                                 step="viewer")
         try:
             message = json.loads(line)
@@ -1022,7 +1022,7 @@ async def call_viewer(executable: str, config_path: Path, tool: str, arguments: 
             limit=MCP_LINE_LIMIT,
         )
     except OSError as exc:
-        raise CoreViewError("core_view_viewer_start_failed", "The Project Core viewer could not be started.",
+        raise CoreViewError("core_view_viewer_start_failed", "The Project Mind viewer could not be started.",
                             step="viewer") from exc
     assert process.stdin is not None and process.stdout is not None
 
@@ -1036,7 +1036,7 @@ async def call_viewer(executable: str, config_path: Path, tool: str, arguments: 
         await process.stdin.drain()  # type: ignore[union-attr]
         initialized = await _read_response(process.stdout, 1)  # type: ignore[arg-type]
         if "error" in initialized:
-            raise CoreViewError("core_view_viewer_error", "The Project Core viewer refused to start the session.",
+            raise CoreViewError("core_view_viewer_error", "The Project Mind viewer refused to start the session.",
                                 step="viewer")
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": dict(arguments)}})
@@ -1046,10 +1046,10 @@ async def call_viewer(executable: str, config_path: Path, tool: str, arguments: 
     try:
         response = await asyncio.wait_for(exchange(), timeout)
     except asyncio.TimeoutError as exc:
-        raise CoreViewError("core_view_timeout", f"The Project Core viewer did not answer within {int(timeout)} s.",
+        raise CoreViewError("core_view_timeout", f"The Project Mind viewer did not answer within {int(timeout)} s.",
                             step="viewer") from exc
     except (BrokenPipeError, ConnectionResetError, asyncio.LimitOverrunError, ValueError) as exc:
-        raise CoreViewError("core_view_viewer_exited", "The Project Core viewer ended before it answered.",
+        raise CoreViewError("core_view_viewer_exited", "The Project Mind viewer ended before it answered.",
                             step="viewer") from exc
     finally:
         if process.returncode is None:
@@ -1062,10 +1062,10 @@ async def call_viewer(executable: str, config_path: Path, tool: str, arguments: 
         error = response["error"] if isinstance(response["error"], Mapping) else {}
         number = error.get("code")
         raise CoreViewError("core_view_viewer_error",
-                            f"The Project Core viewer refused the read (JSON-RPC error {number}).", step="viewer")
+                            f"The Project Mind viewer refused the read (JSON-RPC error {number}).", step="viewer")
     result = response.get("result")
     if not isinstance(result, Mapping):
-        raise CoreViewError("core_view_viewer_error", "The Project Core viewer's answer is not an MCP result.",
+        raise CoreViewError("core_view_viewer_error", "The Project Mind viewer's answer is not an MCP result.",
                             step="viewer")
     return dict(result)
 
