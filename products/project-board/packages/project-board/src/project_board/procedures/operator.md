@@ -149,25 +149,35 @@ fresh Card-authorized session on its next cycle. With no armed switch, this
 path does no work. The Card, profile metadata, and native credential remain
 unchanged.
 
-The switch fires the next time the relay polls the worker's channel, before
-that poll can dispatch work, and it can drop a session that was already open.
-It therefore proves channel failure and recovery, never a reply lost after the
-board committed a change: a mutation the worker starts while the channel
-reconnects is refused before any send (`work_coordinate_channel_reconnecting`),
-with no recovery record.
+In the default mode, `--mode channel-open`, the switch fires the next time the
+relay polls the worker's channel, before that poll can dispatch work, and it
+can drop a session that was already open. It therefore proves channel failure
+and recovery, never a reply lost after the board committed a change: a mutation
+the worker starts while the channel reconnects is refused before any send
+(`work_coordinate_channel_reconnecting`), with no recovery record.
 
-A lost reply settled by the board's receipt is a different test. The W574 setup
-(3 Dec 2026) is a coordinated relay restart between the send and the reply. Its
-evidence is all three of:
+A lost reply settled by the board's receipt is a different test (W574). Arm it
+with `--mode lose-reply --code data_bus_outcome_unknown`: the relay lets the
+worker's next mutation that carries an idempotency key reach the board, then
+discards the board's reply and writes no late copy, and logs
+`Problem Board relay discarded a reply for live acceptance
+code=data_bus_outcome_unknown fault_id=...`. It defers the request as after any
+lost answer and settles it on its next drain by `operation.receipt.get`, never by
+a resend. A read, a keyless mutation and the receipt read itself leave the
+switch armed; the channel poll never takes it. The proof's evidence is all
+three of:
 
 - the board's receipt (`operation.receipt.get`) for that same operation and
-  idempotency key, read by the retry;
-- confirmation that the original reply was unavailable to the client (its
-  recovery record still shows the outcome unknown before the retry);
+  idempotency key, read by the relay's next drain or by the client's retry;
+- confirmation that the original reply was unavailable to the client (with
+  `lose-reply`, the relay's discard line and an `outcome_unknown_deferred`
+  stage for that request; after a restart, the client's recovery record still
+  showing the outcome unknown before the retry);
 - a single send of that operation in the relay log, with no second send.
 
-Restart timing alone does not establish that the board committed the
-operation.
+Without that mode, a coordinated relay restart between the send and the reply
+is the setup, and restart timing alone does not establish that the board
+committed the operation.
 
 Inspect or disarm an unconsumed switch with:
 
