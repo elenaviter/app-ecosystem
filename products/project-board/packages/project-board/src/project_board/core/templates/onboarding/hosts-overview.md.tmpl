@@ -1,0 +1,24 @@
+---
+id: {{namespace}}:wiki:project/environment/hosts/overview
+title: "Project hosts"
+summary: "Approved host inventory and links to the corresponding operating pages."
+status: draft
+sources: {{source_refs_json}}
+audience: {{audiences_json}}
+questions: ["Where is this project's host inventory?", "Where do I read a host's limits?"]
+changed:
+  - {date: {{render_date_json}}, note: "Prepared the supplied host inventory and matching page links."}
+---
+# Project hosts
+
+The machine-readable index is [hosts.yaml](hosts.yaml). Its records describe
+approved inventory; they grant no access, role or right to execute a command.
+
+{{hosts_table_md}}
+
+Read the relevant page and the current protected host policy before acting.
+Do not infer capabilities from a host's name or copy private access details
+into this repository. A missing page, ambiguous agent mapping or absent
+authority stays Pending with its supplying actor.
+
+Return to [the environment](../overview.md).

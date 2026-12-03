@@ -1,0 +1,26 @@
+---
+id: {{namespace}}:wiki:project/environment/testing
+title: "Testing the project"
+summary: "Actual testing procedures, scenario selections and outstanding prerequisites."
+status: draft
+sources: {{source_refs_json}}
+audience: {{audiences_json}}
+questions: ["How is this project tested?", "Which reference scenarios are available?"]
+changed:
+  - {date: {{render_date_json}}, note: "Recorded supplied procedures and scenario decisions without claiming a run."}
+---
+# Testing the project
+
+{{testing_block_md}}
+
+## Reference scenarios
+
+{{scenario_decisions_block_md}}
+
+Use only an available approved definition with its actual kind schema, runner,
+source/input pins and authorized host. An included definition is not a pass.
+Keep missing assets Pending with their owner; retain an omission's reason.
+Run only checks that current project and host policy authorize. The external
+onboarding scenario and production Ready evidence are separate.
+
+Return to [the environment](overview.md).
