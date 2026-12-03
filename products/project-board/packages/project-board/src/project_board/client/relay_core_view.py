@@ -514,16 +514,23 @@ async def git_snapshot(*, clone: Path, core_path: str, state_root: Path, project
         raise CoreViewError("core_view_origin_mismatch",
                             "This machine's copy of the Core is rewritten to another destination than the project "
                             "card lists; run pb worker connect-project for this project.", step="snapshot")
+    # Review of #1051: the network calls dial the verified address itself, never the name "origin", and git must
+    # resolve that address to itself under the same configuration, so nothing rewrites it a second time.
+    resolved = (await _git(["ls-remote", "--get-url", effective], cwd=clone)).decode("utf-8", errors="replace").strip()
+    if resolved != effective:
+        raise CoreViewError("core_view_origin_mismatch",
+                            "This machine's git rewrites the Core's address again; remove the url rewrite for it "
+                            "and run pb worker connect-project for this project.", step="snapshot")
     secret = await token() if token is not None else ""
     askpass = _askpass(state_root) if secret else None
-    head = (await _git(["ls-remote", "--symref", "origin", "HEAD"], cwd=clone, token=secret, askpass=askpass)).decode(
+    head = (await _git(["ls-remote", "--symref", effective, "HEAD"], cwd=clone, token=secret, askpass=askpass)).decode(
         "utf-8", errors="replace")
     match = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", head, re.M)
     if match is None:
         raise CoreViewError("core_view_no_default_branch", "The Core's repository names no default branch.",
                             step="snapshot")
     branch = match.group(1)
-    await _git(["fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
+    await _git(["fetch", "--quiet", effective, f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
                cwd=clone, token=secret, askpass=askpass)
     commit = (await _git(["rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}"], cwd=clone)).decode().strip()
     if not _COMMIT.fullmatch(commit):

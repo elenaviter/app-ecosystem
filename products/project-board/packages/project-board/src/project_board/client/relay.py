@@ -3573,29 +3573,26 @@ class ProblemBoardHostRelayAdapter:
         clone = local
         for _ in PurePosixPath(str(location.get("knowledge_path") or "")).parts:
             clone = clone.parent
-        token = await self._core_view_token(project_ref, alias)
-        listed = next((str(row.get("url") or "") for row in
-                       (self.field.read_project_repositories(project_id).get("repositories") or [])
-                       if str(row.get("alias") or "") == alias), "")
+        # Review of #1051: one read of the card's repositories gives both the repository the fetch is bound to and
+        # the one the GitHub key is issued for, so the two can never differ.
+        listed = await asyncio.to_thread(
+            lambda: next((str(row.get("url") or "") for row in
+                          (self.field.read_project_repositories(project_id).get("repositories") or [])
+                          if str(row.get("alias") or "") == alias), ""))
+        repository = github_repository(listed)
         root, commit = await relay_core_view.git_snapshot(
             clone=clone, core_path=str(location.get("knowledge_path") or ""),
-            state_root=self._core_view_state_root(), project_id=project_id, token=token,
-            expected_repository=relay_core_view._github_repository(listed),  # noqa: SLF001
+            state_root=self._core_view_state_root(), project_id=project_id,
+            token=self._core_view_token(project_ref, repository), expected_repository=repository,
         )
         return relay_core_view.CoreSource(
             project_root=root, source_commit=commit, builtin=False,
             config_base=await asyncio.to_thread(relay_core_view.project_config, root),
         )
 
-    async def _core_view_token(self, project_ref: str, alias: str) -> Callable[[], Awaitable[str]] | None:
-        """The Card's GitHub key for the Core's repository (W416), or None for a repository that is not on GitHub."""
+    def _core_view_token(self, project_ref: str, repository: str) -> Callable[[], Awaitable[str]] | None:
+        """The Card's GitHub key for ``repository`` (W416), or None for a repository that is not on GitHub."""
 
-        repositories = self.field.read_project_repositories(self.config.project_id)
-        url = next(
-            (str(row.get("url") or "") for row in repositories.get("repositories") or [] if row.get("alias") == alias),
-            "",
-        )
-        repository = github_repository(url)
         issuer = getattr(self.client, "github_key", None)
         if not repository or issuer is None:
             return None

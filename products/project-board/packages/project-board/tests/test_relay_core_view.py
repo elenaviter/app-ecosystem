@@ -130,6 +130,7 @@ class FakeField:
         self.root = root / "field"
         self.location = location
         self.attended = list(attended)
+        self.repository_reads = 0
 
     def read_project_knowledge(self, project_id):
         if self.location is None:
@@ -140,6 +141,7 @@ class FakeField:
         return {"files": []}
 
     def read_project_repositories(self, project_id):
+        self.repository_reads += 1
         # The card lists the Core's GitHub repository, so the relay binds its fetch to it (review of #1051).
         return {"repositories": [{"alias": "applications", "url": "https://github.com/example/core.git"}]}
 
@@ -661,3 +663,47 @@ def test_a_github_origin_the_card_does_not_list_is_never_fetched(tmp_path):
         cv._git = original  # noqa: SLF001
     assert refused.value.code == "core_view_origin_unlisted"
     assert calls == [["config", "--get", "remote.origin.url"]]
+
+
+
+def test_a_second_rewrite_of_the_verified_address_is_refused_before_any_fetch(tmp_path, package, core_clone):
+    """Review of #1051 (codex-app): git must resolve the verified address to itself, so nothing rewrites it again."""
+
+    clone = core_clone.workspace / "applications"
+    effective = subprocess.run(["git", "remote", "get-url", "origin"], cwd=clone, check=True,
+                               capture_output=True, text=True).stdout.strip()
+    _git("config", f"url.{tmp_path / 'elsewhere.git'}.insteadOf", effective, cwd=clone)
+    board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_origin_mismatch"
+
+
+def test_one_read_of_the_cards_repositories_binds_the_fetch_and_the_github_key(tmp_path, package, core_clone,
+                                                                                monkeypatch):
+    """Review of #1051 (codex-app): the key is issued for the same repository the fetch is bound to, from one read;
+    the network calls dial the verified address, never the name origin."""
+
+    issued = []
+    dialed = []
+    real_git = cv._git  # noqa: SLF001
+
+    async def recording_git(args, **kwargs):
+        if args[0] in {"ls-remote", "fetch"}:
+            dialed.append(list(args))
+        return await real_git(args, **kwargs)
+
+    monkeypatch.setattr(cv, "_git", recording_git)
+
+    async def github_key(project_ref, repository):
+        issued.append((project_ref, repository))
+        return SimpleNamespace(token="")
+
+    board = Board([_control("viewer_version")])
+    field = FakeField(tmp_path, location="git:applications/core")
+    adapter = _adapter(board, field, core_clone.workspace)
+    adapter.client.github_key = github_key
+    asyncio.run(adapter._pull_controls())  # noqa: SLF001
+    assert board.named("project.core.view.publish")
+    assert field.repository_reads == 1
+    assert issued == [(PROJECT_REF, "example/core")]
+    assert dialed and all("origin" not in call for call in dialed)
