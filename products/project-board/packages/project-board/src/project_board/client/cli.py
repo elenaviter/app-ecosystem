@@ -4870,11 +4870,65 @@ def _source_ref(message: Mapping[str, Any]) -> str:
     return str(payload.get("source_message_ref") or route.get("source_message_ref") or "")
 
 
+EXPERIMENT_RELAY_LOG_FILENAME = "experiment-relay.log"
+_EXPERIMENT_LOGGERS = (__name__, "project_board.client.experiment_relay")
+
+
+def _experiment_reason(error: DomainError) -> str:
+    """The fixed sentence logged for a refusal: the experiment module's own fixed message, else a generic one."""
+
+    if str(error.code or "").startswith("work_relay_experiment_"):
+        return str(error)
+    return "The command was refused; nothing was written."
+
+
 def _worker_experiment_relay(
     args: Any, *, path: Any, channel: Any, field: SharedFieldStore, identity: Any, project_id: str,
     program: Callable[[Sequence[str]], Any] | None = None,
 ) -> dict[str, Any]:
-    """W1067 (b): the send pass, or the write-back of one leased reply. See ``experiment_relay``."""
+    """W1067 (b): the send pass, or the write-back of one leased reply. See ``experiment_relay``.
+
+    Every decision is logged by the command itself, to ``logs/experiment-relay.log`` beside the host config (bounded
+    and rotated like the relay's own log, which only the relay process writes), whatever the caller configured. A
+    refusal that leaves the command is logged here with its code, step and safe ids unless its path logged it.
+    """
+
+    from . import relay_logging
+
+    handler = None
+    loggers = [logging.getLogger(name) for name in _EXPERIMENT_LOGGERS]
+    levels = [logger.level for logger in loggers]
+    if path:
+        handler = relay_logging.rotating_relay_handler(
+            relay_logging.relay_log_path(path).with_name(EXPERIMENT_RELAY_LOG_FILENAME))
+        for logger in loggers:
+            logger.addHandler(handler)
+            if logger.getEffectiveLevel() > logging.INFO:
+                logger.setLevel(logging.INFO)
+    message_ref = str(getattr(args, "message_ref", "") or "").strip()
+    try:
+        return _experiment_relay_command(args, path=path, channel=channel, field=field, identity=identity,
+                                         project_id=project_id, program=program)
+    except DomainError as refused:
+        if not getattr(refused, "experiment_logged", False):
+            logging.getLogger(__name__).info(
+                'experiment %s refused code=%s step=%s project=%s worker=%s message=%s reason="%s"',
+                "write-back" if message_ref else "send pass", refused.code,
+                "experiment.write_back" if message_ref else "experiment.send", project_id,
+                identity.worker_name, message_ref, _experiment_reason(refused))
+        raise
+    finally:
+        if handler is not None:
+            for logger, level in zip(loggers, levels):
+                logger.removeHandler(handler)
+                logger.setLevel(level)
+            handler.close()
+
+
+def _experiment_relay_command(
+    args: Any, *, path: Any, channel: Any, field: SharedFieldStore, identity: Any, project_id: str,
+    program: Callable[[Sequence[str]], Any] | None = None,
+) -> dict[str, Any]:
 
     import hashlib
     import tempfile
@@ -4929,18 +4983,19 @@ def _worker_experiment_relay(
     request = relay.bind_reply(program, envelope, sent_ref=lambda r: str(admission(r).get("message_ref") or ""))
     log = logging.getLogger(__name__)
 
-    def decided(outcome: str, code: str, correlation: str, *, step: str = "experiment.write_back") -> None:
-        # The operator's 20:46Z rule: every write-back decision logs its code, step and safe ids; never receipt
-        # fields, reply text or the package's output.
-        log.info("experiment write-back %s code=%s step=%s project=%s worker=%s message=%s correlation=%s",
-                 outcome, code, step, project_id, me, message_ref, correlation)
+    def decided(outcome: str, code: str, correlation: str, reason: str, *, step: str = "experiment.write_back") -> None:
+        # Every write-back decision logs its code, step, safe ids and the fixed reason the answer shows; never
+        # receipt fields, reply text or the package's output.
+        log.info('experiment write-back %s code=%s step=%s project=%s worker=%s message=%s correlation=%s reason="%s"',
+                 outcome, code, step, project_id, me, message_ref, correlation, reason)
 
     if request is None:
         code = "work_relay_experiment_reply_without_open_request"
-        decided("skipped", code, relay.safe_correlation(envelope.get("correlation_id")))
+        reason = "no open request with this correlation: the run holds its reply already"
+        decided("skipped", code, relay.safe_correlation(envelope.get("correlation_id")), reason)
         return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
                 "message_ref": message_ref, "state": "skipped", "code": code,
-                "reason": "no open request with this correlation: the run holds its reply already",
+                "reason": reason,
                 "instruction": "Settle this lease; nothing was written."}
     reply = _leased_json_attachment(field, project_id, identity, message, message_ref, args.lease_id, what="reply")
     with tempfile.TemporaryDirectory(prefix="pb-exp-") as folder:
@@ -4963,19 +5018,21 @@ def _worker_experiment_relay(
                 stored = _stored_ops_reply(root, request)
                 if stored is None:
                     decided("left for a later try", refused.code, str(request["correlation"]),
-                            step="experiment.write_back.reconcile")
+                            _experiment_reason(refused), step="experiment.write_back.reconcile")
+                    refused.experiment_logged = True
                     raise refused from None
                 clean = relay.checked_reply(request, reply)
                 same = stored.get("kind") == clean["kind"] and all(
                     stored.get(name) == clean[name] for name in ("receipt", "reason") if name in clean)
                 code = ("work_relay_experiment_reply_reconciled_written" if same
                         else "work_relay_experiment_reply_already_answered")
-                decided("reconciled", code, str(request["correlation"]), step="experiment.write_back.reconcile")
+                reason = ("The package stored this reply before it failed." if same else
+                          "The package holds another reply for this request.")
+                decided("reconciled", code, str(request["correlation"]), reason,
+                        step="experiment.write_back.reconcile")
                 return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
                         "message_ref": message_ref, "state": "written" if same else "already_answered",
-                        "code": code,
-                        "reason": ("The package stored this reply before it failed." if same else
-                                   "The package holds another reply for this request."),
+                        "code": code, "reason": reason,
                         "reconciled": True, "correlation": str(request["correlation"]),
                         "request_kind": str(request["kind"]),
                         **({} if same else {"stored_kind": str(stored.get("kind") or "")}),
@@ -5000,14 +5057,17 @@ def _worker_experiment_relay(
                 payload={}, correlation_id=str(request["correlation"]), reply_to=message_ref,
                 idempotency_key="exp-refused-" + hashlib.sha256(message_ref.encode("utf-8")).hexdigest()[:32],
             )
-            decided("refused, sender told", refused.code, str(request["correlation"]))
-            raise DomainError(
+            decided("refused, sender told", refused.code, str(request["correlation"]), _experiment_reason(refused))
+            told_error = DomainError(
                 refused.code, str(refused), status=422,
                 details={**(refused.details or {}), "told": str(told.get("message_ref") or "")},
-            ) from None
-    decided("written", "work_relay_experiment_reply_written", str(request["correlation"]))
+            )
+            told_error.experiment_logged = True
+            raise told_error from None
+    code, reason = "work_relay_experiment_reply_written", "The run holds this reply."
+    decided("written", code, str(request["correlation"]), reason)
     return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
-            "message_ref": message_ref, **result,
+            "message_ref": message_ref, **result, "code": code, "reason": reason,
             "instruction": "Settle this lease now; the run holds the reply."}
 
 

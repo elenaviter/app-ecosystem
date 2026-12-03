@@ -324,12 +324,17 @@ FAILED, EXTENDED, RELEASED and KEPT come back as a `reply` to it.
   program's output or arguments: a program failure names only the command and
   its exit status, and a program that runs past 120 seconds is
   `work_relay_experiment_program_timeout`.
-- **Every decision is logged and shown with the same code.** Each send pass
-  entry under `refused` or `held` carries its `code` and a fixed `reason`, and
-  the relay logs one line for it (`experiment request refused|held code=…
-  step=experiment.send project=… worker=… correlation=…`). Each write-back
-  outcome logs `experiment write-back <outcome> code=… step=… project=…
-  worker=… message=… correlation=…`, and the answer carries the same code:
+- **Every decision is logged and shown with the same code and reason.** The
+  command writes its own bounded log, `logs/experiment-relay.log` beside the
+  host config (rotated like `relay.log`, which only the relay process writes).
+  Each send pass entry under `refused` or `held` carries its `code` and a fixed
+  `reason`, logged as `experiment request refused|held code=…
+  step=experiment.send project=… worker=… correlation=… reason="…"`. Each
+  write-back outcome logs `experiment write-back <outcome> code=… step=…
+  project=… worker=… message=… correlation=… reason="…"`, and the answer
+  carries the same code and reason. A refusal raised before a write-back
+  decision (the sender binding, a malformed attachment) is logged as
+  `experiment write-back refused` with its code and fixed message. The codes:
   `work_relay_experiment_reply_without_open_request` (skipped),
   `work_relay_experiment_reply_reconciled_written` or
   `work_relay_experiment_reply_already_answered` (reconciled),

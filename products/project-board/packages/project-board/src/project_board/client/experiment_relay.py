@@ -46,8 +46,8 @@ MAX_REQUESTS_PER_PASS = 50
 MAX_REASON = 2000
 
 LOGGER = logging.getLogger(__name__)
-# A fixed, safe sentence per refusal code (the operator's 20:46Z rule: the person sees the same code and reason that
-# is logged). Never built from the request, the receipt or a program's output.
+# A fixed, safe sentence per refusal code: the person sees the same code and reason that is logged.
+# Never built from the request, the receipt or a program's output.
 REASONS = {
     "work_relay_experiment_request_invalid": "The run's request is incomplete or malformed; it was not sent.",
     SECRET_CODE: "The run's request carries or names a secret; it was not sent.",
@@ -69,8 +69,9 @@ def _log_decision(outcome: str, code: str, *, step: str, context: Mapping[str, A
 
     context = context or {}
     LOGGER.info(
-        "experiment request %s code=%s step=%s project=%s worker=%s correlation=%s",
+        'experiment request %s code=%s step=%s project=%s worker=%s correlation=%s reason="%s"',
         outcome, code, step, str(context.get("project") or ""), str(context.get("worker") or ""), correlation,
+        reason_for(code),
     )
 MAX_PATHS = 20
 

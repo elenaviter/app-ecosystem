@@ -686,8 +686,8 @@ def test_an_oversized_or_non_regular_reply_record_is_no_proof(agents, tmp_path):
 
 
 
-# codex-01a213cc's review of #1018 (the operator's 20:46Z rule): every per-request decision of a send pass, and every
-# write-back outcome, logs its code, step and safe ids, and the visible answer carries the same code and a fixed reason.
+# The diagnostic contract: every per-request decision of a send pass, and every write-back outcome, logs its code,
+# step, safe ids and a fixed reason, and the visible answer carries the same code and reason.
 def _decision_lines(caplog, prefix):
     return [record.getMessage() for record in caplog.records if record.getMessage().startswith(prefix)]
 
@@ -714,6 +714,7 @@ def test_each_send_pass_refusal_and_hold_is_logged_with_the_code_and_reason_the_
         [line] = [line for line in lines if f"correlation={entry['correlation']}" in line]
         assert line.startswith("experiment request refused ")
         assert f"code={entry['code']} step=experiment.send project={PROJECT} worker={ME} " in line
+        assert line.endswith(f'reason="{entry["reason"]}"')
     assert {e["code"] for e in result["refused"]} == {
         "work_relay_experiment_request_invalid", relay.SECRET_CODE, "work_worker_not_found"}
     assert SECRET not in caplog.text and "password" not in caplog.text
@@ -726,7 +727,7 @@ def test_each_send_pass_refusal_and_hold_is_logged_with_the_code_and_reason_the_
     [held] = again["held"]
     assert held["reason"] == relay.reason_for(held["code"])
     assert (f"experiment request held code={held['code']} step=experiment.send project={PROJECT} worker={ME} "
-            "correlation=c-ok") in _decision_lines(caplog, "experiment request held ")
+            f'correlation=c-ok reason="{held["reason"]}"') in _decision_lines(caplog, "experiment request held ")
 
 
 def test_each_write_back_outcome_is_logged_with_the_code_the_answer_shows(agents, tmp_path, caplog):
@@ -739,7 +740,7 @@ def test_each_write_back_outcome_is_logged_with_the_code_the_answer_shows(agents
     assert reconciled["code"] == "work_relay_experiment_reply_reconciled_written" and reconciled["reason"]
     [line] = _decision_lines(caplog, "experiment write-back reconciled ")
     assert (f"code={reconciled['code']} step=experiment.write_back.reconcile project={PROJECT} worker={ME} "
-            f"message={leased_reply['message_ref']} correlation=c-1") in line
+            f"message={leased_reply['message_ref']} correlation=c-1 reason=\"{reconciled['reason']}\"") in line
 
     _later, leased_later = _reply_at_me(me, ops, leased_request, {"kind": "failed", "reason": "later"}, tmp_path)
     caplog.clear()
@@ -748,6 +749,7 @@ def test_each_write_back_outcome_is_logged_with_the_code_the_answer_shows(agents
     assert (skipped["state"], skipped["code"]) == ("skipped", "work_relay_experiment_reply_without_open_request")
     [line] = _decision_lines(caplog, "experiment write-back skipped ")
     assert f"code={skipped['code']} step=experiment.write_back project={PROJECT} worker={ME} " in line
+    assert line.endswith(f'reason="{skipped["reason"]}"')
     assert json.dumps(RECEIPT["commits"]) not in caplog.text and "kdcube-7" not in caplog.text
 
 
@@ -763,6 +765,68 @@ def test_a_package_failure_left_for_a_later_try_is_logged_with_its_code(agents, 
             f"message={leased['message_ref']} correlation=c-1") in line
     caplog.clear()
     with caplog.at_level(logging.INFO, logger=cli.__name__):
-        assert _relay(me, program, leased)["state"] == "written"
-    assert any("code=work_relay_experiment_reply_written " in line
-               for line in _decision_lines(caplog, "experiment write-back written "))
+        written = _relay(me, program, leased)
+    assert (written["state"], written["code"]) == ("written", "work_relay_experiment_reply_written")
+    [line] = _decision_lines(caplog, "experiment write-back written ")
+    assert f"code={written['code']} " in line and line.endswith(f'reason="{written["reason"]}"')
+
+
+
+def _relay_with_host_log(field, program, leased, config: Path):
+    args = SimpleNamespace(root=str(program.root) if getattr(program, "root", None) else "/runs/r1",
+                           message_ref=leased["message_ref"] if leased else "",
+                           lease_id=leased["lease"]["lease_id"] if leased else "")
+    return cli._worker_experiment_relay(args, path=str(config), channel=None, field=field, identity=_identity(ME),
+                                        project_id=PROJECT, program=program)
+
+
+def test_the_command_itself_logs_every_decision_to_its_host_log_whatever_the_caller_configured(agents, tmp_path,
+                                                                                              monkeypatch):
+    """The worker CLI attaches its own bounded log beside the host config; nothing here raises a logging level.
+    Refusals raised before a write-back decision (the sender binding, a malformed attachment) are logged too."""
+
+    logging.getLogger().setLevel(logging.WARNING)
+    for name in (cli.__name__, relay.__name__):
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.NOTSET)
+    config = tmp_path / "host" / "config.toml"
+    log_file = tmp_path / "host" / "logs" / cli.EXPERIMENT_RELAY_LOG_FILENAME
+    me, ops = agents
+    program = FakeExperiment([_request("c-1"), _request("c-secret", env={"API_TOKEN": SECRET})])
+    sent = _relay_with_host_log(me, program, None, config)
+    [secret] = sent["refused"]
+    text = log_file.read_text(encoding="utf-8")
+    assert (f"experiment request refused code={relay.SECRET_CODE} step=experiment.send project={PROJECT} worker={ME} "
+            f'correlation=c-secret reason="{secret["reason"]}"') in text
+    assert SECRET not in text
+
+    _request_mail, leased_request = _request_at_ops(me, ops, program)
+    reply_mail, leased_bad = _reply_at_me(me, ops, leased_request, {"kind": "ready", "receipt": RECEIPT}, tmp_path,
+                                          sender="claude-code-someone-else")
+    with pytest.raises(DomainError) as mismatch:
+        _relay_with_host_log(me, program, leased_bad, config)
+    text = log_file.read_text(encoding="utf-8")
+    assert (f"experiment write-back refused code={mismatch.value.code} step=experiment.write_back project={PROJECT} "
+            f'worker={ME} message={leased_bad["message_ref"]} reason="{mismatch.value}"') in text
+    assert "claude-code-someone-else" not in text
+
+    leased_reply = _deliver(me, ME, reply_mail)  # the same reply, now from its real sender
+    not_json = tmp_path / "not-json.json"
+    not_json.write_text("{ not json", encoding="utf-8")
+    real_read = me.read_worker_mail_attachment
+    monkeypatch.setattr(me, "read_worker_mail_attachment",
+                        lambda *a, **k: {**real_read(*a, **k), "attachment": {"local_path": str(not_json)}})
+    with pytest.raises(DomainError) as malformed:
+        _relay_with_host_log(me, program, leased_reply, config)
+    assert malformed.value.code == "work_relay_experiment_reply_invalid"
+    text = log_file.read_text(encoding="utf-8")
+    assert (f"experiment write-back refused code=work_relay_experiment_reply_invalid step=experiment.write_back "
+            f'project={PROJECT} worker={ME} message={leased_reply["message_ref"]} reason="The attached reply is not '
+            'JSON."') in text
+
+    monkeypatch.setattr(me, "read_worker_mail_attachment", real_read)
+    written = _relay_with_host_log(me, program, leased_reply, config)
+    text = log_file.read_text(encoding="utf-8")
+    assert (f"experiment write-back written code={written['code']} step=experiment.write_back project={PROJECT} "
+            f'worker={ME} message={leased_reply["message_ref"]} correlation=c-1 reason="{written["reason"]}"') in text
+    assert "kdcube-7" not in text and json.dumps(RECEIPT["commits"]) not in text
+    assert logging.getLogger(cli.__name__).handlers == []  # the command detached its log
