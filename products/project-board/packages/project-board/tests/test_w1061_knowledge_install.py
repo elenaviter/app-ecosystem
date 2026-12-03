@@ -1,4 +1,4 @@
-"""W1061: finding the pb-knowledge-base programs and checking the project's pinned release."""
+"""W1061: finding the pb-mind programs and checking the project's pinned release."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _package(paths=None, release="0.2.0", error=None):
 
 def _importer(package):
     def load(name):
-        assert name == "pb_knowledge_base"
+        assert name == "pb_mind"
         if package is None:
             raise ImportError(name)
         return package
@@ -59,6 +59,22 @@ def test_supported_platforms_match_the_wheels(system, machine, ok):
 def test_everything_resolves_with_its_release():
     install = _resolve(_package())
     assert install == ki.KnowledgeInstall(release="0.2.0", **PATHS)
+
+
+def test_an_old_candidate_module_cannot_silently_replace_the_selected_mind():
+    requested = []
+
+    def importer(name):
+        requested.append(name)
+        if name == "pb_mind":
+            raise ImportError(name)
+        # A stale candidate is importable, but it belongs to another tuple.
+        return _package(release="0.2.3")
+
+    with pytest.raises(DomainError) as caught:
+        ki.resolve(system="linux", machine="aarch64", importer=importer)
+    assert caught.value.code == "knowledge_not_installed"
+    assert requested == ["pb_mind"]
 
 
 @pytest.mark.parametrize(
@@ -111,7 +127,7 @@ def test_a_program_code_is_split_into_a_plain_code_and_the_program(code):
 
 
 def test_the_package_codes_this_module_passes_through_are_the_wheels_own():
-    # pb-knowledge-base's paths() (applications src/project-mgmt@1-0/wheel/pb_knowledge_base) raises
+    # pb-mind's paths() (applications src/project-mgmt@1-0/wheel/pb_mind) raises
     # these; a rename there must be made here too.
     doc = ki.__doc__
     for code in ("knowledge_package_missing", "knowledge_ui_missing", "knowledge_binary_missing",

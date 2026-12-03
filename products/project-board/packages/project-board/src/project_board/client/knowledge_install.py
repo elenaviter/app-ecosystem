@@ -1,6 +1,6 @@
-"""Where this machine's PB Knowledge programs are, and whether they are the project's release.
+"""Where this machine's Project Mind programs are, and whether they are the project's release.
 
-The ``pb-knowledge-base`` package ships the built ``project-viewer``,
+The ``pb-mind`` package ships the built ``project-viewer``,
 ``knowledge`` and ``experiment`` programs, the package folder they read at run
 time and the built console. This module finds them, names any missing piece,
 and checks the installed package release against the release a project pins
@@ -28,8 +28,8 @@ from typing import Any, Callable
 from ..contract.errors import DomainError
 from .url_redaction import redact
 
-PACKAGE = "pb_knowledge_base"
-# The platforms pb-knowledge-base has wheels for: (sys.platform prefix, machine).
+PACKAGE = "pb_mind"
+# The platforms pb-mind has wheels for: (sys.platform prefix, machine).
 SUPPORTED = (("darwin", "arm64"), ("linux", "x86_64"), ("linux", "aarch64"))
 _RELEASE = re.compile(r"^(\d+(?:\.\d+)*)(?:\.post\d+)?$")  # installed: <release>[.postN]
 _PIN = re.compile(r"^\d+(?:\.\d+)*$")  # pinned: the bare release (bundle.ref), as the board accepts it
@@ -62,12 +62,12 @@ def resolve(
     machine: str | None = None,
     importer: Callable[[str], Any] = importlib.import_module,
 ) -> KnowledgeInstall:
-    """The installed PB Knowledge pieces, or a :class:`DomainError` naming the missing one."""
+    """The installed Project Mind pieces, or a :class:`DomainError` naming the missing one."""
 
     if not platform_supported(system, machine):
         raise DomainError(
             "knowledge_platform_unsupported",
-            f"The PB Knowledge programs run on macOS arm64 and Linux x86_64 or aarch64, not "
+            f"The Project Mind programs run on macOS arm64 and Linux x86_64 or aarch64, not "
             f"{system or sys.platform} {machine or _platform.machine()}.",
             status=409,
         )
@@ -76,7 +76,7 @@ def resolve(
     except ImportError:
         raise DomainError(
             "knowledge_not_installed",
-            "The pb-knowledge-base package is not installed with this pb; reinstall pb on a supported platform.",
+            "The pb-mind package is not installed with this pb; reinstall pb on a supported platform.",
             status=409,
         ) from None
     try:
@@ -124,7 +124,7 @@ def check_release(install: KnowledgeInstall, pinned: str) -> None:
     if have is None or have.group(1) != pinned:
         raise DomainError(
             "knowledge_release_mismatch",
-            f"This machine has PB Knowledge {install.release}; the project pins {pinned}. Update pb on this machine.",
+            f"This machine has Project Mind {install.release}; the project pins {pinned}. Update pb on this machine.",
             status=409,
             details={"installed": install.release, "pinned": pinned},
         )
