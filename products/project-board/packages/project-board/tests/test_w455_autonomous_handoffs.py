@@ -257,6 +257,17 @@ def test_the_skill_names_the_always_on_rules_the_workspace_keeps() -> None:
         assert requirement in section, requirement
 
 
+def test_no_place_sends_the_operator_to_an_agent_terminal() -> None:
+    """Operator, 2026-12-03: "but this never, never should be expected"; "make sure this is in board skills"."""
+    skill = _words("SKILL.md")
+    assert "That is the only exception to Always-On Rule 7" in skill
+    coordinator = _words("references/coordinator/what-the-coordinator-is-for.md")
+    assert "Never route the operator into an agent's terminal" in coordinator
+    handover = _words("references/coordinator/hand-the-coordinator-role-over-and-take-it-back.md")
+    assert "ask the operator to run" not in handover
+    assert "never by sending them to a terminal (Always-On Rule 7)" in handover
+
+
 def test_older_directives_agree_with_the_route_split() -> None:
     """Infra review return, 13:16Z: Rule 2 and round-2 items 7 and 8 named the coordinator for every step."""
     collaboration = _words("references/collaboration.md")

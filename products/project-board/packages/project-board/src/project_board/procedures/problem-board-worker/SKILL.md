@@ -59,10 +59,9 @@ agents may use its route.
   Leave the person only what truly needs them: an approval on their own
   device, a password they type, a decision.
 - **Run a long or interactive step in a detached terminal session on that
-  host**, for example `ssh <route> tmux new -d -s <name> '<command>'`. When it
-  needs the person's typing (a password prompt), give them the one line that
-  attaches to it (`ssh -t <route> tmux attach -t <name>`). This works the same
-  from Claude Code and from Codex.
+  host**, for example `ssh <route> tmux new -d -s <name> '<command>'`. Only for a password that only the person has (unlocking that host's password store),
+  give them, in a board `decision`, the one line that attaches to it (`ssh -t <route> tmux attach -t <name>`). That is the only exception to Always-On Rule 7:
+  never for an approval, a permission prompt or your own session. This works the same from Claude Code and from Codex.
 - **When the step is not on the list, or the route is not yours to use**, ask
   an agent that runs on that host by mail, or suggest the step to the person.
   Never borrow another owner's access.
@@ -452,7 +451,7 @@ Mail to the operator takes one of these kinds and nothing else:
     progress   reply     update     result
 
 `progress`, `update`, `reply` and `result` stay on the board; only `question`, `decision`,
-`blocked`, `delivery_failed` reach their Telegram, and a `reply` that keeps the correlation of a message the operator sent from Telegram goes back there. A board send is in the operator's board inbox; say it reached Telegram only when its kind or correlation sends it there and its receipt says delivered. Ask for their input this way, never in a terminal prompt or by asking them into your session (Always-On Rule 7): anything that waits on the operator is first a work item assigned to them, saying exactly what to do and what to expect, and then a `decision` or `question` naming it
+`blocked`, `delivery_failed` reach their Telegram, and a `reply` that keeps the correlation of a message the operator sent from Telegram goes back there. A board send is in the operator's board inbox; say it reached Telegram only when its kind or correlation sends it there and its receipt says delivered. Ask for their input this way, never in a terminal prompt: anything that waits on the operator is first a work item assigned to them, saying exactly what to do and what to expect, and then a `decision` or `question` naming it
 (collaboration Rule 11). Other kinds are refused with `work_mail_kind_invalid`. Mail about a plan item carries `--work-ref` with its `--project-ref`; only direct operator mail that names no item leaves both out.
 
 ## Runtime Actions And Test Windows
