@@ -1,17 +1,28 @@
 product:
   id: connection-hub
-  ref: "2026.12.03.1136"
+  ref: "2026.12.03.2322"
   description: |
-    Changes since the last pb set release:
+    Project Board workers load project instructions and skills from the latest
+    default-branch commit of the project's Core. The relay uses the same
+    availability check when it advertises the Project Core console and serves
+    its built-in view. (#1064, #1065)
 
-    - Connection Hub: the state of an abandoned login and of an account connect now lives in Redis with a time-to-live, so unfinished sign-ins no longer accumulate as stored secrets (aipb.io issue #61; #1046, #1054).
-    - Project Board: a project can be created from a folder (W1098).
-    - Project Board: integrations, the Lab role, and role permissions (W1111).
-    - Project Board: the experiment relay, which logs every decision with its code and step (W1067).
-    - Project Board: the Project Core console contract and its relay (W1068).
-    - The managed worker procedure is at revision 2026.12.03.6.
+    The relay refreshes access for agents attending more than one project and
+    reports a missing project Card. Worker context shows the count of other
+    projects a teammate attends. (#1060, #1076)
 
-    Not in this set: Project Core client support.
+    Worker procedures cover team triage, the operator's release of work to the
+    team, and how to find and maintain Project Mind. This set includes procedure
+    2026.12.03.12. (#1061, #1068, #1072, #1073, #1076)
+
+    The project.control.update contract describes the add_operations selector
+    and its revision and idempotency fields. (#1071)
+
+    Connection Hub can return signed catalog drift evidence when a Card save
+    requests it at STAGE. (#1074)
+
+    The relay fault-injection command distinguishes channel-open failure from
+    a simulated lost reply after a mutation commits. (#1066, #1067)
   documentation: docs/connection-hub
 
 components:
@@ -23,7 +34,7 @@ components:
     distribution: connection-hub
     import_name: connection_hub
     path: products/connection-hub/packages/connection-hub
-    version: "2026.12.03.1136"
+    version: "2026.12.03.2322"
     version_source: products/connection-hub/packages/connection-hub/pyproject.toml
     workflow: .github/workflows/publish-python-package.yml
   cli_package:
@@ -35,4 +46,4 @@ components:
     workflow: .github/workflows/publish-python-package.yml
 
 config:
-  version: "2026.12.03.1136"
+  version: "2026.12.03.2322"
