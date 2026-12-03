@@ -424,7 +424,11 @@ none, declared but unassigned, held by one agent, and held but unavailable;
 `pb worker context` and Team show them next to the coordinator. Only a
 person who is an owner or admin, with `project.role.manage` on their Card,
 declares the role or names its holder, under the role's revision. No preset
-ticks that operation. The role grants no permission.
+ticks that operation. Holding the role authorizes its holder for the role's
+own operations only, the keeper's hand-over read and decide, with no Card or
+Control Card operation and no Fit to role (W1111); the holder's own Card must
+still be live, and moving the role away ends them at once. Every other action
+still needs the holder's ordinary Card authority.
 
 `project.role.declare` and `project.role.assign` no longer exist; they were
 aliases of `project.role.manage` (W588). A client that still sends either is
