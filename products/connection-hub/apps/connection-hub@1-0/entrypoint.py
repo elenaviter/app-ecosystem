@@ -5279,7 +5279,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         Same peer authentication and scope entitlement as card_lifecycle_plan.
         PB authorized the save by role before STAGE; the Hub calls nothing
         back. The Card store (piece 1) writes each version once under the
-        Card's lock; the answer is links only.
+        Card's lock. An opted-in STAGE can also carry Board drift evidence.
         """
         del request
         payload = _payload(data, **kwargs)

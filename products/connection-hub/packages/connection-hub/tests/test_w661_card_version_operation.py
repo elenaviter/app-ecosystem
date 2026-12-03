@@ -16,7 +16,8 @@ from service_foundation.coordination.participant_answer import AnswerContract, v
 
 from connection_hub.delegated_credentials.admission import AdmissionRequest, sign_admission_request
 from connection_hub.delegated_credentials.cards.participant_card_version import (
-    ANSWER_SCHEMA, OPERATION, REQUEST_FIELDS, REQUEST_SCHEMA, CardVersionOperation, CardVersionRefused,
+    ANSWER_SCHEMA, OPERATION, REQUEST_FIELDS, REQUEST_SCHEMA, STAGE_WITH_DRIFT, CardVersionOperation,
+    CardVersionRefused,
     card_version_request_digest, stage_digest,
 )
 from connection_hub.delegated_credentials.cards.participant_operation import ParticipantCaller
@@ -183,9 +184,10 @@ AGENT_EFFECT = {"kind": "handle_binding", "key": f"handle:{ACCESS}", "payload": 
 ROW = {"from_identity": "row-1", "from_revision": 3, "from_expires_at": 0, "from_fingerprint": ""}
 
 
-def _operation(*, prefix="work:project:", planner=None, store=None, host=None, handles=None):
+def _operation(*, prefix="work:project:", planner=None, store=None, host=None, handles=None,
+               audience="problem-board@1-0"):
     caller = ParticipantCaller(service_id=PEER, request_secret=REQUEST_SECRET, receipt_secret=RECEIPT_SECRET,
-                               receipt_signer_id="connection-hub@1-0", audience="problem-board@1-0",
+                               receipt_signer_id="connection-hub@1-0", audience=audience,
                                hub_resource="connection-hub@1-0", bind=None, scope_field="project_ref",
                                plan_scope_prefix=prefix)
     planner, store = planner or _Planner(), store or _Store()
@@ -203,7 +205,7 @@ def _request(op="stage", *, scope=PROJECT, updates=(UPDATE,), creations=(), nonc
             "request_id": None, "at": AT if op in LINKED_OPS else None, "catalog": None, "actor_subject": None,
             "actor_kind": None, "delegable_grants": None, "project_control": None, "creations": None, "updates": None,
             "links": [LINK] if op in LINKED_OPS else None, "compensation_at": COMP_AT if op == "compensate" else None}
-    if op == "stage":
+    if op in ("stage", STAGE_WITH_DRIFT):
         data.update(request_id="save-1", at=AT, catalog=dict(CATALOG), actor_subject=ACTOR, actor_kind="caller",
                     delegable_grants=["memories:read"], creations=list(creations), updates=list(updates))
     data.update(override)
@@ -216,10 +218,10 @@ def _request(op="stage", *, scope=PROJECT, updates=(UPDATE,), creations=(), nonc
     return {**data, "service_proof": proof}
 
 
-def _verified(response, request):
+def _verified(response, request, *, audience="problem-board@1-0"):
     return verify_participant_answer(
         dict(response["participant_answer"]), schema=ANSWER_SCHEMA, secret=RECEIPT_SECRET,
-        signer_id="connection-hub@1-0", audience="problem-board@1-0", direction="hub-to-authority",
+        signer_id="connection-hub@1-0", audience=audience, direction="hub-to-authority",
         request={name: request[name] for name in REQUEST_FIELDS}, now=NOW, contract=AnswerContract.CARD_VERSION)
 
 
@@ -248,6 +250,51 @@ async def test_stage_plans_under_pbs_grants_and_answers_links_only():
         "receipt_proof"}
     whole = canonical_json_bytes(response)
     assert b"card_revision" not in whole and TARGET.encode() not in whole and b"memories:read" not in whole
+
+
+@pytest.mark.asyncio
+async def test_opt_in_stage_binds_drift_to_the_signed_member_and_preserves_old_stage():
+    plan = _plan()
+    drift = {"resource": "*/problem-board@1-0/public/mcp/problem_board*",
+             "accepted_catalog_version": "catalog-6", "drift_added": ["project.new"]}
+    plan["plan"]["board_drift"] = {(SUBJECT, ACCESS): drift}
+    operation, planner, store = _operation(planner=_Planner(plan))
+    link = {**LINK, "base_version": 3}
+
+    request = _request(STAGE_WITH_DRIFT)
+    result = _verified(await operation.answer(request), request)
+    assert result == {"kind": "staged", "members": [link], "drift_evidence": [{**link, **drift}]}
+    assert planner.calls[-1]["include_board_drift"] is True
+
+    replay = _request(STAGE_WITH_DRIFT)
+    assert _verified(await operation.answer(replay), replay) == result
+    legacy = _request()
+    assert _verified(await operation.answer(legacy), legacy) == {"kind": "staged", "members": [link]}
+    assert "include_board_drift" not in planner.calls[-1]
+    assert len(store.staged) == 1
+
+    publish = _request("publish")
+    result = _verified(await operation.answer(publish), publish)
+    assert result["kind"] == "published" and "drift_evidence" not in result
+
+
+@pytest.mark.asyncio
+async def test_opt_in_stage_without_board_evidence_keeps_the_member_link():
+    operation, _, _ = _operation()
+    request = _request(STAGE_WITH_DRIFT)
+    result = _verified(await operation.answer(request), request)
+    assert result == {"kind": "staged", "members": [{**LINK, "base_version": 3}], "drift_evidence": []}
+
+
+@pytest.mark.asyncio
+async def test_drift_stage_refuses_other_participant_audiences_without_staging():
+    audience = "another-app@1-0"
+    operation, planner, store = _operation(audience=audience)
+    request = _request(STAGE_WITH_DRIFT)
+    assert _verified(await operation.answer(request), request, audience=audience) == {
+        "kind": "refused", "code": "request_scope_invalid", "status": 403,
+    }
+    assert not planner.calls and not store.staged
 
 
 @pytest.mark.asyncio
