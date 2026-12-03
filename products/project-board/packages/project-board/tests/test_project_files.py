@@ -359,6 +359,8 @@ def test_a_host_that_allows_journal_views_allows_file_views(tmp_path, monkeypatc
     closed = dataclasses.replace(config, allowed_control_kinds=("mail", "ping"))
     assert relay.ProblemBoardHostRelayAdapter(config=closed, field=field, client=board)._receiver_refusal(control) == "receiver_policy_control_kind_denied"  # noqa: SLF001
     assert "project.file.read" in relay.DEFAULT_CONTROL_KINDS
+    # W1068: a Project Core console read is allowed by default too (test_relay_core_view).
+    assert "core.view" in relay.DEFAULT_CONTROL_KINDS
 
 
 def _files_signal(identity) -> dict[str, Any] | None:
@@ -462,7 +464,9 @@ def test_a_queued_control_is_pulled_at_once_not_at_the_end_of_the_turn(tmp_path,
     first = relay.ProblemBoardHostRelayAdapter(config=scoped_config, field=field, client=client)
     second = relay.ProblemBoardHostRelayAdapter(config=scoped_config, field=field, client=client)
     # Adapters are rebuilt every discovery turn: one hook per project, the newest.
-    assert list(client.hooks) == [f"problem-board.controls:{PROJECT_ID}"]
+    # W1068: the console's live input hook sits beside the controls hook.
+    assert list(client.hooks) == [f"problem-board.controls:{PROJECT_ID}",
+                                  f"problem-board.core-view-input:work:project:{PROJECT_ID}"]
     assert client.hooks[f"problem-board.controls:{PROJECT_ID}"] == second._on_push_event  # noqa: SLF001
     pulls: list[str] = []
     release = asyncio.Event()

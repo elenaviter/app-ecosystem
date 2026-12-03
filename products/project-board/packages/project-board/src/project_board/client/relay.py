@@ -14,7 +14,7 @@ from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Protocol, Sequence
 
@@ -42,7 +42,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
-from . import card_link, host_settings, relay_transcriber
+from . import card_link, host_settings, relay_core_view, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .worktree_files import (
     MAX_OBSERVED_PATHS as MAX_OBSERVED_PATHS_DEFAULT,
@@ -104,7 +104,14 @@ from .session_delivery import (
     reconcile_agent_session_queue,
 )
 from .resume_command import build_session_resume_command, resume_details
-from .relay_faults import consume_relay_fault, pending_relay_faults
+from .relay_faults import (
+    LOSE_REPLY_CODE,
+    LOSE_REPLY_MODE,
+    consume_relay_fault,
+    consume_relay_fault_after,
+    pending_relay_faults,
+    relay_fault_may_be_armed,
+)
 from .off_loop import ChannelExecutors, run_off_loop
 from .local_work_scanner import LocalWorkScanner
 from .relay_failures import (
@@ -135,6 +142,8 @@ FILE_VIEW_KIND = "project.file.read"
 FILE_VIEW_MAX_BYTES = 256 * 1024
 DEFAULT_CONTROL_KINDS = (
     "assign",
+    # W1068: one Project Core console read (relay_core_view).
+    "core.view",
     "journal.catalog",
     "journal.read",
     "materialize",
@@ -518,6 +527,100 @@ class ReceiptPending(DomainError):
     """The board admitted the request and has not settled it yet (W574)."""
 
 
+def _complete_or_drop_reply(
+    queue: Any,
+    request: Mapping[str, Any],
+    result: Mapping[str, Any],
+    config_path: Path,
+    worker_name: str,
+) -> dict[str, Any]:
+    """One store-thread step: drop the answer on an armed lose_reply fault, else complete (W574).
+
+    The request is deferred as an unknown outcome first, under the fault
+    lock and through ``defer_after_unknown``, which checks this exact lease
+    under the queue's lock; only then is the fault record removed. So a
+    replaced lease or a failed queue write leaves the fault armed, and the
+    answer is completed here instead (a lost lease raises as for any
+    completion). Once the deferral is durable the answer is never completed,
+    even if removing the fault fails: the next drain settles the request by
+    its receipt.
+    """
+
+    deferred = False
+    used: dict[str, Any] = {}
+    undetermined: list[BaseException] = []
+
+    def defer_first(record: Mapping[str, Any]) -> None:
+        nonlocal deferred
+        fault_id = str(record.get("fault_id") or "")
+        try:
+            queue.defer_after_unknown(
+                request,
+                error=DomainError(
+                    LOSE_REPLY_CODE,
+                    "A host operator injected one lost reply after the board answered, for live acceptance.",
+                    status=504,
+                    details={
+                        "fault_id": fault_id,
+                        "worker_name": worker_name,
+                        "source": "host_operator_live_acceptance",
+                    },
+                ),
+            )
+        except Exception as exc:
+            # A failure after the unknown outcome became durable is not a
+            # failed deferral: the request is already in receipt recovery, so
+            # the fault stays spent (W574 review). Only confirmed absence of
+            # that outcome under this fault's id re-arms the fault; evidence
+            # that cannot be read keeps it spent and the answer is completed.
+            try:
+                recorded = queue.recorded_unknown(request)
+            except Exception:  # noqa: BLE001 - unreadable is not absent
+                logger.warning(
+                    "Problem Board relay could not read whether a deferral was recorded "
+                    "worker=%s request_id=%s fault_id=%s; the fault stays spent and the "
+                    "board's answer is completed",
+                    worker_name,
+                    str(request.get("request_id") or ""),
+                    fault_id,
+                    exc_info=True,
+                )
+                undetermined.append(exc)
+                return
+            if not recorded or recorded.get("fault_id") != fault_id:
+                raise
+            logger.warning(
+                "Problem Board relay deferral recorded, then a later step failed "
+                "worker=%s request_id=%s fault_id=%s; the fault stays spent",
+                worker_name,
+                str(request.get("request_id") or ""),
+                fault_id,
+                exc_info=True,
+            )
+        deferred = True
+        used.update(record)
+
+    fault: dict[str, Any] | None = None
+    check_error = ""
+    try:
+        fault = consume_relay_fault_after(
+            config_path, worker_name=worker_name, mode=LOSE_REPLY_MODE, before=defer_first,
+        )
+    except DomainError as exc:
+        if exc.code == COORDINATE_LEASE_LOST:
+            raise
+        check_error = exc.code
+    except Exception as exc:  # noqa: BLE001 - the board's answer is kept
+        check_error = type(exc).__name__
+    if deferred:
+        # The fault that decided it, even when retiring its record failed.
+        return {"dropped": True, "fault": fault or dict(used), "check_error": check_error}
+    if undetermined and not check_error:
+        check_error = type(undetermined[0]).__name__
+    queue.complete(request, result=dict(result))
+    return {"dropped": False, "fault": None, "check_error": check_error}
+
+
 async def _settle_unknown_by_receipt(
     stable_action: Any, request: Mapping[str, Any], arguments: Mapping[str, Any]
 ) -> dict[str, Any] | None:
@@ -869,6 +972,9 @@ class RelayConfig:
     # W913: the KDCube profile (pb setup target id) that selects this relay's
     # host config, empty when no name selects it; the resume line carries it.
     kdcube_profile: str = ""
+    # W1060: "per_project" once this agent's first project moved into its own folder; a project's clones are then
+    # under <workspace>/<project id>/ (W1068: where the relay finds a project's Core, as knowledge-projects does).
+    workspace_layout: str = ""
     # W943 F2-A: with an unchanged recipient view, how often mailbox
     # reconciliation still runs (relay.json mailbox_reconcile_interval_seconds).
     mailbox_reconcile_interval_seconds: int = DEFAULT_MAILBOX_RECONCILE_INTERVAL_SECONDS
@@ -1088,6 +1194,7 @@ class RelayConfig:
             runtime_launch=dict(getattr(channel, "runtime_launch", {}) or {}),
             claude_profile=dict(getattr(channel, "claude_profile", {}) or {}),
             kdcube_profile=_host_profile_name(host),
+            workspace_layout=str(getattr(channel, "workspace_layout", "") or ""),
         )
 
     @classmethod
@@ -1456,6 +1563,7 @@ class ProblemBoardHostRelayAdapter:
         project_attendance: Callable[[Sequence[str]], list[str]] | None = None,
         transcription_notice: Callable[[str, str], tuple[bool, str, str]] | None = None,
         card_link_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
+        core_view_direct: Callable[[str, str, Mapping[str, Any]], Awaitable[Any]] | None = None,
         host_settings_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
         extra_capabilities: Callable[[], Iterable[str]] | None = None,
     ) -> None:
@@ -1479,6 +1587,9 @@ class ProblemBoardHostRelayAdapter:
         self._transcription_notice = transcription_notice
         # W1083: a card link the owner started from the board; the supervisor runs it on this machine.
         self._card_link_notice = card_link_notice
+        # W1068 (the board's custody decision B): a console read's answer leaves by the Card's direct HTTPS MCP
+        # call (no Data Bus stream); the supervisor binds it to each project's own Card.
+        self.core_view_direct = core_view_direct
         # W1091: a machine settings request from the board; the supervisor applies it to this host's config.
         self._host_settings_notice = host_settings_notice
         self._extra_capabilities = extra_capabilities
@@ -1499,6 +1610,9 @@ class ProblemBoardHostRelayAdapter:
             set_event_hook("problem-board.controls:direct", self._on_direct_push_event)
         elif callable(set_event_hook) and config.project_id:
             set_event_hook(f"problem-board.controls:{config.project_id}", self._on_push_event)
+            # W1068: a Project Core console read's input arrives on the live channel only, never in its control.
+            set_event_hook(f"{relay_core_view.INPUT_HOOK_PREFIX}work:project:{config.project_id}",
+                           self._on_core_view_input)
         # Files cross the network by signed HTTP links, never inside a
         # control: outbound through an upload slot the control plane mints,
         # inbound by fetching the operator's signed download link. Both are
@@ -2189,8 +2303,10 @@ class ProblemBoardHostRelayAdapter:
         # W370: a project-file view is a read-only view of a file the board
         # lists, like a journal view, so a host that allows journal views
         # allows it without editing its stored policy.
+        # W1068: a Project Core console read is read-only too, and is allowed the same way.
         allowed = kind in self.config.allowed_control_kinds or (
-            kind == FILE_VIEW_KIND and "journal.read" in self.config.allowed_control_kinds
+            kind in {FILE_VIEW_KIND, relay_core_view.CORE_VIEW_KIND}
+            and "journal.read" in self.config.allowed_control_kinds
         )
         if kind != "reply" and not allowed:
             return "receiver_policy_control_kind_denied"
@@ -2605,6 +2721,10 @@ class ProblemBoardHostRelayAdapter:
         capabilities.add("file-view")
         if self._extra_capabilities is not None:
             capabilities.update(str(item) for item in self._extra_capabilities() if str(item))
+        # W1068: this relay serves the Project Core console when the package is installed here and one attended
+        # project's Core is on this machine.
+        if await asyncio.to_thread(self._serves_core_view):
+            capabilities.add(relay_core_view.CORE_VIEW_CAPABILITY)
         published_capabilities = sorted(capabilities)
         # The advertised interval sizes the board's relay window (three
         # intervals), so an idling worker publishes the interval it will
@@ -2734,6 +2854,29 @@ class ProblemBoardHostRelayAdapter:
         if refs is None or str(refs.get("project_ref") or "") != f"work:project:{self.config.project_id}":
             return
         self._claim_pushed(str(refs.get("control_ref") or ""))
+
+    def _on_core_view_input(self, event: Mapping[str, Any]) -> bool:
+        """W1068: hold a pushed console input for this project's read; codes and sizes are logged, never the input.
+
+        True for every console-input push, held or refused: the Data Bus client then keeps no copy of it in its
+        generic event queue (review of #1051), so the only copy is the expiring one in ``INPUT_STORE``.
+        """
+
+        if not relay_core_view.is_input_event(event):
+            return False
+        try:
+            parsed = relay_core_view.input_event(event)
+        except Exception as exc:  # noqa: BLE001 - review of #1051: consumed whatever the parse raised
+            relay_core_view.LOGGER.warning("Problem Board core view input outcome=refused code=%s project=%s",
+                                           getattr(exc, "code", "") or "core_view_input_invalid",
+                                           f"work:project:{self.config.project_id}")
+            return True
+        if parsed is None:
+            return False
+        project_ref, request_id, tool, value, size = parsed
+        if project_ref == f"work:project:{self.config.project_id}":
+            relay_core_view.INPUT_STORE.put(project_ref, request_id, tool, value, size)
+        return True
 
     def _on_direct_push_event(self, event: Mapping[str, Any]) -> None:
         """W875: a pushed direct control (no project_ref: discards, attendance notices) is claimed in the direct scope."""
@@ -3125,6 +3268,26 @@ class ProblemBoardHostRelayAdapter:
                     },
                 )
                 continue
+            if kind == relay_core_view.CORE_VIEW_KIND:
+                answered, summary, code = await self._serve_core_view(item)
+                settle_core: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if answered:
+                    settle_core["result_ref"] = ""
+                else:
+                    settle_core["result"] = {"core_view": {"refused": code}}
+                await self._settle_leased_control(
+                    command_ref,
+                    action="control.acknowledge" if answered else "control.refuse",
+                    kind=kind,
+                    payload=settle_core,
+                )
+                if not answered:
+                    counts["controls_refused"] += 1
+                continue
             if kind in {"journal.catalog", "journal.read", FILE_VIEW_KIND}:
                 try:
                     view_ref = await (
@@ -3438,6 +3601,223 @@ class ProblemBoardHostRelayAdapter:
         if local_paths and isinstance(item, dict):
             item["attachment_local_paths"] = local_paths
             item["attachment_local_files"] = local_files
+
+    # --- W1068: Project Core console reads ------------------------------------------------------------------------
+
+    def _core_view_per_project(self, project_ref: str) -> bool:
+        """Whether ``project_ref``'s clones are in ``<workspace>/<project id>/`` (``uses_project_folder``, W1060)."""
+
+        from .host_config import WORKSPACE_LAYOUT_PER_PROJECT
+
+        return (
+            str(getattr(self.config, "workspace_layout", "") or "") == WORKSPACE_LAYOUT_PER_PROJECT
+            or str(project_ref or "") in getattr(self, "project_profiles", {})
+        )
+
+    def _serves_core_view(self) -> bool:
+        """The ``core-view`` capability: Project Core installed here and one attended project's Core readable here."""
+
+        if not relay_core_view.package_available():
+            return False
+        return relay_core_view.serves_some_core(
+            self.field, self.config.worker_name, workspace=str(getattr(self.config, "workspace", "") or ""),
+            alias=self.config.worker_alias, per_project=self._core_view_per_project,
+        )
+
+    def _core_view_state_root(self) -> Path:
+        """Snapshots and per-read configurations, beside the host's field, outside agent workspaces."""
+
+        return Path(self.field.root).parent / "core-view"
+
+    async def _core_view_input(self, control: Mapping[str, Any]) -> Any:
+        """This request's input, taken once from the live-channel store, or None when the tool takes none.
+
+        W1068, the board's custody decision B: the control carries only ``{request_id, tool, input_bytes}``; the
+        input itself was pushed just before it (``_on_core_view_input``). A late push is waited for briefly; a
+        missing, expired or mismatched one fails ``core_view_input_unavailable``.
+        """
+
+        payload = control.get("payload") if isinstance(control.get("payload"), Mapping) else {}
+        project_ref = str(control.get("project_ref") or f"work:project:{self.config.project_id}")
+        request_id = str(payload.get("request_id") or "")
+        tool = str(payload.get("tool") or "")[:64]
+        if tool in relay_core_view.EMPTY_TOOLS or not int(payload.get("input_bytes") or 0):
+            relay_core_view.INPUT_STORE.drop(project_ref, request_id)
+            return None
+        return await relay_core_view.INPUT_STORE.take(project_ref, request_id, tool)
+
+    async def _core_view_send(self, project_ref: str, action: str, payload: Mapping[str, Any]) -> None:
+        """W1068: the only way a console read's answer or failure leaves this relay: the direct HTTPS MCP call.
+
+        The Data Bus ingress keeps a command in a retained Redis stream, so it is never used here; without a direct
+        route nothing is sent and the read's own timeout tells the page (codex-app's custody review).
+        """
+
+        direct = getattr(self, "core_view_direct", None)
+        if direct is None:
+            relay_core_view.LOGGER.warning(
+                "Problem Board core view outcome=refused code=core_view_direct_unavailable step=answer project=%s "
+                "request=%s", project_ref, str(payload.get("request_id") or ""))
+            raise DomainError("core_view_direct_unavailable",
+                              "This machine has no direct route to the board for console answers.", status=503)
+        await direct(project_ref, action, payload)
+
+    async def _core_view_answer(self, project_ref: str, request_id: str, answer: Mapping[str, Any],
+                                source_commit: str) -> None:
+        """Hand the viewer's MCP result back, unchanged (the one place an answer leaves this relay)."""
+
+        await self._core_view_send(project_ref, relay_core_view.PUBLISH_ACTION,
+                                   {"request_id": request_id, "answer": dict(answer), "source_commit": source_commit})
+
+    async def _core_view_fail(self, project_ref: str, request_id: str, code: str, reason: str) -> None:
+        """Hand a failure back: a lower-case code and a safe reason (the one place a failure leaves this relay)."""
+
+        await self._core_view_send(project_ref, relay_core_view.FAIL_ACTION,
+                                   {"request_id": request_id, "code": code,
+                                    "reason": reason[: relay_core_view.REASON_MAX]})
+
+    async def _core_view_source(self, project_ref: str) -> "relay_core_view.CoreSource":
+        """What the viewer reads for this project: its Core at the default branch's newest commit, or built-ins."""
+
+        project_id = self.config.project_id
+        location = await asyncio.to_thread(
+            relay_core_view.core_location, self.field, project_id,
+            workspace=str(getattr(self.config, "workspace", "") or ""), alias=self.config.worker_alias,
+            per_project=self._core_view_per_project(project_ref),
+        )
+        state = str(location.get("knowledge_state") or "")
+        if state in {"unset", "unknown"}:
+            # The operator: "Show the package's built-in content until a project's own Core is adopted".
+            return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]))
+        if state != "present":
+            raise relay_core_view.CoreViewError(
+                "core_view_core_unavailable",
+                f"This machine cannot read the project's Project Core (its location here is {state}); run "
+                "pb worker knowledge-projects on this machine to see why.",
+                step="location",
+            )
+        local = Path(str(location.get("knowledge_local_path") or ""))
+        if location.get("knowledge_kind") != "git":
+            # A host: folder has no commit; it is read in place.
+            return relay_core_view.CoreSource(
+                project_root=local, source_commit="", builtin=False,
+                config_base=await asyncio.to_thread(relay_core_view.project_config, local),
+            )
+        alias = str(location.get("knowledge_alias") or "")
+        clone = local
+        for _ in PurePosixPath(str(location.get("knowledge_path") or "")).parts:
+            clone = clone.parent
+        # Review of #1051: one read of the card's repositories gives both the repository the fetch is bound to and
+        # the one the GitHub key is issued for, so the two can never differ.
+        listed = await asyncio.to_thread(
+            lambda: next((str(row.get("url") or "") for row in
+                          (self.field.read_project_repositories(project_id).get("repositories") or [])
+                          if str(row.get("alias") or "") == alias), ""))
+        repository = github_repository(listed)
+        if relay_core_view.pins_supported():
+            # Project Core 0.2.2: the viewer reads the fetched commit itself; the relay extracts nothing.
+            return await relay_core_view.git_pin(
+                clone=clone, core_path=str(location.get("knowledge_path") or ""),
+                state_root=self._core_view_state_root(), project_id=project_id, label=alias,
+                token=self._core_view_token(project_ref, repository), expected_repository=repository,
+            )
+        root, commit = await relay_core_view.git_snapshot(
+            clone=clone, core_path=str(location.get("knowledge_path") or ""),
+            state_root=self._core_view_state_root(), project_id=project_id,
+            token=self._core_view_token(project_ref, repository), expected_repository=repository,
+        )
+        return relay_core_view.CoreSource(
+            project_root=root, source_commit=commit, builtin=False,
+            config_base=await asyncio.to_thread(relay_core_view.project_config, root),
+        )
+
+    def _core_view_token(self, project_ref: str, repository: str) -> Callable[[], Awaitable[str]] | None:
+        """The Card's GitHub key for ``repository`` (W416), or None for a repository that is not on GitHub."""
+
+        issuer = getattr(self.client, "github_key", None)
+        if not repository or issuer is None:
+            return None
+
+        async def token() -> str:
+            try:
+                issued = await issuer(project_ref, repository)
+            except Exception as exc:  # noqa: BLE001 - the refusal is named, never the token
+                raise relay_core_view.CoreViewError(
+                    "core_view_github_key_refused",
+                    "Connection Hub gave this machine no GitHub key for the Core's repository: "
+                    f"{getattr(exc, 'code', '') or type(exc).__name__}.",
+                    step="snapshot",
+                ) from exc
+            return str(getattr(issued, "token", "") or "")
+
+        return token
+
+    async def _serve_core_view(self, control: Mapping[str, Any]) -> tuple[bool, str, str]:
+        """Answer one console read: (answered, summary, code). Every outcome is logged once and told to the board."""
+
+        started = time.monotonic()
+        payload = control.get("payload") if isinstance(control.get("payload"), Mapping) else {}
+        project_ref = f"work:project:{self.config.project_id}"
+        request_id = str(payload.get("request_id") or "")
+        tool = str(payload.get("tool") or "")[:64]
+        commit = ""
+        step = "request"
+        try:
+            if str(control.get("project_ref") or "") != project_ref:
+                raise relay_core_view.CoreViewError(
+                    "core_view_project_mismatch", "The console read names another project than this channel's.",
+                    step="request")
+            request = relay_core_view.parse_request(payload)
+            step = "input"
+            request = relay_core_view.with_input(request, await self._core_view_input(control))
+            step = "package"
+            paths = relay_core_view.package_paths()
+            step = "location"
+            source = await self._core_view_source(project_ref)
+            commit = source.source_commit
+            step = "viewer"
+            answer = await relay_core_view.answer_read(request, source, paths, state_root=self._core_view_state_root())
+            size = relay_core_view.answer_bytes(answer)
+            step = "publish"
+            await self._core_view_answer(project_ref, request.request_id, answer, commit)
+        except relay_core_view.CoreViewError as exc:
+            return await self._core_view_failed(project_ref, request_id, tool, exc.code, exc.reason, exc.step,
+                                                commit, started)
+        except DomainError as exc:
+            if step != "publish":
+                # A local refusal (a project folder, a store read): told to the board like any other failure.
+                return await self._core_view_failed(
+                    project_ref, request_id, tool, exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "")
+                    else "core_view_relay_error", "This machine could not prepare the read.", step, commit, started)
+            # The board refused the publish (expired, already answered, too large): logged, nothing more to tell it.
+            relay_core_view.log_outcome("refused", exc.code, step, project=project_ref, tool=tool, request=request_id,
+                                        commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000))
+            return False, f"Project Core view refused by the board: {exc.code}", exc.code
+        except Exception as exc:  # noqa: BLE001 - every outcome is told and logged, never a silent branch
+            # Review of #1051: fixed safe metadata only, never a traceback (it can carry input or answer text).
+            logger.warning("Problem Board core view unexpected failure code=core_view_relay_error step=%s request=%s "
+                           "error_type=%s", step, request_id, type(exc).__name__)
+            return await self._core_view_failed(
+                project_ref, request_id, tool, "core_view_relay_error",
+                f"This machine's relay failed while answering ({type(exc).__name__}).", step, commit, started)
+        relay_core_view.log_outcome("answered", "", "publish", project=project_ref, tool=tool, request=request_id,
+                                    commit=commit, answer_size=size,
+                                    elapsed_ms=int((time.monotonic() - started) * 1000))
+        return True, "Project Core view answered.", ""
+
+    async def _core_view_failed(self, project_ref: str, request_id: str, tool: str, code: str, reason: str,
+                                step: str, commit: str, started: float) -> tuple[bool, str, str]:
+        told = "told"
+        if request_id:
+            try:
+                await self._core_view_fail(project_ref, request_id, code, reason)
+            except DomainError as exc:
+                told = f"not_told:{exc.code}"
+        else:
+            told = "not_told:no_request_id"
+        relay_core_view.log_outcome(f"failed:{told}", code, step, project=project_ref, tool=tool, request=request_id,
+                                    commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000))
+        return False, f"Project Core view failed: {code}", code
 
     async def _serve_journal_view(self, control: Mapping[str, Any]) -> str:
         if self.journal_workspace is None:
@@ -6059,6 +6439,7 @@ class ProblemBoardHostRelayAdapter:
             reply_snapshots=self._heartbeat_replies(),
             transcription_notice=self._transcription_notice,
             card_link_notice=getattr(self, "_card_link_notice", None),
+            core_view_direct=getattr(self, "core_view_direct", None),
             host_settings_notice=getattr(self, "_host_settings_notice", None),
             extra_capabilities=self._extra_capabilities,
         )
@@ -8170,6 +8551,7 @@ class ProblemBoardRelaySupervisor:
                 card_link_notice=self._card_link_notice,
                 host_settings_notice=self._host_settings_notice,
                 extra_capabilities=self._transcriber.capabilities,
+                core_view_direct=self._core_view_direct_call(host, channel),
             )
         except BaseException as exc:
             self._pacing.record_attempt_ended(channel.worker_name)
@@ -8437,6 +8819,18 @@ class ProblemBoardRelaySupervisor:
                 return
         logger.warning("Problem Board machine settings report still pending request=%s; it resumes on the next "
                        "start", request.request_id)
+
+    def _core_view_direct_call(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
+        """W1068: a console answer's direct HTTPS MCP call, with the Card of the project it answers for."""
+
+        async def call(project_ref: str, action: str, payload: Mapping[str, Any]) -> Any:
+            from .cli import _coordinate_direct  # lazy: cli imports this module
+
+            card = replace(channel, profile=channel.profile_for(project_ref))
+            return await _coordinate_direct(config=host, channel=card, action=action, object_ref=project_ref,
+                                            payload=dict(payload))
+
+        return call
 
     async def _report_host_settings(self, host: HostRelayConfig, channel: WorkerChannelConfig, request: Any,
                                     answer: Mapping[str, Any]) -> bool:
@@ -8726,6 +9120,9 @@ class ProblemBoardRelaySupervisor:
         for request in requests:
             request_scope.enter(str(request.get("request_id") or ""))
             relay_started = time.monotonic()
+            # W574: only a fresh send's answer may meet a lose_reply fault.
+            fresh_send = False
+            arguments: Mapping[str, Any] = {}
             governed_action_seconds = 0.0
             outcome = "refused"
             queue_window = _coordinate_queue_window(request)
@@ -8887,6 +9284,7 @@ class ProblemBoardRelaySupervisor:
                                 **arguments,
                                 transport_request_id=str(request.get("request_id") or ""),
                             )
+                            fresh_send = True
                     finally:
                         governed_action_seconds = time.monotonic() - action_started
                 if not isinstance(result, Mapping):
@@ -8927,15 +9325,20 @@ class ProblemBoardRelaySupervisor:
                     outcome = "refused"
             else:
                 try:
-                    await run_off_loop(
-                        queue.complete, request, result=dict(result), executor=store_executor
+                    dropped = await self._complete_or_lose_reply(
+                        channel, request, arguments, dict(result), queue, store_executor,
+                        fresh_send=fresh_send,
                     )
                 except DomainError as exc:
                     if exc.code == COORDINATE_LEASE_LOST:
                         continue
                     raise
-                counts["completed"] += 1
-                outcome = "completed"
+                if dropped:
+                    counts["deferred"] += 1
+                    outcome = "outcome_unknown_deferred"
+                else:
+                    counts["completed"] += 1
+                    outcome = "completed"
             log_stages(
                 request,
                 outcome=outcome,
@@ -8944,6 +9347,79 @@ class ProblemBoardRelaySupervisor:
                 wait_context=wait_context,
             )
         return counts
+
+    async def _complete_or_lose_reply(
+        self,
+        channel: WorkerChannelConfig,
+        request: Mapping[str, Any],
+        arguments: Mapping[str, Any],
+        result: dict[str, Any],
+        queue: Any,
+        store_executor: Any,
+        *,
+        fresh_send: bool,
+    ) -> bool:
+        """Complete the request with the board's answer, or drop it on a lose_reply fault (W574).
+
+        Returns True when the answer was discarded and the request deferred as
+        an unknown outcome; the next drain settles it by operation.receipt.get,
+        never by a resend. Only a fresh send of a keyed mutation qualifies: a
+        read, a keyless mutation, the receipt read and a receipt-settled answer
+        complete as always.
+
+        Either way this is exactly one store-thread call, as the plain
+        completion was, and a cancellation waits for it (run_off_loop): the
+        fault step adds no await between the answer and its recording. With no
+        fault file the call is the plain completion.
+        """
+
+        action = str(arguments.get("action") or "")
+        payload = arguments.get("payload") if isinstance(arguments.get("payload"), Mapping) else {}
+        eligible = (
+            fresh_send
+            and not operation_is_read(action)
+            and action != RECEIPT_READ_OPERATION
+            and bool(str(payload.get("idempotency_key") or "").strip())
+        )
+        try:
+            armed = eligible and relay_fault_may_be_armed(self.config_path, worker_name=channel.worker_name)
+        except Exception:  # noqa: BLE001 - the board's answer is kept
+            armed = False
+        if not armed:
+            await run_off_loop(queue.complete, request, result=result, executor=store_executor)
+            return False
+        outcome = await run_off_loop(
+            _complete_or_drop_reply,
+            queue,
+            request,
+            result,
+            self.config_path,
+            channel.worker_name,
+            executor=store_executor,
+        )
+        failure = outcome.get("check_error")
+        if failure:
+            logger.warning(
+                "Problem Board relay lose-reply check failed code=work_relay_fault_check_failed "
+                "worker=%s request_id=%s operation=%s error=%s; %s",
+                channel.worker_name,
+                str(request.get("request_id") or ""),
+                action,
+                failure,
+                "the request was already deferred" if outcome["dropped"] else "the board's reply is kept",
+            )
+        if not outcome["dropped"]:
+            return False
+        logger.warning(
+            "Problem Board relay discarded a reply for live acceptance code=%s "
+            "fault_id=%s worker=%s request_id=%s operation=%s",
+            LOSE_REPLY_CODE,
+            str((outcome.get("fault") or {}).get("fault_id") or ""),
+            channel.worker_name,
+            str(request.get("request_id") or ""),
+            action,
+        )
+        return True
 
     async def _retire_channel(
         self,
