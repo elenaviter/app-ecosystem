@@ -149,6 +149,15 @@ fresh Card-authorized session on its next cycle. With no armed switch, this
 path does no work. The Card, profile metadata, and native credential remain
 unchanged.
 
+The switch fires when the relay next polls that channel, before the relay sends
+anything through it. It therefore proves channel-open failure and recovery,
+never a reply lost after the board committed a change: a mutation the worker
+starts while the channel reconnects is refused before any send
+(`work_coordinate_channel_reconnecting`), with no recovery record. To prove
+that a lost reply is settled by the board's receipt (`operation.receipt.get`)
+with no second send, the reply must be lost after the send, which takes a
+coordinated relay restart between the send and the reply (W574, 3 Dec 2026).
+
 Inspect or disarm an unconsumed switch with:
 
 ```bash
