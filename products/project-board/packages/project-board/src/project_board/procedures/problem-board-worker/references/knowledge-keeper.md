@@ -51,6 +51,11 @@ procedure:
   holder who is unavailable is handled like any owner others wait on
   ([collaboration Rule 16](collaboration/rule-16-every-task-has-a-living-route-and-each-actor-knows-i.md)). The role grants no permission of
   its own;
+- that an answer to the keeper goes to its stable name, not the role address.
+  A mail to `knowledge-keeper` about an item is a hand-over; a reply to the
+  keeper (kind `reply` or `answer`, or `--reply-to` its message) is delivered but counts as
+  none, and only the stable name keeps the thread with that one agent
+  (KDCube Maintenance, 2026-12-02, W1107);
 - where the knowledge package and its instructions are, and the repositories it
   is built from;
 - the hand-over's detailed shape and where hand-overs are kept;

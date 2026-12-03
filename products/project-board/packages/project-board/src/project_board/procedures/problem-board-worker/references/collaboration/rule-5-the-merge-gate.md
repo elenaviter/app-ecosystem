@@ -145,7 +145,11 @@ is a verification. One that stops at printing JSON is a report.
    description's attribution lines follow the policy the project's Facts
    state for that repository. The named merger checks this on the exact head
    before it merges, because it is the one who lands it, and returns a change
-   that breaks it; merged history is never rewritten. The repository-specific
+   that breaks it; merged history is never rewritten. The merger squashes
+   with an explicit message whose trailers are exactly what the Facts state,
+   never the host's default squash message, which appends a co-author line
+   for every commit author (an agent alias in public history, a rewritten
+   address in private history; KDCube Maintenance, 2026-12-02, W1107). The repository-specific
    policy lives only in the project's Facts, never here. Why: on 2026-10-03
    Ops found the trailer check still written as the coordinator's alone
    while named non-author mergers were landing changes (W537).
