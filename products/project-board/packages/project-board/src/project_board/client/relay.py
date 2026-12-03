@@ -1505,6 +1505,9 @@ class ProblemBoardHostRelayAdapter:
             set_event_hook("problem-board.controls:direct", self._on_direct_push_event)
         elif callable(set_event_hook) and config.project_id:
             set_event_hook(f"problem-board.controls:{config.project_id}", self._on_push_event)
+            # W1068: a Project Core console read's input arrives on the live channel only, never in its control.
+            set_event_hook(f"{relay_core_view.INPUT_HOOK_PREFIX}work:project:{config.project_id}",
+                           self._on_core_view_input)
         # Files cross the network by signed HTTP links, never inside a
         # control: outbound through an upload slot the control plane mints,
         # inbound by fetching the operator's signed download link. Both are
@@ -2747,6 +2750,22 @@ class ProblemBoardHostRelayAdapter:
             return
         self._claim_pushed(str(refs.get("control_ref") or ""))
 
+    def _on_core_view_input(self, event: Mapping[str, Any]) -> None:
+        """W1068: hold a pushed console input for this project's read; codes and sizes are logged, never the input."""
+
+        try:
+            parsed = relay_core_view.input_event(event)
+        except relay_core_view.CoreViewError as exc:
+            relay_core_view.LOGGER.warning("Problem Board core view input outcome=refused code=%s project=%s",
+                                           exc.code, f"work:project:{self.config.project_id}")
+            return
+        if parsed is None:
+            return
+        project_ref, request_id, tool, value, size = parsed
+        if project_ref != f"work:project:{self.config.project_id}":
+            return
+        relay_core_view.INPUT_STORE.put(project_ref, request_id, tool, value, size)
+
     def _on_direct_push_event(self, event: Mapping[str, Any]) -> None:
         """W875: a pushed direct control (no project_ref: discards, attendance notices) is claimed in the direct scope."""
 
@@ -3472,15 +3491,22 @@ class ProblemBoardHostRelayAdapter:
 
         return Path(self.field.root).parent / "core-view"
 
-    def _core_view_input(self, control: Mapping[str, Any]) -> Any:
-        """This request's input, or None when it did not arrive.
+    async def _core_view_input(self, control: Mapping[str, Any]) -> Any:
+        """This request's input, taken once from the live-channel store, or None when the tool takes none.
 
-        The one place the input is taken from: the control payload today. The board's custody option B moves it
-        off the control onto a volatile live channel; only this function changes then.
+        W1068, the board's custody decision B: the control carries only ``{request_id, tool, input_bytes}``; the
+        input itself was pushed just before it (``_on_core_view_input``). A late push is waited for briefly; a
+        missing, expired or mismatched one fails ``core_view_input_unavailable``.
         """
 
         payload = control.get("payload") if isinstance(control.get("payload"), Mapping) else {}
-        return payload.get("input")
+        project_ref = str(control.get("project_ref") or f"work:project:{self.config.project_id}")
+        request_id = str(payload.get("request_id") or "")
+        tool = str(payload.get("tool") or "")[:64]
+        if tool in relay_core_view.EMPTY_TOOLS or not int(payload.get("input_bytes") or 0):
+            relay_core_view.INPUT_STORE.drop(project_ref, request_id)
+            return None
+        return await relay_core_view.INPUT_STORE.take(project_ref, request_id, tool)
 
     async def _core_view_answer(self, project_ref: str, request_id: str, answer: Mapping[str, Any],
                                 source_commit: str) -> None:
@@ -3586,7 +3612,7 @@ class ProblemBoardHostRelayAdapter:
                     step="request")
             request = relay_core_view.parse_request(payload)
             step = "input"
-            request = relay_core_view.with_input(request, self._core_view_input(control))
+            request = relay_core_view.with_input(request, await self._core_view_input(control))
             step = "package"
             paths = relay_core_view.package_paths()
             step = "location"

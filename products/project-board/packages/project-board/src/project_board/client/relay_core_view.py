@@ -175,6 +175,112 @@ def with_input(request: CoreViewRequest, raw: Any) -> CoreViewRequest:
     return CoreViewRequest(request_id=request.request_id, tool=request.tool, input=dict(raw))
 
 
+# --- the volatile input (W1068, the board's custody decision B) -------------------------------------------------
+#
+# The coordinator, 3 Dec 2026, on the console's search input; the operator: "we only let it through. but we do not
+# touch it". The board pushes the input to the serving relay's live Data Bus session (a Redis PUBLISH, never stored)
+# just before the control, which carries only {request_id, tool, input_bytes}. This process holds it in memory for
+# a short time, hands it to its read once, and never writes or logs it (codes, request ids and sizes only).
+
+INPUT_EVENT_KIND = "core.view.input"
+INPUT_HOOK_PREFIX = "problem-board.core-view-input:"
+INPUT_MAX_BYTES = 16 * 1024
+INPUT_TTL_SECONDS = 60.0
+INPUT_WAIT_SECONDS = 5.0
+INPUT_MAX_HELD = 256
+
+
+def input_event(event: Mapping[str, Any]) -> tuple[str, str, str, Any, int] | None:
+    """(project_ref, request_id, tool, input, size) of a ``core.view.input`` push, or None for any other event.
+
+    Raises :class:`CoreViewError` for a push of that kind that cannot be held (no request id, oversize, not an
+    object); its code is logged, never its content.
+    """
+
+    data = event.get("data") if isinstance(event.get("data"), Mapping) else event
+    if str(data.get("kind") or "") != INPUT_EVENT_KIND:
+        return None
+    refs = data.get("refs") if isinstance(data.get("refs"), Mapping) else {}
+    request_id = str(refs.get("request_id") or "")
+    project_ref = str(refs.get("project_ref") or "")
+    if not _REQUEST_ID.fullmatch(request_id) or not project_ref.startswith("work:project:"):
+        raise CoreViewError("core_view_input_invalid", "The pushed input names no valid request.", step="input")
+    payload = data.get("payload") if isinstance(data.get("payload"), Mapping) else None
+    if payload is None or not isinstance(payload.get("input"), Mapping):
+        raise CoreViewError("core_view_input_invalid", "The pushed input is not an object.", step="input")
+    size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    if size > INPUT_MAX_BYTES:
+        raise CoreViewError("core_view_input_too_large", "The pushed input is larger than 16 KB.", step="input")
+    return project_ref, request_id, str(payload.get("tool") or "")[:64], dict(payload["input"]), size
+
+
+class InputStore:
+    """Inputs pushed for this process's reads: held in memory only, taken once, expired after a short time.
+
+    One store per process (module-level below), so it outlives the adapters the relay rebuilds every turn.
+    """
+
+    def __init__(self, *, ttl: float = INPUT_TTL_SECONDS, max_held: int = INPUT_MAX_HELD,
+                 clock: Any = None) -> None:
+        import time as _time
+
+        self._ttl = float(ttl)
+        self._max_held = int(max_held)
+        self._clock = clock or _time.monotonic
+        self._held: dict[tuple[str, str], tuple[float, str, Any, int]] = {}
+
+    def _expire(self) -> None:
+        now = self._clock()
+        for key, (until, _tool, _value, size) in list(self._held.items()):
+            if until <= now:
+                del self._held[key]
+                LOGGER.warning("Problem Board core view input outcome=expired code=core_view_input_expired "
+                               "project=%s request=%s bytes=%d", key[0], key[1], size)
+
+    def put(self, project_ref: str, request_id: str, tool: str, value: Any, size: int) -> None:
+        self._expire()
+        if len(self._held) >= self._max_held and (project_ref, request_id) not in self._held:
+            oldest = min(self._held, key=lambda key: self._held[key][0])
+            dropped = self._held.pop(oldest)
+            LOGGER.warning("Problem Board core view input outcome=dropped code=core_view_input_store_full "
+                           "project=%s request=%s bytes=%d", oldest[0], oldest[1], dropped[3])
+        self._held[(project_ref, request_id)] = (self._clock() + self._ttl, tool, value, size)
+        LOGGER.info("Problem Board core view input outcome=held project=%s request=%s bytes=%d",
+                    project_ref, request_id, size)
+
+    def drop(self, project_ref: str, request_id: str) -> None:
+        self._held.pop((project_ref, request_id), None)
+
+    async def take(self, project_ref: str, request_id: str, tool: str, *,
+                   wait: float | None = None, step: float = 0.05) -> Any:
+        """The input for this read, once; waits briefly (``INPUT_WAIT_SECONDS``) for a push not arrived yet."""
+
+        import time as _time
+
+        deadline = _time.monotonic() + max(0.0, float(INPUT_WAIT_SECONDS if wait is None else wait))
+        while True:
+            self._expire()
+            held = self._held.pop((project_ref, request_id), None)
+            if held is not None:
+                _until, held_tool, value, size = held
+                if held_tool != tool:
+                    LOGGER.warning("Problem Board core view input outcome=refused code=core_view_input_unavailable "
+                                   "reason=tool_mismatch project=%s request=%s bytes=%d", project_ref, request_id,
+                                   size)
+                    raise CoreViewError("core_view_input_unavailable", INPUT_UNAVAILABLE_REASON, step="input")
+                LOGGER.info("Problem Board core view input outcome=taken project=%s request=%s bytes=%d",
+                            project_ref, request_id, size)
+                return value
+            if _time.monotonic() >= deadline:
+                LOGGER.warning("Problem Board core view input outcome=missing code=core_view_input_unavailable "
+                               "project=%s request=%s", project_ref, request_id)
+                raise CoreViewError("core_view_input_unavailable", INPUT_UNAVAILABLE_REASON, step="input")
+            await asyncio.sleep(step)
+
+
+INPUT_STORE = InputStore()
+
+
 def tool_arguments(request: CoreViewRequest) -> dict[str, Any]:
     """The ``tools/call`` arguments the viewer expects (its README, "Tool calls")."""
 

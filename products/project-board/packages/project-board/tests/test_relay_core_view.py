@@ -8,6 +8,7 @@ answer must come from the remote default branch's newest commit, read from a sna
 from __future__ import annotations
 
 import asyncio
+import logging
 import json
 import os
 import subprocess
@@ -176,18 +177,40 @@ def _adapter(client, field, workspace):
     return adapter
 
 
+@pytest.fixture(autouse=True)
+def _fresh_input_store(monkeypatch):
+    """The live-channel input store is per process; each test starts with an empty one."""
+
+    monkeypatch.setattr(cv, "INPUT_STORE", cv.InputStore())
+
+
+def _input_event(tool, inputs, *, request_id=REQUEST_ID, project_ref=PROJECT_REF):
+    """W1068 custody B: the board pushes the input on the live Data Bus channel, never in the control."""
+
+    return {"type": "problem_board.worker.event.v1",
+            "data": {"kind": cv.INPUT_EVENT_KIND,
+                     "refs": {"request_id": request_id, "project_ref": project_ref},
+                     "payload": {"tool": tool, "input": inputs}}}
+
+
 def _control(tool="knowledge_search", inputs: Any = ..., **payload_fields):
     payload = {"request_id": REQUEST_ID, "tool": tool, **payload_fields}
+    control = {"ref": "work:control:command_cv", "object_kind": "control", "project_ref": PROJECT_REF, "work_ref": "",
+               "sender": "control-plane", "recipient": WORKER, "kind": "core.view", "payload": payload,
+               "created_at": "2026-12-03T00:00:00Z"}
     if inputs is not ...:
-        payload["input"] = inputs
-    return {"ref": "work:control:command_cv", "object_kind": "control", "project_ref": PROJECT_REF, "work_ref": "",
-            "sender": "control-plane", "recipient": WORKER, "kind": "core.view", "payload": payload,
-            "created_at": "2026-12-03T00:00:00Z"}
+        # The control carries only the input's size; the input itself arrives as a push (see _run).
+        payload["input_bytes"] = len(json.dumps({"tool": tool, "input": inputs}))
+        control["_push"] = _input_event(tool, inputs)
+    return control
 
 
 def _run(tmp_path, workspace, control, *, location="git:applications/core"):
+    push = control.pop("_push", None)
     board = Board([control])
     adapter = _adapter(board, FakeField(tmp_path, location=location), workspace)
+    if push is not None:
+        adapter._on_core_view_input(push)  # noqa: SLF001
     asyncio.run(adapter._pull_controls())  # noqa: SLF001
     return board
 
@@ -382,3 +405,74 @@ def test_an_ssh_origin_is_refused_and_no_fetch_runs(core_clone, tmp_path):
                                          project_id="demo"))
     assert refused.value.code == "core_view_origin_not_https"
     assert "connect-project" in str(refused.value)
+
+
+
+# --- W1068 custody B: the input arrives on the live channel only, held in memory, taken once ----------------------
+
+def test_the_control_carries_no_input_and_the_pushed_one_is_taken_once(tmp_path, package, core_clone, caplog):
+    secret = {"query": "private search words"}
+    control = _control("knowledge_search", secret)
+    assert "input" not in control["payload"] and control["payload"]["input_bytes"] > 0
+    with caplog.at_level(logging.INFO):
+        board = _run(tmp_path, core_clone.workspace, control)
+    [publish] = board.named("project.core.view.publish")
+    assert publish["payload"]["request_id"] == REQUEST_ID
+    assert not cv.INPUT_STORE._held, "taken once, nothing left"  # noqa: SLF001
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "outcome=held" in logged and "outcome=taken" in logged
+    assert "private search words" not in logged, "the input is never logged"
+
+
+def test_a_push_that_arrives_late_is_waited_for_briefly():
+    store = cv.InputStore()
+
+    async def scenario():
+        async def late():
+            await asyncio.sleep(0.2)
+            store.put(PROJECT_REF, REQUEST_ID, "knowledge_search", {"q": 1}, 10)
+
+        task = asyncio.create_task(late())
+        value = await store.take(PROJECT_REF, REQUEST_ID, "knowledge_search", wait=2.0)
+        await task
+        return value
+
+    assert asyncio.run(scenario()) == {"q": 1}
+
+
+def test_a_missing_expired_or_mismatched_input_fails_unavailable_with_a_code(caplog):
+    clock = [100.0]
+    store = cv.InputStore(ttl=60, clock=lambda: clock[0])
+    with caplog.at_level(logging.WARNING), pytest.raises(cv.CoreViewError) as missing:
+        asyncio.run(store.take(PROJECT_REF, REQUEST_ID, "knowledge_search", wait=0.1))
+    assert missing.value.code == "core_view_input_unavailable"
+    store.put(PROJECT_REF, REQUEST_ID, "knowledge_search", {"q": 1}, 10)
+    clock[0] += 61
+    with pytest.raises(cv.CoreViewError):
+        asyncio.run(store.take(PROJECT_REF, REQUEST_ID, "knowledge_search", wait=0))
+    store.put(PROJECT_REF, REQUEST_ID, "experiments_list", {"q": 1}, 10)
+    with pytest.raises(cv.CoreViewError):
+        asyncio.run(store.take(PROJECT_REF, REQUEST_ID, "knowledge_search", wait=0))
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    for outcome in ("outcome=missing", "outcome=expired", "reason=tool_mismatch"):
+        assert outcome in logged, outcome
+
+
+def test_an_oversize_or_malformed_push_is_refused_and_another_projects_push_is_ignored(tmp_path, core_clone):
+    with pytest.raises(cv.CoreViewError) as big:
+        cv.input_event(_input_event("knowledge_search", {"q": "x" * (cv.INPUT_MAX_BYTES + 1)}))
+    assert big.value.code == "core_view_input_too_large"
+    with pytest.raises(cv.CoreViewError) as bad:
+        cv.input_event(_input_event("knowledge_search", "not an object"))
+    assert bad.value.code == "core_view_input_invalid"
+    assert cv.input_event({"data": {"kind": "mail.available", "refs": {}}}) is None
+    adapter = _adapter(Board([]), FakeField(tmp_path, location="git:applications/core"), core_clone.workspace)
+    adapter._on_core_view_input(_input_event("knowledge_search", {"q": 1}, project_ref="work:project:other"))  # noqa: SLF001
+    assert not cv.INPUT_STORE._held  # noqa: SLF001
+
+
+def test_a_tool_that_takes_no_input_drops_any_held_copy(tmp_path, package, core_clone):
+    cv.INPUT_STORE.put(PROJECT_REF, REQUEST_ID, "viewer_version", {"q": 1}, 10)
+    board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
+    assert board.named("project.core.view.publish")
+    assert not cv.INPUT_STORE._held  # noqa: SLF001
