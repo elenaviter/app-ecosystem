@@ -100,6 +100,19 @@ CLAUDE = SimpleNamespace(runtime_kind="claude-code", worker_alias="alias")
 CODEX = SimpleNamespace(runtime_kind="codex", worker_alias="alias")
 
 
+COMMIT = "c" * 40
+
+
+def _view(workspace: Path):
+    """W1082 track B: the resolver, as a view over the package in this workspace at a fixed commit (rendering only;
+    the commit resolution itself is covered in test_w1082_core_context.py)."""
+
+    from project_board.client.relay_core_view import CoreContext
+
+    data = workspace / "apps" / "projects" / "demo" / "data"
+    return lambda: CoreContext(data_root=data, view_root=data.parent, commit=COMMIT, branch="main")
+
+
 def _files(rows=(), revision=5):
     return {"known": True, "files": list(rows), "files_revision": revision, "goal": ""}
 
@@ -121,15 +134,17 @@ def test_once_the_card_lists_none_the_block_comes_from_the_package(tmp_path):
     workspace = _workspace(tmp_path)
     _package(workspace)
     state = _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(revision=7),
-                                 knowledge_fields={"knowledge_state": "present"})
+                                 knowledge_fields={"knowledge_state": "present"}, core_context=_view(workspace))
     assert state["source"] == "package" and state["state"] == "written"
     text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
     assert "knowledge_revision=7" in text
+    assert f"Read at commit `{COMMIT}` of the Core's default branch `main`" in text
     assert "@apps/projects/demo/data/wiki/project/instructions.md" in text
     assert "@apps/projects/demo/data/wiki/project/facts/ruling.md" in text
     assert "- `apps/projects/demo/data/wiki/project/environment/build-1.md`: How to work on build-1" in text
     assert "@AGENTS.md" in (workspace / "CLAUDE.md").read_text(encoding="utf-8")
-    _project_files_block(str(workspace), CODEX, "demo", _files(), knowledge=_knowledge())
+    _project_files_block(str(workspace), CODEX, "demo", _files(), knowledge=_knowledge(),
+                         knowledge_fields={"knowledge_state": "present"}, core_context=_view(workspace))
     codex = (workspace / "AGENTS.md").read_text(encoding="utf-8")
     assert "Read `apps/projects/demo/data/wiki/project/instructions.md` at the start of every session." in codex
 
@@ -151,7 +166,7 @@ def test_a_present_package_without_a_project_area_writes_no_block_review_f2(tmp_
     _package(workspace, instructions=False)
     (workspace / "AGENTS.md").write_text("# Mine\n", encoding="utf-8")
     state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=0), knowledge=_knowledge(),
-                                 knowledge_fields={"knowledge_state": "present"})
+                                 knowledge_fields={"knowledge_state": "present"}, core_context=_view(workspace))
     assert state["state"] == "none"
     assert (workspace / "AGENTS.md").read_text(encoding="utf-8") == "# Mine\n"
     assert not (workspace / "CLAUDE.md").exists()
@@ -239,7 +254,7 @@ def test_retired_card_files_and_a_core_without_instructions_is_a_visible_coded_f
     else:
         (workspace / "apps" / "projects" / "demo").mkdir(parents=True)
     state = _project_files_block(str(workspace), CLAUDE, "demo", _files(revision=5), knowledge=_knowledge(),
-                                 knowledge_fields={"knowledge_state": "present"})
+                                 knowledge_fields={"knowledge_state": "present"}, core_context=_view(workspace))
     assert state["state"] == "written" and state["source"] == "package"
     text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
     assert f"({code})" in text and step in text and LOCATION in text and "@apps/" not in text

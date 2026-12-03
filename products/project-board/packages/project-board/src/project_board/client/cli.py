@@ -15,8 +15,8 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from importlib import metadata
-from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
 
 from ..contract.errors import DomainError, permanent_credential_refusal
@@ -8571,8 +8571,11 @@ def _worker_project_context(
             workspace, knowledge=knowledge, files=files.get("files") or [],
             repositories=field.read_project_repositories(parsed.object_id).get("repositories") or [], team=team))
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
-    rules = (_project_files_block(workspace, channel, parsed.object_id, files, knowledge=knowledge,
-                                  knowledge_fields=files_fields) if on_host else {})
+    rules = (_project_files_block(
+        workspace, channel, parsed.object_id, files, knowledge=knowledge, knowledge_fields=files_fields,
+        core_context=_core_context_resolver(args, workspace, parsed.object_id, knowledge,
+                                            repositories.get("repositories") or []),
+    ) if on_host else {})
     if files.get("known"):
         card_fields: dict[str, Any] = {"project_card": "known", "project_goal": files["goal"]}
     else:
@@ -8738,9 +8741,50 @@ _PACKAGE_ABSENT_REASONS = {
 }
 
 
+def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge: Mapping[str, Any],
+                           repositories: Iterable[Mapping[str, Any]]) -> Callable[[], Any] | None:
+    """W1082 track B: how ``pb worker context`` reads the Core's context view, or None for a non-git location.
+
+    The console's resolver (``relay_core_view.context_snapshot``: the HTTPS origin the card lists, its default
+    branch's newest commit), with the owner's GitHub key from this command's own key session, the issuer
+    ``pb worker push`` and ``gh`` use. The view is kept in the workspace, under ``.pb/context/<project>/``.
+    """
+
+    from .project_area import git_package_root
+    from .project_connect import github_repository
+    from .relay_core_view import CoreViewError, context_snapshot
+
+    located = git_package_root(workspace, knowledge)
+    if located is None:
+        return None
+    local = located[1]
+    alias, core_path = local.parts[0], str(PurePosixPath(*local.parts[1:]))
+    listed = next((str(row.get("url") or "") for row in repositories if str(row.get("alias") or "") == alias), "")
+    repository = github_repository(listed)
+
+    async def token() -> str:
+        try:
+            issued = await asyncio.to_thread(lambda: _GitHubKeySession(args).token(repository))
+        except Exception as exc:  # noqa: BLE001 - the refusal is named by its code, never the token
+            code, _availability = classify_failure(exc)
+            raise CoreViewError(
+                "core_view_github_key_refused",
+                f"The owner's GitHub key did not answer for the Core's repository ({code}); run "
+                "pb worker context again when it does.", step="key") from exc
+        return str(getattr(issued, "token", "") or "")
+
+    def resolve() -> Any:
+        return asyncio.run(context_snapshot(
+            clone=Path(workspace) / alias, core_path=core_path, state_root=Path(workspace) / ".pb",
+            project_id=project_id, token=token if repository else None, expected_repository=repository))
+
+    return resolve
+
+
 def _project_files_block(workspace: str, channel: Any, project_id: str, files: Mapping[str, Any], *,
                          knowledge: Mapping[str, Any] | None = None,
-                         knowledge_fields: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                         knowledge_fields: Mapping[str, Any] | None = None,
+                         core_context: Callable[[], Any] | None = None) -> dict[str, Any]:
     """W802: write, refresh or remove the workspace's project-files block; never fails the calling command.
 
     Operator, 2026-10-13: "CLAUDE.md / AGENTS.md made from project file (which we have multiple of them).",
@@ -8752,9 +8796,9 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
     fallback to the card: a migrated card has nothing left to fall back to.
     """
 
-    from .knowledge_location import PACKAGE_DATA
-    from .project_area import git_package_root, read_project_area
+    from .project_area import read_area_at
     from .project_files import listed_file
+    from .relay_core_view import CoreViewError
     from .workspace_instructions import (
         ensure_project_files_block, remove_legacy_rules, render_package_absent_body, render_package_body,
         render_package_uninitialized_body,
@@ -8775,22 +8819,38 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
         location = str((knowledge or {}).get("location") or "").strip() if (knowledge or {}).get("known") else ""
         # Only a git: package is read here; a host: location keeps the card's behaviour (amendment 1, F1).
         if not listed and location.startswith("git:"):
-            area = read_project_area(workspace, knowledge or {})
             state_name = str((knowledge_fields or {}).get("knowledge_state") or "missing")
-            code = ""
-            if area is not None:
-                body = render_package_body(area, runtime_kind, location=location)
-            elif state_name == "unset" or (state_name == "present" and not int(files.get("files_revision") or 0)):
-                # No Core configured, or a new project that never listed files: no block, as with no files at all
-                # (operator, 2026-10-13: "and in case of new project even NONE").
+            code, step = "", "context"
+            if state_name == "unset":
+                # No Core configured: no block, as with no files at all.
                 body = ""
             elif state_name == "present":
-                # W1082 track B (A's contract): the card's files were retired but the Core holds no instructions,
-                # so the agents would silently work without them. Say which step is missing.
-                located = git_package_root(workspace, knowledge or {})
-                initialized = located is not None and (located[0] / PACKAGE_DATA).is_dir()
-                code = "core_instructions_missing" if initialized else "core_not_initialized"
-                body = render_package_uninitialized_body(location=location, code=code)
+                # W1082 track B: read the Core at its default branch's newest commit, never this clone's working
+                # tree; a refusal is shown with its code, with no fallback.
+                try:
+                    if core_context is None:
+                        raise CoreViewError("core_view_context_unresolved",
+                                            "This pb cannot resolve the Core's commit here.", step="context")
+                    view = core_context()
+                except CoreViewError as exc:
+                    code, step, view = exc.code, exc.step, None
+                    body = render_package_absent_body(location=location, state="snapshot", code=code,
+                                                      reason=exc.reason)
+                if view is not None:
+                    local_root = PurePosixPath(os.path.relpath(view.data_root, workspace))
+                    area = read_area_at(view.data_root, local_root)
+                    if area is not None:
+                        body = render_package_body(area, runtime_kind, location=location,
+                                                   commit=view.commit, branch=view.branch)
+                    elif not int(files.get("files_revision") or 0):
+                        # A new project that never listed files and has no project area yet: no block
+                        # (operator, 2026-10-13: "and in case of new project even NONE").
+                        body = ""
+                    else:
+                        # A's contract: the card's files were retired but the Core holds no instructions, so the
+                        # agents would silently work without them. Say which step is missing.
+                        code = "core_instructions_missing" if view.data_root.is_dir() else "core_not_initialized"
+                        body = render_package_uninitialized_body(location=location, code=code)
             else:
                 code = "core_unreadable"
                 body = render_package_absent_body(
@@ -8798,8 +8858,8 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                     reason=_PACKAGE_ABSENT_REASONS.get(state_name, "it is not readable from this host."))
             if code:
                 logging.getLogger(__name__).warning(
-                    "pb worker context step=context code=%s project=%s state=%s location=%s",
-                    code, project_id, state_name, location)
+                    "pb worker context step=%s code=%s project=%s state=%s location=%s",
+                    step, code, project_id, state_name, location)
             state = ensure_project_files_block(
                 workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
                 files_revision=int(files.get("files_revision") or 0), files=[], body=body,

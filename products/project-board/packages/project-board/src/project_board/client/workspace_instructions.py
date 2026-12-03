@@ -74,17 +74,22 @@ def render_body(files: Iterable[Mapping[str, Any]], runtime_kind: str) -> str:
     return "\n".join(lines)
 
 
-def render_package_body(area: Any, runtime_kind: str, *, location: str) -> str:
-    """W1066: the block for a project whose files live in its knowledge package's project area."""
+def render_package_body(area: Any, runtime_kind: str, *, location: str, commit: str = "", branch: str = "") -> str:
+    """W1066: the block for a project whose files live in its knowledge package's project area.
+
+    W1082 track B: read at ``commit`` of the Core's default branch ``branch``, which the block names.
+    """
 
     claude = runtime_kind in CLAUDE_RUNTIMES
     lines = [
         "# Project files (managed by pb from the project's knowledge package; edit nothing between the markers)",
         "",
         f"The project keeps its files in its knowledge package, `{location}`, project area. Paths are in this workspace.",
-        "",
-        "## Read first",
     ]
+    if commit:
+        lines.append(f"Read at commit `{commit}` of the Core's default branch `{branch}`; pb worker context reads the "
+                     "newest one again.")
+    lines += ["", "## Read first"]
     for item in area.read_first:
         local = f"{area.local_root}/{item.path}"
         lines.append(f"@{local}" if claude else f"Read `{local}` at the start of every session.")
