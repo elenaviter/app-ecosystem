@@ -42,7 +42,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
-from . import card_link, relay_transcriber
+from . import card_link, host_settings, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .worktree_files import (
     MAX_OBSERVED_PATHS as MAX_OBSERVED_PATHS_DEFAULT,
@@ -1450,9 +1450,13 @@ class ProblemBoardHostRelayAdapter:
         team_snapshots: TeamSnapshots | None = None,
         reply_snapshots: ReplySnapshots | None = None,
         project_clients: Mapping[str, ControlClient] | None = None,
+        own_client: ControlClient | None = None,
+        project_profiles: Mapping[str, str] | None = None,
+        own_profile: str = "",
         project_attendance: Callable[[Sequence[str]], list[str]] | None = None,
         transcription_notice: Callable[[str, str], tuple[bool, str, str]] | None = None,
         card_link_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
+        host_settings_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
         extra_capabilities: Callable[[], Iterable[str]] | None = None,
     ) -> None:
         self.config = config
@@ -1460,6 +1464,12 @@ class ProblemBoardHostRelayAdapter:
         self.client = client
         # W1060: the client of each further project's own Card; the agent's own Card serves the rest.
         self.project_clients: dict[str, ControlClient] = dict(project_clients or {})
+        # W1083 (two-project agent, 2 Dec 22:04Z): every outbox row goes out with the Card of the row's own
+        # project, whichever adapter claimed it: a further project's own client, else the agent's own Card.
+        # A child adapter's ``client`` is its project's; ``own_client`` stays the agent's own Card.
+        self.own_client = own_client or client
+        self.project_profiles: dict[str, str] = dict(project_profiles or {})
+        self.own_profile = str(own_profile or "")
         # W1060 R1: told the board's authoritative attendance, so a left project's profile is forgotten.
         self._project_attendance = project_attendance
         # W1051: the machine's transcriber, owned by the supervisor. A
@@ -1469,6 +1479,8 @@ class ProblemBoardHostRelayAdapter:
         self._transcription_notice = transcription_notice
         # W1083: a card link the owner started from the board; the supervisor runs it on this machine.
         self._card_link_notice = card_link_notice
+        # W1091: a machine settings request from the board; the supervisor applies it to this host's config.
+        self._host_settings_notice = host_settings_notice
         self._extra_capabilities = extra_capabilities
         # Children share one process-memory pair owner across attendance cycles.
         self._team_snapshots = team_snapshots if team_snapshots is not None else TeamSnapshots()
@@ -3017,6 +3029,36 @@ class ProblemBoardHostRelayAdapter:
                     payload=settle_link,
                 )
                 continue
+            # W1091: a machine settings request from the board is applied by this machine's relay, never written to
+            # the inbox.
+            try:
+                settings_request = host_settings.notice(item)
+                settings_refusal = ""
+            except DomainError as exc:
+                settings_request, settings_refusal = None, exc.code
+            if settings_request is not None or settings_refusal:
+                settings_handler = getattr(self, "_host_settings_notice", None)
+                if settings_request is not None and settings_handler is not None:
+                    handled, summary, settings_refusal = settings_handler(self.config.worker_name, settings_request)
+                else:
+                    handled, summary = False, "machine settings refused"
+                    settings_refusal = settings_refusal or "work_relay_host_settings_unavailable"
+                settle_settings: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if handled:
+                    settle_settings["result_ref"] = ""
+                else:
+                    settle_settings["result"] = {"host_settings": {"refused": settings_refusal}}
+                await self._settle_leased_control(
+                    command_ref,
+                    action="control.acknowledge" if handled else "control.refuse",
+                    kind=kind,
+                    payload=settle_settings,
+                )
+                continue
             transcription_project = (
                 relay_transcriber.notice_project(item, f"work:project:{self.config.project_id}")
                 if self._transcription_notice is not None
@@ -3253,8 +3295,13 @@ class ProblemBoardHostRelayAdapter:
             counts["controls_materialized"] += 1
         return counts
 
-    async def _upload_attachments(self, files: Sequence[Mapping[str, Any]]) -> list[str]:
-        """Each outbound file goes into a slot the control plane mints; the mail names the staged refs."""
+    async def _upload_attachments(self, files: Sequence[Mapping[str, Any]], client: Any = None) -> list[str]:
+        """Each outbound file goes into a slot the control plane mints; the mail names the staged refs.
+
+        ``client`` is the Card the mail itself goes out with (W1083): a slot staged under one Card is used by
+        the send under the same Card.
+        """
+        client = client or self.client
         refs: list[str] = []
         for item in files:
             path = Path(str(item.get("path") or ""))
@@ -3276,7 +3323,7 @@ class ProblemBoardHostRelayAdapter:
             # off the shared socket loop and drains it on cancellation.
             data = await run_off_loop(read_snapshot, executor=self._store_executor)
             slot = _object_result(
-                await self.client.action(
+                await client.action(
                     object_ref="work:worker:self",
                     action="attachment.request_upload",
                     payload={"filename": filename},
@@ -4423,21 +4470,56 @@ class ProblemBoardHostRelayAdapter:
                 exc_info=task.exception(),
             )
 
-    async def _outbox_action(self, **kwargs: Any) -> Any:
+    def _outbox_client(self, row: Mapping[str, Any], action: str) -> ControlClient:
+        """The client whose Card carries one outbox row: its project's own Card, else the agent's own (W1083).
+
+        The row's ``project_ref`` decides, never the adapter that claimed it: the base adapter claims every
+        project's rows. A further project whose Card is not connected now is not sent with another Card: the
+        row is retried (503), as ``_request_client`` does for queued requests.
+        """
+
+        project = str(row.get("project_ref") or "").strip()
+        if project and not project.startswith(PROJECT_REF_PREFIX):
+            project = PROJECT_REF_PREFIX + project
+        outbox_id = str(row.get("outbox_id") or "")
+        project_clients = getattr(self, "project_clients", None) or {}
+        project_profiles = getattr(self, "project_profiles", None) or {}
+        config = getattr(self, "config", None)
+        worker_name = str(getattr(config, "worker_name", "") or "")
+        if project in project_clients:
+            logger.info("Problem Board relay outbox send worker_name=%s outbox_id=%s action=%s project=%s profile=%s card=project",
+                        worker_name, outbox_id, action, project, project_profiles.get(project, ""))
+            return project_clients[project]
+        if project in project_profiles:
+            logger.warning("Problem Board relay outbox send refused worker_name=%s outbox_id=%s action=%s project=%s "
+                           "profile=%s code=work_relay_project_card_unavailable step=outbox.send",
+                           worker_name, outbox_id, action, project, project_profiles[project])
+            raise DomainError(
+                "work_relay_project_card_unavailable",
+                "This project's own Card is not connected now; the message waits and is sent with it later.",
+                status=503,
+                details={"project_ref": project, "step": "outbox.send"},
+            )
+        logger.info("Problem Board relay outbox send worker_name=%s outbox_id=%s action=%s project=%s profile=%s card=own",
+                    worker_name, outbox_id, action, project, getattr(self, "own_profile", ""))
+        return getattr(self, "own_client", None) or self.client
+
+    async def _outbox_action(self, row: Mapping[str, Any], **kwargs: Any) -> Any:
         """One outbox board send, timed apart from the flush's store calls (W943 F3)."""
 
+        client = self._outbox_client(row, str(kwargs.get("action") or ""))
         started = time.monotonic()
         try:
-            return await self.client.action(**kwargs)
+            return await client.action(**kwargs)
         finally:
             record_outbox_send(time.monotonic() - started)
 
-    async def _outbox_upload(self, files: Any) -> Any:
+    async def _outbox_upload(self, row: Mapping[str, Any], files: Any) -> Any:
         """One outbox attachment upload, timed with the sends (W943 F3)."""
 
         started = time.monotonic()
         try:
-            return await self._upload_attachments(files)
+            return await self._upload_attachments(files, self._outbox_client(row, "attachment.request_upload"))
         finally:
             record_outbox_send(time.monotonic() - started)
 
@@ -4483,12 +4565,14 @@ class ProblemBoardHostRelayAdapter:
             try:
                 if kind == "plan.nodes.publish":
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("project_ref") or ""),
                         action=kind,
                         payload={"batch": payload},
                     )
                 elif kind == "project.plan.index":
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("project_ref") or ""),
                         action=kind,
                         payload=payload,
@@ -4500,6 +4584,7 @@ class ProblemBoardHostRelayAdapter:
                         or ""
                     )
                     response = await self._outbox_action(
+                        row,
                         object_ref=project_ref,
                         action=kind,
                         payload=payload,
@@ -4507,14 +4592,16 @@ class ProblemBoardHostRelayAdapter:
                 elif kind == "mail.route":
                     files = payload.pop("attachment_files", None) or []
                     if files:
-                        payload["attachments"] = await self._outbox_upload(files)
+                        payload["attachments"] = await self._outbox_upload(row, files)
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("project_ref") or ""),
                         action=kind,
                         payload=payload,
                     )
                 elif kind == "mail.reconciliation.publish":
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("project_ref") or ""),
                         action=kind,
                         payload=payload,
@@ -4522,6 +4609,7 @@ class ProblemBoardHostRelayAdapter:
                 elif kind == "control.worker_settle":
                     command_ref = str(payload.pop("command_ref", "") or "")
                     response = await self._outbox_action(
+                        row,
                         object_ref=command_ref,
                         action=kind,
                         payload={
@@ -4534,6 +4622,7 @@ class ProblemBoardHostRelayAdapter:
                 elif kind == "assignment.report":
                     assignment_ref = str(payload.pop("assignment_ref", "") or "")
                     response = await self._outbox_action(
+                        row,
                         object_ref=assignment_ref,
                         action=kind,
                         payload=payload,
@@ -4541,14 +4630,16 @@ class ProblemBoardHostRelayAdapter:
                 elif kind == "project.report.publish":
                     files = payload.pop("attachment_files", None) or []
                     if files:
-                        payload["staged_refs"] = await self._outbox_upload(files)
+                        payload["staged_refs"] = await self._outbox_upload(row, files)
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("object_ref") or ""),
                         action=kind,
                         payload=payload,
                     )
                 elif kind == "project.report.fail":
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("object_ref") or ""),
                         action=kind,
                         payload=payload,
@@ -5914,6 +6005,9 @@ class ProblemBoardHostRelayAdapter:
             field=self.field,
             client=self._project_client(project_id),
             project_clients=self.project_clients,
+            own_client=self.own_client,
+            project_profiles=self.project_profiles,
+            own_profile=self.own_profile,
             session_report_signatures=self._session_report_signatures,
             assignment_files_signatures=self._assignment_files_signatures,
             store_reads_signatures=self._store_reads_signatures,
@@ -5933,6 +6027,7 @@ class ProblemBoardHostRelayAdapter:
             reply_snapshots=self._heartbeat_replies(),
             transcription_notice=self._transcription_notice,
             card_link_notice=getattr(self, "_card_link_notice", None),
+            host_settings_notice=getattr(self, "_host_settings_notice", None),
             extra_capabilities=self._extra_capabilities,
         )
 
@@ -6458,6 +6553,12 @@ class ProblemBoardRelaySupervisor:
         # W1083: each channel's card links (one task per link) and the channels already swept after a start.
         self._card_links: dict[str, card_link.CardLinks] = {}
         self._card_links_swept: set[str] = set()
+        # W1091: machine settings requests being applied and reported (kept so they are not collected mid-run),
+        # one at a time, and resumed once after a start.
+        self._host_settings_tasks: set[asyncio.Task] = set()
+        self._host_settings_running: set[str] = set()
+        self._host_settings_lock = asyncio.Lock()
+        self._host_settings_resumed = False
         self._card_link_sweeps: set[asyncio.Task] = set()
         # Each channel's turn (open or reopen, reconnect grace, drain,
         # attendance, then its own finishing) runs as its own task, keyed by
@@ -7787,6 +7888,8 @@ class ProblemBoardRelaySupervisor:
                 workspace_sizes=self._workspace_sizes,
                 store_executor=self._store_executors.for_channel(channel.worker_name),
                 project_clients=project_clients,
+                project_profiles=dict(channel.project_profiles),
+                own_profile=channel.profile,
                 project_attendance=(
                     (lambda attending, channel=channel: self._observe_project_attendance(channel, attending))
                     if channel.project_profiles
@@ -7794,6 +7897,7 @@ class ProblemBoardRelaySupervisor:
                 ),
                 transcription_notice=self._transcriber.notice,
                 card_link_notice=self._card_link_notice,
+                host_settings_notice=self._host_settings_notice,
                 extra_capabilities=self._transcriber.capabilities,
             )
         except BaseException as exc:
@@ -7868,6 +7972,7 @@ class ProblemBoardRelaySupervisor:
         # 2026-09-22, while the first cycle came round).
         self._pacing.record_success(channel.worker_name)
         self._sweep_card_links_once(host, channel)
+        self._resume_host_settings_once(host)
         return session
 
     def _card_links_for(self, host: HostRelayConfig, worker_name: str) -> card_link.CardLinks:
@@ -7965,6 +8070,153 @@ class ProblemBoardRelaySupervisor:
         logger.info("Problem Board card link worker=%s link=%s action=%s state=%s",
                     worker_name, link.link_id, link.action, state)
         return True, f"card link {link.action}: {state}", ""
+
+    def _host_settings_ledger(self, host: HostRelayConfig) -> host_settings.HostSettingsLedger:
+        return host_settings.HostSettingsLedger(Path(host.field_root) / "host-settings.json")
+
+    def _host_settings_notice(self, worker_name: str, request: Any) -> tuple[bool, str, str]:
+        """W1091: take a machine settings request from the board: recorded durably first, then acknowledged.
+
+        Applying and reporting run in the background; a stop or a lost report leaves the record for the next start
+        (or the next delivery of the same request), never a lost request (review P1).
+        """
+
+        try:
+            host = HostRelayConfig.load(self.config_path)
+        except Exception as exc:  # noqa: BLE001 - refused at the control, with its code
+            code = host_settings._safe_code(getattr(exc, "code", "") or "work_relay_host_config_unreadable")
+            return False, "machine settings refused: this machine's config is unreadable", code
+        channel = next((item for item in host.workers if item.worker_name == worker_name), None)
+        if channel is None:
+            return False, "machine settings refused: no channel for this worker here", "work_relay_worker_not_enrolled"
+        ledger = self._host_settings_ledger(host)
+        row = ledger.get(request.request_id)
+        if row is not None and row.get("state") == "reported":
+            return True, "machine settings request already reported", ""
+        if row is None:
+            ledger.admit(request, worker_name)   # durable before the control is acknowledged
+        self._start_host_settings(host, request)
+        return True, "machine settings request taken", ""
+
+    def _start_host_settings(self, host: HostRelayConfig, request: Any) -> None:
+        if request.request_id in self._host_settings_running:
+            return
+        self._host_settings_running.add(request.request_id)
+        task = asyncio.get_running_loop().create_task(self._run_host_settings(host, request))
+        self._host_settings_tasks.add(task)
+
+        def done(finished: asyncio.Task, request_id: str = request.request_id) -> None:
+            self._host_settings_tasks.discard(finished)
+            self._host_settings_running.discard(request_id)
+
+        task.add_done_callback(done)
+
+    async def _run_host_settings(self, host: HostRelayConfig, request: Any) -> None:
+        ledger = self._host_settings_ledger(host)
+        async with self._host_settings_lock:   # one request at a time: revisions apply in order
+            row = ledger.get(request.request_id) or {}
+            if row.get("state") == "reported":
+                return
+            if row.get("state") != "applied":
+                loop = asyncio.get_running_loop()
+                answer = None
+                before = dict(row.get("before") or {}) if row.get("state") == "applying" else None
+                own_id = await loop.run_in_executor(None, host_settings.host_id, self.config_path)
+                # Fences first, on every path (review): another machine's request, or one older than a revision
+                # already applied here, is refused before anything is recorded, reconciled or written.
+                if own_id is None:
+                    answer = host_settings.refused(request, "work_relay_host_config_unreadable")
+                elif own_id != request.host_id:
+                    answer = host_settings.refused(request, "work_relay_host_settings_other_host")
+                elif request.revision <= ledger.last_revision:
+                    answer = host_settings.refused(request, "work_relay_host_settings_stale")
+                elif before is not None:
+                    # A stop may have come between the write and its record: reconcile with the config (review P2).
+                    answer = await loop.run_in_executor(None, host_settings.reconcile, self.config_path, request,
+                                                        before)
+                if answer is None:
+                    if before is None:
+                        before = await loop.run_in_executor(None, host_settings.held, self.config_path)
+                    if before is None:
+                        answer = host_settings.refused(request, "work_relay_host_config_unreadable")
+                    else:
+                        ledger.applying(request, before)   # durable before the write, with what it replaces
+                        # The write itself checks the host and these values under the config lock (review P2).
+                        answer = await loop.run_in_executor(None, host_settings.apply, self.config_path, request,
+                                                            before)
+                ledger.applied(request, answer)   # durable before the report: never applied twice
+                logger.info("Problem Board machine settings request=%s revision=%s state=%s code=%s",
+                            request.request_id, request.revision, answer.get("state"), answer.get("code", ""))
+                if answer.get("state") == "applied":
+                    await self._host_settings_changed(str(answer.get("host_label") or ""),
+                                                      enabled=bool(answer.get("transcribe")))
+            else:
+                answer = dict(row.get("answer") or {})
+        worker_name = str(row.get("worker_name") or "")
+        channel = next((item for item in host.workers if item.worker_name == worker_name), None) or (
+            host.workers[0] if host.workers else None)
+        if channel is None:
+            return
+        for delay in host_settings_report_retry_seconds():
+            if delay:
+                await asyncio.sleep(delay)
+            if await self._report_host_settings(host, channel, request, answer):
+                ledger.reported(request.request_id)
+                return
+        logger.warning("Problem Board machine settings report still pending request=%s; it resumes on the next "
+                       "start", request.request_id)
+
+    async def _report_host_settings(self, host: HostRelayConfig, channel: WorkerChannelConfig, request: Any,
+                                    answer: Mapping[str, Any]) -> bool:
+        from .cli import _coordinate_direct  # lazy: cli imports this module
+
+        try:
+            await _coordinate_direct(config=host, channel=channel, action=host_settings.REPORT_ACTION,
+                                     object_ref=request.project_ref, payload=dict(answer))
+        except DomainError as exc:
+            logger.warning("Problem Board machine settings report refused request=%s code=%s",
+                           request.request_id, exc.code)
+            # Only the board's answer that the request is closed on its side ends it (review P1); an admission
+            # refusal (403), a transport loss or anything else keeps it for a resend.
+            return exc.code in host_settings.REPORT_TERMINAL_CODES
+        except Exception:  # noqa: BLE001 - lost: resent with the same answer
+            logger.warning("Problem Board machine settings report failed request=%s", request.request_id,
+                           exc_info=True)
+            return False
+        logger.info("Problem Board machine settings reported request=%s", request.request_id)
+        return True
+
+    def _resume_host_settings_once(self, host: HostRelayConfig) -> None:
+        """After the first channel opens: resume the requests a previous relay left unfinished."""
+
+        if self._host_settings_resumed:
+            return
+        self._host_settings_resumed = True
+        for request, _row in self._host_settings_ledger(host).resumable():
+            self._start_host_settings(host, request)
+
+    async def _host_settings_changed(self, host_label: str, *, enabled: bool = False) -> None:
+        """Publish every connected channel again at once, with the machine's new name and capabilities.
+
+        Switched on while running (review P2): a channel that connected while transcription was off never started
+        preparing, and the transcriber notes each connection once, so it is told about every live connection again.
+        """
+
+        if enabled:
+            self._transcriber_connections.clear()
+        for worker_name, session in list(self._sessions.items()):
+            if session.closing:
+                continue
+            adapter = session.adapter
+            if host_label and adapter.config.host_label != host_label:
+                adapter.config = replace(adapter.config, host_label=host_label)
+            if enabled:
+                self._transcriber_note_connection(worker_name, session)
+            try:
+                await adapter._publish_worker(reconcile_ceiling_seconds=adapter._published_interval)
+            except Exception as exc:  # noqa: BLE001 - the next registration publishes it anyway
+                logger.warning("Problem Board machine settings publish failed worker=%s error=%s",
+                               worker_name, getattr(exc, "code", "") or type(exc).__name__)
 
     def _sweep_card_links_once(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> None:
         """After the first open of a channel, report the links a previous relay left waiting as expired, and resume
@@ -10631,3 +10883,13 @@ __all__ = [
     "RelayConfig",
     "channel_lifecycle_labels",
 ]
+
+
+
+def host_settings_report_retry_seconds() -> tuple[float, ...]:
+    """In-process attempts to report a machine settings outcome; one still unreported resumes on the next start."""
+
+    return HOST_SETTINGS_REPORT_RETRY_SECONDS
+
+
+HOST_SETTINGS_REPORT_RETRY_SECONDS: tuple[float, ...] = (0.0, 5.0, 30.0)

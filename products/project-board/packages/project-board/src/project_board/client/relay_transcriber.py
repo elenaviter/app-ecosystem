@@ -61,6 +61,8 @@ CLAIM_ACTION = "transcriber.job.claim"
 RESULT_ACTION = "transcriber.job.result"
 CAPABILITY_READY = "transcriber"
 CAPABILITY_PREPARING = "transcriber-preparing"
+# W1091: published while the machine's transcribe switch is off, so the board can tell "off" from "unavailable".
+CAPABILITY_OFF = "transcriber-off"
 DISPATCH_SCHEMA = "pb.transcriber.dispatch.v1"
 JOB_SCHEMA = "speech.job.v1"
 OUTCOME_SCHEMA = "speech.job-outcome.v1"
@@ -323,7 +325,9 @@ class TranscriberRunner:
 
     def capabilities(self) -> tuple[str, ...]:
         if not self._enabled():
-            return ()  # switched off on this machine: it offers nothing, so the board offers it nothing
+            # Switched off on this machine: it offers nothing, so the board offers it nothing; the board's Machines
+            # view shows the switch from this (W1091).
+            return (CAPABILITY_OFF,)
         if self.state == STATE_READY:
             return (CAPABILITY_READY,)
         if self.state == STATE_PREPARING:
