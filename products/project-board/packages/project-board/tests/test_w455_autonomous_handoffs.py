@@ -252,8 +252,22 @@ def test_the_skill_names_the_always_on_rules_the_workspace_keeps() -> None:
         "names its exact head, tree and evidence",
         "quoted verbatim with its reference",
         "Never print, export or pass a credential",
+        "Never involve the operator to run or release your work",
     ):
         assert requirement in section, requirement
+
+
+def test_no_place_sends_the_operator_to_an_agent_terminal() -> None:
+    """Operator, 2026-12-03: "but this never, never should be expected"; "make sure this is in board skills"."""
+    skill = _words("SKILL.md")
+    assert "never an attach to a session you started (Always-On Rule 7)" in skill
+    assert "Never edit your own permission rules or safety controls to get past a refusal" in skill
+    assert "the person types it into the prompt you started" not in skill
+    coordinator = _words("references/coordinator/what-the-coordinator-is-for.md")
+    assert "Never route the operator into an agent's terminal" in coordinator
+    handover = _words("references/coordinator/hand-the-coordinator-role-over-and-take-it-back.md")
+    assert "ask the operator to run" not in handover
+    assert "never by sending them to a terminal (Always-On Rule 7)" in handover
 
 
 def test_older_directives_agree_with_the_route_split() -> None:

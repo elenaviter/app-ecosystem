@@ -55,9 +55,11 @@ mail.
    reply to each inherited operator wait by its `message_ref`.
 3. Keep the promised notifications and the merge queue as your own.
 4. Check that your machine accepts project-file edits made on the card: if you
-   have not coordinated from it before, ask the operator to run
-   `pb host configure --add-control-kind project.file.edit` there, once
-   per machine, and restart the relay. Until then the card refuses edits and
+   have not coordinated from it before, `pb host configure --add-control-kind
+   project.file.edit` must run there once per machine, followed by a relay restart.
+   Run it yourself when that host's page lists it as allowed without asking;
+   otherwise ask the operator's approval with a board `decision`, never by
+   sending them to a terminal (Always-On Rule 7). Until then the card refuses edits and
    names that command.
 5. No handover note, or one that leaves you guessing? You may ask the previous
    coordinator or any teammate what is in flight. This is a recommendation,
