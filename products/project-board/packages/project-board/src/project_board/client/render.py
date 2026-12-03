@@ -474,6 +474,9 @@ def _render_first_run_status(result: Mapping[str, Any]) -> list[str]:
                 session.get("control_plane_state") or "-", len(session.get("attended_project_refs") or []),
             )
         )
+    for project_ref in session.get("project_cards_unavailable") or []:
+        lines.append(f"project card: {project_ref} · not connected (work_relay_project_card_unavailable) · "
+                     "its mail waits on the board; the relay retries it")
     connection = _mapping(session.get("connection"))
     if connection:
         lines.append(
@@ -1682,6 +1685,9 @@ def _render_receive(result: Mapping[str, Any], flags: list[str]) -> list[str]:
             active.get("total_held_count", "?"),
         )
     )
+    for project_ref in result.get("project_cards_unavailable") or []:
+        lines.append(f"NOTE: project {project_ref} has no connected Card on this machine "
+                     "(work_relay_project_card_unavailable); its mail waits on the board until the relay connects it.")
     total_held = active.get("total_held_count")
     if isinstance(total_held, int) and total_held > len(items):
         lines.append(

@@ -1,0 +1,211 @@
+"""W1116: a further project's mail is never left unpulled, and never served with the agent's own Card.
+
+The board publishes every control wake of a worker to its own principal (``ProblemBoardWorkerStream.notify``),
+a further project's included, while the relay pulls a scope only once per connection (W875 B3). Before this fix
+the further project listened only on its own Card's connection, so its mail stayed on the board until that
+connection reconnected (3 Dec 2026: KDCube Maintenance's mail to the shared agent, 01:39Z to 10:13Z).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+from types import SimpleNamespace
+
+import pytest
+
+from project_board.client import relay
+
+from test_project_files import FILES, PROJECT_REF, _host, _seeded_remote
+from test_w875_push_claim import CONTROL_REF, RecordingBoard
+
+PROJECT_ID = PROJECT_REF.rsplit(":", 1)[1]
+
+
+def _two_card_world(tmp_path, monkeypatch, *, project_card: bool = True, clock: bool = False):
+    identity, field, config, _workspace = _host(tmp_path, monkeypatch)
+    remote = _seeded_remote(tmp_path / "remotes", "applications", {"docs/release-notes.md": "# Notes\n"})
+    own = RecordingBoard(identity.worker_name, remote, files=FILES)
+    project = RecordingBoard(identity.worker_name, remote, files=FILES)
+    config = dataclasses.replace(config, project_id="attendance")
+    now = [1000.0]
+    adapter = relay.ProblemBoardHostRelayAdapter(
+        config=config, field=field, client=own,
+        project_clients={PROJECT_REF: project} if project_card else {},
+        project_profiles={PROJECT_REF: "p-further"},
+        **({"monotonic": lambda: now[0]} if clock else {}),
+    )
+    adapter._clock = now  # noqa: SLF001 - the test's clock
+    return adapter, own, project
+
+
+def _settle(adapter, own, project):
+    asyncio.run(adapter.poll_attendances_once())
+    asyncio.run(adapter.poll_attendances_once())
+    own.reset()
+    project.reset()
+
+
+def test_each_scope_is_pulled_again_periodically_not_only_once_per_connection(tmp_path, monkeypatch, caplog):
+    """W1116 safety net: a wake that reached another session (or a socket that lost it without reconnecting)
+    is found by the next periodic pull; before this the scope was pulled only on a new connection."""
+
+    adapter, own, project = _two_card_world(tmp_path, monkeypatch, clock=True)
+    _settle(adapter, own, project)
+    asyncio.run(adapter.poll_attendances_once())
+    assert own.pulls() == [] and project.pulls() == [], "nothing is pulled again before the interval"
+    caplog.set_level(logging.INFO, logger=relay.logger.name)
+    adapter._clock[0] += relay.SCOPE_REPULL_SECONDS  # noqa: SLF001
+    asyncio.run(adapter.poll_attendances_once())
+    assert [p.get("project_ref") for p in own.pulls()] == [""], "the direct scope, with the own Card"
+    assert [p.get("project_ref") for p in project.pulls()] == [PROJECT_REF], "the further scope, with its Card"
+    pulled = [r.getMessage() for r in caplog.records if "scope pulled" in r.getMessage()]
+    assert sorted(pulled) == sorted([
+        f"Problem Board relay scope pulled worker_name={adapter.config.worker_name} project=direct reason=periodic "
+        "controls_materialized=0",
+        f"Problem Board relay scope pulled worker_name={adapter.config.worker_name} project={PROJECT_REF} "
+        "reason=periodic controls_materialized=0",
+    ])
+
+
+def test_a_further_project_wake_lost_to_another_session_is_still_claimed_by_the_periodic_pull(tmp_path, monkeypatch):
+    adapter, own, project = _two_card_world(tmp_path, monkeypatch, clock=True)
+    _settle(adapter, own, project)
+    own.push(PROJECT_REF, CONTROL_REF)  # the old board's target: no hook there for this project
+    assert own.pulls() == [] and project.pulls() == []
+    adapter._clock[0] += relay.SCOPE_REPULL_SECONDS  # noqa: SLF001
+    asyncio.run(adapter.poll_attendances_once())
+    assert [p.get("project_ref") for p in project.pulls()] == [PROJECT_REF]
+
+
+def test_a_further_project_whose_card_is_missing_is_skipped_never_served_with_the_own_card(tmp_path, monkeypatch,
+                                                                                          caplog):
+    adapter, own, _project = _two_card_world(tmp_path, monkeypatch, project_card=False)
+    caplog.set_level(logging.INFO, logger=relay.logger.name)
+    asyncio.run(adapter.poll_attendances_once())
+    asyncio.run(adapter.poll_attendances_once())
+    asyncio.run(adapter.poll_attendances_once())
+    for name, payload in own.actions:
+        assert payload.get("project_ref") != PROJECT_REF, (name, "a further project went out on the own Card")
+    skipped = [r.getMessage() for r in caplog.records if "project skipped" in r.getMessage()]
+    assert skipped == [f"Problem Board relay project skipped worker_name={adapter.config.worker_name} "
+                       f"project={PROJECT_REF} code=work_relay_project_card_unavailable step=attendance"]
+
+
+def test_a_project_without_a_profile_keeps_the_own_card(tmp_path, monkeypatch):
+    identity, field, config, _workspace = _host(tmp_path, monkeypatch)
+    adapter = relay.ProblemBoardHostRelayAdapter(
+        config=dataclasses.replace(config, project_id="attendance"), field=field, client=SimpleNamespace())
+    assert adapter._project_client(PROJECT_ID) is adapter.client  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_a_missing_further_card_is_retried_in_the_live_session_on_a_backoff(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=relay.logger.name)
+    supervisor = relay.ProblemBoardRelaySupervisor.__new__(relay.ProblemBoardRelaySupervisor)
+    attempts: list[str] = []
+    outcomes = iter([False, True])
+
+    async def open_project_clients(host, channel, stack, *, replacement_epoch):
+        [ref] = channel.project_profiles
+        attempts.append(ref)
+        return {ref: "the-project-client"} if next(outcomes) else {}
+
+    supervisor._open_project_clients = open_project_clients  # noqa: SLF001
+    from project_board.client.relay_channel_status import ChannelStatusBook
+
+    supervisor._channel_status = book = ChannelStatusBook(clock=lambda: 0.0)  # noqa: SLF001
+    clock = [1000.0]
+    monkeypatch.setattr(relay.time, "monotonic", lambda: clock[0])
+    channel = SimpleNamespace(worker_name="w", project_profiles={PROJECT_REF: "p-further"})
+    adapter = SimpleNamespace(project_clients={})
+    session = SimpleNamespace(project_clients={}, adapter=adapter, stack=None, replacement_epoch=1)
+    host = SimpleNamespace()
+    replace = relay.replace
+    monkeypatch.setattr(relay, "replace", lambda obj, **changes: SimpleNamespace(**{**vars(obj), **changes}))
+
+    await supervisor._repair_project_clients(host, channel, session)  # noqa: SLF001 - the open failure counts once
+    assert attempts == []
+    clock[0] += relay.PROJECT_CARD_RETRY_SECONDS[0]
+    await supervisor._repair_project_clients(host, channel, session)  # noqa: SLF001 - fails: waits longer
+    assert attempts == [PROJECT_REF] and session.project_clients == {}
+    assert book.take_snapshot()["channels"]["w"]["project_cards_unavailable"] == [PROJECT_REF]
+    clock[0] += relay.PROJECT_CARD_RETRY_SECONDS[0]
+    await supervisor._repair_project_clients(host, channel, session)  # noqa: SLF001 - not due yet
+    assert attempts == [PROJECT_REF]
+    clock[0] += relay.PROJECT_CARD_RETRY_SECONDS[1]
+    await supervisor._repair_project_clients(host, channel, session)  # noqa: SLF001
+    assert session.project_clients == {PROJECT_REF: "the-project-client"} == adapter.project_clients
+    assert any("code=work_relay_project_card_reconnected" in r.getMessage() for r in caplog.records)
+    assert book.take_snapshot()["channels"]["w"]["project_cards_unavailable"] == []
+    monkeypatch.setattr(relay, "replace", replace)
+
+
+def test_every_channel_poll_repairs_missing_further_cards_after_its_session_is_settled():
+    """The retry runs on each poll of a live session, after the session is opened or kept, before it is used."""
+
+    import inspect
+
+    source = inspect.getsource(relay.ProblemBoardRelaySupervisor._poll_channel)  # noqa: SLF001
+    repair = source.index("await self._repair_project_clients(host, channel, session)")
+    assert source.index("session = await self._open_session(host, channel)") < repair
+    assert repair < source.index("A socket the client is reconnecting on its own")
+
+
+def test_the_status_book_records_unavailable_project_cards_and_their_return(tmp_path):
+    from project_board.client.relay_channel_status import ChannelStatusBook, channel_status, write_channel_status
+
+    book = ChannelStatusBook(clock=lambda: 0.0)
+    book.note_project_cards_unavailable("w", [PROJECT_REF])
+    write_channel_status(tmp_path / "host.json", book.take_snapshot())
+    assert channel_status(tmp_path / "host.json", "w")["project_cards_unavailable"] == [PROJECT_REF]
+    book.note_project_cards_unavailable("w", [])
+    assert book._changed  # noqa: SLF001 - the return is written too
+    write_channel_status(tmp_path / "host.json", book.take_snapshot())
+    assert channel_status(tmp_path / "host.json", "w")["project_cards_unavailable"] == []
+
+
+def test_pb_status_names_a_further_project_whose_card_is_not_connected():
+    from project_board.client.render import _render_first_run_status
+
+    lines = _render_first_run_status({  # noqa: SLF001
+        "schema": "problem-board.first-run-status.v1", "state": "session_attending",
+        "session": {"alias": "a", "worker_name": "w", "channel_state": "active",
+                    "attended_project_refs": ["work:project:one", PROJECT_REF],
+                    "project_cards_unavailable": [PROJECT_REF]},
+        "next": {"step": "none"}, "machine": {}})
+    assert (f"project card: {PROJECT_REF} · not connected (work_relay_project_card_unavailable) · "
+            "its mail waits on the board; the relay retries it") in lines
+
+
+def test_pb_status_reads_the_unavailable_project_cards_for_an_active_channel():
+    import inspect
+
+    from project_board.client import first_run
+
+    source = inspect.getsource(first_run.first_run_status)
+    active = source.index('if session.get("channel_state") == CHANNEL_ACTIVE:')
+    reads = source.index('.get("project_cards_unavailable")')
+    assert active < reads < source.index('session["project_cards_unavailable"] = unavailable')
+
+
+def test_receive_says_a_further_project_has_no_connected_card():
+    from project_board.client.render import _render_receive
+
+    lines = _render_receive({"delivery": {"item_count": 0}, "items": [], "acquired_leases": [],  # noqa: SLF001
+                             "active_leases": {"total_held_count": 0},
+                             "project_cards_unavailable": [PROJECT_REF]}, [])
+    assert (f"NOTE: project {PROJECT_REF} has no connected Card on this machine "
+            "(work_relay_project_card_unavailable); its mail waits on the board until the relay connects it.") in lines
+
+
+def test_receive_attaches_the_relays_unavailable_project_cards():
+    import inspect
+
+    from project_board.client import cli
+
+    source = inspect.getsource(cli)
+    receive = source.index('if args.worker_command == "receive":')
+    attach = source.index('received = {**received, "project_cards_unavailable": unavailable}', receive)
+    assert attach < source.index("return _with_project_files_signals(received, config, field, identity)", receive)

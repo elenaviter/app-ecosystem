@@ -2793,11 +2793,37 @@ class ProblemBoardHostRelayAdapter:
         generation = getattr(self.client, "connection_generation", None)
         if type(generation) is not int or generation < 1:
             return True, None
-        return self._caught_up_generations().get(scope) != generation, generation
+        if self._caught_up_generations().get(scope) != generation:
+            return True, generation
+        # W1116: a wake the board sent to another session, or one a socket lost without reconnecting, is found by
+        # the next periodic pull, never after hours of silence.
+        pulled = self._scope_pulled_at().get(scope)
+        return pulled is None or self._monotonic() - pulled >= SCOPE_REPULL_SECONDS, generation
 
-    def _record_caught_up(self, scope: str, generation: int | None) -> None:
+    def _record_caught_up(self, scope: str, generation: int | None,
+                          controls: Mapping[str, Any] | None = None) -> None:
+        reason = "connection"
         if generation is not None:
-            self._caught_up_generations()[scope] = generation
+            caught = self._caught_up_generations()
+            reason = "periodic" if caught.get(scope) == generation else "connection"
+            caught[scope] = generation
+            self._scope_pulled_at()[scope] = self._monotonic()
+        logger.info(
+            "Problem Board relay scope pulled worker_name=%s project=%s reason=%s controls_materialized=%s",
+            self.config.worker_name, scope or "direct", reason,
+            (controls or {}).get("controls_materialized", 0),
+        )
+
+    def _scope_pulled_at(self) -> dict[str, float]:
+        # On the client, like the caught-up generations: project adapters are rebuilt every discovery turn.
+        pulled = getattr(self.client, "_problem_board_pulled_at", None)
+        if pulled is None:
+            pulled = {}
+            try:
+                setattr(self.client, "_problem_board_pulled_at", pulled)
+            except AttributeError:
+                pulled = self.__dict__.setdefault("_problem_board_pulled_at", {})
+        return pulled
 
     def _caught_up_generations(self) -> dict[str, int]:
         # On the client, like the pull locks: project adapters are rebuilt every discovery turn.
@@ -5566,7 +5592,7 @@ class ProblemBoardHostRelayAdapter:
             ):
                 async with self._pull_lock():
                     controls = await self._pull_controls()
-            self._record_caught_up(scope, generation)
+            self._record_caught_up(scope, generation, controls)
         await run_off_loop(self._report_dead_notification_path, executor=self._store_thread())
         outbox = await self._flush_outbox()
         return {
@@ -6037,6 +6063,24 @@ class ProblemBoardHostRelayAdapter:
             extra_capabilities=self._extra_capabilities,
         )
 
+    def _note_project_card_missing(self, project_ref: str, *, missing: bool) -> None:
+        """Log once when a further project starts and stops being skipped for want of its own Card (W1116)."""
+
+        skipped = self.__dict__.setdefault("_card_missing_projects", set())
+        if missing and project_ref not in skipped:
+            skipped.add(project_ref)
+            logger.warning(
+                "Problem Board relay project skipped worker_name=%s project=%s code=work_relay_project_card_unavailable "
+                "step=attendance",
+                self.config.worker_name, project_ref,
+            )
+        elif not missing and project_ref in skipped:
+            skipped.discard(project_ref)
+            logger.info(
+                "Problem Board relay project served again worker_name=%s project=%s code=work_relay_project_card_reconnected",
+                self.config.worker_name, project_ref,
+            )
+
     def _project_client(self, project_id: str) -> ControlClient:
         """The client of this project's own Card, else the agent's own (W1060).
 
@@ -6046,7 +6090,18 @@ class ProblemBoardHostRelayAdapter:
 
         project = str(project_id or "")
         ref = project if project.startswith(PROJECT_REF_PREFIX) else PROJECT_REF_PREFIX + project
-        return self.project_clients.get(ref, self.client)
+        if ref in self.project_clients:
+            return self.project_clients[ref]
+        if ref in self.project_profiles:
+            # W1116: a further project whose own Card is not connected is never served with the agent's own Card
+            # (the board refuses it, work_worker_card_not_bound, and its mail is never pulled).
+            raise DomainError(
+                "work_relay_project_card_unavailable",
+                "This project's own Card is not connected now; the relay retries it and serves the project then.",
+                status=503,
+                details={"project_ref": ref, "step": "attendance"},
+            )
+        return self.client
 
     async def _report_project_attendance(self, observed: Sequence[Mapping[str, Any]]) -> None:
         """Tell the supervisor the board's authoritative attendance (W1060 R1); a cached snapshot is not."""
@@ -6114,7 +6169,7 @@ class ProblemBoardHostRelayAdapter:
             ):
                 async with self._pull_lock():
                     direct_controls = await self._pull_controls(project_ref="")
-            self._record_caught_up("", generation)
+            self._record_caught_up("", generation, direct_controls)
         attendances = [
             dict(item)
             for item in self._attendance_cache.get("items") or []
@@ -6125,7 +6180,14 @@ class ProblemBoardHostRelayAdapter:
             parsed = parse_ref(str(attendance["project_ref"]))
             if parsed.kind != "project":
                 continue
-            adapter = self._attended_project_adapter(parsed.object_id)
+            try:
+                adapter = self._attended_project_adapter(parsed.object_id)
+            except DomainError as exc:
+                if exc.code != "work_relay_project_card_unavailable":
+                    raise
+                self._note_project_card_missing(str(attendance["project_ref"]), missing=True)
+                continue
+            self._note_project_card_missing(str(attendance["project_ref"]), missing=False)
             project = await adapter._poll_project_once(agent_sessions=sessions)
             if project.get("attendance") == "linked":
                 projects.append(project)
@@ -6433,6 +6495,12 @@ class _ChannelSession:
             await self.adapter.aclose()
         finally:
             await self.stack.aclose()
+
+
+# W1116: every scope is pulled again at least this often, besides once per connection (W875 B3).
+SCOPE_REPULL_SECONDS = 180.0
+# W1116: how long a further project's Card waits between retries inside a live session.
+PROJECT_CARD_RETRY_SECONDS = (30.0, 60.0, 120.0, 300.0, 600.0)
 
 
 def _transport_retained(session: Any) -> bool:
@@ -7613,6 +7681,59 @@ class ProblemBoardRelaySupervisor:
                 continue
             stack.push_async_callback(own_stack.aclose)
         return clients
+
+    async def _repair_project_clients(
+        self, host: HostRelayConfig, channel: WorkerChannelConfig, session: "_ChannelSession",
+    ) -> None:
+        """Open, inside the live session, each further project Card that failed when the session opened (W1116).
+
+        Before this a Card that failed once (01:35Z, oauth_challenge_not_advertised during a platform restart)
+        stayed missing until the relay restarted. Each missing Card is retried on a backoff, never touching the
+        agent's own channel; an opened one joins the session's and the adapter's project clients, and every
+        attempt is logged with its code.
+        """
+
+        profiles = dict(getattr(channel, "project_profiles", None) or {})
+        clients = getattr(session, "project_clients", None)
+        if clients is None:
+            return
+        if not profiles:
+            book = getattr(self, "_channel_status", None)
+            if book is not None:
+                book.note_project_cards_unavailable(channel.worker_name, [])
+            return
+        missing = sorted(ref for ref in profiles if ref not in clients)
+        retries = self.__dict__.setdefault("_project_card_retries", {}).setdefault(channel.worker_name, {})
+        for ref in list(retries):
+            if ref not in missing:
+                retries.pop(ref, None)
+        now = time.monotonic()
+        for ref in missing:
+            due, attempt = retries.get(ref, (now + PROJECT_CARD_RETRY_SECONDS[0], 0))
+            if ref not in retries:
+                retries[ref] = (due, attempt)  # the failure at open is the first attempt
+            if now < due:
+                continue
+            opened = await self._open_project_clients(
+                host, replace(channel, project_profiles={ref: profiles[ref]}), session.stack,
+                replacement_epoch=session.replacement_epoch,
+            )
+            if ref in opened:
+                clients[ref] = opened[ref]  # type: ignore[index]
+                getattr(session.adapter, "project_clients", {})[ref] = opened[ref]
+                retries.pop(ref, None)
+                logger.info(
+                    "Problem Board project Card reconnected worker=%s project=%s code=work_relay_project_card_reconnected "
+                    "attempt=%d",
+                    channel.worker_name, ref, attempt + 1,
+                )
+            else:
+                delay = PROJECT_CARD_RETRY_SECONDS[min(attempt + 1, len(PROJECT_CARD_RETRY_SECONDS) - 1)]
+                retries[ref] = (now + delay, attempt + 1)
+        book = getattr(self, "_channel_status", None)
+        if book is not None:
+            book.note_project_cards_unavailable(
+                channel.worker_name, [ref for ref in profiles if ref not in clients])
 
     def _observe_project_attendance(self, channel: WorkerChannelConfig, attending: Sequence[str]) -> list[str]:
         """Forget the profile of a further project the agent left (W1060 R1); the session then reopens."""
@@ -8955,6 +9076,8 @@ class ProblemBoardRelaySupervisor:
                     status=503,
                     details={"worker_name": channel.worker_name},
                 )
+        # W1116: a further project's Card that failed to open is retried inside the live session.
+        await self._repair_project_clients(host, channel, session)
         # A socket the client is reconnecting on its own is given its grace
         # before anything is asked of it. When the grace expires the drain and
         # the poll below fail as they always did, and the cycle records the

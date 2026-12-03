@@ -26,6 +26,7 @@ from .host_config import (
     resolve_host_config_path,
 )
 from .io import read_json
+from .relay_channel_status import channel_status
 from .relay_pacing import channel_pending_refusal, channel_reconnect_state
 from .relay_source import describe_source
 from .relay_service import CLIENT_SOURCE_PATHS
@@ -333,6 +334,11 @@ def first_run_status(
                 if reconnect.get("state") != "degraded":
                     session["channel_state"] = "reconnecting"
                 session["connection"] = reconnect
+            # W1116: a further project whose own Card the relay cannot connect gets no mail; say so.
+            unavailable = list((channel_status(config_path, identity.worker_name) or {})
+                               .get("project_cards_unavailable") or [])
+            if unavailable:
+                session["project_cards_unavailable"] = unavailable
 
     if loaded is None or not relay.get("installed"):
         state = MACHINE_NOT_CONFIGURED
