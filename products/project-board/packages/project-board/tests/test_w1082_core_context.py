@@ -304,3 +304,210 @@ def test_declared_owners_are_shown_as_declared(world):
     _block(world, lambda: _snapshot(world))
     text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
     assert "- `route-work` (owner `coordinator`; linked as `.claude/skills/route-work`)" in text
+
+
+# Review of #1065 (changes requested at d3c9e740).
+
+
+def test_a_clone_that_predates_the_core_folder_is_read_through_the_context_path(tmp_path, monkeypatch):
+    """Finding 1: the clone is the local prerequisite; the verified remote resolves the Core folder."""
+
+    remote = tmp_path / "remote.git"
+    _git("init", "-q", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+    seed = tmp_path / "seed"
+    _git("clone", "-q", str(remote), str(seed), cwd=tmp_path)
+    _git("checkout", "-q", "-b", "main", cwd=seed)
+    _commit(seed, {"README.md": "apps\n"}, "before the Core")
+    workspace = tmp_path / "alias"
+    workspace.mkdir()
+    clone = workspace / "apps"
+    _git("clone", "-q", str(remote), str(clone), cwd=tmp_path)
+    _git("remote", "set-url", "origin", HTTPS, cwd=clone)
+    _git("config", f"url.{remote}.insteadOf", HTTPS, cwd=clone)
+    monkeypatch.setattr(cv, "GIT_ALLOWED_PROTOCOLS", "https:file")
+    monkeypatch.setattr(cv, "TEST_REWRITE_TARGETS", frozenset({str(remote)}))
+    newest = _commit(seed, {"projects/demo/data/wiki/project/instructions.md": INSTRUCTIONS}, "the Core")
+    assert not (clone / "projects").exists()
+    world = SimpleNamespace(workspace=workspace, clone=clone)
+    state = _project_files_block(
+        str(workspace), CLAUDE, "demo", {"known": True, "files": [], "files_revision": 0, "goal": ""},
+        knowledge=_knowledge(), knowledge_fields={"knowledge_state": "missing"},
+        core_context=lambda: _snapshot(world))
+    assert state["state"] == "written" and "code" not in state
+    text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert f"Read at commit `{newest}`" in text and "/data/wiki/project/instructions.md" in text
+
+
+def test_a_local_view_write_failure_after_a_success_is_coded_and_removes_the_links(world, monkeypatch, caplog):
+    """Finding 2: a filesystem failure publishing the view fails as visibly as a Git refusal, links included."""
+
+    import logging
+
+    _block(world, lambda: _snapshot(world))
+    assert _link(world).is_symlink()
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(cv, "_mark_current", denied)
+    caplog.set_level(logging.WARNING)
+    state = _block(world, lambda: _snapshot(world))
+    assert state["code"] == "core_view_snapshot_failed"
+    text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "core_view_snapshot_failed" in text and "PermissionError" in text and "Read first" not in text
+    assert not _link(world).is_symlink()
+    assert any("step=publish code=core_view_snapshot_failed project=demo" in r.getMessage() for r in caplog.records)
+
+
+def test_skill_links_that_cannot_be_written_are_reported(world, monkeypatch):
+    from project_board.client import core_skills
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(core_skills, "ensure_skill_links", denied)
+    _block(world, lambda: _snapshot(world))
+    text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "not linked (skill_links_failed)" in text and not _link(world).is_symlink()
+
+
+def test_a_block_that_cannot_be_written_is_reported_and_leaves_no_links(world, monkeypatch):
+    from project_board.client import workspace_instructions
+
+    _block(world, lambda: _snapshot(world))
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(workspace_instructions, "ensure_project_files_block", denied)
+    state = _block(world, lambda: _snapshot(world))
+    assert state["state"] == "not_written" and state["code"] == "core_block_not_written"
+    assert not _link(world).is_symlink()
+
+
+def test_a_cancelled_read_leaves_no_partial_view(world, monkeypatch):
+    """Finding 3: the build and its cleanup run in one worker, so cancelling the read cannot strand a partial
+    folder, even when the extraction is still writing after the cancel."""
+
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow(archive, target):
+        started.set()
+        release.wait(10)
+        (target / "partial.txt").write_text("half\n", encoding="utf-8")
+        raise OSError("extraction failed after the cancel")
+
+    monkeypatch.setattr(cv, "_extract", slow)
+
+    async def main():
+        task = asyncio.create_task(cv.context_snapshot(
+            clone=world.clone, core_path="projects/demo", state_root=world.workspace / ".pb", project_id="demo",
+            expected_repository=REPOSITORY))
+        assert await asyncio.to_thread(started.wait, 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+
+    asyncio.run(main())   # returns once the default executor's worker has finished
+    project_state = world.workspace / ".pb" / "context" / "demo"
+    leftovers = [entry.name for entry in project_state.iterdir() if entry.is_dir()]
+    assert leftovers == [] and not (project_state / "current").exists()
+
+
+def test_publication_is_under_the_projects_lock(world, monkeypatch):
+    """Finding 3: overlapping reads serialize marking and pruning; the lock is held while the marker moves."""
+
+    import fcntl
+
+    held = []
+    real = cv._mark_current
+
+    def probe(project_state, key):
+        with open(project_state / ".lock", "a+b") as other:
+            try:
+                fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held.append(True)
+            else:
+                fcntl.flock(other.fileno(), fcntl.LOCK_UN)
+                held.append(False)
+        real(project_state, key)
+
+    monkeypatch.setattr(cv, "_mark_current", probe)
+    _snapshot(world)
+    assert held == [True]
+
+
+def test_a_location_changed_during_the_read_is_never_published(world):
+    """Finding 3: the card's location must still apply before the view is published."""
+
+    first = _snapshot(world)
+    _commit(world.seed, {"projects/demo/data/wiki/project/rules.md": "---\nsummary: v2\n---\n"}, "rules v2")
+    with pytest.raises(cv.CoreViewError) as refused:
+        asyncio.run(cv.context_snapshot(clone=world.clone, core_path="projects/demo",
+                                        state_root=world.workspace / ".pb", project_id="demo",
+                                        expected_repository=REPOSITORY, still_applies=lambda: False))
+    assert refused.value.code == "core_view_location_changed" and refused.value.step == "publish"
+    current = (world.workspace / ".pb" / "context" / "demo" / "current").read_text(encoding="utf-8").strip()
+    assert current == first.view_root.name
+
+
+def test_the_resolver_checks_the_cards_location_before_publishing(world, monkeypatch):
+    class _Session:
+        def __init__(self, args):
+            pass
+
+        def token(self, repository):
+            return SimpleNamespace(token="t0k")
+
+    monkeypatch.setattr(cli, "_GitHubKeySession", _Session)
+    moved = SimpleNamespace(read_project_knowledge=lambda project_id: {"location": "git:apps/projects/other"},
+                            read_project_repositories=lambda project_id: {"repositories": [{"alias": "apps",
+                                                                                             "url": HTTPS}]})
+    resolver = _core_context_resolver(SimpleNamespace(), str(world.workspace), "demo", _knowledge(),
+                                      [{"alias": "apps", "url": HTTPS}], field=moved)
+    with pytest.raises(cv.CoreViewError) as refused:
+        resolver()
+    assert refused.value.code == "core_view_location_changed"
+
+
+def test_the_workspace_guards_come_before_any_skill_change(world):
+    """Finding 4: a workspace pb must not change gets no link written or removed."""
+
+    _block(world, lambda: _snapshot(world))
+    assert _link(world).is_symlink()
+    calls = []
+    state = _project_files_block(
+        str(world.workspace), SimpleNamespace(runtime_kind="claude-code", worker_alias="someone-else"), "demo",
+        {"known": True, "files": [], "files_revision": 5, "goal": ""}, knowledge=_knowledge(),
+        knowledge_fields={"knowledge_state": "present"}, core_context=lambda: calls.append(1))
+    assert state["state"] == "workspace_is_not_an_alias_folder" and calls == []
+    assert _link(world).is_symlink()   # untouched
+    _git("init", "-q", str(world.workspace), cwd=world.workspace)   # the workspace is a Git worktree now
+    state = _block(world, lambda: calls.append(1))
+    assert state["state"] not in ("written", "unchanged") and calls == [] and _link(world).is_symlink()
+
+
+def test_a_skill_folder_symlinked_out_of_the_workspace_is_never_written(world, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (world.workspace / ".claude").symlink_to(outside, target_is_directory=True)
+    _block(world, lambda: _snapshot(world))
+    assert list(outside.iterdir()) == []
+    text = (world.workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "not linked (skill_dir_outside_workspace)" in text
+
+
+def test_experiment_settings_are_read_from_data_project_yaml(tmp_path):
+    """Review of #1065: the experiments check reads the current layout's settings (and says it reads the checkout)."""
+
+    from project_board.client.experiment_settings import _settings
+
+    project = tmp_path / "alias" / "apps" / "projects" / "demo"
+    (project / "data").mkdir(parents=True)
+    (project / "data" / "project.yaml").write_text("experiments:\n  root: data/experiments\n", encoding="utf-8")
+    state, experiments = _settings(str(tmp_path / "alias"), _knowledge())
+    assert state == "present" and experiments.get("root") == "data/experiments"

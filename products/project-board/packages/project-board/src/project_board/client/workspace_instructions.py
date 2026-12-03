@@ -187,6 +187,19 @@ def _block(marker: str, body: str) -> str:
     return f"{BEGIN} {marker} -->\n{body}\n{END}"
 
 
+def workspace_refusal(workspace: str | Path, alias: str) -> str:
+    """Why pb must not change this workspace's managed files, or "" (the alias-folder and Git-worktree guards).
+
+    Review of #1065: checked before pb changes anything in the workspace, skill links included.
+    """
+
+    root = Path(workspace)
+    # W1060: the agent's own folder, or one project's folder directly inside it.
+    if not alias or (root.name != alias and root.parent.name != alias):
+        return "workspace_is_not_an_alias_folder"
+    return _git_refusal(root)
+
+
 def ensure_project_files_block(
     workspace: str | Path, *, alias: str, runtime_kind: str, project_id: str, files_revision: int,
     files: Iterable[Mapping[str, Any]], body: str | None = None, knowledge_revision: int | None = None,

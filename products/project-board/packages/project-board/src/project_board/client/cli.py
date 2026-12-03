@@ -8574,11 +8574,15 @@ def _worker_project_context(
         files_fields.update(experiments_check(
             workspace, knowledge=knowledge, files=files.get("files") or [],
             repositories=field.read_project_repositories(parsed.object_id).get("repositories") or [], team=team))
+        # Review of #1065: these describe this host's checkout (where its experiments run), not the Core's view at
+        # the default branch commit; the output says so.
+        files_fields["experiments_settings_source"] = "checkout"
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
     rules = (_project_files_block(
         workspace, channel, parsed.object_id, files, knowledge=knowledge, knowledge_fields=files_fields,
         core_context=(_core_context_resolver(args, workspace, parsed.object_id, knowledge,
-                                             repositories.get("repositories") or []) if args is not None else None),
+                                             repositories.get("repositories") or [], field=field)
+                      if args is not None else None),
     ) if on_host else {})
     if files.get("known"):
         card_fields: dict[str, Any] = {"project_card": "known", "project_goal": files["goal"]}
@@ -8746,7 +8750,8 @@ _PACKAGE_ABSENT_REASONS = {
 
 
 def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge: Mapping[str, Any],
-                           repositories: Iterable[Mapping[str, Any]]) -> Callable[[], Any] | None:
+                           repositories: Iterable[Mapping[str, Any]],
+                           field: Any = None) -> Callable[[], Any] | None:
     """W1082 track B: how ``pb worker context`` reads the Core's context view, or None for a non-git location.
 
     The console's resolver (``relay_core_view.context_snapshot``: the HTTPS origin the card lists, its default
@@ -8765,6 +8770,20 @@ def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge
     alias, core_path = local.parts[0], str(PurePosixPath(*local.parts[1:]))
     listed = next((str(row.get("url") or "") for row in repositories if str(row.get("alias") or "") == alias), "")
     repository = github_repository(listed)
+    location = str(knowledge.get("location") or "").strip()
+
+    def still_applies() -> bool:
+        """Review of #1065: the card's location and repository are still the ones this view was read for."""
+
+        if field is None:
+            return True
+        try:
+            now = str((field.read_project_knowledge(project_id) or {}).get("location") or "").strip()
+            rows = field.read_project_repositories(project_id).get("repositories") or []
+        except Exception:  # noqa: BLE001 - an unreadable card is not a confirmation
+            return False
+        url = next((str(row.get("url") or "") for row in rows if str(row.get("alias") or "") == alias), "")
+        return now == location and url == listed
 
     async def token() -> str:
         try:
@@ -8780,9 +8799,113 @@ def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge
     def resolve() -> Any:
         return asyncio.run(context_snapshot(
             clone=Path(workspace) / alias, core_path=core_path, state_root=Path(workspace) / ".pb",
-            project_id=project_id, token=token if repository else None, expected_repository=repository))
+            project_id=project_id, token=token if repository else None, expected_repository=repository,
+            still_applies=still_applies))
 
     return resolve
+
+
+def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: str, files: Mapping[str, Any],
+                knowledge: Mapping[str, Any], knowledge_fields: Mapping[str, Any], location: str,
+                core_context: Callable[[], Any] | None) -> dict[str, Any]:
+    """W1082 track B: the block (and skill links) of a project whose files are in a ``git:`` Core.
+
+    The Core is read at its default branch's newest commit, never from this clone's working tree. Every failure,
+    a Git refusal or a local write, is written into the block with its code and logged, and pb's skill links go
+    with it; nothing falls back. The caller has checked the workspace guards and holds the publish lock.
+    """
+
+    from dataclasses import replace as _replace
+
+    from .core_skills import SkillLinks, core_skills, ensure_skill_links, remove_skill_links, render_skills
+    from .project_area import read_area_at
+    from .relay_core_view import CoreViewError
+    from .workspace_instructions import (
+        ensure_project_files_block, render_package_absent_body, render_package_body,
+        render_package_uninitialized_body,
+    )
+
+    log = logging.getLogger(__name__)
+    state_name = str(knowledge_fields.get("knowledge_state") or "missing")
+    code, step, skills_linked, view = "", "context", False, None
+    if state_name == "unset":
+        # No Core configured: no block, as with no files at all.
+        body = ""
+    elif state_name in ("present", "missing"):
+        # "missing": this clone predates the Core folder; the verified remote resolves it (review of #1065).
+        try:
+            if core_context is None:
+                raise CoreViewError("core_view_context_unresolved",
+                                    "This pb cannot resolve the Core's commit here.", step="context")
+            view = core_context()
+        except CoreViewError as exc:
+            code, step = exc.code, exc.step
+            body = render_package_absent_body(location=location, state="snapshot", code=code, reason=exc.reason)
+        except OSError as exc:
+            # Review of #1065: a local write of the view fails as visibly as a Git refusal.
+            code, step = "core_view_snapshot_failed", "publish"
+            body = render_package_absent_body(
+                location=location, state="snapshot", code=code,
+                reason=f"this machine could not write the Core's context view ({type(exc).__name__}).")
+        if view is not None:
+            local_root = PurePosixPath(os.path.relpath(view.data_root, workspace))
+            area = read_area_at(view.data_root, local_root)
+            if area is not None:
+                # B3/B4: skills get their own section, each with its owner, linked where this runtime discovers
+                # skills; they leave the further-files list.
+                skills = core_skills(view.data_root, Path(workspace))
+                try:
+                    links = ensure_skill_links(workspace, runtime_kind, skills)
+                    skills_linked = True
+                except OSError as exc:
+                    links = SkillLinks(skills=skills, refused=[(skill.name, "skill_links_failed") for skill in skills])
+                    log.warning("pb worker context step=skills code=skill_links_failed project=%s location=%s "
+                                "error=%s", project_id, location, type(exc).__name__)
+                area = _replace(area, further=tuple(item for item in area.further
+                                                    if item.path.parts[:1] != ("skills",)))
+                body = "\n".join([render_package_body(area, runtime_kind, location=location,
+                                                       commit=view.commit, branch=view.branch),
+                                  *render_skills(links)])
+            else:
+                # A's contract (adopting-the-package.md, section 4): a configured Core without instructions is a
+                # visible coded failure whatever the card's files revision, so the agents never silently work
+                # without them; only an unset Core writes no block (the operator's "and in case of new project
+                # even NONE", 2026-10-13, for a project with nothing configured).
+                code = "core_instructions_missing" if view.data_root.is_dir() else "core_not_initialized"
+                body = render_package_uninitialized_body(location=location, code=code)
+    else:
+        code = "core_unreadable"
+        body = render_package_absent_body(
+            location=location, state=state_name, code=code,
+            reason=_PACKAGE_ABSENT_REASONS.get(state_name, "it is not readable from this host."))
+    if not skills_linked:
+        # No Core view was read (or its links failed): no pb skill link may outlive it.
+        try:
+            remove_skill_links(workspace)
+        except OSError as exc:
+            log.warning("pb worker context step=skills code=skill_links_not_removed project=%s location=%s "
+                        "error=%s", project_id, location, type(exc).__name__)
+    if code:
+        log.warning("pb worker context step=%s code=%s project=%s state=%s location=%s",
+                    step, code, project_id, state_name, location)
+    try:
+        state = ensure_project_files_block(
+            workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
+            files_revision=int(files.get("files_revision") or 0), files=[], body=body,
+            knowledge_revision=int(knowledge.get("knowledge_revision") or 0),
+        )
+    except OSError as exc:
+        # Review of #1065: the instructions could not be updated; say so, and leave no pb skill link behind.
+        log.warning("pb worker context step=block code=core_block_not_written project=%s location=%s error=%s",
+                    project_id, location, type(exc).__name__)
+        try:
+            remove_skill_links(workspace)
+        except OSError:
+            pass
+        return {"state": "not_written", "reason": type(exc).__name__, "code": "core_block_not_written",
+                "source": "package"}
+    result = {key: state[key] for key in ("state", "written") if key in state} | {"source": "package"}
+    return result | ({"code": code} if code else {})
 
 
 def _project_files_block(workspace: str, channel: Any, project_id: str, files: Mapping[str, Any], *,
@@ -8800,16 +8923,10 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
     fallback to the card: a migrated card has nothing left to fall back to.
     """
 
-    from dataclasses import replace as _replace
-
-    from .core_skills import core_skills, ensure_skill_links, remove_skill_links, render_skills
-    from .project_area import read_area_at
+    from .core_skills import remove_skill_links
     from .project_files import listed_file
-    from .relay_core_view import CoreViewError
-    from .workspace_instructions import (
-        ensure_project_files_block, remove_legacy_rules, render_package_absent_body, render_package_body,
-        render_package_uninitialized_body,
-    )
+    from .relay_core_view import context_lock
+    from .workspace_instructions import ensure_project_files_block, remove_legacy_rules, workspace_refusal
 
     runtime_kind = str(getattr(channel, "runtime_kind", "") or "")
     alias = str(getattr(channel, "worker_alias", "") or "")
@@ -8826,64 +8943,19 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
         location = str((knowledge or {}).get("location") or "").strip() if (knowledge or {}).get("known") else ""
         # Only a git: package is read here; a host: location keeps the card's behaviour (amendment 1, F1).
         if not listed and location.startswith("git:"):
-            state_name = str((knowledge_fields or {}).get("knowledge_state") or "missing")
-            code, step, skills_linked = "", "context", False
-            if state_name == "unset":
-                # No Core configured: no block, as with no files at all.
-                body = ""
-            elif state_name == "present":
-                # W1082 track B: read the Core at its default branch's newest commit, never this clone's working
-                # tree; a refusal is shown with its code, with no fallback.
-                try:
-                    if core_context is None:
-                        raise CoreViewError("core_view_context_unresolved",
-                                            "This pb cannot resolve the Core's commit here.", step="context")
-                    view = core_context()
-                except CoreViewError as exc:
-                    code, step, view = exc.code, exc.step, None
-                    body = render_package_absent_body(location=location, state="snapshot", code=code,
-                                                      reason=exc.reason)
-                if view is not None:
-                    local_root = PurePosixPath(os.path.relpath(view.data_root, workspace))
-                    area = read_area_at(view.data_root, local_root)
-                    if area is not None:
-                        # W1082 B3/B4: skills get their own section, each with its owner, linked where this
-                        # runtime discovers skills; they leave the further-files list.
-                        links = ensure_skill_links(workspace, runtime_kind, core_skills(view.data_root,
-                                                                                        Path(workspace)))
-                        area = _replace(area, further=tuple(item for item in area.further
-                                                            if item.path.parts[:1] != ("skills",)))
-                        body = "\n".join([render_package_body(area, runtime_kind, location=location,
-                                                               commit=view.commit, branch=view.branch),
-                                          *render_skills(links)])
-                        skills_linked = True
-                    else:
-                        # A's contract (adopting-the-package.md, section 4): a configured Core without instructions
-                        # is a visible coded failure whatever the card's files revision, so the agents never
-                        # silently work without them; only an unset Core writes no block (the operator's "and in
-                        # case of new project even NONE", 2026-10-13, for a project with nothing configured).
-                        code = "core_instructions_missing" if view.data_root.is_dir() else "core_not_initialized"
-                        body = render_package_uninitialized_body(location=location, code=code)
-            else:
-                code = "core_unreadable"
-                body = render_package_absent_body(
-                    location=location, state=state_name, code=code,
-                    reason=_PACKAGE_ABSENT_REASONS.get(state_name, "it is not readable from this host."))
-            if not skills_linked:
-                # No Core view was read: no pb skill link may outlive it (never a stale retired skill).
-                remove_skill_links(workspace)
-            if code:
-                logging.getLogger(__name__).warning(
-                    "pb worker context step=%s code=%s project=%s state=%s location=%s",
-                    step, code, project_id, state_name, location)
-            state = ensure_project_files_block(
-                workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
-                files_revision=int(files.get("files_revision") or 0), files=[], body=body,
-                knowledge_revision=int((knowledge or {}).get("knowledge_revision") or 0),
-            )
-            return {key: state[key] for key in ("state", "written") if key in state} | {"source": "package"}
-        # The card's files, or no Core read: pb's links to Core skills go (W1082 B3).
-        remove_skill_links(workspace)
+            # Review of #1065: the workspace guards come before pb changes anything in it, skill links included.
+            refusal = workspace_refusal(workspace, alias)
+            if refusal:
+                return {"state": refusal, "written": [], "source": "package"}
+            with context_lock(Path(workspace) / ".pb" / "context" / ".publish.lock"):
+                # Overlapping context reads of this workspace publish one at a time (review of #1065).
+                return _core_block(
+                    workspace, runtime_kind=runtime_kind, alias=alias, project_id=project_id, files=files,
+                    knowledge=knowledge or {}, knowledge_fields=knowledge_fields or {}, location=location,
+                    core_context=core_context)
+        # The card's files, or no Core read: pb's links to Core skills go (W1082 B3), once the guards allow a change.
+        if not workspace_refusal(workspace, alias):
+            remove_skill_links(workspace)
         rows = [listed_file(workspace, row) for row in listed]
         state = ensure_project_files_block(
             workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,

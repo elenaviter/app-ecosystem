@@ -87,6 +87,19 @@ def core_skills(data_root: Path, workspace: Path) -> list[CoreSkill]:
     return found
 
 
+def _inside_workspace(workspace: Path, directory: Path) -> bool:
+    """Whether ``directory`` (existing or not) resolves inside ``workspace``, through any symlinked parent.
+
+    Review of #1065: a runtime skill folder that is a symlink out of the workspace is never written or cleaned.
+    """
+
+    try:
+        directory.resolve().relative_to(workspace.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 def _managed(link: Path, views: Path) -> bool:
     """A link pb made: a symlink whose target is inside the workspace's context views."""
 
@@ -107,6 +120,9 @@ def ensure_skill_links(workspace: str | Path, runtime_kind: str, skills: Iterabl
     result.skill_dir = str(relative)
     directory = workspace / relative
     views = Path(os.path.normpath(workspace / ".pb" / "context"))
+    if not _inside_workspace(workspace, directory):
+        result.refused.extend((skill.name, "skill_dir_outside_workspace") for skill in result.skills)
+        return result
     counts: dict[str, int] = {}
     for skill in result.skills:
         counts[skill.name] = counts.get(skill.name, 0) + 1
@@ -151,6 +167,8 @@ def remove_skill_links(workspace: str | Path) -> list[str]:
     removed: list[str] = []
     for relative in SKILL_DIRS.values():
         directory = workspace / relative
+        if not _inside_workspace(workspace, directory):
+            continue
         for entry in sorted(directory.iterdir()) if directory.is_dir() else []:
             if _managed(entry, views):
                 entry.unlink()

@@ -34,6 +34,8 @@ for that one read and hands the MCP ``tools/call`` result back unchanged with
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import fcntl
 import hashlib
 import importlib
 import io
@@ -750,14 +752,69 @@ def _mark_current(project_state: Path, key: str) -> None:
     os.replace(temporary, current)
 
 
+@contextlib.contextmanager
+def _locked(path: Path):
+    """An exclusive lock on ``path`` (a lock file), held by this process until the block ends."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+context_lock = _locked
+
+
+def _build_view(archive: bytes | None, project_state: Path, commit: str, target: Path) -> None:
+    """Extract one view and publish it by rename, with its cleanup in the same worker.
+
+    Review of #1065: the build runs entirely in this thread, so a cancelled read can never remove the build folder
+    while the extraction is still writing into it; the thread finishes, then removes what it did not publish.
+    """
+
+    building = Path(tempfile.mkdtemp(prefix=f".{commit[:12]}.", dir=project_state))
+    try:
+        if archive is not None:
+            _extract(archive, building)
+        (building / ".complete").write_text(commit + "\n", encoding="utf-8")
+        try:
+            os.rename(building, target)
+        except OSError:
+            if not (target / ".complete").is_file():
+                raise
+    finally:
+        shutil.rmtree(building, ignore_errors=True)
+
+
+def _publish_view(project_state: Path, key: str, still_applies: Callable[[], bool] | None) -> None:
+    """Make ``key`` the current view and prune, under the project's lock, once the read still applies.
+
+    Review of #1065: overlapping context reads serialize here, so the current and replaced markers never
+    interleave; and a Card location changed while the view was built is never published.
+    """
+
+    with _locked(project_state / ".lock"):
+        if still_applies is not None and not still_applies():
+            raise CoreViewError("core_view_location_changed",
+                                "The project's Core location changed during this read; run pb worker context again.",
+                                step="publish")
+        _mark_current(project_state, key)
+        _prune_context(project_state, key)
+
+
 async def context_snapshot(*, clone: Path, core_path: str, state_root: Path, project_id: str,
                            token: Callable[[], Awaitable[str]] | None = None,
-                           expected_repository: str = "") -> CoreContext:
+                           expected_repository: str = "",
+                           still_applies: Callable[[], bool] | None = None) -> CoreContext:
     """The agents' context view (W1082 track B): the Core's settings, project area and skills at the remote default
     branch's newest commit, through the same resolver as the console (:func:`_fetch_newest`).
 
     Every call resolves afresh, so a merge is read on the next ``pb worker context``. It never reads the working
     tree, and a refusal is raised with its ``core_view_*`` code for the caller to show; nothing falls back.
+    ``still_applies`` is asked, under the project's lock, before the view is published.
     """
 
     commit, branch = await _fetch_newest(clone=clone, core_path=core_path, state_root=state_root,
@@ -774,22 +831,10 @@ async def context_snapshot(*, clone: Path, core_path: str, state_root: Path, pro
             listed = await _git(["ls-tree", "--name-only", commit, "--", str(relative / path)], cwd=clone)
             if listed.strip():
                 present.append(str(relative / path))
+        archive = await _git(["archive", "--format=tar", commit, "--", *present], cwd=clone) if present else None
         project_state.mkdir(parents=True, exist_ok=True)
-        building = Path(tempfile.mkdtemp(prefix=f".{commit[:12]}.", dir=project_state))
-        try:
-            if present:
-                archive = await _git(["archive", "--format=tar", commit, "--", *present], cwd=clone)
-                await asyncio.to_thread(_extract, archive, building)
-            (building / ".complete").write_text(commit + "\n", encoding="utf-8")
-            try:
-                os.rename(building, target)
-            except OSError:
-                if not (target / ".complete").is_file():
-                    raise
-        finally:
-            shutil.rmtree(building, ignore_errors=True)
-    await asyncio.to_thread(_mark_current, project_state, key)
-    await asyncio.to_thread(_prune_context, project_state, key)
+        await asyncio.to_thread(_build_view, archive, project_state, commit, target)
+    await asyncio.to_thread(_publish_view, project_state, key, still_applies)
     return CoreContext(data_root=target / Path(*relative.parts) / PACKAGE_DATA, view_root=target, commit=commit,
                        branch=branch)
 
@@ -1022,6 +1067,6 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 __all__ = [
     "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
     "PUBLISH_ACTION", "CoreContext", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
-    "context_snapshot", "core_location", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
+    "context_lock", "context_snapshot", "core_location", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
     "project_config", "serves_some_core", "tool_arguments", "with_input",
 ]

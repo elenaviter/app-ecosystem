@@ -149,8 +149,9 @@ def test_once_the_card_lists_none_the_block_comes_from_the_package(tmp_path):
     assert "Read `apps/projects/demo/data/wiki/project/instructions.md` at the start of every session." in codex
 
 
-@pytest.mark.parametrize(("state", "words"), [("not_cloned", "clone it"), ("elsewhere", "another host"),
-                                              ("missing", "pull the repository")])
+# "missing" (a clone that predates the Core folder) is resolved from the remote since review of #1065; see
+# test_w1082_core_context.py::test_a_clone_that_predates_the_core_folder_is_read_through_the_context_path.
+@pytest.mark.parametrize(("state", "words"), [("not_cloned", "clone it"), ("elsewhere", "another host")])
 def test_a_package_not_readable_here_is_one_line_and_never_the_card(tmp_path, state, words):
     workspace = _workspace(tmp_path)
     _project_files_block(str(workspace), CLAUDE, "demo", _files(), knowledge=_knowledge(),
