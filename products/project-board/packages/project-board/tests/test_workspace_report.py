@@ -105,7 +105,31 @@ def test_a_deploy_key_ssh_alias_matches_the_listed_url(tmp_path):
 
     workspace = tmp_path / "workspace"
     (workspace / "applications").mkdir(parents=True)
-    row = inspect_repository(workspace, {"alias": "applications", "url": listed}, git=Git(), resolve_host=resolve)
+    # W1098: such an old alias origin still matches the listed URL, but it is not asked (no deploy-key read).
+    asked: list[list[str]] = []
+    git = Git()
+
+    def recording(args, cwd, timeout):
+        asked.append(list(args))
+        return git(args, cwd, timeout)
+
+    row = inspect_repository(workspace, {"alias": "applications", "url": listed}, git=recording, resolve_host=resolve)
+    assert row["alias"] == "applications" and row["state"] == "unreachable"
+    assert row["reason"] == "needs this project's GitHub grant"
+    assert not any(args[0] == "ls-remote" for args in asked)
+
+
+def test_a_github_origin_on_https_is_still_verified(tmp_path):
+    class Git:
+        def __call__(self, args, cwd, timeout):
+            if args[:2] == ["rev-parse", "--show-toplevel"]:
+                return subprocess.CompletedProcess(args, 0, f"{cwd}\n", "")
+            out = {"rev-parse": "true\n", "remote": "https://github.com/kdcube/applications.git\n"}.get(args[0], "")
+            return subprocess.CompletedProcess(args, 0, out, "")
+
+    workspace = tmp_path / "workspace"
+    (workspace / "applications").mkdir(parents=True)
+    row = inspect_repository(workspace, {"alias": "applications", "url": "git@github.com:kdcube/applications.git"}, git=Git())
     assert row == {"alias": "applications", "state": "verified", "reason": ""}
 
 

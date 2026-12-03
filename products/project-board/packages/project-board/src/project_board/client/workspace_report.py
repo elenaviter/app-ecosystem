@@ -31,6 +31,11 @@ import shlex
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
+import logging
+
+from .github_key import repository_name
+
+LOGGER = logging.getLogger(__name__)
 
 REPORT_STATES = ("verified", "cloned", "unreachable")
 MAX_REASON_CHARS = 200
@@ -175,6 +180,10 @@ def inspect_repository(
             )
         if not verify:
             return {"alias": alias, "state": "cloned", "reason": ""}
+        if repository_name(actual) and not actual.startswith("https://"):
+            # W1098: a GitHub origin on SSH is not asked (that would use this machine's deploy key).
+            LOGGER.warning("workspace report refused step=workspace_report code=needs_github_grant alias=%s", alias)
+            return unreachable("needs this project's GitHub grant")
         remote = git(["ls-remote", "--exit-code", "origin", "HEAD"], folder, timeout)
     except subprocess.TimeoutExpired:
         return unreachable(f"git did not answer within {int(timeout)}s")
@@ -182,7 +191,7 @@ def inspect_repository(
         return unreachable("git could not run on this host")
     if remote.returncode != 0:
         return unreachable(
-            f"the remote did not answer (git exit {remote.returncode}): check this host's key or access"
+            f"the remote did not answer (git exit {remote.returncode}): check this project's GitHub grant or access"
         )
     return {"alias": alias, "state": "verified", "reason": ""}
 
