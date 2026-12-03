@@ -544,10 +544,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     command = relay_fault_commands.add_parser(
         "inject",
-        help=(
-            "Arm one expiring, one-shot failure for an active worker channel. It fires when "
-            "the channel next opens, before anything is sent: it proves channel-open failure "
-            "and recovery, never a reply lost after the board committed a change."
+        help="Arm one expiring, one-shot failure for an active worker channel.",
+        description=(
+            "Arm one expiring, one-shot failure for an active worker channel. It fires the "
+            "next time the relay polls the worker's channel, before that poll can dispatch "
+            "work, and it can drop a session that was already open. It proves channel "
+            "failure and recovery, never a reply lost after the board committed a change."
         ),
     )
     _host_config(command)
