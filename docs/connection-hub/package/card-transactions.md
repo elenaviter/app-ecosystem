@@ -493,6 +493,28 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
   where some updates are no-ops
   and others are not is staged as usual, without the no-op Cards. Any other
   STAGE that changes nothing is refused (`edit_invalid`).
+- **`op: stage_with_drift`.** An authenticated Problem Board participant
+  can opt in once its client supports this result. The request uses the
+  same fields and storage digest as `stage`. The ordinary `stage` request
+  and member links keep their existing shapes.
+  - The signed staged result adds `drift_evidence`, a list beside
+    `members`. Each evidence row repeats the exact staged member link
+    and adds `resource`, `accepted_catalog_version`,
+    `accepted_resource_revision` and `drift_added`. The catalog version is
+    the original Card's saved version. The resource revision is the Card's
+    accepted descriptor revision or null. Use the catalog version for
+    catalog history. Operation names compare the verified saved catalog's
+    complete Board resource with the plan's catalog, which the signed
+    request pins by version and hash. Operations already known to the Card
+    stay out of the delta. The evidence carries no Card body, grants or
+    account data.
+  - A member without reliable saved-catalog evidence has no row. A row
+    with an empty `drift_added` list records a comparison with no new
+    operations. Only updates and attachments of continuing Cards qualify.
+    Creations, stable-ID recreations, revocations, unrelated resources and
+    refused or already-applied saves produce no evidence. Persist this
+    receipt before issuing PUBLISH.
+    The evidence is an input to the caller's policy decision.
 - **`op: publish` and `op: rollback`.** PUBLISH carries `txn` alone, because the
   store's transaction marker names its members. ROLLBACK also carries `links`,
   the `{card, version, checksum}` links from STAGE's answer (PB keeps them),

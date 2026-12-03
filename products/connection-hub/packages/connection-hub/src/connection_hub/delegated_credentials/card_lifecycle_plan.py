@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import re
 import time
 from typing import Any, Callable, Mapping, Sequence
 
@@ -32,7 +33,13 @@ from connection_hub.delegated_credentials.cards.model import (
 from connection_hub.delegated_credentials.cards.resolver import CardUnavailable
 from connection_hub.delegated_credentials.cards.service import replace_state
 from connection_hub.delegated_credentials.cards.store import subject_hash_for
-from connection_hub.delegated_credentials.catalog.descriptors import next_resource_acceptance
+from connection_hub.delegated_credentials.catalog.descriptors import (
+    RESOURCE_KIND_CATALOG,
+    next_resource_acceptance,
+)
+from connection_hub.delegated_credentials.catalog.drift import DRIFT_CHANGED, card_drift
+from connection_hub.delegated_credentials.catalog.models import CatalogDocument
+from connection_hub.delegated_credentials.oauth.config import oauth_delegated_config_from_connections
 from connection_hub.delegated_credentials.catalog.reservations import catalog_version_digest
 from connection_hub.delegated_credentials.catalog.resolver import CatalogUnavailable
 from connection_hub.delegated_credentials.controls.model import new_credentialless_card
@@ -515,6 +522,78 @@ def _grantor_edit(raw: Mapping[str, Any]) -> dict[str, Any]:
                    else AGENT_CARD)
 
 
+_BOARD_DRIFT_OPERATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+
+
+async def _board_stage_drift(
+    host: Any,
+    active: CatalogDocument,
+    originals: Mapping[tuple[str, str], Mapping[str, Any] | None],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Read only the Board resource's proven drift on each exact original."""
+    config = oauth_delegated_config_from_connections(active.connections)
+    board_suffix = "/problem-board@1-0/public/mcp/problem_board"
+    resources = {
+        row.resource for row in config.resources
+        if row.resource.rstrip("*").endswith(board_suffix)
+    }
+    baselines: dict[str, tuple[CatalogDocument | None, str]] = {}
+    evidence = {}
+    for key, original in originals.items():
+        if original is None:
+            continue
+        matching = resources.intersection(original["resource_grants"])
+        if len(matching) != 1:
+            continue
+        resource = matching.pop()
+        card = CardAuthority.from_mapping(original)
+        if card.state != CARD_STATE_ACTIVE:
+            continue
+        selected = set(card.resource_operations.get(resource, ()))
+        if "*" in selected:
+            continue
+        accepted = card.resource_acceptance.get(resource)
+        if accepted is not None and accepted.kind != RESOURCE_KIND_CATALOG:
+            continue
+        saved_version = card.catalog_version
+        if not saved_version:
+            continue
+        if saved_version == active.version:
+            baseline, reason = active, ""
+        else:
+            if saved_version not in baselines:
+                baselines[saved_version] = await host._baseline_document(saved_version)
+            baseline, reason = baselines[saved_version]
+        if (reason or baseline is None or baseline.version != saved_version or not any(
+            row.resource == resource
+            for row in oauth_delegated_config_from_connections(baseline.connections).resources
+        )):
+            continue
+        # The saved catalog proves the complete prior operation set. A
+        # valid, incomplete acceptance map must not turn a known option new.
+        baseline_card = dataclasses.replace(
+            card, resource_acceptance={key: value for key, value in card.resource_acceptance.items()
+                                       if key != resource},
+        )
+        drift = card_drift(card=baseline_card, active=active, baseline=baseline, active_config=config)
+        operations = set()
+        if drift["status"] == DRIFT_CHANGED:
+            operations = {
+                row["operation"] for row in drift["added"]["outer_operations"]
+                if row["resource"] == resource
+            } - selected
+        accepted_revision = accepted.revision if accepted is not None else ""
+        if accepted is not None:
+            operations.difference_update(accepted.operations)
+        if (len(saved_version) > 256 or len(accepted_revision) > 256 or len(resource) > 512
+                or len(operations) > 64 or any(not _BOARD_DRIFT_OPERATION.fullmatch(name) for name in operations)):
+            continue
+        evidence[key] = {"resource": resource, "accepted_catalog_version": saved_version,
+                         "accepted_resource_revision": accepted_revision or None,
+                         "drift_added": sorted(operations)}
+    return evidence
+
+
 async def plan_card_lifecycle(
     host: Any,
     *,
@@ -525,6 +604,7 @@ async def plan_card_lifecycle(
     actor_kind: str,
     request_id: str,
     authorization: LifecyclePlanAuthorization,
+    include_board_drift: bool = False,
 ) -> dict[str, Any]:
     """Propose a canonical Card group using only current reads and catalog resolution.
 
@@ -1359,13 +1439,16 @@ async def plan_card_lifecycle(
             members=members, actor_subject=actor, actor_kind=actor_kind,
             reads=reads, catalog_version_digest=digest,
         )
-        return {"ok": True, "plan": {
+        plan = {
             "candidate_value": candidate_value,
             "participant_input": participant_input,
             "reads": reads,
             "catalog_digest": digest,
             "display": display,
-        }}
+        }
+        if include_board_drift:
+            plan["board_drift"] = await _board_stage_drift(host, active, originals)
+        return {"ok": True, "plan": plan}
     except CardLifecyclePlanRefused as exc:
         return {"ok": False, "error": exc.reason, "status": exc.status}
     except ProjectAuthorizationError:

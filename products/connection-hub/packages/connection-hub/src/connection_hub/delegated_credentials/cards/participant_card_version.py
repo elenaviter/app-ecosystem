@@ -14,7 +14,9 @@ v6.2). It replaces, for PB's save path, the Hub-to-PB ``plan-authorize`` and
   them into one allow per step for the generic planner (W594). The planner
   builds each new version from its base (``original_revision`` is the
   contract's ``base_version``); piece 1's store then writes it, not yet final,
-  under the Card's lock. The answer is links only: ``{card, version, checksum}``;
+  under the Card's lock. The answer carries version links. Problem Board can
+  request bounded pre-save drift evidence beside those links with
+  ``stage_with_drift``;
 - PUBLISH and ROLLBACK carry the ``txn`` alone: piece 1's marker names the
   members, so nothing is listed and no Card value travels back;
 - Hub effects (section 4a): ``handle_binding`` and the whole Save's net-added
@@ -66,7 +68,9 @@ STAGE_FIELDS = ("request_id", "at", "catalog", "actor_subject", "actor_kind", "d
 # The answer echoes only the call's identity (AnswerContract.CARD_VERSION); request_digest binds the rest.
 ECHO_FIELDS = ("op", "request_echo", "scope", "txn")
 PROOF_FIELDS = frozenset({"service_id", "timestamp", "nonce", "signature"})
-OPS = frozenset({"stage", "publish", "rollback", "outcome", "compensate"})
+STAGE_WITH_DRIFT = "stage_with_drift"
+_STAGE_OPS = frozenset({"stage", STAGE_WITH_DRIFT})
+OPS = _STAGE_OPS | {"publish", "rollback", "outcome", "compensate"}
 MAX_GRANTS = 256
 _TXN = re.compile(r"[a-z0-9-]{32,128}\Z")
 _ECHO = re.compile(r"[0-9a-f]{32,128}\Z")
@@ -301,7 +305,7 @@ def _valid_request(data: Any) -> bool:
         return False
     if data["op"] != "compensate" and data["compensation_at"] is not None:
         return False
-    if data["op"] == "stage":
+    if data["op"] in _STAGE_OPS:
         return _valid_stage(data) and data["links"] is None
     # PUBLISH names the txn alone (its marker names the members). ROLLBACK also carries STAGE's answer
     # links, so it can find a version whose marker a completed PUBLISH already removed (EMain D2).
@@ -539,9 +543,11 @@ class CardVersionOperation:
         # The marker records the authenticated caller and scope at STAGE; a replay, PUBLISH or ROLLBACK
         # naming another binding refuses txn_scope_mismatch and touches nothing (Infra finding 2).
         txn, binding = data["txn"], {"scope": data["scope"], "caller": caller.service_id}
-        if data["op"] == "stage":
+        if data["op"] in _STAGE_OPS:
+            if data["op"] == STAGE_WITH_DRIFT and caller.audience != "problem-board@1-0":
+                raise CardVersionRefused("request_scope_invalid")
             try:
-                return {"kind": "staged", "members": await self._stage(data, binding)}
+                return await self._stage(data, binding)
             except _AlreadyApplied:
                 # v6.3 item 6: every update already holds; nothing staged, nothing written, no txn marker.
                 return {"kind": "already_applied"}
@@ -569,8 +575,9 @@ class CardVersionOperation:
             raise CardVersionRefused("storage_unavailable")
         return {"kind": "rollback", "state": state}
 
-    async def _stage(self, data: Mapping[str, Any], binding: Mapping[str, str]) -> list[dict[str, Any]]:
+    async def _stage(self, data: Mapping[str, Any], binding: Mapping[str, str]) -> dict[str, Any]:
         txn, digest = data["txn"], stage_digest(data)
+        with_drift = data["op"] == STAGE_WITH_DRIFT
         try:
             authorization = stage_authorization(data, digest)
         except (ProjectAuthorizationError, _StepsRefused):
@@ -579,7 +586,8 @@ class CardVersionOperation:
                                       creations=invitation_seed_evidence(list(data["creations"]))[0],
                                       updates=list(data["updates"]), actor_subject=data["actor_subject"],
                                       actor_kind=data["actor_kind"], request_id=data["request_id"],
-                                      authorization=authorization)
+                                      authorization=authorization,
+                                      **({"include_board_drift": True} if with_drift else {}))
         if not isinstance(planned, Mapping) or planned.get("ok") is not True:
             code = planned.get("error") if isinstance(planned, Mapping) else None
             if code in _CARD_CHANGED:
@@ -628,8 +636,23 @@ class CardVersionOperation:
         links = _links(answer)
         if {(link["card"]["subject_hash"], link["card"]["access_id"]) for link in links} != set(bases):
             raise CardVersionRefused("storage_unavailable")
-        return [{**link, "base_version": bases[(link["card"]["subject_hash"], link["card"]["access_id"])]}
-                for link in links]
+        staged = []
+        evidence = []
+        pre_save_drift = plan.get("board_drift", {}) if with_drift else {}
+        ongoing_cards = {
+            (card["subject_hash"], card["access_id"]) for card in cards
+            if card["action"] in ("update", "attach")
+        } if with_drift else set()
+        for link in links:
+            key = (link["card"]["subject_hash"], link["card"]["access_id"])
+            staged_link = {**link, "base_version": bases[key]}
+            staged.append(staged_link)
+            if bases[key] is not None and key in ongoing_cards and key in pre_save_drift:
+                evidence.append({**staged_link, **pre_save_drift[key]})
+        result = {"kind": "staged", "members": staged}
+        if with_drift:
+            result["drift_evidence"] = evidence
+        return result
 
     async def _effects(self, cards: Sequence[Mapping[str, Any]], *, at: datetime) -> list[dict[str, Any]]:
         """The save's Hub effects: ``handle_binding`` per edited credential-bearing Card, nothing else.
@@ -829,5 +852,6 @@ class CardVersionOperation:
 
 __all__ = ["ANSWER_SCHEMA", "CardVersionOperation", "CardVersionRefused", "CardVersionStore", "ECHO_FIELDS",
            "GRANTS_NAMED_REFUSAL", "MAX_REFUSED_GRANTS", "MAX_REFUSED_OPERATIONS", "OPERATION",
-           "OPERATIONS_NAMED_REFUSAL", "REFUSALS", "REQUEST_FIELDS", "REQUEST_SCHEMA", "card_version_request_digest",
+           "OPERATIONS_NAMED_REFUSAL", "REFUSALS", "REQUEST_FIELDS", "REQUEST_SCHEMA", "STAGE_WITH_DRIFT",
+           "card_version_request_digest",
            "refused_grant_names", "refused_operations", "stage_authorization", "stage_digest"]
