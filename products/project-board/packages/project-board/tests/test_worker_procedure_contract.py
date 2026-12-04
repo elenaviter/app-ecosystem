@@ -168,7 +168,6 @@ def test_package_manifest_ships_every_reference_the_skill_opens() -> None:
         "references/coordinator.md",
         "references/test-window.md",
         "references/first-run.md",
-        "references/help-set-up-on-a-machine.md",
         "references/shared-runtime-state.md",
             "references/collaboration.md",
             "references/brief-output.md",

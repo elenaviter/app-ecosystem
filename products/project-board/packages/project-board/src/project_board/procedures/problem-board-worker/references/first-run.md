@@ -30,9 +30,8 @@ again after each step, because each step changes what the next one is.
 ## One Session Sets Up, Then Becomes The Worker
 
 The person starts this session as the worker from the words the README and
-the board's **Set up on a machine** dialog give them (the same words are in
-[help-set-up-on-a-machine](help-set-up-on-a-machine.md), generated from the
-dialog). At the machine, a terminal tab is enough: the agent runs while the tab stays open. Over ssh, use tmux, so the agent keeps running when the connection drops.
+the board's **Set up on a machine** dialog give them. The same words, and what
+the person and the agent each do, have one home: the Mind package's wiki page `knowledge:wiki:board/agents-and-machines/connect-an-agent-on-a-machine` (in the installed client, `pb_project_core/package/data/wiki/board/agents-and-machines/connect-an-agent-on-a-machine.md`; on the board, PM Center, Project Knowledge, package scope). At the machine, a terminal tab is enough: the agent runs while the tab stays open. Over ssh, use tmux, so the agent keeps running when the connection drops.
 
 **Probe first, reuse what exists** (W1139; the operator, 4 Dec 2026: "why it
 ever may want to set it up again? it should have been make a proba and if
