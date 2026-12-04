@@ -95,6 +95,59 @@ def window_process_running(ps_lines: str) -> bool:
     return any(WINDOW_PROCESS.search(line) for line in ps_lines.splitlines() if "devmain_watch" not in line)
 
 
+# Memory (Quickstart's "Docker hung under memory pressure"; on 2-3 Dec: about 50 MB free, swap 18 of 19.5 GB,
+# fseventsd at 6.9 to 9.5 GB). Free pages alone are not a trigger: macOS keeps them low by design (dev-main showed
+# 134 MB free at normal pressure on 4 Dec); they are read and recorded.
+SWAP_USED_PRESSURE_PCT = 90.0
+FSEVENTSD_PRESSURE_MB = 2048.0
+KERNEL_PRESSURE_WARNING = 2         # kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical
+
+
+def parse_vm_free_mb(vm_stat: str) -> Optional[float]:
+    size = re.search(r"page size of (\d+) bytes", vm_stat)
+    free = re.search(r"^Pages free:\s+(\d+)\.", vm_stat, re.M)
+    if not size or not free:
+        return None
+    return int(free.group(1)) * int(size.group(1)) / 2**20
+
+
+def parse_swapusage(text: str) -> Optional[tuple[float, float]]:
+    """(used MB, total MB) from ``sysctl vm.swapusage``."""
+    total = re.search(r"total = ([\d.]+)M", text)
+    used = re.search(r"used = ([\d.]+)M", text)
+    if not total or not used:
+        return None
+    return float(used.group(1)), float(total.group(1))
+
+
+def parse_rss_mb(ps_rss_lines: str) -> Optional[float]:
+    """The largest resident size, in MB, from ``ps -o rss=`` lines (KB)."""
+    values = [int(v) for v in ps_rss_lines.split() if v.isdigit()]
+    return max(values) / 1024 if values else None
+
+
+def memory_state(swap: Optional[tuple[float, float]], fseventsd_mb: Optional[float], level: Optional[int],
+                 free_mb: Optional[float]) -> tuple[Optional[bool], tuple]:
+    """(pressure: True, False, or None when nothing could be read; the readings, numbers only)."""
+    readings, pressure, known = [], False, False
+    if swap is not None and swap[1] > 0:
+        known = True
+        pct = 100 * swap[0] / swap[1]
+        readings.append(f"swap_used_pct={pct:.0f}")
+        pressure |= pct >= SWAP_USED_PRESSURE_PCT
+    if fseventsd_mb is not None:
+        known = True
+        readings.append(f"fseventsd_mb={fseventsd_mb:.0f}")
+        pressure |= fseventsd_mb >= FSEVENTSD_PRESSURE_MB
+    if level is not None:
+        known = True
+        readings.append(f"pressure_level={level}")
+        pressure |= level >= KERNEL_PRESSURE_WARNING
+    if free_mb is not None:
+        readings.append(f"free_mb={free_mb:.0f}")
+    return (pressure if known else None), tuple(readings)
+
+
 # ── collectors (read-only commands) ──────────────────────────────────────────
 
 def gather(cfg: Config, now: Optional[float] = None) -> Checks:
@@ -133,6 +186,16 @@ def gather(cfg: Config, now: Optional[float] = None) -> Checks:
     except OSError:
         free_gb = None
 
+    # Memory, read-only: vm_stat, sysctl, and fseventsd's resident size by its exact PIDs.
+    _, vm = _run(["vm_stat"], timeout=5)
+    _, swap_text = _run(["sysctl", "vm.swapusage"], timeout=5)
+    rc, level_text = _run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], timeout=5)
+    level = int(level_text.strip()) if rc == 0 and level_text.strip().isdigit() else None
+    _, pids = _run(["pgrep", "-x", "fseventsd"], timeout=5)
+    pid_list = [p for p in pids.split() if p.isdigit()]
+    fsevents_mb = parse_rss_mb(_run(["ps", "-o", "rss=", "-p", ",".join(pid_list)], timeout=5)[1]) if pid_list else None
+    pressure, readings = memory_state(parse_swapusage(swap_text), fsevents_mb, level, parse_vm_free_mb(vm))
+
     return Checks(
         observed_at=now,
         engine_answers=engine,
@@ -145,4 +208,6 @@ def gather(cfg: Config, now: Optional[float] = None) -> Checks:
         pool_exhaustion=pool,
         cert_days_left=min(days) if days else None,
         disk_free_gb=free_gb,
+        memory_pressure=pressure,
+        memory_readings=readings,
     )

@@ -9,7 +9,9 @@ Two safe actions (the operator's 2026-12-04 directive; agreed by both projects o
 - ``docker_restart``     the Docker engine or its VM has not answered for three consecutive passes (W129: the operator
                          answered "yes"; the conditions both projects agreed: no window lock, stale ones included,
                          three consecutive failed passes, and an alert before and after the restart).
-Redis pool exhaustion and a board that does not answer alert only. Never a refresh, a rollback, a prune, a
+Memory pressure blocks the Docker restart and alerts instead (Quickstart's "Docker hung under memory pressure": on 2-3
+Dec a restart did not relieve an fseventsd and swap hang; a person restarts fseventsd). Redis pool exhaustion and a
+board that does not answer alert only. Never a refresh, a rollback, a prune, a
 descriptor or a Card change: those stay runtime windows agreed with Quickstart. Nothing runs while an announced
 runtime window holds the window lock, or while a kdcube, docker compose or docker build process is running on the
 host (an implicit window: another team may be mid-refresh).
@@ -43,6 +45,8 @@ class Checks:
     pool_exhaustion: bool = False           # "Too many connections" in chat-ingress, last 2 minutes
     cert_days_left: Optional[float] = None  # the nearer of the vault server and client certificates
     disk_free_gb: Optional[float] = None
+    memory_pressure: Optional[bool] = False # swap >= 90 %, fseventsd >= 2 GB resident, or kernel level warning+; None: unread
+    memory_readings: tuple = ()             # e.g. ("swap_used_pct=92", "fseventsd_mb=7100", "free_mb=50", "pressure_level=4")
 
 
 @dataclass(frozen=True)
@@ -72,7 +76,9 @@ def problems_of(c: Checks) -> list[str]:
     found = []
     if not c.engine_answers or c.vm_network_hung:
         found.append("docker_unreachable")
-    else:
+    if c.memory_pressure:
+        found.append("memory_pressure")
+    if c.engine_answers and not c.vm_network_hung:
         if not c.app_containers_running:
             found.append("stack_down")
         elif not c.chat_proc_healthy or not c.secrets_healthy:
@@ -99,7 +105,8 @@ def _action_for(problem: str, c: Checks, consecutive: dict) -> Optional[str]:
     if problem == "stack_down" and consecutive.get(problem, 0) >= STACK_DOWN_PASSES:
         return "kdcube_start"
     if problem == "docker_unreachable" and consecutive.get(problem, 0) >= DOCKER_DOWN_PASSES:
-        return "docker_restart"
+        # Memory first (Quickstart's condition 1): under memory pressure, or with memory unread, alert, never restart.
+        return "docker_restart" if c.memory_pressure is False else None
     return None   # service_unhealthy, redis_pool_exhausted, board_down, vault_cert_critical: alert, a person decides
 
 
@@ -123,6 +130,13 @@ def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
     if s.handed_off:
         return Decision("handed_off", tuple(problems), tuple(warnings), None,
                         "stopped after repeated failure; a person has the diagnosis", base)
+
+    if ("docker_unreachable" in problems and consecutive.get("docker_unreachable", 0) >= DOCKER_DOWN_PASSES
+            and c.memory_pressure is not False):
+        readings = ", ".join(c.memory_readings) or "memory could not be read"
+        return Decision("incident", tuple(problems), tuple(warnings), None,
+                        f"memory pressure ({readings}): Docker Desktop is not restarted; a person restarts fseventsd "
+                        "(Quickstart, Docker hung under memory pressure)", base)
 
     for problem in problems:
         action = _action_for(problem, c, consecutive)

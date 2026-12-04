@@ -9,6 +9,7 @@ incident and alerts. It needs no credential and no third-party package.
 | Check | Problem code | Safe action |
 | --- | --- | --- |
 | Docker engine answers; the VM's network is not hung (`virtio_net … TX timeout`, `no route to host`) | `docker_unreachable` | `docker desktop restart`, on the third consecutive pass, announced before and after (the operator answered "yes": it also stops her other local stack) |
+| Memory: `vm_stat`, `sysctl vm.swapusage`, the kernel pressure level, `fseventsd`'s resident size (read by its exact PIDs) | `memory_pressure` (swap ≥ 90 %, `fseventsd` ≥ 2 GB, or the kernel at warning or above) | none: alert. It also **withholds the Docker restart**, as does memory that cannot be read: on 2–3 Dec a restart did not relieve an `fseventsd` and swap hang; a person restarts `fseventsd` (Quickstart, "Docker hung under memory pressure") |
 | The referent stack's app containers are Up, whatever their health (chat-proc, chat-ingress, metrics, web-proxy) | `stack_down` | `kdcube start --workdir <referent>` on the images already built, on the third consecutive pass |
 | chat-proc and kdcube-secrets are healthy | `service_unhealthy` | none: a person decides |
 | No Redis `Too many connections` in chat-ingress over the last two minutes | `redis_pool_exhausted` | none: alert |

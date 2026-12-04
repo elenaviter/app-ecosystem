@@ -85,6 +85,18 @@ class RunTest(unittest.TestCase):
         self.assertIn("action docker_restart rc=0", after)
         self.assertEqual(sum(1 for c in r.calls if c[0] == "osascript"), 2)   # before and after
 
+    def test_under_memory_pressure_no_restart_and_the_alert_names_the_readings(self):
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False, memory_pressure=True,
+                       memory_readings=("swap_used_pct=92", "fseventsd_mb=7100"))
+        self.home.mkdir(exist_ok=True)
+        (self.home / "state.json").write_text(json.dumps({"consecutive": {"docker_unreachable": 2}, "incident_id": "devmain-1",
+                                                          "incident_opened_at": 1}))
+        d, r = self.pass_with(hung)
+        self.assertIsNone(d.action)
+        self.assertFalse(any(c[0] == "docker" for c in r.calls))
+        record = json.loads(next((self.home / "incidents").glob("*.json")).read_text())
+        self.assertIn("fseventsd_mb=7100", record["passes"][-1]["reason"])
+
     def test_a_dry_run_docker_restart_announces_but_runs_nothing(self):
         hung = replace(HEALTHY, engine_answers=False, board_answers=False)
         self.home.mkdir(exist_ok=True)

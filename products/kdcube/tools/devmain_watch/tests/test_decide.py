@@ -45,6 +45,27 @@ class TodaysOutagesTest(unittest.TestCase):
         self.assertEqual([d.action for d in decisions], [None, None, "docker_restart"])
         self.assertEqual(decisions[-1].problems[0], "docker_unreachable")
 
+    def test_memory_pressure_alerts_and_never_restarts_docker(self):
+        """Quickstart's condition 1, the 2-3 Dec case: about 50 MB free, swap 18 of 19.5 GB, fseventsd at 7 GB. A Docker
+        restart did not relieve it; a person restarts fseventsd."""
+        readings = ("swap_used_pct=92", "fseventsd_mb=7100", "pressure_level=4", "free_mb=50")
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False, memory_pressure=True, memory_readings=readings)
+        decisions = run([hung] * 4)
+        self.assertEqual([d.action for d in decisions], [None] * 4)
+        self.assertEqual(decisions[-1].problems[:2], ("docker_unreachable", "memory_pressure"))
+        self.assertIn("a person restarts fseventsd", decisions[-1].reason)
+        self.assertIn("swap_used_pct=92", decisions[-1].reason)
+
+    def test_unread_memory_withholds_the_restart(self):
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False, memory_pressure=None)
+        decisions = run([hung] * 3)
+        self.assertIsNone(decisions[-1].action)
+        self.assertIn("memory could not be read", decisions[-1].reason)
+
+    def test_memory_pressure_alone_alerts_and_never_acts(self):
+        d = run([replace(HEALTHY, memory_pressure=True, memory_readings=("pressure_level=4",))] * 3)[-1]
+        self.assertEqual((d.verdict, d.problems, d.action), ("incident", ("memory_pressure",), None))
+
     def test_a_docker_restart_never_runs_under_a_window_lock(self):
         hung = replace(HEALTHY, engine_answers=False, board_answers=False)
         self.assertEqual([d.action for d in run([hung] * 4, window_open=True)], [None] * 4)

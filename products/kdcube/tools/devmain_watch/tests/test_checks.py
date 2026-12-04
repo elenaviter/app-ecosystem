@@ -90,5 +90,39 @@ class GatherTest(unittest.TestCase):
         self.assertIsNone(c.cert_days_left)
 
 
+class MemoryTest(unittest.TestCase):
+    """Quickstart's condition 1: read memory before a Docker restart (vm_stat, sysctl vm.swapusage, fseventsd)."""
+
+    VM_STAT = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                                3200.\n"
+               "Pages active:                            732586.\n")
+
+    def test_the_parsers_read_real_output(self):
+        from devmain_watch import checks
+        self.assertAlmostEqual(checks.parse_vm_free_mb(self.VM_STAT), 50.0)
+        self.assertEqual(checks.parse_swapusage("vm.swapusage: total = 19968.00M  used = 18432.00M  free = 1536.00M  (encrypted)"),
+                         (18432.0, 19968.0))
+        self.assertAlmostEqual(checks.parse_rss_mb("7270400\n  10608\n"), 7100.0)
+        self.assertIsNone(checks.parse_rss_mb(""))
+        self.assertIsNone(checks.parse_swapusage("garbage"))
+
+    def test_the_2_3_dec_readings_are_pressure_and_today_s_are_not(self):
+        from devmain_watch import checks
+        pressure, readings = checks.memory_state((18432.0, 19968.0), 7100.0, 4, 50.0)
+        self.assertTrue(pressure)
+        self.assertEqual(readings, ("swap_used_pct=92", "fseventsd_mb=7100", "pressure_level=4", "free_mb=50"))
+        calm, _ = checks.memory_state((4800.0, 6144.0), 9.0, 1, 134.0)      # dev-main on 4 Dec: 78 % swap, normal
+        self.assertFalse(calm)
+
+    def test_each_signal_alone_is_pressure(self):
+        from devmain_watch import checks
+        self.assertTrue(checks.memory_state((900.0, 1000.0), None, None, None)[0])     # swap 90 %
+        self.assertTrue(checks.memory_state(None, 2048.0, None, None)[0])              # fseventsd 2 GB
+        self.assertTrue(checks.memory_state(None, None, 2, None)[0])                   # kernel warning
+
+    def test_nothing_readable_is_unknown_not_calm(self):
+        from devmain_watch import checks
+        self.assertIsNone(checks.memory_state(None, None, None, 120.0)[0])          # free pages alone never decide
+
+
 if __name__ == "__main__":
     unittest.main()
