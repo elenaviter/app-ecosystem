@@ -85,7 +85,8 @@ for line in sys.stdin:
                                   "repositories": config.get("repositories"),
                                   "demo": config.get("demo", False), "sources": config.get("sources"),
                                   "tests_visible": config.get("tests_visible"),
-                                  "project_root": config["project_root"], "package_root": config["package_root"]},
+                                  "project_root": config["project_root"], "package_root": config["package_root"],
+                                  "ui_root": config.get("ui_root")},
             "_meta": {"project": "fake"}}})
 '''
 
@@ -316,6 +317,22 @@ def test_an_operation_tool_gets_request_id_and_input_and_a_version_read_gets_emp
     board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
     [publish] = board.named("project.core.view.publish")
     assert publish["payload"]["answer"]["structuredContent"]["arguments"] == {}
+
+
+def test_the_viewer_is_given_the_packages_built_console_folder(tmp_path, package, core_clone):
+    """The wheel ships the console beside the package; without ui_root viewer_version answers asset_unavailable."""
+
+    board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
+    [publish] = board.named("project.core.view.publish")
+    assert Path(publish["payload"]["answer"]["structuredContent"]["ui_root"]) == package / "ui"
+
+
+def test_a_package_that_names_no_console_folder_leaves_ui_root_out():
+    from project_board.client import relay_core_view as cv
+
+    source = cv.CoreSource(project_root=Path("/p"), source_commit="", builtin=True, config_base={})
+    assert "ui_root" not in cv.viewer_config(source, Path("/pkg"), cv._ui_root({"package_root": "/pkg"}))  # noqa: SLF001
+    assert cv.viewer_config(source, Path("/pkg"), cv._ui_root({"ui_root": "/ui"}))["ui_root"] == "/ui"  # noqa: SLF001
 
 
 # --- refused before anything runs ----------------------------------------------------------------------------------

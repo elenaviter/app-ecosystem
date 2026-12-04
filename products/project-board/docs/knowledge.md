@@ -227,6 +227,11 @@ published unchanged, with its code added as `_meta.refusal_code` so the
 console and the relay's log (`event=refused code=<code> reason=tool`) name
 the same code. A refusal without a recognisable code is `viewer_refused`.
 
+The viewer is started with the package's built console folder (`ui_root`
+from the package's `paths()`), which the wheel ships beside the package
+folder, so `viewer_version` names the console's version and digest instead
+of answering `asset_unavailable`.
+
 For a Git package with a local branch and remote-tracking upstream, the
 listing also gives `core_checkout` with `path`, `branch` and `upstream`.
 When the upstream's `project.yaml` names a results home that matches the
