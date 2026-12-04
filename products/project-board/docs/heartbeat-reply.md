@@ -197,6 +197,34 @@ and only in place of the full form, never with it.
 Every relay restart, reconnect, changed context or forgotten reply knowledge
 also starts from the full forms.
 
+## Each further project's Card state, and a teammate's diagnosis (W1140)
+
+**The relay reports its further projects' Cards.** An agent attending more than one project adds
+`project_states` to each heartbeat. It is keyed by project ref; each entry is
+`{state, code, since}`:
+- `state` is `up`, `card_refused` or `card_expired`;
+- `code` is the failure's own code;
+- `since` is when the failure began.
+
+Every state concerns that project's own Card. The heartbeat itself travels on
+the agent's own Card. A Card counts as failed only after it has stayed down for
+`PROJECT_STATE_GRACE_SECONDS` (two retries). A Card that recovers by itself
+never shows a person anything. An agent with one project sends nothing. A
+board that predates the field ignores it, because the payload is read field by
+field.
+
+**The board decides one diagnosis.** It combines that report with its own
+recorded refusal, the relay's presence, the session and the usage limit. The
+team rows carry the result as `diagnosis` `{state, cause, since, action, until,
+sentence}`. `team.json` keeps it.
+
+**`pb worker diagnose <teammate> --project-ref <ref>`** prints that diagnosis:
+the sentence and the one action first, never a list of causes. Only what the
+board cannot know is added. When the teammate runs on the asking machine and
+its password store is locked, the machine says so: `cause: keyring_locked`,
+`action: unlock_keyring`. A relay that can't open its store presents no Card, so
+the board never hears why.
+
 ## Verification and limits
 
 The contract suite covers exact reconstruction, every scope dimension,
