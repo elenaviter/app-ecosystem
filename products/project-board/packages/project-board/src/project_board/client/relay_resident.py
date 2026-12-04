@@ -44,6 +44,12 @@ INPUT_HOOK_PREFIX = "problem-board.resident-input:"
 
 DEFAULT_RENEW_AFTER_SECONDS = 30.0
 RETRY_SECONDS = 30.0
+# W1082: a machine the board moved PM Center away from keeps hearing "serving host mismatch" until its release arrives
+# (the release waits for an agent on that machine). After a few in a row it asks every 10 minutes instead of every 30 s,
+# so a machine with no agent left does not log a refusal twice a minute forever; any other answer resets the count.
+MISMATCH_CODE = "work_core_view_serving_host_mismatch"
+MISMATCH_BACKOFF_AFTER = 3
+MISMATCH_BACKOFF_SECONDS = 600.0
 CLONE_MAX_BYTES = 2 * 1024 ** 3
 FETCH_MIN_INTERVAL_SECONDS = 60.0
 MAX_CONCURRENT_READS = 2
@@ -450,6 +456,7 @@ class ResidentServer:
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     lease: ResidentLease | None = None
     last_code: str = ""
+    mismatches: int = 0
     _register_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _reads: set[asyncio.Task[Any]] = field(default_factory=set)
     _slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_READS))
@@ -506,12 +513,21 @@ class ResidentServer:
         while True:
             try:
                 lease = await self.register()
+                self.mismatches = 0
                 delay = lease.renew_after_seconds
             except asyncio.CancelledError:
                 raise
-            except DomainError:
+            except DomainError as exc:
+                self.mismatches = self.mismatches + 1 if exc.code == MISMATCH_CODE else 0
                 delay = RETRY_SECONDS
+                if self.mismatches >= MISMATCH_BACKOFF_AFTER:
+                    delay = MISMATCH_BACKOFF_SECONDS
+                    if self.mismatches == MISMATCH_BACKOFF_AFTER:
+                        LOGGER.warning("Problem Board resident outcome=backoff code=%s step=register project=%s "
+                                       "relay=%s mismatches=%d retry_s=%d", MISMATCH_CODE, self.project_ref,
+                                       self.relay_label, self.mismatches, int(MISMATCH_BACKOFF_SECONDS))
             except Exception as exc:  # noqa: BLE001 - a transport failure keeps the loop, logged by type only
+                self.mismatches = 0
                 self.last_code = "work_resident_register_unavailable"
                 LOGGER.warning("Problem Board resident outcome=failed code=work_resident_register_unavailable "
                                "step=register project=%s relay=%s error=%s", self.project_ref, self.relay_label,
