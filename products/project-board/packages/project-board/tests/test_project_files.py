@@ -209,6 +209,26 @@ def test_the_store_keeps_every_purpose_the_board_lists_and_context_imports_the_d
     assert context["project_direction_ref"].endswith("docs/roadmap.md")
 
 
+def test_a_list_kept_lossily_at_the_same_revision_is_repaired_and_an_older_one_still_never_wins(tmp_path):
+    """A host that stored revision 6 with an older client (the direction purpose dropped) repairs its copy from the
+    board's next answer at the same revision; an unchanged answer writes nothing; an older revision never wins."""
+
+    field = SharedFieldStore(tmp_path / "field")
+    field.create_project(project_id=PROJECT_ID, title="Demo", goal="Demo", owner="control-plane")
+    listed = [{"purpose": "direction", "alias": "applications", "path": "docs/direction.md"},
+              {"purpose": "instructions", "alias": "applications", "path": "docs/instructions.md"}]
+    path = field._project_dir(PROJECT_ID) / "files.json"  # noqa: SLF001
+    lossy = [{"purpose": "", "alias": "applications", "path": "docs/direction.md", "description": ""},
+             {"purpose": "instructions", "alias": "applications", "path": "docs/instructions.md", "description": ""}]
+    path.write_text(json.dumps({"files": lossy, "files_revision": 6, "goal": ""}), encoding="utf-8")
+
+    assert field.sync_project_files(PROJECT_ID, files=listed, revision=6) is True
+    assert [row["purpose"] for row in field.read_project_files(PROJECT_ID)["files"]] == ["direction", "instructions"]
+    assert field.sync_project_files(PROJECT_ID, files=listed, revision=6) is False, "nothing changed, nothing written"
+    assert field.sync_project_files(PROJECT_ID, files=listed[:1], revision=5) is False
+    assert len(field.read_project_files(PROJECT_ID)["files"]) == 2
+
+
 def test_connect_project_names_every_listed_file_it_does_not_find(tmp_path, monkeypatch):
     identity, field, config, workspace, adapter, board = _setup(tmp_path, monkeypatch, files=FILES)
     result = _cli(identity, "connect-project", "--ssh-dir", str(tmp_path / "ssh"))
