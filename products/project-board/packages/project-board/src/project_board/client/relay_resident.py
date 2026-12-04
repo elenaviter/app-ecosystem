@@ -461,6 +461,7 @@ class ResidentServer:
     _reads: set[asyncio.Task[Any]] = field(default_factory=set)
     _slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_READS))
     _clones: ResidentClones | None = None
+    _woken: asyncio.Event = field(default_factory=asyncio.Event)
 
     def __post_init__(self) -> None:
         if not _PROJECT_REF.fullmatch(self.project_ref):
@@ -533,7 +534,36 @@ class ResidentServer:
                                "step=register project=%s relay=%s error=%s", self.project_ref, self.relay_label,
                                type(exc).__name__)
                 delay = RETRY_SECONDS
-            await self.sleep(delay + random.uniform(0.0, 1.0))
+            await self._pause(delay + random.uniform(0.0, 1.0))
+
+    def wake(self) -> None:
+        """Register now (W1082): a project admin just approved this machine in the Project dialog, so the board's
+        answer is about to change. Ends a mismatch back-off at once instead of after up to ten minutes."""
+
+        self.mismatches = 0
+        self._woken.set()
+
+    async def _pause(self, seconds: float) -> None:
+        """Wait ``seconds``, or less when woken; a wake that arrived during a registration is not lost."""
+
+        if self._woken.is_set():
+            self._woken.clear()
+            return
+        sleeper = asyncio.ensure_future(self.sleep(seconds))
+        waker = asyncio.ensure_future(self._woken.wait())
+        try:
+            done, _pending = await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (sleeper, waker):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(sleeper, waker, return_exceptions=True)
+        if sleeper in done and not self._woken.is_set():
+            sleeper.result()   # the sleep's own end, a cancellation included, is the loop's
+        if self._woken.is_set():
+            self._woken.clear()
+            LOGGER.info("Problem Board resident outcome=woken code=- step=register project=%s relay=%s",
+                        self.project_ref, self.relay_label)
 
     # -- the push --
 
@@ -788,6 +818,16 @@ class ResidentRunner:
         self._sleep = sleep
         self._tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
         self.servers: dict[str, ResidentServer] = {}
+
+    def wake(self, project_ref: str) -> bool:
+        """Have ``project_ref``'s resident register now (a project admin approved this machine). False when this
+        relay runs none for it yet: ``reconcile`` then starts one, which registers at once anyway."""
+
+        server = self.servers.get(project_ref)
+        if server is None:
+            return False
+        server.wake()
+        return True
 
     def reconcile(self, host: Any, config_path: str | Path, state_root: Path) -> None:
         """Start a task for each resident in ``residents.json``; stop the ones no longer named there."""

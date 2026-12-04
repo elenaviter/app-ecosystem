@@ -8957,8 +8957,11 @@ class ProblemBoardRelaySupervisor:
             await report({"link_id": card_link_id, "state": "confirmed", "access_id": access_id})
             # A Card this machine already held is not this link's: a later cancel never disconnects it.
             fresh = str(result.get("action") or "") != "already_authorized"
-            logger.info("Problem Board resident link confirmed link=%s project=%s fresh=%s", card_link_id,
-                        project_ref, fresh)
+            # The admin's approval changes the board's answer: a resident backing off after "serving host
+            # mismatch" registers now, not after up to ten minutes (MISMATCH_BACKOFF_SECONDS).
+            woken = self._residents.wake(project_ref)
+            logger.info("Problem Board resident link confirmed link=%s project=%s fresh=%s woken=%s", card_link_id,
+                        project_ref, fresh, woken)
             return {"project_card": {"access_id": access_id if fresh else ""}}
 
         state = self._resident_links_for(host).start(link, authorize=authorize, report=report,

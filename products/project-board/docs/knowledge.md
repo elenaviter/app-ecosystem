@@ -173,7 +173,10 @@ The resident does four things:
   `work_core_view_serving_host_mismatch` until its release reaches it, and
   the release waits for an agent on that machine. After three mismatches in
   a row the resident logs `outcome=backoff` once and asks every 10 minutes
-  instead; any other answer returns it to every 30 s.
+  instead; any other answer returns it to every 30 s. When a project admin
+  then chooses that machine in the Project dialog, the relay wakes its
+  resident as it reports the approval (`outcome=woken`), so it takes
+  serving at once instead of after up to 10 minutes.
 - **Serves from card settings only:** the register answer carries the card
   revision, the Core's location and the project's repository list. A pushed
   read with a newer `card_revision` renews first, so no read is answered

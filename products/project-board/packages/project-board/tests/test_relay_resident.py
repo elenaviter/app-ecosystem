@@ -216,6 +216,64 @@ def test_repeated_serving_host_mismatch_backs_off_to_ten_minutes_and_resets(tmp_
     assert f"code={rr.MISMATCH_CODE}" in caplog.text and "retry_s=600" in caplog.text
 
 
+def test_an_approval_wakes_a_resident_out_of_its_mismatch_back_off(tmp_path):
+    """W1082: when a project admin approves this machine, the relay wakes its resident, which registers at once and
+    takes serving, instead of waiting out the ten-minute back-off."""
+    mismatch = lambda: DomainError(rr.MISMATCH_CODE, "Another machine serves it.", status=409)  # noqa: E731
+    board = Board([mismatch(), mismatch(), mismatch(), _answer(token="t1")])
+    waits: list[float] = []
+    asleep = []
+
+    async def scenario():
+        long_wait = asyncio.Event()
+
+        async def sleep(delay):
+            waits.append(delay)
+            if delay >= rr.MISMATCH_BACKOFF_SECONDS:
+                long_wait.set()
+                await asyncio.sleep(3600)   # only a wake ends this one
+            elif len(waits) > 3:
+                raise asyncio.CancelledError
+
+        server = _server(tmp_path, board, sleep=sleep)
+        runner = asyncio.ensure_future(server.run())
+        await asyncio.wait_for(long_wait.wait(), 5)
+        asleep.append(server.mismatches)
+        server.wake()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(runner, 5)
+        return server
+
+    server = asyncio.run(scenario())
+    assert asleep == [3] and [int(wait) for wait in waits][:3] == [30, 30, 600]
+    assert server.lease.renew_token == "t1" and server.mismatches == 0
+    assert len([1 for action, _ in board.calls if action == rr.REGISTER_ACTION]) == 4
+
+
+def test_a_wake_during_a_registration_is_kept_for_the_next_pause(tmp_path):
+    board = Board([_answer(token="t1"), _answer(token="t2")])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        raise asyncio.CancelledError
+
+    server = _server(tmp_path, board, sleep=sleep)
+    server.wake()   # arrived while the first registration ran: the pause is skipped once
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    assert len([1 for action, _ in board.calls if action == rr.REGISTER_ACTION]) == 2 and len(waits) == 1
+
+
+def test_the_runner_wakes_only_a_resident_it_runs(tmp_path):
+    runner = rr.ResidentRunner(connector=None, direct=None)
+    assert runner.wake("work:project:demo-0a1b2c3d") is False
+    server = _server(tmp_path, Board([]))
+    runner.servers[server.project_ref] = server
+    server.mismatches = 5
+    assert runner.wake(server.project_ref) is True and server.mismatches == 0
+
+
 def test_another_refusal_resets_the_mismatch_count(tmp_path):
     mismatch = lambda: DomainError(rr.MISMATCH_CODE, "Another machine serves it.", status=409)  # noqa: E731
     conflict = DomainError("work_core_view_resident_conflict", "Another machine serves it.", status=409)
