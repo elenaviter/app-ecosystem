@@ -420,6 +420,55 @@ def test_a_publish_the_board_refuses_is_logged_and_the_control_refused(tmp_path,
                for r in caplog.records)
 
 
+def _not_granted(operation):
+    return DomainError("delegated_capability_not_granted", "This Card does not cover the requested operation.",
+                       status=403, details={"ret": {"requested_capability": {"kind": "outer_operation",
+                                                                             "outer_operation": operation}}})
+
+
+@pytest.mark.parametrize("refused", ["project.core.view.publish", "project.core.view.fail"])
+def test_a_card_not_consented_for_the_console_names_the_operation_and_the_card_extension(
+        tmp_path, package, core_clone, caplog, refused):
+    """A console answer or failure the Card was never consented for cannot reach the board through that Card.
+
+    The relay's log names the operation Hub refused and the recovery: extend the same Card (never a new one).
+    """
+
+    class UnconsentedBoard(Board):
+        async def action(self, *, object_ref, action, payload):
+            if action == refused:
+                self.calls.append({"object_ref": object_ref, "action": action, "payload": payload})
+                raise _not_granted(action)
+            return await super().action(object_ref=object_ref, action=action, payload=payload)
+
+    caplog.set_level("INFO", logger="project_board.relay.core_view")
+    # A read the viewer answers reaches publish; a refused tool reaches fail without starting the viewer.
+    control = _control("viewer_bootstrap") if refused.endswith("publish") else _control("viewer_ui", {})
+    board = UnconsentedBoard([control])
+    adapter = _adapter(board, FakeField(tmp_path, location="git:applications/core"), core_clone.workspace)
+    asyncio.run(adapter._pull_controls())  # noqa: SLF001
+    lines = [r.getMessage() for r in caplog.records if "card_not_consented" in r.getMessage()]
+    assert len(lines) == 1, lines
+    assert f"operation={refused} project={PROJECT_REF} request={REQUEST_ID} next=extend_card" in lines[0]
+    assert "pb worker authorize" in lines[0] and "--device" in lines[0]
+    if refused.endswith("fail"):
+        assert any("outcome=failed:not_told:delegated_capability_not_granted" in r.getMessage()
+                   for r in caplog.records)
+
+
+def test_any_other_board_refusal_logs_no_consent_line(tmp_path, package, core_clone, caplog):
+    from project_board.client import relay_core_view as cv
+
+    caplog.set_level("INFO", logger="project_board.relay.core_view")
+    cv.log_not_consented(DomainError("work_core_view_publish_rejected", "expired"), project=PROJECT_REF,
+                         request=REQUEST_ID)
+    # An operation name Hub sent that is not a plain name is never echoed.
+    cv.log_not_consented(DomainError("delegated_capability_not_granted", "x", details={
+        "ret": {"requested_capability": {"outer_operation": "a b\nforged=1"}}}), project=PROJECT_REF, request="r")
+    lines = [r.getMessage() for r in caplog.records if "card_not_consented" in r.getMessage()]
+    assert len(lines) == 1 and "operation=- " in lines[0] and "forged" not in lines[0]
+
+
 # --- capability and policy -------------------------------------------------------------------------------------------
 
 def test_core_view_is_advertised_only_with_the_package_and_a_readable_core(tmp_path, package, core_clone, monkeypatch):
