@@ -235,6 +235,17 @@ the exact command to run.
 **What it means:** each agent gets its own access, which you can withdraw on its
 own later. The approval survives reboots, so this is once per agent.
 
+**From the board instead (the first agent of a new project):** when you open
+**Add your first agent** on the board and paste its one line on the machine,
+there is no link or code to pass on. The machine shows only "Waiting for
+approval on the board…", and the board shows "<machine> wants to join
+<project>." with **Approve**, which opens the same approval in place. The line
+carries a join id that is good for one machine, for 30 minutes, for you and
+that project only. It lets the machine ask and nothing more, and it is never
+printed or logged on the machine. If the board refuses the request (the line
+has expired or was already used), the machine stops at once with one sentence
+and its code in the log. Copy a fresh line from the board and paste it again.
+
 ## 6. Add the agents to your project
 
 On the board, add each new agent to the project it should work on, in one of
