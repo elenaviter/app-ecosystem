@@ -37,21 +37,20 @@ class HealthyTest(unittest.TestCase):
 
 
 class TodaysOutagesTest(unittest.TestCase):
-    def test_docker_vm_network_hang_restarts_docker_on_the_second_pass(self):
-        """11:35Z: the engine stops answering (virtio_net TX timeout). One pass is not enough; the second acts."""
+    def test_docker_vm_network_hang_alerts_only(self):
+        """11:35Z: the engine stops answering (virtio_net TX timeout). A Docker restart waits for the operator (W129)."""
         hung = replace(HEALTHY, engine_answers=False, vm_network_hung=True, board_answers=False)
-        first, second = run([hung, hung])
-        self.assertEqual((first.verdict, first.action), ("incident", None))
-        self.assertEqual(second.action, "docker_restart")
-        self.assertEqual(second.problems[0], "docker_unreachable")
+        decisions = run([hung] * 3)
+        self.assertEqual([d.action for d in decisions], [None, None, None])
+        self.assertEqual(decisions[-1].problems[0], "docker_unreachable")
 
     def test_after_docker_comes_back_with_exited_apps_the_stack_is_started(self):
         """11:49Z: the engine is back, chat-proc/ingress/metrics exited: kdcube start on the current images."""
         hung = replace(HEALTHY, engine_answers=False, vm_network_hung=True, board_answers=False)
         apps_down = replace(HEALTHY, app_containers_running=False, chat_proc_healthy=False, board_answers=False)
-        decisions = run([hung, hung] + [apps_down] * 16)   # 15 min cooldown after the docker restart
+        decisions = run([hung, hung] + [apps_down] * 3)
         actions = [d.action for d in decisions if d.action]
-        self.assertEqual(actions, ["docker_restart", "kdcube_start"])
+        self.assertEqual(actions, ["kdcube_start"])
 
     def test_stack_down_acts_only_on_the_third_consecutive_pass(self):
         down = replace(HEALTHY, app_containers_running=False, board_answers=False)
@@ -120,7 +119,7 @@ class LimitsTest(unittest.TestCase):
 
     def test_no_action_name_outside_the_safe_set(self):
         from devmain_watch import decide as module
-        self.assertEqual(module.ACTIONS, ("docker_restart", "kdcube_start"))
+        self.assertEqual(module.ACTIONS, ("kdcube_start",))
         source = Path(module.__file__).read_text()
         for forbidden in ("refresh", "rollback", "prune", "descriptor_apply"):
             self.assertNotIn(f'"{forbidden}"', source)

@@ -10,8 +10,10 @@ Files under ``--home`` (allow-listed fields only, never log text or values):
 - ``ACTIVE``             one line while an incident is open; both coordinators' guard turns check it and relay
                          session-to-session (the watch never writes to a session socket, and sends no board mail:
                          a launchd job has no worker session);
-- ``WINDOW``             written by an installer at a runtime window's START and removed at its ALL CLEAR; while
-                         it exists the watch only observes.
+- ``WINDOW``             written by any team's installer at a runtime window's announcement, removed at its ALL
+                         CLEAR; one line: ``<project> <item or correlation id> <start ISO> <expected-end ISO>``.
+                         While it exists the watch only observes; a lock 30 minutes past its expected end is stale:
+                         the watch alerts and still never acts.
 """
 from __future__ import annotations
 
@@ -28,10 +30,9 @@ from . import checks as checks_mod
 from .decide import Checks, Decision, State, decide
 
 ACTION_COMMANDS = {
-    "docker_restart": lambda cfg: ["docker", "desktop", "restart"],
     "kdcube_start": lambda cfg: ["kdcube", "start", "--workdir", str(cfg.workdir)],
 }
-ACTION_TIMEOUTS = {"docker_restart": 300, "kdcube_start": 600}
+ACTION_TIMEOUTS = {"kdcube_start": 600}
 
 
 def _state_from(raw: dict) -> State:
@@ -51,6 +52,24 @@ def save_json(path: Path, value: dict) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(value, indent=2, sort_keys=True))
     tmp.replace(path)
+
+
+STALE_AFTER_SECONDS = 30 * 60
+
+
+def window_lock_stale(text: str, now: float) -> bool:
+    """True when the WINDOW line's expected end (4th field, ISO UTC) passed more than 30 minutes ago."""
+    import datetime as dt
+    parts = text.split()
+    if len(parts) < 4:
+        return False
+    try:
+        end = dt.datetime.fromisoformat(parts[3].replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=dt.timezone.utc)
+    return now - end.timestamp() > STALE_AFTER_SECONDS
 
 
 def perform(action: str, cfg: checks_mod.Config, *, dry_run: bool,
@@ -85,7 +104,16 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
     state_path, active = home / "state.json", home / "ACTIVE"
     previous = load_state(state_path)
     observed = gather(cfg)
-    decision = decide(observed, previous, window_open=(home / "WINDOW").exists())
+    window_path = home / "WINDOW"
+    window_open = window_path.exists()
+    decision = decide(observed, previous, window_open=window_open)
+    if window_open:
+        try:
+            stale = window_lock_stale(window_path.read_text(), observed.observed_at)
+        except OSError:
+            stale = False
+        if stale:
+            decision = dataclasses.replace(decision, warnings=tuple(sorted(set(decision.warnings) | {"window_lock_stale"})))
 
     receipt: Optional[dict] = None
     if decision.action:
@@ -130,6 +158,8 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
             details = []
             if "disk_low" in current_warnings and observed.disk_free_gb is not None:
                 details.append(f"free disk {observed.disk_free_gb:.1f} GB (< 20 GB; any removal needs the operator's yes)")
+            if "window_lock_stale" in current_warnings:
+                details.append("the WINDOW lock is 30+ minutes past its expected end; the watch stays observe-only")
             if "vault_cert_expiring" in current_warnings and observed.cert_days_left is not None:
                 details.append(f"host-vault certificate expires in {observed.cert_days_left:.0f} days")
             line = "warning: " + "; ".join(details or current_warnings)

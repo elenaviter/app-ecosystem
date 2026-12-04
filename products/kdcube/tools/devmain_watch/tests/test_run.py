@@ -86,6 +86,20 @@ class RunTest(unittest.TestCase):
         self.assertEqual((d.verdict, d.action), ("window", None))
         self.assertFalse(any(c[0] == "kdcube" for c in r.calls))
 
+    def test_a_stale_window_lock_alerts_and_still_never_acts(self):
+        self.home.mkdir(exist_ok=True)
+        (self.home / "WINDOW").write_text("kdcube-maintenance W105 2026-12-04T10:00:00Z 2026-12-04T10:30:00Z\n")
+        d, r = self.pass_with(DOWN, primed=True)    # observed_at is far past 10:30Z + 30 min
+        self.assertEqual((d.verdict, d.action), ("window", None))
+        self.assertIn("window_lock_stale", d.warnings)
+        self.assertTrue(any(c[0] == "osascript" for c in r.calls))
+        self.assertFalse(any(c[0] == "kdcube" for c in r.calls))
+
+    def test_a_fresh_window_lock_is_not_stale(self):
+        self.assertFalse(run.window_lock_stale("p W1 2026-12-04T10:00:00Z 2026-12-04T10:30:00Z", 1796381100.0))  # 10:45Z: inside the 30-minute grace
+        self.assertTrue(run.window_lock_stale("p W1 2026-12-04T10:00:00Z 2026-12-04T10:30:00Z", 1_796_400_000.0))
+        self.assertFalse(run.window_lock_stale("malformed line", 1_796_400_000.0))
+
     def test_a_corrupt_state_file_starts_fresh(self):
         self.home.mkdir(exist_ok=True)
         (self.home / "state.json").write_text("{not json")
@@ -102,7 +116,7 @@ class RunTest(unittest.TestCase):
         self.assertFalse(any(c[0] in ("docker", "kdcube") for c in r.calls + r2.calls))
 
     def test_action_commands_are_exactly_the_safe_set(self):
-        self.assertEqual(set(run.ACTION_COMMANDS), {"docker_restart", "kdcube_start"})
+        self.assertEqual(set(run.ACTION_COMMANDS), {"kdcube_start"})
         flat = " ".join(" ".join(f(self.cfg)) for f in run.ACTION_COMMANDS.values())
         for forbidden in ("refresh", "prune", "rm ", "rollback", "--replace-card"):
             self.assertNotIn(forbidden, flat)

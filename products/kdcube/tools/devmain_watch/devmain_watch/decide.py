@@ -3,11 +3,11 @@
 Pure and deterministic, so every rule is tested without a running KDCube. The runner (``run.py``) gathers the checks,
 calls ``decide`` and performs the action; this module never touches a process, a file or the network.
 
-Two safe actions only in v1 (the operator's 2026-12-04 directive; project environment, "What runs where"):
-- ``docker_restart``     the Docker engine or its VM does not answer for two consecutive passes;
+One safe action in v1 (the operator's 2026-12-04 directive; agreed by both projects on 2026-12-04):
 - ``kdcube_start``       the engine answers but the referent stack's app containers have not been running for
                          three consecutive passes.
-Redis pool exhaustion and a board that does not answer alert only. Never a refresh, a rollback, a prune, a
+A Docker engine or VM that does not answer, Redis pool exhaustion and a board that does not answer alert only
+(a Docker Desktop restart waits for the operator's answer, W129: it also stops her other local stack). Never a refresh, a rollback, a prune, a
 descriptor or a Card change: those stay runtime windows agreed with Quickstart. Nothing runs while an announced
 runtime window holds the window lock, or while a kdcube, docker compose or docker build process is running on the
 host (an implicit window: another team may be mid-refresh).
@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
-ACTIONS = ("docker_restart", "kdcube_start")
+ACTIONS = ("kdcube_start",)
 STACK_DOWN_PASSES = 3
 ACTION_COOLDOWN_SECONDS = 15 * 60
 MAX_ATTEMPTS_PER_INCIDENT = 3
@@ -93,8 +93,6 @@ def warnings_of(c: Checks) -> list[str]:
 
 
 def _action_for(problem: str, c: Checks, consecutive: dict) -> Optional[str]:
-    if problem == "docker_unreachable" and consecutive.get(problem, 0) >= 2:
-        return "docker_restart"
     if problem == "stack_down" and consecutive.get(problem, 0) >= STACK_DOWN_PASSES:
         return "kdcube_start"
     return None   # service_unhealthy, redis_pool_exhausted, board_down, vault_cert_critical: alert, a person decides

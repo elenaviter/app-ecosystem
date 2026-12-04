@@ -1,14 +1,14 @@
 # dev-main watch
 
 A health watch for a maintainer's local KDCube runtime that also serves the Problem Board (the `dev-main` host).
-Every minute it checks the runtime read-only, decides, runs **at most one safe recovery action**, records the
+Every minute it checks the runtime read-only, decides, runs **at most one safe recovery action** (in v1, only `kdcube start` on the built images), records the
 incident and alerts. It needs no credential and no third-party package.
 
 ## What it checks
 
 | Check | Problem code | Safe action (v1) |
 | --- | --- | --- |
-| Docker engine answers; the VM's network is not hung (`virtio_net … TX timeout`, `no route to host`) | `docker_unreachable` | `docker desktop restart`, on the second consecutive pass |
+| Docker engine answers; the VM's network is not hung (`virtio_net … TX timeout`, `no route to host`) | `docker_unreachable` | none: alert (a Docker Desktop restart also stops the operator's other local stack; it waits for her decision) |
 | The referent stack's app containers are Up, whatever their health (chat-proc, chat-ingress, metrics, web-proxy) | `stack_down` | `kdcube start --workdir <referent>` on the images already built, on the third consecutive pass |
 | chat-proc and kdcube-secrets are healthy | `service_unhealthy` | none: a person decides |
 | No Redis `Too many connections` in chat-ingress over the last two minutes | `redis_pool_exhausted` | none: alert |
@@ -25,8 +25,10 @@ restart. Those are runtime windows agreed with the other teams, or the operator'
 
 - At most one action per pass, and none within 15 minutes of the last one.
 - After three actions in one incident it stops and hands the incident to a person (`handed_off`).
-- It only observes while `~/.kdcube/devmain-watch/WINDOW` exists (written by any team's installer at a runtime
-  window's START, removed at its ALL CLEAR), **and** while any `kdcube refresh|start|stop|reload|bundle`,
+- It only observes while `~/.kdcube/devmain-watch/WINDOW` exists. Any team's installer writes it at a runtime
+  window's announcement and removes it at the ALL CLEAR, as one line:
+  `<project> <item or correlation id> <start ISO> <expected-end ISO>`. A lock more than 30 minutes past its
+  expected end is stale: the watch alerts (`window_lock_stale`) and still never acts. It also only observes while any `kdcube refresh|start|stop|reload|bundle`,
   `docker compose` or `docker build` process runs on the host. That's an implicit window: another team may be
   mid-refresh.
 
