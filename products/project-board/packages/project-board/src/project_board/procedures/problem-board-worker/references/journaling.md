@@ -134,6 +134,12 @@ Records go into the feature's **running entry for the month**:
   project"). The path names the feature; the file name may also carry a date
   (operator, 2026-12-01: "file name can contain date. no problem. i do nto
   care").
+- **In a PM Center journals node** (a journal home at
+  `<project>/data/journals/<tree path>`; `pb worker context` names it in the
+  authoring rule), the folders are the product tree's nodes, never year or month
+  folders: PM Center refuses a file whose folder is not a node. Write the entry
+  in the folder of the feature's node, the journal home itself unless the feature
+  has a deeper node, with the month in its file name: `<feature>-<YYYY-MM>.md`.
 - **First look for this month's entry.** Before writing, check whether the
   feature's path already exists in the current month's folder. If it does, add
   your records to it: one entry holds many records over the month. If not, the

@@ -823,7 +823,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--from",
         dest="source",
         default="",
-        help="Journal home containing plan/index.json; defaults to this project's bound journal home.",
+        help="Journal home whose plan export (plan/index.json; data/plan/<tree path> for a PM Center journals node) is read; defaults to this project's bound journal home.",
     )
     command.add_argument(
         "--rebind-project",
