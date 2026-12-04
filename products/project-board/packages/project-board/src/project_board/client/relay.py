@@ -1566,6 +1566,7 @@ class ProblemBoardHostRelayAdapter:
         core_view_direct: Callable[[str, str, Mapping[str, Any]], Awaitable[Any]] | None = None,
         host_settings_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
         extra_capabilities: Callable[[], Iterable[str]] | None = None,
+        project_states: Callable[[], Mapping[str, Mapping[str, str]]] | None = None,
     ) -> None:
         self.config = config
         self.field = field
@@ -1592,6 +1593,8 @@ class ProblemBoardHostRelayAdapter:
         self.core_view_direct = core_view_direct
         # W1091: a machine settings request from the board; the supervisor applies it to this host's config.
         self._host_settings_notice = host_settings_notice
+        # W1140: this agent's further projects' Card states, which the supervisor keeps; each heartbeat carries them.
+        self._project_states = project_states
         self._extra_capabilities = extra_capabilities
         # Children share one process-memory pair owner across attendance cycles.
         self._team_snapshots = team_snapshots if team_snapshots is not None else TeamSnapshots()
@@ -1771,6 +1774,25 @@ class ProblemBoardHostRelayAdapter:
             payload["runtime_account"] = account
         if self._runtime_account_error_state.get("legacy_evidence"):
             _legacy_account_evidence(payload)
+
+    def _add_project_states(self, payload: dict[str, Any]) -> None:
+        """W1140: each further project's Card state ``{state, code, since}`` for the board's one diagnosis.
+
+        Only an agent with further projects sends it. A board that predates it ignores the key (the heartbeat's
+        payload is read field by field), so it needs no negotiation.
+        """
+
+        reader = getattr(self, "_project_states", None)
+        if reader is None:
+            return
+        try:
+            states = reader()
+        except Exception as exc:  # noqa: BLE001 - advisory; the heartbeat goes without it
+            logger.warning("Problem Board project states not read worker=%s code=work_relay_project_states_unread "
+                           "error=%s", self.config.worker_name, type(exc).__name__)
+            return
+        if states:
+            payload["project_states"] = {str(ref): dict(entry) for ref, entry in states.items()}
 
     def rebind_claude_profile(self, binding: Mapping[str, Any]) -> bool:
         """Take a binding the operator changed on this host; True when it changed (W763).
@@ -5890,6 +5912,7 @@ class ProblemBoardHostRelayAdapter:
             heartbeat_payload = prepared["heartbeat_payload"]
             await self._add_disk_usage(heartbeat_payload)
             await self._add_runtime_account(heartbeat_payload)
+            self._add_project_states(heartbeat_payload)
             try:
                 with self._trace_stage(
                     "attendance.heartbeat",
@@ -6237,6 +6260,7 @@ class ProblemBoardHostRelayAdapter:
 
         heartbeat_payload = dict(payload)
         await self._add_runtime_account(heartbeat_payload)
+        self._add_project_states(heartbeat_payload)
 
         async def attempt() -> dict[str, Any]:
             request, wire_payload = await run_off_loop(
@@ -6926,6 +6950,8 @@ SCOPE_REPULL_SECONDS = 180.0
 PROJECT_CARD_OPEN_SECONDS = 30.0
 # W1116: how long a further project's Card waits between retries inside a live session.
 PROJECT_CARD_RETRY_SECONDS = (30.0, 60.0, 120.0, 300.0, 600.0)
+# W1140: how long a further project's Card must stay failed before its heartbeat reports it (two retries).
+PROJECT_STATE_GRACE_SECONDS = 120.0
 
 
 def _transport_retained(session: Any) -> bool:
@@ -8118,14 +8144,17 @@ class ProblemBoardRelaySupervisor:
             raise
         except Exception as exc:  # noqa: BLE001 - one project's Card never fails the channel
             await own_stack.aclose()
+            code = self._failure_code(exc)
             logger.warning(
                 "Problem Board project Card unavailable worker=%s project=%s code=work_relay_project_card_unavailable "
                 "cause=%s",
                 channel.worker_name,
                 project_ref,
-                self._failure_code(exc),
+                code,
             )
+            self._note_project_card(channel.worker_name, project_ref, code)
             return None
+        self._note_project_card(channel.worker_name, project_ref, "")
         return client, own_stack
 
     def _spawn_project_close(
@@ -8218,6 +8247,7 @@ class ProblemBoardRelaySupervisor:
                     "cause=down",
                     channel.worker_name, ref,
                 )
+                self._note_project_card(channel.worker_name, ref, "project_card_down")
         missing = sorted(ref for ref in profiles if ref not in clients)
         retries = self.__dict__.setdefault("_project_card_retries", {}).setdefault(channel.worker_name, {})
         for ref in list(retries):
@@ -8269,6 +8299,44 @@ class ProblemBoardRelaySupervisor:
             book.note_project_cards_unavailable(
                 channel.worker_name,
                 [ref for ref in profiles if ref not in clients or project_card_state(clients[ref]) != "up"])
+        failures = self.__dict__.setdefault("_project_card_failures", {}).setdefault(channel.worker_name, {})
+        for ref in list(failures):
+            if ref not in profiles:
+                failures.pop(ref, None)
+
+    def _note_project_card(self, worker_name: str, project_ref: str, code: str) -> None:
+        """W1140: a further project's Card opened (``code`` empty) or failed with ``code``; the first failure's time
+        is kept until it opens again."""
+
+        failures = self.__dict__.setdefault("_project_card_failures", {}).setdefault(worker_name, {})
+        if not code:
+            failures.pop(project_ref, None)
+            return
+        _old, first, since = failures.get(project_ref, ("", time.monotonic(), utc_now()))
+        failures[project_ref] = (code, first, since)
+
+    def project_states_for(self, channel: WorkerChannelConfig) -> dict[str, dict[str, str]]:
+        """W1140: this agent's further projects' Card states for its heartbeat, ``{ref: {state, code, since}}``.
+
+        ``up`` unless the project's Card has failed for longer than ``PROJECT_STATE_GRACE_SECONDS``: a Card that
+        recovers by itself (a platform restart, a token refresh) never shows a person anything. An expiry is
+        ``card_expired``, any other lasting failure ``card_refused``. Every state concerns that project only: the
+        heartbeat itself travels on the agent's own Card.
+        """
+
+        profiles = dict(getattr(channel, "project_profiles", None) or {})
+        failures = self.__dict__.get("_project_card_failures", {}).get(channel.worker_name, {})
+        now = time.monotonic()
+        states: dict[str, dict[str, str]] = {}
+        for ref in sorted(profiles):
+            failure = failures.get(ref)
+            if failure is None or now - failure[1] < PROJECT_STATE_GRACE_SECONDS:
+                states[ref] = {"state": "up", "code": "", "since": ""}
+                continue
+            code, _first, since = failure
+            state = "card_expired" if "expired" in code else "card_refused"
+            states[ref] = {"state": state, "code": code[:120], "since": since}
+        return states
 
     def _observe_project_attendance(self, channel: WorkerChannelConfig, attending: Sequence[str]) -> list[str]:
         """Follow the board's attendance for this agent's further projects; the session then reopens.
@@ -8574,6 +8642,7 @@ class ProblemBoardRelaySupervisor:
                 host_settings_notice=self._host_settings_notice,
                 extra_capabilities=self._transcriber.capabilities,
                 core_view_direct=self._core_view_direct_call(host, channel),
+                project_states=(lambda channel=channel: self.project_states_for(channel)),
             )
         except BaseException as exc:
             self._pacing.record_attempt_ended(channel.worker_name)

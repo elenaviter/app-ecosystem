@@ -1719,6 +1719,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     command = worker_commands.add_parser(
+        "diagnose",
+        help=(
+            "What happened to a teammate and the one thing to do: the board's own diagnosis of it in this "
+            "project (one sentence, at most one action), the same one its card shows."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("member", help="The teammate, by stable worker name or alias.")
+    command.add_argument("--project-ref", required=True)
+
+    command = worker_commands.add_parser(
         "send", help="Send mail as this session-bound worker."
     )
     _host_config(command)
@@ -7608,6 +7620,20 @@ def _worker_command(args: Any) -> dict[str, Any]:
         return {**result, "workspace_layout": WORKSPACE_LAYOUT_PER_PROJECT}
     if args.worker_command == "knowledge-migrate":
         return _knowledge_migrate(args, config, field, identity)
+    if args.worker_command == "diagnose":
+        # W1140: the board's diagnosis from the team rows its heartbeat answer carries (team.json), plus what only
+        # this machine knows about a teammate running here (a locked password store).
+        from .diagnose import diagnose_member
+        from .prerequisites import _keyring_state
+
+        parsed_project = parse_ref(str(args.project_ref))
+        if parsed_project.kind != "project":
+            raise DomainError("field_project_ref_invalid", "Expected a work:project reference.")
+        team = (field.read_project_team(parsed_project.object_id)
+                if field._project_path(parsed_project.object_id).exists() else [])
+        return diagnose_member(team, str(args.member), project_ref=str(args.project_ref),
+                               local_workers=[worker.worker_name for worker in config.workers],
+                               keyring_state=_keyring_state)
     if args.worker_command == "context":
         context = _worker_project_context(
             config, field, str(args.project_ref), channel=config.worker(identity), args=args
