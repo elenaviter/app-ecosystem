@@ -169,6 +169,33 @@ def log_outcome(outcome: str, code: str, step: str, *, project: str, tool: str, 
     )
 
 
+def log_not_consented(exc: Exception, *, project: str, request: str) -> None:
+    """Name the operation a Card was never consented for, and the recovery, when the board refuses that way.
+
+    A console answer or failure travels on the project's Card. When that Card does not cover
+    ``project.core.view.publish`` or ``project.core.view.fail``, the board can't be told through it, so the
+    relay's log is where the reason shows: the operation Hub names, and the consent that extends the Card.
+    Codes and operation names only, never Hub's free text.
+    """
+
+    if getattr(exc, "code", "") != "delegated_capability_not_granted":
+        return
+    details = getattr(exc, "details", None)
+    ret = details.get("ret") if isinstance(details, Mapping) else None
+    wanted = ret.get("requested_capability") if isinstance(ret, Mapping) else None
+    operation = ""
+    if isinstance(wanted, Mapping):
+        operation = str(wanted.get("outer_operation") or wanted.get("operation") or "")
+    if not re.fullmatch(r"[a-z][a-z0-9_.]{0,79}", operation):
+        operation = "-"
+    LOGGER.warning(
+        "Problem Board core view card_not_consented operation=%s project=%s request=%s next=extend_card "
+        "(extend this Card: pb worker authorize <the project's profile> --device, or for a resident "
+        "pb host resident authorize --project-ref <ref> --device; never a new or replaced Card)",
+        operation, project or "-", request or "-",
+    )
+
+
 # --- the request ---------------------------------------------------------------------------------------------------
 
 def parse_request(payload: Mapping[str, Any]) -> CoreViewRequest:

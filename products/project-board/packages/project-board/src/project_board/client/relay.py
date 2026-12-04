@@ -3830,6 +3830,7 @@ class ProblemBoardHostRelayAdapter:
             # The board refused the publish (expired, already answered, too large): logged, nothing more to tell it.
             relay_core_view.log_outcome("refused", exc.code, step, project=project_ref, tool=tool, request=request_id,
                                         commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000))
+            relay_core_view.log_not_consented(exc, project=project_ref, request=request_id)
             return False, f"Project Core view refused by the board: {exc.code}", exc.code
         except Exception as exc:  # noqa: BLE001 - every outcome is told and logged, never a silent branch
             # Review of #1051: fixed safe metadata only, never a traceback (it can carry input or answer text).
@@ -3851,6 +3852,7 @@ class ProblemBoardHostRelayAdapter:
                 await self._core_view_fail(project_ref, request_id, code, reason)
             except DomainError as exc:
                 told = f"not_told:{exc.code}"
+                relay_core_view.log_not_consented(exc, project=project_ref, request=request_id)
         else:
             told = "not_told:no_request_id"
         relay_core_view.log_outcome(f"failed:{told}", code, step, project=project_ref, tool=tool, request=request_id,
