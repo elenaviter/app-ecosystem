@@ -3484,13 +3484,17 @@ class ProblemBoardHostRelayAdapter:
             counts["controls_materialized"] += 1
         return counts
 
-    async def _upload_attachments(self, files: Sequence[Mapping[str, Any]], client: Any = None) -> list[str]:
+    async def _upload_attachments(self, files: Sequence[Mapping[str, Any]], client: Any = None,
+                                  project_ref: str = "") -> list[str]:
         """Each outbound file goes into a slot the control plane mints; the mail names the staged refs.
 
         ``client`` is the Card the mail itself goes out with (W1083): a slot staged under one Card is used by
-        the send under the same Card.
+        the send under the same Card. ``project_ref`` is the mail's project (W1128): the slot is asked in that
+        project, the operation's declared object, so the board holds a further project's Card to it; a mail that
+        names no project asks for the worker itself.
         """
         client = client or self.client
+        slot_object = project_ref if str(project_ref or "").startswith(PROJECT_REF_PREFIX) else "work:worker:self"
         refs: list[str] = []
         for item in files:
             path = Path(str(item.get("path") or ""))
@@ -3513,7 +3517,7 @@ class ProblemBoardHostRelayAdapter:
             data = await run_off_loop(read_snapshot, executor=self._store_executor)
             slot = _object_result(
                 await client.action(
-                    object_ref="work:worker:self",
+                    object_ref=slot_object,
                     action="attachment.request_upload",
                     payload={"filename": filename},
                 )
@@ -4931,7 +4935,11 @@ class ProblemBoardHostRelayAdapter:
 
         started = time.monotonic()
         try:
-            return await self._upload_attachments(files, self._outbox_client(row, "attachment.request_upload"))
+            project = str(row.get("project_ref") or "").strip()
+            if project and not project.startswith(PROJECT_REF_PREFIX):
+                project = PROJECT_REF_PREFIX + project
+            return await self._upload_attachments(files, self._outbox_client(row, "attachment.request_upload"),
+                                                  project_ref=project)
         finally:
             record_outbox_send(time.monotonic() - started)
 
