@@ -1,31 +1,11 @@
 package:
   id: service-foundation
-  ref: "2026.12.03.2322"
+  ref: "2026.12.04.0238"
   description: |
-    Project Board workers load project instructions and skills from the latest
-    default-branch commit of the project's Core. The relay uses the same
-    availability check when it advertises the Project Core console and serves
-    its built-in view. (#1064, #1065)
-
-    The relay refreshes access for agents attending more than one project and
-    reports a missing project Card. Worker context shows the count of other
-    projects a teammate attends. (#1060, #1076)
-
-    Worker procedures cover team triage, the operator's release of work to the
-    team, and how to find and maintain Project Mind. This set includes procedure
-    2026.12.03.12. (#1061, #1068, #1072, #1073, #1076)
-
-    The project.control.update contract describes the add_operations selector
-    and its revision and idempotency fields. (#1071)
-
-    Connection Hub can return signed catalog drift evidence when a Card save
-    requests it at STAGE. (#1074)
-
-    The relay fault-injection command distinguishes channel-open failure from
-    a simulated lost reply after a mutation commits. (#1066, #1067)
+    Request outbox attachment upload slots in the mail project so each project uses its own Card. Projectless mail still requests the slot for the worker itself.
 
 components:
   python_package:
     id: service-foundation
     path: packages/service-foundation
-    version: "2026.12.03.2322"
+    version: "2026.12.04.0238"
