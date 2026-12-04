@@ -39,8 +39,8 @@ _BLOCK_BODY = re.compile(r"<!-- problem-board:begin (?P<marker>[^>]*)-->\n(?P<bo
 # W779's block (the pb rules, "rev=") and its single instructions link are retired by W802.
 LEGACY_LINK = Path(".problem-board") / "project-instructions.md"
 CLAUDE_RUNTIMES = frozenset({"claude-code"})
-# The project's direction (the operator's words on its goal and how the product must feel) is imported first, before
-# the instructions (operator, 4 Dec 2026).
+# The project's direction file (the goal and how the product must feel, in the words of the people who steer it) is
+# imported first, before the instructions: the coordinator's product change of 4 Dec 2026, which added the purpose.
 PURPOSES = (("direction", "Direction"), ("instructions", "Instructions"), ("facts", "Facts"),
             ("environment", "Environment"))
 _KNOWN_PURPOSES = frozenset(purpose for purpose, _label in PURPOSES)
