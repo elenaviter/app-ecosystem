@@ -123,6 +123,7 @@ class Harness:
         self.links = card_link.CardLinks(tmp_path / "card-links" / f"{WORKER}.json")
         self.reports: list[dict] = []
         self.discarded: list[str] = []
+        self.discard_since: list[str] = []
         self.report_error = None      # an exception the reports raise
         self.report_errors: list = []  # exceptions the next reports raise, one each, before report_error
         self.ready_seen: list[list[str]] = []
@@ -135,9 +136,10 @@ class Harness:
         if self.report_error is not None:
             raise self.report_error
 
-    async def discard(self, project_ref, access_id=""):
+    async def discard(self, project_ref, access_id="", since=""):
         self.discarded.append(project_ref)
         self.discard_calls.append((project_ref, access_id))
+        self.discard_since.append(since)
 
     def authorize(self, outcome=None, *, wait=None):
         """A fake device authorization: shows the prompt, waits (a gate) if given, calls before_card_ready, then
@@ -268,7 +270,7 @@ def test_a_replacement_starts_only_after_the_replaced_links_cleanup(tmp_path):
     h = Harness(tmp_path)
     order = []
 
-    async def slow_discard(project_ref, access_id=""):
+    async def slow_discard(project_ref, access_id="", since=""):
         order.append("discard-start")
         await asyncio.sleep(0.05)
         order.append("discard-end")
@@ -437,7 +439,7 @@ def test_the_supervisor_authorizes_reports_with_its_own_card_and_discards_on_fai
                          "transport_request_id": transport_request_id})
         return {"ok": True}
 
-    async def fake_discard(config_path, *, profile_name, project_ref, access_id=""):
+    async def fake_discard(config_path, *, profile_name, project_ref, access_id="", since=""):
         discarded.append((profile_name, project_ref))
         return {}
 
@@ -483,7 +485,7 @@ def test_the_restart_sweep_runs_once_per_channel(tmp_path, monkeypatch):
         reported.append((object_ref, dict(payload)))
         return {"ok": True}
 
-    async def fake_discard(config_path, *, profile_name, project_ref, access_id=""):
+    async def fake_discard(config_path, *, profile_name, project_ref, access_id="", since=""):
         discarded.append(project_ref)
 
     monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
@@ -572,6 +574,36 @@ async def test_a_board_link_always_takes_a_fresh_consent_for_an_unrecorded_proje
 
 
 @pytest.mark.asyncio
+async def test_a_board_link_never_replaces_the_card_of_a_project_the_agent_attends(monkeypatch, tmp_path):
+    # W1140 (4 Dec): a link for an attended project replaced the Card the board binds there, and the link's discard
+    # then left the project with no Card at all; the agent's heartbeat for it went out on its own Card and was refused.
+    from unittest.mock import AsyncMock
+
+    from project_board.client import authorization, host_config
+    from project_board.contract.errors import DomainError
+    from relay_helpers import make_host
+
+    host, identity, channel = make_host(tmp_path)
+    inner = AsyncMock(return_value={"state": "authorized"})
+    monkeypatch.setattr(authorization, "_authorize_worker_profile", inner)
+    monkeypatch.setattr(authorization, "_confirm_project_card", AsyncMock(return_value={"state": "confirmed"}))
+    host_config.set_worker_project_profile(host.path, identity=identity, project_ref=GAMMA, profile="p-gamma")
+    host_config.observe_worker_project_attendance(host.path, identity=identity, attending=[GAMMA])
+    with pytest.raises(DomainError) as refused:
+        await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, device=True,
+                                                     project_ref=GAMMA, card_link_id="link-3")
+    assert refused.value.code == "work_relay_card_link_project_held" and refused.value.status == 409
+    assert refused.value.details["project_ref"] == GAMMA
+    inner.assert_not_awaited()                                   # no consent was asked, no Card replaced
+    worker = host_config.HostRelayConfig.load(host.path).worker(identity)
+    assert worker.project_profiles == {GAMMA: "p-gamma"}         # the bound Card's record is kept
+    # The agent's own typed authorize for that project keeps working (it never replaces without --replace-card).
+    await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, device=True,
+                                                 project_ref=GAMMA)
+    assert inner.await_args.kwargs["replace_card"] is False
+
+
+@pytest.mark.asyncio
 async def test_card_ready_names_the_card_link_it_answers(monkeypatch, tmp_path):
     from project_board.client import authorization, cli
     from relay_helpers import make_host
@@ -647,12 +679,21 @@ async def test_discard_ends_only_the_projects_pending_card(monkeypatch, tmp_path
     host, identity, channel = make_host(tmp_path)
     host_config.set_worker_project_profile(host.path, identity=identity, project_ref=GAMMA, profile="p-gamma")
     b_profile = agent_session.project_profile_name(identity, host.profile_scope, B)
-    profiles = {b_profile: SimpleNamespace(name=b_profile), channel.profile: SimpleNamespace(name=channel.profile)}
+    profiles = {b_profile: SimpleNamespace(name=b_profile, created_at="2026-12-04T17:00:05Z"),
+                channel.profile: SimpleNamespace(name=channel.profile, created_at="2026-12-01T00:00:00Z")}
     disconnect = AsyncMock()
     services = SimpleNamespace(profiles=SimpleNamespace(get=profiles.get),
                                profile_service=SimpleNamespace(disconnect=disconnect))
     monkeypatch.setattr(caller_services, "build_caller_services", lambda **_kwargs: services)
-    done = await authorization.discard_project_card(host.path, profile_name=channel.profile, project_ref=B)
+    # W1140: a Card created before the link began is one the agent already held; a link record from before the
+    # fence (no start time) proves nothing. Both keep the Card.
+    for since in ("2026-12-04T17:00:06Z", ""):
+        kept = await authorization.discard_project_card(host.path, profile_name=channel.profile, project_ref=B,
+                                                        since=since)
+        assert kept["disconnected"] is False
+    disconnect.assert_not_awaited()
+    done = await authorization.discard_project_card(host.path, profile_name=channel.profile, project_ref=B,
+                                                    since="2026-12-04T17:00:00Z")
     assert done == {"project_ref": B, "profile": b_profile, "forgotten": False, "disconnected": True}
     disconnect.assert_awaited_once_with(b_profile)
     # The agent's own profile and another project's record are untouched.
@@ -680,6 +721,22 @@ def test_a_lost_report_outcome_from_the_real_client_is_resent_under_its_identity
         assert h.ready_seen == []
         assert h.links._records()["link-1"]["outcome"] == "refused"
         assert h.discarded == [B]
+
+
+def test_a_cleanup_without_an_access_id_is_fenced_on_when_the_link_began(tmp_path):
+    """W1140: the link records its start, and a cleanup that has no access id passes it on as the fence."""
+
+    h = Harness(tmp_path)
+    h.report_errors = [DomainError("databus_outcome_unknown", "lost", status=504) for _ in range(2)]
+
+    async def scenario():
+        h.start(_link(), h.authorize())
+        await _settle(h.links.tasks["link-1"])
+
+    asyncio.run(scenario())
+    began = h.links._records()["link-1"]["started_at"]
+    assert began.endswith("Z") and h.discarded == [B]
+    assert h.discard_since == [began]
 
 
 def test_a_cancel_after_confirmation_ends_exactly_that_card(tmp_path):
@@ -746,7 +803,7 @@ class FlakyDiscard:
         self.failures = failures
         self.calls: list[tuple[str, str]] = []
 
-    async def __call__(self, project_ref, access_id=""):
+    async def __call__(self, project_ref, access_id="", since=""):
         self.calls.append((project_ref, access_id))
         if self.failures:
             self.failures -= 1
@@ -812,7 +869,7 @@ def test_a_replacement_waits_for_a_pending_cleanup_and_never_cancels_it(tmp_path
     order: list[str] = []
     gate = asyncio.Event()
 
-    async def slow_discard(project_ref, access_id=""):
+    async def slow_discard(project_ref, access_id="", since=""):
         order.append(f"discard:{access_id}")
         await gate.wait()
 
@@ -870,7 +927,7 @@ def test_a_replacement_first_resumes_a_pending_cleanup_nothing_runs(tmp_path, mo
     assert h.links._records()["link-1"]["state"] == "cleanup" and h.links.tasks.get("link-1") is None
     order: list[str] = []
 
-    async def discard(project_ref, access_id=""):
+    async def discard(project_ref, access_id="", since=""):
         order.append(f"discard:{access_id}")
 
     inner = h.authorize()
@@ -923,7 +980,7 @@ def test_the_supervisors_first_open_resumes_a_cleanup_only_record(tmp_path, monk
         reported.append(dict(payload))
         return {"ok": True}
 
-    async def fake_discard(config_path, *, profile_name, project_ref, access_id=""):
+    async def fake_discard(config_path, *, profile_name, project_ref, access_id="", since=""):
         discarded.append((project_ref, access_id))
         await gate.wait()
         return {}
@@ -960,7 +1017,7 @@ def test_cancelling_a_waiting_replacement_never_cancels_the_predecessors_cleanup
     discards: list[str] = []
     authorized: list[str] = []
 
-    async def held_discard(project_ref, access_id=""):
+    async def held_discard(project_ref, access_id="", since=""):
         discards.append(access_id)
         await gate.wait()
 
@@ -1014,7 +1071,7 @@ def test_a_restart_expiry_is_the_links_tracked_task(tmp_path, monkeypatch, hold)
             await gate.wait()
         return {"ok": True}
 
-    async def fake_discard(config_path, *, profile_name, project_ref, access_id=""):
+    async def fake_discard(config_path, *, profile_name, project_ref, access_id="", since=""):
         order.append("discard")
         if hold == "discard":
             await gate.wait()
@@ -1086,7 +1143,7 @@ def test_a_restart_expiry_cancelled_before_its_first_step_still_cleans_up_and_th
     async def report(payload):
         order.append(f"report:{payload['link_id']}:{payload['state']}")
 
-    async def discard(project_ref, access_id=""):
+    async def discard(project_ref, access_id="", since=""):
         await asyncio.sleep(0.01)   # the Hub takes a moment
         order.append(f"discard:{project_ref}")
 
@@ -1141,7 +1198,7 @@ def test_a_control_in_the_done_before_callback_window_waits_for_the_handover(tmp
     async def report(payload):
         order.append(f"report:{payload['link_id']}:{payload['state']}")
 
-    async def discard(project_ref, access_id=""):
+    async def discard(project_ref, access_id="", since=""):
         await asyncio.sleep(0.01)
         order.append("discard")
 
@@ -1183,7 +1240,7 @@ def test_a_superseded_tasks_callback_never_touches_the_record(tmp_path):
     links._set("link-1", project_ref=B, state="running")
     calls: list[str] = []
 
-    async def discard(project_ref, access_id=""):
+    async def discard(project_ref, access_id="", since=""):
         calls.append("discard")
 
     async def scenario():
@@ -1216,7 +1273,7 @@ def test_an_exhausted_unscoped_cleanup_fences_the_projects_next_consent(tmp_path
     async def report(payload):
         reports.append(dict(payload))
 
-    async def discard(project_ref, access_id=""):
+    async def discard(project_ref, access_id="", since=""):
         if not hub["up"]:
             raise RuntimeError("hub unavailable")
         discards.append(f"{project_ref}|{access_id}")
@@ -1307,7 +1364,7 @@ def test_a_refused_end_report_does_not_interrupt_the_cleanup(tmp_path):
         if payload["state"] != "prompted":
             raise DomainError("work_worker_operation_withheld_by_control_card", "withheld", status=403)
 
-    async def discard(project_ref, access_id=""):
+    async def discard(project_ref, access_id="", since=""):
         await asyncio.sleep(0.01)   # the Hub call takes a moment: a cancellation here would cut the cleanup
         h.discarded.append(project_ref)
 
@@ -1629,3 +1686,18 @@ def test_a_data_bus_refusal_names_its_step_and_keeps_the_boards_code(tmp_path, f
     step = authorization.CARD_READY_ACTION if failing == "ready" else authorization.CARD_CONFIRM_ACTION
     code = "work_card_link_closed" if failing == "ready" else "work_worker_card_confirm_invalid"
     assert caught.value.code == code and caught.value.details["step"] == step
+
+
+def test_a_card_not_bound_refusal_names_its_project_and_never_parks_the_channel():
+    # W1140: one project's bound Card missing here affects that project only; the next step names it.
+    from project_board.client.authorization import authorization_observation
+    from project_board.contract.errors import DomainError
+
+    refusal = DomainError("work_worker_card_not_bound", "The agent works in this project with the project's own Card.",
+                          status=403, details={"project_ref": GAMMA, "worker_name": "w"})
+    observation = authorization_observation(refusal)
+    assert observation["terminal_channel"] is False
+    assert (observation["state"], observation["action"]) == ("project_card_not_bound", "relink_project")
+    assert observation["project_ref"] == GAMMA
+    # Any other refusal without a project keeps its shape (no project_ref key).
+    assert "project_ref" not in authorization_observation(DomainError("delegated_card_expired", "x", status=401))
