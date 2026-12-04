@@ -984,12 +984,27 @@ def builtin_source(package_root: Path) -> CoreSource:
     return CoreSource(project_root=fixture, source_commit="", builtin=True, config_base={**base, "demo": True})
 
 
-def viewer_config(source: CoreSource, package_root: Path) -> dict[str, Any]:
+def viewer_config(source: CoreSource, package_root: Path, ui_root: Path | None = None) -> dict[str, Any]:
+    """The viewer's configuration: the package, the project, and the package's built console when it ships apart.
+
+    The wheel ships the built console beside the package folder (``paths()["ui_root"]``); without ``ui_root``
+    the viewer looks for it inside the package and ``viewer_version`` answers ``asset_unavailable``.
+    """
+
     config = {**dict(source.config_base), "package_root": str(package_root), "project_root": str(source.project_root)}
+    if ui_root is not None:
+        config["ui_root"] = str(ui_root)
     if source.source_pins:
         config.update(source_pins=dict(source.source_pins), repositories=dict(source.repositories or {}),
                       snapshot_root=source.snapshot_root)
     return config
+
+
+def _ui_root(paths: Mapping[str, str]) -> Path | None:
+    """The package's built console folder, when ``paths()`` names one (every wheel since 0.2.1 does)."""
+
+    value = str(paths.get("ui_root") or "")
+    return Path(value) if value else None
 
 
 # --- the viewer ----------------------------------------------------------------------------------------------------
@@ -1087,7 +1102,7 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
     config_path = Path(name)
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(viewer_config(source, package_root), stream)
+            json.dump(viewer_config(source, package_root, _ui_root(paths)), stream)
         answer = await call_viewer(paths["project_viewer"], config_path, request.tool, tool_arguments(request),
                                    cwd=state_root, timeout=timeout)
     finally:

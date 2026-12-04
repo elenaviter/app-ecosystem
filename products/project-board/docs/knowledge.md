@@ -170,6 +170,11 @@ Each read ends with `project.core.view.publish` or `project.core.view.fail`,
 and one log line with its code, step, request id and sizes, never its input,
 answer or a local path.
 
+The viewer is started with the package's built console folder (`ui_root`
+from the package's `paths()`), which the wheel ships beside the package
+folder, so `viewer_version` names the console's version and digest instead
+of answering `asset_unavailable`.
+
 For a Git package with a local branch and remote-tracking upstream, the
 listing also gives `core_checkout` with `path`, `branch` and `upstream`.
 When the upstream's `project.yaml` names a results home that matches the
