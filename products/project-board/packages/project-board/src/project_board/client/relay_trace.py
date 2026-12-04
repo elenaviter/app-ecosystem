@@ -1347,16 +1347,34 @@ class RelayActivityTrace:
 
         return self.accounting.begin_turn(worker)
 
-    def slowest_turn_stage(self) -> tuple[str, float]:
+    def slowest_turn_stage(self, *, enclosing: frozenset[str] = frozenset()) -> tuple[str, float]:
         """The longest stage of the turn running in this task's context (W456).
 
         A stage still running counts with its time so far. ``("", 0.0)``
-        outside a turn or when the turn traced no stage.
+        outside a turn or when the turn traced no stage. Stages named in
+        ``enclosing`` wrap others (``attendance.poll`` holds the heartbeat,
+        the controls and the outbox): they rank by their own time, less the
+        stages that started inside them, so the stage that held the turn is named.
         """
 
         turn = _TURN.get()
         if turn is None:
             return "", 0.0
+        if enclosing:
+            raw = self._raw_turn_stages(turn.turn_id)
+            ranked = []
+            for record in raw:
+                seconds = float(record.get("seconds") or 0.0)
+                if str(record.get("stage") or "") in enclosing:
+                    start = float(record["started_at"])
+                    end = start + seconds
+                    seconds -= sum(float(other.get("seconds") or 0.0) for other in raw
+                                   if other is not record and start <= float(other["started_at"]) < end)
+                ranked.append((max(0.0, seconds), str(record.get("stage") or "")))
+            if not ranked:
+                return "", 0.0
+            seconds, stage = max(ranked)
+            return allowlisted(stage, STAGE_NAMES), seconds
         stages = self._turn_stages(turn.turn_id)
         if not stages:
             return "", 0.0
@@ -1408,6 +1426,15 @@ class RelayActivityTrace:
         await self.accounting.flush()
         if self.accounting._writer is not None:
             self.accounting._writer.close()
+
+    def _raw_turn_stages(self, turn_id: str) -> list[dict[str, Any]]:
+        """This turn's stage records with their wall-clock start; a running one counts its time so far."""
+
+        ended_at = self._wall_clock()
+        records = [dict(r) for r in self._history if r.get("turn_id") == turn_id]
+        records.extend({**r, "seconds": max(0.0, ended_at - float(r["started_at"]))}
+                       for r in self._active.values() if r.get("turn_id") == turn_id)
+        return records
 
     def _turn_stages(self, turn_id: str) -> list[dict[str, Any]]:
         ended_at = self._wall_clock()

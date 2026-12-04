@@ -751,7 +751,14 @@ server closed every socket of the host).
 - **Slow turns:** a slow channel turn logs `relay slow channel turn` with the
   channel (`worker=`), the turn's outcome and duration, and its longest stage
   (`stage=` and `stage_seconds=`: `channel.open`, `channel.reconnect`,
-  `coordinate.drain` or `attendance.poll`; `none` when no stage was traced).
+  `coordinate.drain`, or a stage inside the poll such as `attendance.heartbeat`,
+  `attendance.controls` or `attendance.outbox`; `none` when no stage was
+  traced). `attendance.poll` encloses those, so it counts only with its own
+  time, and is named only when the poll itself, not a call inside it, held the turn.
+- **Heartbeat cadence:** the next heartbeat is timed from when the last one
+  started, never from when its answer arrived. A board that answers slowly
+  (seconds) never widens the gap it sees between heartbeats, so a live relay is
+  never shown stale for the board's own latency.
 - **Per-channel status:** the relay keeps each channel's last attendance poll,
   last success, last outcome and code. It writes them beside the host config in
   `relay-channels.json`, from a thread and at most every 15 seconds.

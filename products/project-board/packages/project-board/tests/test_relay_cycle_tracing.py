@@ -249,7 +249,7 @@ def test_attendance_stage_names_heartbeat_controls_and_outbox(
     monkeypatch.setattr(
         adapter, "_store_reads_delta", lambda **_kwargs: (None, "reads")
     )
-    monkeypatch.setattr(adapter, "_record_project_heartbeat", lambda *_args: None)
+    monkeypatch.setattr(adapter, "_record_project_heartbeat", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(adapter, "_record_session_report", lambda **_kwargs: None)
     monkeypatch.setattr(adapter, "_record_attendance_observation", lambda *_args: None)
     monkeypatch.setattr(adapter, "_materialize_attended_project", lambda *_args: None)
