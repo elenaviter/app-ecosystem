@@ -67,9 +67,9 @@ from ..card_property_classes import PERSONAL, authorization_properties
 from ..project_identity_lifecycle import (
     PROJECT_IDENTITY_EDGE_PROVENANCE, ProjectIdentityLifecycleError, ProjectPersonCardIdentity,
 )
+from ..catalog.store import CatalogStorageError
 from .participant_operation import MAX_SKEW_SECONDS, ParticipantCaller
 from .store import CardStorageError, subject_hash_for
-from ..catalog.store import CatalogStorageError
 
 OPERATION = "card_census_read"
 REQUEST_SCHEMA = "card-census-read.v1"
@@ -268,7 +268,11 @@ class CardCensusReadOperation:
         answer = {"kind": "census", "persons": entries,
                   "catalog": await self._active_catalog() if data["include_catalog"] else None}
         if _v2(data):
-            answer["catalogs"] = await self._named_catalogs(data["catalog_versions"], entries)
+            catalogs = await self._named_catalogs(data["catalog_versions"], entries,
+                                                  active=answer["catalog"])
+            answer["catalogs"] = _within_budget(
+                catalogs, lambda trial: len(canonical_json_bytes(
+                    self._unsigned(caller, data, digest, {**answer, "catalogs": trial}))))
         return answer
 
     @staticmethod
@@ -347,23 +351,36 @@ class CardCensusReadOperation:
             return {**base, "state": "absent"}, None
         return _present(loaded[1], my_card=my_card), loaded[1]
 
-    async def _named_catalogs(self, versions: list[str], entries: list[Mapping[str, Any]]) -> dict[str, Any]:
+    async def _named_catalogs(self, versions: list[str], entries: list[Mapping[str, Any]], *,
+                              active: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """W1137: each requested stored catalog version, only when a Card in this same answer was saved with it.
 
-        The caller may read only what its own readable Cards name: a version no answered My Card, Control Card or
-        chain Card carries is refused, signed, as ``card_census_catalog_version_unnamed``. A version the Hub no
-        longer stores answers ``null``. Names are display only: nothing is reserved or authorized by them.
+        The caller may read only what its own readable Cards name. Each version answers on its own (#1105 review,
+        P2-1: a Card re-saved between the caller's read and this one must not refuse the whole census):
+
+        - the stored document, when an answered My Card, Control Card or chain Card names it;
+        - ``{"state": "unnamed"}`` when no answered Card names it (its document is never returned);
+        - ``{"state": "same_as_active"}`` when it is the active catalog this answer already carries
+          (``include_catalog``), so the same document is never sent twice;
+        - ``null`` when the Hub no longer stores it.
+
+        Names are display only: nothing is reserved or authorized by them.
         """
         named = _named_versions(entries)
         unnamed = [version for version in versions if version not in named]
         if unnamed:
-            _LOG.warning("card census read refused: code=card_census_catalog_version_unnamed versions=%d",
-                         len(unnamed))
-            raise _Refused("card_census_catalog_version_unnamed", 400)
-        if self._catalog is None:
+            _LOG.info("card census catalog versions unnamed: count=%d", len(unnamed))
+        if self._catalog is None and len(unnamed) < len(versions):
             raise _Refused("card_catalog_reservation_unavailable", 503)
+        active_version = active.get("version") if isinstance(active, Mapping) else None
         catalogs: dict[str, Any] = {}
         for version in versions:
+            if version not in named:
+                catalogs[version] = {"state": CATALOG_UNNAMED}
+                continue
+            if active_version is not None and version == active_version:
+                catalogs[version] = {"state": CATALOG_SAME_AS_ACTIVE}
+                continue
             try:
                 document = await self._catalog.read_version(version)
             except CatalogStorageError as exc:
@@ -430,6 +447,33 @@ class CardCensusReadOperation:
 
 _LOG = logging.getLogger(__name__)
 
+CATALOG_UNNAMED = "unnamed"
+CATALOG_SAME_AS_ACTIVE = "same_as_active"
+CATALOG_OMITTED_TOO_LARGE = "omitted_too_large"
+
+
+def _within_budget(catalogs: dict[str, Any], measure: Callable[[dict[str, Any]], int]) -> dict[str, Any]:
+    """#1105 review, P2-2: requested catalogs never push an answer that fits over MAX_ANSWER_BYTES.
+
+    Documents are kept in request order while the whole unsigned answer stays within the bound; the rest answer
+    ``{"state": "omitted_too_large"}``, and the caller asks for them on their own. ``measure`` is the exact canonical
+    size of the unsigned answer carrying a trial ``catalogs`` (the final signed check is unchanged).
+    """
+    omitted = {"state": CATALOG_OMITTED_TOO_LARGE}
+    trial = {version: (omitted if _is_document(value) else value) for version, value in catalogs.items()}
+    for version, value in catalogs.items():
+        if not _is_document(value):
+            continue
+        trial[version] = value
+        if measure(trial) > MAX_ANSWER_BYTES:
+            trial[version] = omitted
+            _LOG.info("card census catalog omitted: reason=too_large")
+    return trial
+
+
+def _is_document(value: Any) -> bool:
+    return isinstance(value, Mapping) and "document" in value
+
 
 def _catalog_bytes(result: Mapping[str, Any]) -> int:
     if not isinstance(result, Mapping):
@@ -492,6 +536,6 @@ class _Refused(Exception):
         self.code, self.status = code, status
 
 
-__all__ = ["ANSWER_SCHEMA", "answer_frame_signature", "CAPABILITY_FIELDS", "CardCensusReadOperation", "MAX_ANSWER_BYTES", "MAX_PERSONS",
+__all__ = ["ANSWER_SCHEMA", "CATALOG_OMITTED_TOO_LARGE", "CATALOG_SAME_AS_ACTIVE", "CATALOG_UNNAMED", "answer_frame_signature", "CAPABILITY_FIELDS", "CardCensusReadOperation", "MAX_ANSWER_BYTES", "MAX_PERSONS",
            "OPERATION", "REQUEST_FIELDS",
            "REQUEST_SCHEMA", "census_answer_signature", "census_request_digest"]

@@ -1180,11 +1180,20 @@ obligations, not optional checks.
 7. **A Card's own catalog version (W1137, v2).** `card-census-read.v2` with its
    `card-census-answer.v2` (the shared helper's `CENSUS_V2` contract) adds
    `catalog_versions`: a sorted, unique list of at most four version names.
-   Each must be the `catalog_version` of a My Card, Control Card or chain Card
-   in the same answer; another is refused, signed, as
-   `card_census_catalog_version_unnamed` (400). The answer's
-   `result.catalogs` maps each name to `{version, content_hash, document}`, or
-   `null` when the Hub no longer stores it. The read reserves and authorizes
+   The answer's `result.catalogs` maps each name, on its own, to one of:
+   - `{version, content_hash, document}` when a My Card, Control Card or
+     chain Card in the same answer was saved with it;
+   - `{"state": "unnamed"}` when no Card in this answer names it (a Card was
+     re-saved since the caller read it): its document is never returned, the
+     rest of the census still arrives, and the caller asks again with the
+     Card's current version;
+   - `{"state": "same_as_active"}` when it is the active catalog this answer
+     already carries in `result.catalog` (`include_catalog`);
+   - `{"state": "omitted_too_large"}` when its document would push the answer
+     over the 512 KiB bound: documents are kept in request order while they
+     fit, and the caller asks for the rest on their own;
+   - `null` when the Hub no longer stores it.
+   The read reserves and authorizes
    nothing: names are for display, so a caller can name each Card's operations
    from the version it was saved with (operator, 4 Dec 2026: "the descriptions
    of the opertations belong to the version of catalog which was saved along

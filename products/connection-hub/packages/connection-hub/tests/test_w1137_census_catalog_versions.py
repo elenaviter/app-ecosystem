@@ -13,7 +13,8 @@ import pytest
 
 from connection_hub.delegated_credentials.admission import AdmissionRequest, sign_admission_request
 from connection_hub.delegated_credentials.cards.census_read import (
-    ANSWER_SCHEMA, ANSWER_SCHEMA_V2, MAX_CATALOG_VERSIONS, OPERATION, REQUEST_SCHEMA_V2, census_answer_signature,
+    ANSWER_SCHEMA, ANSWER_SCHEMA_V2, CATALOG_OMITTED_TOO_LARGE, CATALOG_SAME_AS_ACTIVE, CATALOG_UNNAMED,
+    MAX_ANSWER_BYTES, MAX_CATALOG_VERSIONS, OPERATION, REQUEST_SCHEMA_V2, census_answer_signature,
     census_request_digest,
 )
 from test_card_census_read import ADMIN, NOW, OTHER, PEER, PROJECT, RECEIPT_SECRET, REQUEST_SECRET, _request, _world
@@ -105,11 +106,77 @@ async def test_a_named_version_outside_the_stores_naming_answers_null_not_unavai
 
 
 @pytest.mark.asyncio
-async def test_a_version_no_answered_card_names_is_refused_signed(tmp_path):
+async def test_a_version_no_answered_card_names_answers_unnamed_and_the_census_still_arrives(tmp_path):
+    # #1105 review, P2-1: a Card re-saved between the caller's read and this one must not refuse the whole census.
     operation, store, control, *_ = await _world(tmp_path)
     request = _request_v2(sorted({control.catalog_version, "catalog-not-named-by-any-card"}))
     result = _verified_v2(await operation.answer(request), request)
-    assert result == {"kind": "refused", "code": "card_census_catalog_version_unnamed", "status": 400}
+    assert result["kind"] == "census" and len(result["persons"]) == 2
+    assert result["catalogs"]["catalog-not-named-by-any-card"] == {"state": CATALOG_UNNAMED}
+    assert result["catalogs"][control.catalog_version] is None  # named, but outside the store's naming
+
+
+@pytest.mark.asyncio
+async def test_an_unnamed_version_is_never_read_from_the_store(tmp_path):
+    operation, store, control, identity, catalog_store = await _world(tmp_path)
+    asked = []
+
+    async def spy(version):
+        asked.append(version)
+        return None
+
+    catalog_store.read_version = spy
+    request = _request_v2(["catalog-not-named-by-any-card"])
+    result = _verified_v2(await operation.answer(request), request)
+    assert result["catalogs"] == {"catalog-not-named-by-any-card": {"state": CATALOG_UNNAMED}}
+    assert asked == []
+
+
+@pytest.mark.asyncio
+async def test_the_active_version_with_include_catalog_is_not_sent_twice(tmp_path):
+    operation, control, active = await _world_saved_with_active(tmp_path)
+    request = _request_v2([active.version], include_catalog=True)
+    result = _verified_v2(await operation.answer(request), request)
+    assert result["catalog"]["version"] == active.version
+    assert result["catalogs"] == {active.version: {"state": CATALOG_SAME_AS_ACTIVE}}
+
+
+@pytest.mark.asyncio
+async def test_catalogs_that_would_push_a_fitting_census_over_the_bound_are_omitted_not_413(tmp_path):
+    # #1105 review, P2-2: a named document larger than the whole bound: the census (which v1 answers within the
+    # bound) still arrives, the document marked omitted, never a 413. Request order is pinned by the unit test below.
+    operation, control, active = await _world_saved_with_active(tmp_path)
+
+    class _Doc:
+        def __init__(self, version):
+            self.version, self.content_hash = version, "h" * 64
+
+        def to_dict(self):
+            return {"version": self.version, "padding": "x" * MAX_ANSWER_BYTES}
+
+    async def read_version(version):
+        return _Doc(version)
+
+    operation._catalog.read_version = read_version  # noqa: SLF001
+    request = _request_v2([active.version])
+    result = _verified_v2(await operation.answer(request), request)
+    assert result["kind"] == "census" and len(result["persons"]) == 2
+    assert result["catalogs"] == {active.version: {"state": CATALOG_OMITTED_TOO_LARGE}}
+    v1 = await operation.answer(_request())
+    assert v1["census_answer"]["result"]["kind"] == "census"
+
+
+def test_the_budget_keeps_documents_in_request_order_while_they_fit():
+    from connection_hub.delegated_credentials.cards.census_read import _within_budget
+
+    document = lambda size: {"version": "v", "content_hash": "h", "document": {"p": "x" * size}}  # noqa: E731
+    catalogs = {"a": document(100), "b": document(300), "c": None, "d": {"state": CATALOG_UNNAMED}, "e": document(50)}
+    measure = lambda trial: sum(len(value["document"]["p"]) for value in trial.values()  # noqa: E731
+                                if isinstance(value, dict) and "document" in value) + MAX_ANSWER_BYTES - 200
+    kept = _within_budget(catalogs, measure)
+    assert kept["a"] == catalogs["a"] and kept["e"] == catalogs["e"]
+    assert kept["b"] == {"state": CATALOG_OMITTED_TOO_LARGE}
+    assert kept["c"] is None and kept["d"] == {"state": CATALOG_UNNAMED}
 
 
 @pytest.mark.asyncio
