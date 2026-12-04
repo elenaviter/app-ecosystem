@@ -209,7 +209,10 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                              'host:<host-id>:<path> | "", release: '
                                                              '<bundle.ref, e.g. 0.2.0> | "", '
                                                              'keeper_host: <host id; for a host: '
-                                                             'location, that host> | ""}',
+                                                             'location, that host> | "", takeover: '
+                                                             'true | false (default false; another '
+                                                             'approved machine serves while keeper_host '
+                                                             'is off)}',
                                                 'expected_revision': "integer; the section's current "
                                                                      'revision (knowledge_revision)',
                                                 'idempotency_key': 'optional; the same key with the '
