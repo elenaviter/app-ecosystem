@@ -2199,8 +2199,12 @@ class ProblemBoardHostRelayAdapter:
             interval_seconds=interval,
         )
 
-    def _record_project_heartbeat(self, project_ref: str) -> None:
-        self._heartbeat_sent_at[project_ref] = self._monotonic()
+    def _record_project_heartbeat(self, project_ref: str, *, started_at: float | None = None) -> None:
+        """Note an answered heartbeat. The next one is timed from when this one STARTED (``started_at``, monotonic):
+        a slow answer (5-60 s on a busy board) must never push the next heartbeat back by its own latency, or the
+        board sees the interval plus that latency between heartbeats and calls a live relay stale."""
+
+        self._heartbeat_sent_at[project_ref] = self._monotonic() if started_at is None else float(started_at)
 
     def _model_session_report(
         self, project_ref: str, sessions: Sequence[Mapping[str, Any]], cadence_of: Callable[[], int],
@@ -5804,7 +5808,7 @@ class ProblemBoardHostRelayAdapter:
         worker_info = prepared["worker_info"]
         alias_request = prepared["alias_request"]
         workspace_report = prepared["workspace_report"]
-        self._record_project_heartbeat(project_ref)
+        self._record_project_heartbeat(project_ref, started_at=prepared.get("heartbeat_started_at"))
         self._record_session_report(
             project_ref=project_ref,
             signature=session_signature,
@@ -5924,6 +5928,7 @@ class ProblemBoardHostRelayAdapter:
             await self._add_disk_usage(heartbeat_payload)
             await self._add_runtime_account(heartbeat_payload)
             self._add_project_states(heartbeat_payload)
+            prepared["heartbeat_started_at"] = self._monotonic()
             try:
                 with self._trace_stage(
                     "attendance.heartbeat",
@@ -11320,7 +11325,8 @@ class ProblemBoardRelaySupervisor:
         # W456 criterion 6: the warning names the stage that took longest
         # in this turn (open, reconnect, coordinate drain, attendance poll),
         # not only the channel.
-        stage, stage_seconds = self._trace.slowest_turn_stage()
+        # The poll stage encloses the heartbeat, controls and outbox; name the one inside that took the time.
+        stage, stage_seconds = self._trace.slowest_turn_stage(enclosing=frozenset({"attendance.poll"}))
         logger.warning(
             "Problem Board relay slow channel turn worker=%s outcome=%s "
             "seconds=%.3f threshold_seconds=%.3f stage=%s stage_seconds=%.3f",
