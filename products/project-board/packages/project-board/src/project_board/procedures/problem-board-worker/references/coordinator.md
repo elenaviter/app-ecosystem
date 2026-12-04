@@ -32,7 +32,7 @@ revision (W449).
 | triage the plan (twice a day and after each window), set priority, record the focus or a grant | [Keep the work moving](coordinator/keep-the-work-moving.md) |
 | wait on a silent worker | [Confirm that work started](coordinator/confirm-that-work-started.md), [Check a silent worker](coordinator/check-a-silent-worker-do-not-wait-for-it.md) |
 | tell the operator and the team where things stand | [Keep the project announcement current](coordinator/keep-the-project-announcement-current.md) |
-| establish project context, route a knowledge handover, or retire old project-file homes | [Work through the project Mind](project-mind.md); confirm the current keeper, otherwise own the maintenance duty and arrange independent review. |
+| establish project context, route a knowledge handover, or retire old project-file homes | [Work through PM Center](pm-center.md); confirm the current keeper, otherwise own the maintenance duty and arrange independent review. |
 | hand the role over | [Hand the coordinator role over](coordinator/hand-the-coordinator-role-over-and-take-it-back.md) |
 | resume after a compaction, or hand a session's state on | [Write the recovery handoff](coordinator/write-the-recovery-handoff.md) |
 
