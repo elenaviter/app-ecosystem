@@ -404,6 +404,7 @@ CSRF_EXEMPT_PUBLIC_POST_ALIASES = frozenset({
     # establishes authority (test_w502_peer_endpoints_ignore_the_browser_session).
     "card_census_read",
     "card_candidate_set_register",
+    "card_candidate_set_read_prepared",
     "card_invitation_census_read",
     "card_lifecycle_plan",
     "card_read_collection_register",
