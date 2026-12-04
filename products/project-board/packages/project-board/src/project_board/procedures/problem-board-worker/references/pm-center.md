@@ -35,8 +35,9 @@ them as a documentation shortcut.
 The operator's direction for the project (in the project's own direction file)
 decides this. As of 4 December 2026:
 
-- **Reads come from a machine, never an agent.** Every PM Center read, journals
-  included, is answered by the project's **serving machine**, a resident on a
+- **Reads come from a machine, never an agent.** Every PM Center read is
+  answered by the project's **serving machine** (journal reads still go through
+  each agent's relay today and move there next), a resident on a
   host with its own Card. The first host serves until a knowledge keeper is
   assigned, then the keeper's host. Which machine serves is a PM Center setting
   a person can change. **Take over while it's offline** is a switch, off by
@@ -50,10 +51,11 @@ decides this. As of 4 December 2026:
   base commits its updated index in the same commit (`knowledge index-update`,
   run by the package's pre-commit hook), and readers never build it. The pull
   request check (`knowledge index-check`) refuses a stale index.
-- **Settings live in the knowledge root's `project.yaml`.** A person edits them
-  from the Project dialog's PM Center section, with the approval in the same
-  view. The board keeps no second copy. The exact keys are the package's (its
-  settings documentation).
+- **Settings live in the board's project settings.** A person edits them in the
+  Project dialog's PM Center section, with the approval in the same view. The
+  serving machine writes them into the knowledge root's `data/project.yaml`, in
+  one direction, for the package to read; nobody edits that file by hand. The
+  exact keys are the package's (its settings documentation).
 
 Never ask a person to run a terminal step to make PM Center serve; the board's
 own flow does it (Always-On Rule 7).
