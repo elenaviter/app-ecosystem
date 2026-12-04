@@ -797,6 +797,12 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                   'payload': {   'request_id': 'cv_<hex> from the core.view control',
                                                  'code': 'lower_snake_case code',
                                                  'reason': 'safe text, at most 500 characters'}},
+    'project.core.serving.register': {   'description': "Register, or renew within its 90 s lease, this "
+                                                        "machine's resident to serve a project's PM Center "
+                                                        "from the card's keeper host.",
+                                         'object_ref': 'work:project:<project_id>',
+                                         'payload': {   'host_id': "the card's keeper host id",
+                                                        'renew_token': 'optional: the previous answer\'s token, to renew'}},
     'journal.view.close': {   'description': 'Erase an expiring journal snapshot after the '
                                              'requesting user closes it.',
                               'object_ref': 'work:journal_view:<created-at>:<view-id>:<semantic-name>',
