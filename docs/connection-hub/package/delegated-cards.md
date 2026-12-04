@@ -228,10 +228,25 @@ Control. A write an issuer or caller gate decided is not retried.
 
 `descriptor_controls_migrate` (platform administrator) moves a deployment from
 the earlier per-user copies: a dry run lists each copy, its owner, whether an
-administrator edited it and how it differs from the shared Control;
-`{"apply": true}` rebinds every Agent Card still on its owner's copy and
-revokes the copy. Copies are listed, never carried over. A Card the migration
-misses moves on its owner's next sync.
+administrator edited it and how it differs from the shared Control, and names
+in `shared_to_publish` the agents that have copies but no shared Control yet;
+`{"apply": true}` first asks each of those agents' applications to publish its
+shared Control (as opening the Control does), then rebinds every Agent Card
+still on its owner's copy and revokes the copy. A runtime upgraded in place can
+hold copies without a shared Control because a deployment skips its resource
+step for an application whose source and props did not change. An agent whose
+application cannot publish (`unavailable`, `busy`, a refusal) keeps its copy;
+its report row says why, and a later apply publishes and rebinds it. Copies are listed, never carried over. A Card the
+migration misses moves on its owner's next sync.
+
+An expired Agent Card is not rebound: a Card transaction never writes an
+expired Card, and renewing it would give an owner who stopped using the agent a
+fresh lease. Each row counts `expired_agent_cards` among its
+`bound_agent_cards`; the apply leaves those Cards as they are
+(`agent_cards_left_expired`) and still revokes the copy when no unexpired Card
+is bound to it (`copies_revoked_with_expired_cards`). An expired Card grants
+nothing; its owner's next sync renews it onto the shared Control, even though
+the copy it names is revoked.
 
 ### Credential delivery and resource reach
 
@@ -1002,7 +1017,12 @@ forever. The sync reads the shared Control and writes only the user's Agent
 Card; it answers `agent_descriptor_control_not_published` or
 `agent_descriptor_control_not_current` instead of writing the Control, and the
 runtime then publishes that descriptor revision itself (only when its
-descriptor equals the props authority's) and syncs once more.
+descriptor equals the props authority's) and syncs once more. A Control is
+current only while both its descriptor evidence and the catalog it was
+published under match: another application's deployment can change the active
+catalog without touching this descriptor, and the next publication of the
+unchanged descriptor then re-pins the Control to the active catalog, keeping an
+administrator's narrowing within the new ceiling.
 
 Connection Hub persists the Control and Agent Cards, their revisions, links,
 leases, and positive selections. KDCube owns the synchronization-field

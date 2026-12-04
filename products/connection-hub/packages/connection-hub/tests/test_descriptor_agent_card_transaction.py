@@ -31,11 +31,14 @@ class StoredPersistence:
     def __init__(self, store, handles):
         self.store, self.handles, self.direct = store, handles, []
 
-    async def load(self, access_id, *, subject_hash):
+    async def load_current(self, access_id, *, subject_hash):
         current = await self.store.read_current_authority(subject_hash=subject_hash, access_id=access_id)
         return None if current is None else (current[1], self.handles[access_id])
 
-    load_current = load
+    async def load(self, access_id, *, subject_hash):
+        # As the Card persistence port: None for an absent, expired or revoked Card.
+        current = await self.load_current(access_id, subject_hash=subject_hash)
+        return current if current is not None and authority_is_usable(current[0], int(time.time())) else None
 
     async def list_active(self, *, subject_hash, now=None):
         moment = int(time.time()) if now is None else now
@@ -58,7 +61,7 @@ class StoredPersistence:
         return await self.persist(*args, **kwargs)
 
 
-async def _world(tmp_path, *, pair=None):
+async def _world(tmp_path, *, pair=None, control_published=True):
     service, resident, control = pair if pair is not None else await _descriptor_pair()
     handles = {key: value[1] for key, value in service._persistence.records.items()}
     host, store, decisions, _, _ = await _host(tmp_path / "cards")
@@ -74,7 +77,7 @@ async def _world(tmp_path, *, pair=None):
     decisions.begin = begin_distinct
     coordinator, intents, _, ttl = host._card_coordinator
     card_service = coordinator.participants[PARTICIPANT]._service
-    for card in (control, resident):
+    for card in ((control, resident) if control_published else (resident,)):
         await card_service.commit(card, subject_hash=subject_hash_for(card.grantor_subject),
                                   expected_revision=0, now=int(time.time()))
     catalog_store = BundleStorageDelegatedCatalogStore(tmp_path / "catalog")
