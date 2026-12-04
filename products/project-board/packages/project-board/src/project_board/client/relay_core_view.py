@@ -628,6 +628,41 @@ def _prune(project_state: Path, keep: str) -> None:
             continue
 
 
+FETCH_FRESH_SECONDS = 30.0
+_clock = time.monotonic  # the read cache's clock, replaceable in tests without touching the event loop's
+_FETCHED: dict[tuple[str, str, str, str], tuple[str, str, float]] = {}
+_FETCH_LOCKS: dict[tuple[str, ...], asyncio.Lock] = {}
+
+
+async def _fetch_newest_for_reads(*, clone: Path, core_path: str, state_root: Path, project_id: str,
+                                  token: Callable[[], Awaitable[str]] | None, expected_repository: str,
+                                  ) -> tuple[str, str]:
+    """(commit, branch) for PM Center reads, fetched at most once per ``FETCH_FRESH_SECONDS`` for one clone, repository and folder.
+
+    Only the read path (``git_pin``) uses this; the resident's and the agents' context snapshots keep their own
+    throttles. A PM Center click is a read: it needs a recent commit, not a network fetch of its own. Each read used to run
+    ``ls-remote`` and ``fetch`` against GitHub (about 2 s of a 3-5 s read, 4 Dec 2026); now a burst of clicks
+    shares one fetch, concurrent reads wait for the same one, and a new commit is seen within the window. A failed
+    fetch is never kept.
+    """
+
+    key = (str(Path(clone).resolve()), str(expected_repository or "").lower(), str(core_path or ""), project_id)
+    kept = _FETCHED.get(key)
+    if kept is not None and _clock() - kept[2] < FETCH_FRESH_SECONDS:
+        return kept[0], kept[1]
+    # One lock per event loop: an asyncio lock belongs to the loop that first waits on it.
+    lock = _FETCH_LOCKS.setdefault((*key, str(id(asyncio.get_running_loop()))), asyncio.Lock())
+    async with lock:
+        kept = _FETCHED.get(key)
+        if kept is not None and _clock() - kept[2] < FETCH_FRESH_SECONDS:
+            return kept[0], kept[1]
+        commit, branch = await _fetch_newest(
+            clone=clone, core_path=core_path, state_root=state_root, project_id=project_id, token=token,
+            expected_repository=expected_repository)
+        _FETCHED[key] = (commit, branch, _clock())
+        return commit, branch
+
+
 async def _fetch_newest(*, clone: Path, core_path: str, state_root: Path, project_id: str,
                         token: Callable[[], Awaitable[str]] | None, expected_repository: str) -> tuple[str, str]:
     """(commit, branch): the remote default branch's newest commit, fetched over the verified address only."""
@@ -909,9 +944,9 @@ async def git_pin(*, clone: Path, core_path: str, state_root: Path, project_id: 
     if not _LABEL.fullmatch(label or ""):
         raise CoreViewError("core_view_location_invalid", "The Core's repository alias is not a plain label.",
                             step="snapshot")
-    commit, _branch = await _fetch_newest(clone=clone, core_path=core_path, state_root=state_root,
-                                          project_id=project_id, token=token,
-                                          expected_repository=expected_repository)
+    commit, _branch = await _fetch_newest_for_reads(clone=clone, core_path=core_path, state_root=state_root,
+                                                    project_id=project_id, token=token,
+                                                    expected_repository=expected_repository)
     relative = PurePosixPath(core_path)
     settings: dict[str, Any] = {}
     for candidate in (relative / PACKAGE_DATA / "project.yaml", relative / "project.yaml"):

@@ -194,7 +194,10 @@ and one log line with its code, step, request id and sizes, never its input,
 answer or a local path. The line also names the serving agent (`worker=`), the
 milliseconds of each step (`steps=input:…,location:…,viewer:…,publish:…`) and
 how old the board's request was when the relay picked it up (`age_ms=`), so a
-slow read says where its time went.
+slow read says where its time went. Reads share one fetch of the Core's
+default branch for 30 seconds: a burst of clicks no longer fetches from GitHub
+on each click, and a new commit shows within half a minute. A failed fetch is
+never kept.
 
 For a Git package with a local branch and remote-tracking upstream, the
 listing also gives `core_checkout` with `path`, `branch` and `upstream`.

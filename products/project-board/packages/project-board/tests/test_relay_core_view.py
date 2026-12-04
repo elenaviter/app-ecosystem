@@ -1039,3 +1039,48 @@ def test_a_controls_age_is_read_from_its_created_at():
     assert cv.control_age_ms("2026-12-04T19:00:00.500000+00:00", now=now) == 4500
     assert cv.control_age_ms("", now=now) is None
     assert cv.control_age_ms("not a time", now=now) is None
+
+
+def test_a_burst_of_reads_shares_one_fetch_and_a_stale_one_fetches_again(tmp_path, monkeypatch):
+    import asyncio
+
+    calls = []
+
+    async def fake_fetch(**kwargs):
+        calls.append(kwargs["project_id"])
+        await asyncio.sleep(0.01)
+        return "a" * 40, "main"
+
+    monkeypatch.setattr(cv, "_fetch_newest", fake_fetch)
+    now = [100.0]
+    monkeypatch.setattr(cv, "_clock", lambda: now[0])
+    args = dict(clone=tmp_path, core_path="core", state_root=tmp_path, project_id="p1", token=None,
+                expected_repository="owner/repo")
+
+    async def burst():
+        return await asyncio.gather(*[cv._fetch_newest_for_reads(**args) for _ in range(4)])  # noqa: SLF001
+
+    assert asyncio.run(burst()) == [("a" * 40, "main")] * 4
+    assert calls == ["p1"], "four concurrent reads, one fetch"
+    now[0] += cv.FETCH_FRESH_SECONDS + 1
+    asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: SLF001
+    assert calls == ["p1", "p1"], "after the window, the next read fetches again"
+
+
+def test_a_failed_fetch_is_never_kept(tmp_path, monkeypatch):
+    import asyncio
+
+    outcomes = [cv.CoreViewError("core_view_git_failed", "no", step="snapshot"), ("b" * 40, "main")]
+
+    async def fake_fetch(**kwargs):
+        result = outcomes.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(cv, "_fetch_newest", fake_fetch)
+    args = dict(clone=tmp_path, core_path="core", state_root=tmp_path, project_id="p1", token=None,
+                expected_repository="owner/repo")
+    with pytest.raises(cv.CoreViewError):
+        asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: SLF001
+    assert asyncio.run(cv._fetch_newest_for_reads(**args)) == ("b" * 40, "main")  # noqa: SLF001
