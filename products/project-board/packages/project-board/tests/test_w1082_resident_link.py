@@ -36,6 +36,7 @@ def test_a_resident_link_names_its_host_and_may_release():
     ({"kind": "resident", "action": "explode", "host_id": "h"}, "action"),
     ({"kind": "machine", "action": "authorize"}, "kind"),
     ({"action": "release"}, "action"),                       # an agent link never releases
+    ({"action": "stand_in"}, "action"),                      # nor stands in
 ])
 def test_a_malformed_resident_link_is_refused_never_run(raw, field):
     with pytest.raises(DomainError) as refused:
@@ -90,6 +91,36 @@ async def _drain(world):
         if not tasks:
             return
         await asyncio.wait(tasks, timeout=1)
+
+
+def test_a_resident_link_may_ask_a_stand_by_machine_to_stand_in():
+    link = card_link.notice(_item({"link_id": "rl-9", "project_ref": P, "action": "stand_in", "kind": "resident",
+                                   "host_id": "host-one"}))
+    assert (link.kind, link.action) == ("resident", "stand_in")
+
+
+@pytest.mark.asyncio
+async def test_stand_in_wakes_the_resident_here_and_reports_nothing(tmp_path, monkeypatch):
+    world = _World(tmp_path, monkeypatch)
+    world.supervisor._residents = SimpleNamespace(wake=lambda project_ref: world.woken.append(project_ref) or True)  # noqa: SLF001
+    handled, _summary, code = world.notice(action="stand_in", link_id="rl-9")
+    await _drain(world)
+    assert (handled, code) == (True, "") and world.woken == [P]
+    assert world.reports == [] and world.calls == []   # no device flow, no report: the registration is the answer
+
+
+@pytest.mark.asyncio
+async def test_stand_in_where_no_resident_runs_is_logged_with_its_code(tmp_path, monkeypatch):
+    world = _World(tmp_path, monkeypatch)   # wake answers False: this relay runs no resident for the project
+    handled, _summary, code = world.notice(action="stand_in", link_id="rl-9")
+    assert (handled, code) == (True, "work_relay_resident_not_running") and world.reports == []
+
+
+@pytest.mark.asyncio
+async def test_another_machines_stand_in_is_refused(tmp_path, monkeypatch):
+    world = _World(tmp_path, monkeypatch)
+    handled, _summary, code = world.notice(action="stand_in", host_id="host-two")
+    assert (handled, code) == (False, "work_relay_card_link_other_host") and world.woken == []
 
 
 @pytest.mark.asyncio
