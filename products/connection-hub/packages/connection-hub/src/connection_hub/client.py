@@ -8,6 +8,8 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 from connection_hub.contract import (
+    AGENT_CAPABILITY_PUBLISH,
+    AGENT_CAPABILITY_TURN,
     AGENT_CAPABILITY_SYNC,
     AGENT_GRANT_CHECK,
     AGENT_GRANT_GET_TOKEN,
@@ -111,6 +113,8 @@ class ConnectionsClient:
         *,
         access_id: str = "",
         delegate_identity: str = "",
+        conversation_id: str = "",
+        turn_id: str = "",
     ) -> dict[str, Any]:
         payload = {
             "client_id": client_id,
@@ -121,6 +125,10 @@ class ConnectionsClient:
             payload["access_id"] = access_id
         if delegate_identity:
             payload["delegate_identity"] = delegate_identity
+        # A call in a conversation names the conversation and its turn.
+        for key, value in (("conversation_id", conversation_id), ("turn_id", turn_id)):
+            if value:
+                payload[key] = value
         response = await self._call(AGENT_GRANT_CHECK, **payload)
         return dict(getattr(response, "object", None) or {})
 
@@ -131,6 +139,21 @@ class ConnectionsClient:
         """Synchronize a trusted runtime's resident-agent descriptor ceiling."""
 
         response = await self._call(AGENT_CAPABILITY_SYNC, **dict(payload))
+        return dict(getattr(response, "object", None) or {})
+
+    async def publish_agent_capabilities(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """The application's deployment publishes one agent's shared descriptor Control."""
+
+        response = await self._call(AGENT_CAPABILITY_PUBLISH, **dict(payload))
+        return dict(getattr(response, "object", None) or {})
+
+    async def begin_agent_turn(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """The token naming this turn's conversation (application, agent_id, conversation_id, turn_id)."""
+
+        response = await self._call(AGENT_CAPABILITY_TURN, **dict(payload))
         return dict(getattr(response, "object", None) or {})
 
     async def disconnect(self, provider: str, account_id: str) -> dict[str, Any]:
