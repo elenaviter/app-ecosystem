@@ -36,6 +36,10 @@ restart (Docker Desktop itself is the one restart, as above). Those are runtime 
   an action needs its full three passes after the window ends. On 4 Dec Docker hung during the other team's reload,
   and one pass fell between their two locks while the count stood at 9: a live watch would have restarted Docker in
   the middle of their own recovery.
+- **A window holds its lock across its whole recovery.** The reset above only covers passes under a lock: three
+  passes (about three minutes) with no lock and Docker still down allow a restart. So a team that, for example, takes a
+  backup, reloads and then restarts Docker keeps one lock from the announcement to the ALL CLEAR, never two locks with
+  a gap between them. Extend the expected end in the same line when the recovery runs long.
 
 ## Records and alerts
 
