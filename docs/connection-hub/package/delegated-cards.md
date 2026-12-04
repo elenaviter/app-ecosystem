@@ -1017,7 +1017,12 @@ forever. The sync reads the shared Control and writes only the user's Agent
 Card; it answers `agent_descriptor_control_not_published` or
 `agent_descriptor_control_not_current` instead of writing the Control, and the
 runtime then publishes that descriptor revision itself (only when its
-descriptor equals the props authority's) and syncs once more.
+descriptor equals the props authority's) and syncs once more. A Control is
+current only while both its descriptor evidence and the catalog it was
+published under match: another application's deployment can change the active
+catalog without touching this descriptor, and the next publication of the
+unchanged descriptor then re-pins the Control to the active catalog, keeping an
+administrator's narrowing within the new ceiling.
 
 Connection Hub persists the Control and Agent Cards, their revisions, links,
 leases, and positive selections. KDCube owns the synchronization-field
