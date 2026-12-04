@@ -11,8 +11,8 @@ turns the list into this agent's local paths, each with its state:
   the card names wrongly);
 - ``not_cloned``: this agent has no clone of that repository yet.
 
-The purpose files become ``project_instructions_ref``, ``project_facts_ref``
-and ``project_environment_ref``, the names the skill already reads, so the
+The purpose files become ``project_direction_ref``, ``project_instructions_ref``,
+``project_facts_ref`` and ``project_environment_ref``, the names the skill already reads, so the
 card, not the journal home, decides them once the board sends the list.
 """
 
@@ -24,6 +24,7 @@ from typing import Any, Mapping, Sequence
 
 FILE_STATES = ("present", "missing", "not_cloned")
 PURPOSE_FIELDS = {
+    "direction": ("project_direction_ref", "local_project_direction", "project_direction_state"),
     "instructions": ("project_instructions_ref", "local_project_instructions", "project_instructions_state"),
     "facts": ("project_facts_ref", "local_project_facts", "project_facts_state"),
     "environment": ("project_environment_ref", "local_project_environment", "project_environment_state"),
@@ -69,7 +70,9 @@ def files_context(workspace: str, record: Mapping[str, Any]) -> dict[str, Any]:
         fields[local_key] = row["local_path"] if row else ""
         fields[state_key] = row["state"] if row else ""
     fields["project_files"] = [
-        {key: value for key, value in item.items() if key != "purpose"} for item in rows if not item["purpose"]
+        # A purpose this client does not know yet (a newer board) stays visible as a further file.
+        {key: value for key, value in item.items() if key != "purpose"} for item in rows
+        if item["purpose"] not in PURPOSE_FIELDS
     ]
     fields["project_files_revision"] = int(record.get("files_revision") or 0)
     fields["project_files_editable"] = bool(record.get("edit_allowed"))

@@ -47,6 +47,30 @@ def test_claude_imports_the_purpose_files_and_lists_the_further_ones(tmp_path):
     assert "\n@AGENTS.md\n" in (workspace / "CLAUDE.md").read_text(encoding="utf-8")
 
 
+def test_the_direction_is_imported_first_before_the_instructions(tmp_path):
+    """Operator, 4 Dec 2026: the project's direction is read first; for Codex it is the first file to read."""
+    rows = [{"purpose": "direction", "alias": "notes", "path": "direction.md", "description": "", "state": "present"},
+            *_files()]
+    workspace = tmp_path / ALIAS
+    _ensure(workspace, rows)
+    agents = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "## Direction: `notes/direction.md`\n@notes/direction.md" in agents
+    assert agents.index("@notes/direction.md") < agents.index("@notes/AGENTS.md") < agents.index("@notes/facts.md")
+    codex = tmp_path / "codex-agent@host-a"
+    _ensure(codex, rows, kind="codex", alias="codex-agent@host-a")
+    text = (codex / "AGENTS.md").read_text(encoding="utf-8")
+    assert text.index("Read `notes/direction.md`") < text.index("Read `notes/AGENTS.md`")
+
+
+def test_a_purpose_this_client_does_not_know_is_still_listed_as_a_further_file(tmp_path):
+    rows = [*_files(), {"purpose": "roadmap", "alias": "notes", "path": "roadmap.md", "description": "Later plans",
+                        "state": "present"}]
+    workspace = tmp_path / ALIAS
+    _ensure(workspace, rows)
+    agents = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "- `notes/roadmap.md`: Later plans" in agents and "@notes/roadmap.md" not in agents
+
+
 def test_codex_is_told_to_read_and_gets_no_claude_md(tmp_path):
     workspace = tmp_path / "codex-co@e-home"
     _ensure(workspace, _files(), kind="codex", alias="codex-co@e-home")
