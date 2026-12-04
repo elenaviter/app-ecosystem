@@ -201,6 +201,24 @@ never kept: after a network or git failure the read keeps the last good
 commit and logs `core_view_fetch_failed_serving_last`, while a refusal about
 the machine's copy itself (an unlisted or rewritten origin) is never masked.
 
+**One warm viewer per (project, commit).** The relay, an agent's relay or a
+resident, keeps the Project Core viewer it starts for a project at a commit,
+and sends later reads at that commit to it as further MCP `tools/call`, one
+at a time. Only the first read at a commit pays the viewer's start. A viewer
+is closed after 10 minutes without a read, when its project's commit moves,
+or when a fifth one would start on the machine (the oldest idle one goes
+first). A read with no answer within 90 s fails `core_view_timeout` and its
+viewer is killed; the next read starts a new one. Every start, reuse, close
+and failure is logged with its code (`core view viewer event=...`).
+
+**The committed index.** The viewer reads the index committed in the Core at
+that commit; it never builds one on a read. The index is part of the package,
+and whoever writes into the package rebuilds it and commits it with the
+change. A missing index fails the read `core_index_missing`; a stale one
+fails it `core_index_stale`, naming up to 10 out-of-date files (paths
+relative to the project root). Neither is retried or reported as a timeout:
+the console shows the refusal until a commit with a fresh index lands.
+
 For a Git package with a local branch and remote-tracking upstream, the
 listing also gives `core_checkout` with `path`, `branch` and `upstream`.
 When the upstream's `project.yaml` names a results home that matches the

@@ -104,3 +104,13 @@ def _fresh_core_view_fetches():
     relay_core_view._FETCH_LOCKS.clear()  # noqa: SLF001
     yield
     relay_core_view._FETCHED.clear()  # noqa: SLF001
+
+
+@pytest.fixture(autouse=True)
+def _close_warm_core_viewers():
+    """W1136: no warm Project Core viewer outlives the test that started it."""
+
+    yield
+    from project_board.client import relay_core_view
+
+    relay_core_view.VIEWERS.close_all("test_end")
