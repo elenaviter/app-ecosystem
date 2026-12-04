@@ -291,6 +291,10 @@ def hub_state_audit(
             "card_revision": state.get("card_revision"),
             "card_catalog_version": state.get("card_catalog_version"),
             "active_catalog_version": state.get("active_catalog_version"),
+            # The conversation turn the call named and how the Hub verified it.
+            "conversation_id": selector.get("conversation_id"),
+            "turn_id": selector.get("turn_id"),
+            "conversation_verified": state.get("conversation_verified"),
         }.items()
         if value not in (None, "", 0)
     }
@@ -308,6 +312,21 @@ def hub_state_denial(
         value = state.get(key)
         if isinstance(value, Mapping):
             return copy.deepcopy(dict(value))
+    turn_error = clean(state.get("turn_error"))
+    if turn_error:
+        # The conversation's narrowing could not be applied: never the Card's wider authority.
+        retryable = state.get("retryable") is True
+        return {
+            "ok": False,
+            "status": 503 if retryable else 403,
+            "error": {
+                "code": turn_error,
+                "message": "This call's conversation turn could not be confirmed.",
+                "retryable": retryable,
+                "details": {"reason": turn_error, "retryable": retryable},
+            },
+            "ret": {},
+        }
     card_error = clean(state.get("card_error"))
     if card_error:
         return {
@@ -467,8 +486,16 @@ def native_agent_selector(
     source_agent_id: str,
     client_id: str,
     grantor_user_id: str,
+    conversation_id: str = "",
+    turn_id: str = "",
 ) -> dict[str, Any]:
-    return {
+    """An agent's own call. In a conversation it names the conversation and the turn.
+
+    Both are identifiers: the Hub checks them against KDCube's conversation
+    registry on every call (owner, application, the live turn) before it
+    narrows the Card to that conversation's slice.
+    """
+    selector = {
         "mode": ADMISSION_MODE_DELEGATED,
         "source": "named_services.client_tool",
         "delegated_kind": DELEGATED_SELECTOR_AGENT,
@@ -477,6 +504,10 @@ def native_agent_selector(
         "source_bundle_id": clean(source_bundle_id),
         "source_agent_id": clean(source_agent_id),
     }
+    for key, value in (("conversation_id", conversation_id), ("turn_id", turn_id)):
+        if clean(value):
+            selector[key] = clean(value)
+    return selector
 
 
 class NamedServiceAdmissionResolutionError(ValueError):
@@ -504,6 +535,12 @@ def validate_relay_selector(
             "Relayed delegated selector does not match the carried grantor identity"
         )
     delegated_kind = clean(selector.get("delegated_kind"))
+    turn = [clean(selector.get(key)) for key in ("conversation_id", "turn_id")]
+    if any(turn) and (delegated_kind != DELEGATED_SELECTOR_AGENT or not all(turn)):
+        # Only an agent's own call names a turn, and then always its conversation and turn.
+        raise NamedServiceAdmissionResolutionError(
+            "Relayed selector names an incomplete conversation turn"
+        )
     if delegated_kind == DELEGATED_SELECTOR_AGENT:
         if source_bundle != clean(selector.get("source_bundle_id")) or clean(
             actor.get("source_agent_id")

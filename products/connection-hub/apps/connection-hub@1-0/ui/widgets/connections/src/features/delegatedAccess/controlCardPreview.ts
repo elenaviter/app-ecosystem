@@ -11,6 +11,7 @@ import {
   withApplicationOperationPolicy,
 } from './applicationOperationRoles.ts';
 import { CONNECTOR_RESOURCE_PREFIX } from './connectorOwnership.ts';
+import { controlAllowsNamedOperation } from './objectActionCeiling.ts';
 
 export type ControlCompositionMode = 'and' | 'or';
 export type CompositionRowState = 'normal' | 'added' | 'removed' | 'absent';
@@ -147,6 +148,18 @@ export function authorityAllowsOuterOperation(
 }
 
 /** How one Caller/Control selection is represented in the Effective Card. */
+/** Under an AND Control an operation the Control does not hold
+ *  can never take effect, and the Card save refuses it, so the editor shows it
+ *  without offering it. Under OR (or with no Control) every row stays offered. */
+export function operationOutsideControl(
+  composition: { mode: ControlCompositionMode; controlOperations: Record<string, string[]> } | undefined,
+  namespace: string,
+  operation: string,
+): boolean {
+  if (!composition || composition.mode !== 'and') return false;
+  return !controlAllowsNamedOperation(composition.controlOperations[namespace] || [], operation);
+}
+
 export function compositionRowState(
   callerSelected: boolean,
   controlSelected: boolean,

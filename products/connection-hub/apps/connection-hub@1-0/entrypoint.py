@@ -54,6 +54,12 @@ from kdcube_ai_app.infra.redis.one_time_state import (
     RedisOneTimeStatePayloadStore,
     is_custody_failure,
 )
+from connection_hub.delegated_credentials.controls.descriptor_control import is_application_authority_subject
+from connection_hub.delegated_credentials.controls.descriptor_publication import (
+    DescriptorControlPublication,
+    DescriptorPublication,
+    descriptor_control_changed_refusal,
+)
 from connection_hub.delegated_credentials.cards.cache import DelegatedCardRuntimeCache
 from connection_hub.delegated_credentials.cards.composition import (
     CardTransactionsUnavailable,
@@ -313,6 +319,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "control_card_get",
     "control_card_create",
     "control_card_update",
+    "descriptor_controls_migrate",
     "project_control_card_get",
     "project_control_card_update",
     "project_control_card_attach",
@@ -522,6 +529,15 @@ def _profile_resource_scope(payload: Mapping[str, Any]) -> list[str] | None:
     return [item.strip() for item in value]
 
 
+def _revoke_requested(payload: Mapping[str, Any]) -> bool:
+    """An Agent Card Save that also withdraws every permission left unticked."""
+    if "revoke" not in payload:
+        return False
+    if not isinstance(payload.get("revoke"), bool):
+        raise ValueError("revoke must be true or false")
+    return bool(payload["revoke"])
+
+
 def _expected_card_revision(payload: Mapping[str, Any]) -> Optional[int]:
     """The revision the editor loaded. Absent means no precondition.
 
@@ -584,6 +600,50 @@ def _named_service_operations_for_resource(value: Any, resource: str) -> Any:
         return {}
     per_resource = value.get(resource)
     return dict(per_resource) if isinstance(per_resource, Mapping) else {}
+
+
+def _merge_consent_extras(payload: Mapping[str, Any], *, resource: str, claims: list[str],
+                          resource_operations: Any, named_service_operations: Any) -> tuple[dict, Any, Any]:
+    """Merge the review's extras into the request's own grant, for one Card write.
+
+    ``extras`` lists further per-resource grants chosen in the same consent
+    review: ``{resource, claims, resource_operations?, named_service_operations?}``.
+    They join the agent's own request in one Card transaction, so either all of
+    them commit or none does. Returns ``(resource_grants, resource_operations,
+    named_service_operations)`` shaped as Card maps.
+    """
+    raw = payload.get("extras")
+    grants: dict[str, list[str]] = {resource: list(claims)}
+    if raw is None:
+        return grants, resource_operations, named_service_operations
+    if not isinstance(raw, list) or isinstance(named_service_operations, str):
+        raise ValueError("extras must be a list of per-resource grants")
+    operations = dict(resource_operations) if isinstance(resource_operations, Mapping) else (
+        {} if resource_operations is None else None)
+    named = dict(named_service_operations) if isinstance(named_service_operations, Mapping) else {}
+    for extra in raw:
+        if not isinstance(extra, Mapping):
+            raise ValueError("an extra must be an object")
+        extra_resource = str(extra.get("resource") or "").strip()
+        if not extra_resource:
+            raise ValueError("an extra names its resource")
+        extra_claims = _safe_list(extra.get("claims"))
+        grants[extra_resource] = list(dict.fromkeys([*grants.get(extra_resource, []), *extra_claims]))
+        extra_operations = _resource_operations_for(extra, extra_resource)
+        if isinstance(extra_operations, Mapping):
+            if operations is None:
+                raise ValueError("extras cannot widen an unbounded operation selection")
+            for key, values in extra_operations.items():
+                operations[key] = list(dict.fromkeys([*operations.get(key, []), *values]))
+        extra_named = _named_service_operations_for(extra, extra_resource)
+        if isinstance(extra_named, str):
+            raise ValueError("an extra names exact named-service operations")
+        for key, namespaces in (extra_named or {}).items():
+            merged = dict(named.get(key) or {})
+            for namespace, values in dict(namespaces).items():
+                merged[namespace] = list(dict.fromkeys([*_safe_list(merged.get(namespace)), *_safe_list(values)]))
+            named[key] = merged
+    return grants, (operations if operations else resource_operations), (named or named_service_operations)
 
 
 def _resource_operations_for(payload: Mapping[str, Any], resource: str) -> Any:
@@ -912,6 +972,10 @@ def _platform_admin_denied(entrypoint: Any) -> Dict[str, Any] | None:
 def _platform_user_payload(entrypoint: Any, *, user_id: Optional[str] = None) -> Dict[str, Any]:
     platform_user_id = _platform_user_id(entrypoint, user_id=user_id)
     if not platform_user_id:
+        return {}
+    if is_application_authority_subject(platform_user_id):
+        # An application's synthetic holder is never a person; no request
+        # authenticates as it (the Hub alone acts for it, after its own checks).
         return {}
     roles, permissions = _entrypoint_user_roles_permissions(entrypoint)
     principal = resolve_principal_roles(
@@ -2062,6 +2126,16 @@ async def _automation_access_service_for(
         actor_classification=classification, tenant=snapshot_tenant, project=snapshot_project)
     if card_transactions_enabled(connections):
         await _bind_card_transactions(entrypoint, service, persistence=card_persistence, grant_store=grant_store)
+    # The Hub checks a conversation's owner and a turn's liveness in KDCube's records.
+    pg_pool = getattr(entrypoint, "pg_pool", None)
+    if pg_pool is not None:
+        from kdcube_ai_app.apps.chat.sdk.context.vector.conv_index import ConvIndex
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.conversation_registry import (
+            KDCubeConversationRegistry,
+        )
+
+        service.bind_conversation_registry(KDCubeConversationRegistry(
+            conv_index=ConvIndex(pool=pg_pool), redis=redis, tenant=tenant, project=project))
     return service
 
 
@@ -3074,6 +3148,125 @@ async def _describe_authorities(entrypoint: Any) -> Dict[str, Any]:
     return {"ok": True, "platform": platform_row, "authorities": authorities_out, "discovered": discovered}
 
 
+def _agent_conversation(request: Any, client_id: str) -> str:
+    """The conversation a resident agent's gateway call names, for its consent link; "" for other clients."""
+    from connection_hub.delegated_credentials.consent_denial import request_conversation_id
+
+    return request_conversation_id(request) if str(client_id or "").startswith("kdcube-agent:") else ""
+
+
+def _consent_conversation(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """The conversation a hosted agent's consent was raised in, as its link names it."""
+    conversation_id = str(payload.get("conversation_id") or "").strip()
+    if not conversation_id:
+        return {}
+    epoch = payload.get("conversation_epoch")
+    try:
+        epoch = int(epoch) if epoch not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ValueError("conversation_epoch must be an integer") from None
+    return {"conversation_id": conversation_id, "conversation_epoch": epoch}
+
+
+_DESCRIPTOR_PUBLICATION = DescriptorControlPublication()
+
+
+async def _publish_descriptor_control_first(
+    entrypoint: Any, service: Any, user: Mapping[str, Any], *, control_id: str, holder_subject: str,
+    debounce: bool,
+) -> Optional[DescriptorPublication]:
+    """Ask the agent's application to publish its descriptor before an administrator reads or saves it.
+
+    None when the request is not about an application's shared descriptor
+    Control. Called outside any Card key: the platform's publisher takes the
+    application's publication lock and calls this Hub back.
+    """
+
+    if not holder_subject:
+        return None
+    target = await service.descriptor_control_target(
+        user, control_id=control_id, holder_subject=holder_subject)
+    if target is None:
+        return None
+    tenant, project = _runtime_tenant_project(entrypoint)
+    if (target.tenant, target.project) != (tenant, project):
+        return DescriptorPublication("unavailable")
+    from kdcube_ai_app.apps.chat.sdk.infra.descriptor_control_publisher import (
+        get_current_descriptor_control_publisher,
+    )
+
+    return await _DESCRIPTOR_PUBLICATION.publish_first(
+        get_current_descriptor_control_publisher(), tenant=tenant, project=project,
+        application=target.application, agent=target.agent, debounce=debounce)
+
+
+def _shared_control_publisher(entrypoint: Any) -> Callable[[str], Awaitable[str]]:
+    """Ask an agent's application, in this runtime, to publish its shared descriptor Control.
+
+    The migration calls it before taking any Card key. An agent of another
+    tenant or project, or an issuer_ref that names no single agent, is
+    ``unavailable``; the platform's answer is returned as is.
+    """
+
+    async def publish(issuer_ref: str) -> str:
+        from connection_hub.delegated_credentials.application_resources import ApplicationResource
+        from kdcube_ai_app.apps.chat.sdk.infra.descriptor_control_publisher import (
+            get_current_descriptor_control_publisher,
+        )
+
+        try:
+            target = ApplicationResource.parse(issuer_ref)
+        except ValueError:
+            return "unavailable"
+        tenant, project = _runtime_tenant_project(entrypoint)
+        if (target.tenant, target.project) != (tenant, project) or "*" in (target.application, target.agent):
+            return "unavailable"
+        publication = await _DESCRIPTOR_PUBLICATION.publish_first(
+            get_current_descriptor_control_publisher(), tenant=tenant, project=project,
+            application=target.application, agent=target.agent, debounce=False)
+        return publication.state
+
+    return publish
+
+
+async def _with_descriptor_publication(
+    service: Any, result: Any, publication: Optional[DescriptorPublication], *, control_id: str,
+    holder_subject: str,
+) -> Any:
+    """Add what the application answered, and the revision and time of the Control shown."""
+
+    if publication is None or not isinstance(result, dict) or result.get("ok") is False:
+        return result
+    access = result.get("access") if isinstance(result.get("access"), Mapping) else {}
+    view = publication.to_dict(
+        published_revision=access.get("card_revision"),
+        published_at=await service.descriptor_control_revision_time(
+            control_id=control_id, holder_subject=holder_subject),
+    )
+    result["descriptor_publication"] = view
+    for key in ("card", "control_card", "access"):
+        if isinstance(result.get(key), dict):
+            result[key]["descriptor_publication"] = view
+    return result
+
+
+def _removed_outside_control(payload: Mapping[str, Any]) -> Optional[Dict[str, Dict[str, list]]]:
+    """``removed_outside_control``: resource -> namespace -> operations the owner removes from the Card."""
+    raw = payload.get("removed_outside_control")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("removed_outside_control must be an object")
+    out: Dict[str, Dict[str, list]] = {}
+    for resource, namespaces in raw.items():
+        if not isinstance(namespaces, Mapping):
+            raise ValueError("removed_outside_control entries must be objects")
+        out[str(resource)] = {str(namespace): [str(op) for op in (operations or []) if str(op or "").strip()]
+                              for namespace, operations in namespaces.items()
+                              if isinstance(operations, (list, tuple))}
+    return out
+
+
 def _runtime_tenant_project(entrypoint: Any) -> tuple[str, str]:
     ident = entrypoint.runtime_identity()
     tenant = str(ident.get("tenant") or "default").strip()
@@ -3975,6 +4168,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "delegated_access_create": {"visibility": {"user_types": []}},
                             "control_card_get": {"visibility": {"user_types": []}},
                             "control_card_create": {"visibility": {"user_types": []}},
+                            "descriptor_controls_migrate": {"visibility": {"user_types": []}},
                             "control_card_update": {"visibility": {"user_types": []}},
                             "project_control_card_get": {"visibility": {"user_types": []}},
                             "project_control_card_update": {"visibility": {"user_types": []}},
@@ -5368,6 +5562,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             request_authority_revision=authority_revision,
                             request_approval_ticket=approval_ticket,
                             approval_context=admission.approval_context,
+                            conversation_id=_agent_conversation(request, view.client_id),
                         )
                     )
                 ),
@@ -5382,6 +5577,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                         outer_operation=admission.operation,
                         invocation_policy="choose",
                         invocation_change_id=change_id,
+                        conversation_id=_agent_conversation(request, view.client_id),
                     )
                 ),
                 replay_claims=replay_claims,
@@ -5930,6 +6126,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     outer_operation=decision.tool.name,
                     invocation_policy="choose",
                     invocation_change_id=invocation_id,
+                    conversation_id=_agent_conversation(request, view.client_id),
                 )
             ),
         )
@@ -6079,10 +6276,14 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         user = _platform_user_payload(self, user_id=user_id)
         if not user:
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
-        return await (await _automation_access_service(self, request)).control_card_get(
-            user,
-            control_id=str(payload.get("control_id") or "").strip(),
-        )
+        service = await _automation_access_service(self, request)
+        control_id = str(payload.get("control_id") or "").strip()
+        holder_subject = str(payload.get("holder_subject") or "").strip()
+        publication = await _publish_descriptor_control_first(
+            self, service, user, control_id=control_id, holder_subject=holder_subject, debounce=True)
+        result = await service.control_card_get(user, control_id=control_id, holder_subject=holder_subject)
+        return await _with_descriptor_publication(
+            service, result, publication, control_id=control_id, holder_subject=holder_subject)
 
     @api(
         method="POST",
@@ -6147,9 +6348,53 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         return await (await _automation_access_service(self, request)).control_card_update(
             user,
             control_id=str(payload.get("control_id") or "").strip(),
+            holder_subject=str(payload.get("holder_subject") or "").strip(),
             _screen_save=True,
             **_control_card_changes(payload),
         )
+
+    @api(
+        method="POST",
+        alias="descriptor_controls_migrate",
+        route="operations",
+        csrf=True,
+        **_api_visibility("descriptor_controls_migrate"),
+    )
+    async def descriptor_controls_migrate(
+        self,
+        data: Optional[Dict[str, Any]] = None,
+        request: Any = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """List, and with ``apply`` migrate, per-user descriptor Control copies.
+
+        A platform administrator runs it in the deployment window: first a dry
+        run (the default) whose report is reviewed, then ``{"apply": true}``.
+        Cards are written only in chat-proc.
+        """
+
+        del fingerprint
+        payload = _payload(data, **kwargs)
+        user = _platform_user_payload(self, user_id=user_id)
+        if not user:
+            return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
+        if not authority_has_platform_privilege(user.get("roles") or []):
+            return {"ok": False, "error": "platform_admin_required", "status": 403}
+        apply = payload.get("apply") is True
+        from connection_hub.delegated_credentials.cards.locks import CARD_WRITER_ROLE, current_process_role
+        from connection_hub.delegated_credentials.descriptor_control_migration import migrate_descriptor_controls
+
+        if apply and current_process_role() != CARD_WRITER_ROLE:
+            return {"ok": False, "error": "card_writer_process_required", "status": 409}
+        storage_root = self.bundle_storage_root()
+        if storage_root is None:
+            return {"ok": False, "error": "card_store_unavailable", "status": 503}
+        store = _guarded_card_store(storage_root, entrypoint=self, lifecycle_lock_scope=_lifecycle_lock_scope(self))
+        host = await _automation_access_service(self, request)
+        return await migrate_descriptor_controls(host, store, apply=apply,
+                                                 publish_shared=_shared_control_publisher(self))
 
     async def _project_control_card_access(self, request: Any) -> ProjectControlCardAccess:
         """The project path to a project's Control Card (W260): the project host authorizes."""
@@ -7515,9 +7760,23 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         )
         try:
             access_service = await _automation_access_service(self, request)
-            if "reset_to_control_defaults" in payload:
+            if "return_to_descriptor" in payload:
+                # The administrator hands a descriptor Control back to its descriptor.
+                if payload.get("return_to_descriptor") is not True:
+                    raise ValueError("return_to_descriptor must be true")
+                _result = await access_service.return_control_to_descriptor(
+                    user,
+                    access_id=_access_id_for_log,
+                    # An application's shared descriptor Control (verified by the Hub).
+                    holder_subject=str(payload.get("holder_subject") or "").strip(),
+                    expected_card_revision=_expected_card_revision(payload),
+                    expected_catalog_version=str(payload.get("expected_catalog_version") or "").strip() or None,
+                )
+            elif "reset_to_control_defaults" in payload:
                 if payload.get("reset_to_control_defaults") is not True:
                     raise ValueError("reset_to_control_defaults must be true")
+                if "revoke" in payload:
+                    raise ValueError("reset_to_control_defaults cannot include revoke")
                 if "selected_capabilities" in payload:
                     raise ValueError(
                         "reset_to_control_defaults cannot include selected_capabilities"
@@ -7538,6 +7797,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     access_id=_access_id_for_log,
                     selected_capabilities=dict(selected_capabilities),
                     expected_card_revision=_expected_card_revision(payload),
+                    revoke=_revoke_requested(payload),
                 )
             else:
                 async def authorize_agent_card(access_id: str, project_ref: str) -> Any:
@@ -7545,10 +7805,21 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     agent_cards = await self._project_agent_card_access(request)
                     return await agent_cards.authorize_write(user, access_id=access_id, project_ref=project_ref)
 
+                _publication = await _publish_descriptor_control_first(
+                    self, access_service, user, control_id=_access_id_for_log,
+                    holder_subject=str(payload.get("holder_subject") or "").strip(), debounce=False)
+                if _publication is not None and _publication.changed:
+                    # The Save would edit the older descriptor: the administrator reviews the new Control first.
+                    return descriptor_control_changed_refusal(_publication)
                 _result = await access_service.update_access(
                     user,
                     access_id=_access_id_for_log,
+                    holder_subject=str(payload.get("holder_subject") or "").strip(),
                     _authorize_agent_card=authorize_agent_card,
+                    # The owner's Save of an Agent Card's selection keeps what was
+                    # granted, so older conversations keep their choices; with
+                    # ``revoke`` it withdraws every permission left unticked.
+                    _keep_grants=not _revoke_requested(payload),
                     # W737: omitted stays omitted (an Accept-only save changes no selection).
                     resource_grants=(
                         dict(payload.get("resource_grants") or {})
@@ -7599,6 +7870,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                         if "composition_mode" in payload
                         else None
                     ),
+                    # Held choices outside the Control the owner removes explicitly.
+                    removed_outside_control=_removed_outside_control(payload),
                 )
             LOGGER.info(
                 "[automation-access.update] result access_id=%s ok=%s error=%s status=%s mismatched=%s message=%s",
@@ -8072,18 +8345,28 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 # an edit — the UI calls delegated_access_revoke for that.
                 replace = bool(payload.get("replace"))
                 try:
+                    if payload.get("extras") is not None and replace:
+                        # An invocation policy stays keyed to the request's own
+                        # operation, so extras may join a once/always grant; a
+                        # replacing edit has no review to join.
+                        raise ValueError("extras join only a merging grant")
+                    grants, merged_operations, merged_named = _merge_consent_extras(
+                        payload, resource=resource, claims=claims, resource_operations=resource_operations,
+                        named_service_operations=named_service_operations)
                     result = await access_service.create_access(
                         user,
                         label=str(payload.get("label") or "").strip() or client_id,
-                        resource_grants={resource: claims},
-                        resource_operations=resource_operations,
-                        named_service_operations=named_service_operations,
+                        resource_grants=grants,
+                        resource_operations=merged_operations,
+                        named_service_operations=merged_named,
                         account_scope=account_scope,
                         ttl_seconds=payload.get("ttl_seconds") or AGENT_GRANT_DEFAULT_TTL_SECONDS,
                         client_id=client_id,
                         merge_existing=not replace,
                         expected_card_revision=expected_card_revision,
                         _authorize_agent_card=authorize_agent_card,
+                        # The conversation the consent demand was raised in; the Hub checks it.
+                        **_consent_conversation(payload),
                     )
                 except ValueError as exc:
                     result = {"ok": False, "error": "invalid_delegated_access_request", "message": str(exc)}
