@@ -63,6 +63,50 @@ class RunTest(unittest.TestCase):
         self.assertEqual(record["passes"][0]["receipt"]["rc"], 0)
         self.assertNotIn("stdout", json.dumps(record))
 
+    def test_a_docker_restart_is_announced_before_it_runs_and_reported_after(self):
+        """W129: an alert to both coordinators before and after (ACTIVE is what their guard turns relay)."""
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False)
+        self.home.mkdir(exist_ok=True)
+        (self.home / "state.json").write_text(json.dumps({"consecutive": {"docker_unreachable": 2}, "incident_id": "devmain-1",
+                                                          "incident_opened_at": 1}))
+        seen = {}
+
+        class Watcher(Recorder):
+            def __call__(inner, argv, **kw):
+                if list(argv) == ["docker", "desktop", "restart"]:
+                    seen["active_at_restart"] = (self.home / "ACTIVE").read_text()
+                    seen["notified_before"] = any(c[0] == "osascript" for c in inner.calls)
+                return super().__call__(argv, **kw)
+        d, r = self.pass_with(hung, runner=Watcher())
+        self.assertEqual(d.action, "docker_restart")
+        self.assertIn("about to restart Docker Desktop", seen["active_at_restart"])
+        self.assertTrue(seen["notified_before"])
+        after = (self.home / "ACTIVE").read_text()
+        self.assertIn("action docker_restart rc=0", after)
+        self.assertEqual(sum(1 for c in r.calls if c[0] == "osascript"), 2)   # before and after
+
+    def test_under_memory_pressure_no_restart_and_the_alert_names_the_readings(self):
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False, memory_pressure=True,
+                       memory_readings=("swap_used_pct=92", "fseventsd_mb=7100"))
+        self.home.mkdir(exist_ok=True)
+        (self.home / "state.json").write_text(json.dumps({"consecutive": {"docker_unreachable": 2}, "incident_id": "devmain-1",
+                                                          "incident_opened_at": 1}))
+        d, r = self.pass_with(hung)
+        self.assertIsNone(d.action)
+        self.assertFalse(any(c[0] == "docker" for c in r.calls))
+        record = json.loads(next((self.home / "incidents").glob("*.json")).read_text())
+        self.assertIn("fseventsd_mb=7100", record["passes"][-1]["reason"])
+
+    def test_a_dry_run_docker_restart_announces_but_runs_nothing(self):
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False)
+        self.home.mkdir(exist_ok=True)
+        (self.home / "state.json").write_text(json.dumps({"consecutive": {"docker_unreachable": 2}, "incident_id": "devmain-1",
+                                                          "incident_opened_at": 1}))
+        d, r = self.pass_with(hung, dry_run=True)
+        self.assertEqual(d.action, "docker_restart")
+        self.assertFalse(any(c[0] == "docker" for c in r.calls))
+        self.assertIn("(dry run)", (self.home / "ACTIVE").read_text())
+
     def test_recovery_clears_active_and_notifies(self):
         self.pass_with(DOWN)
         d, r = self.pass_with(replace(HEALTHY, observed_at=HEALTHY.observed_at + 60))
@@ -116,7 +160,8 @@ class RunTest(unittest.TestCase):
         self.assertFalse(any(c[0] in ("docker", "kdcube") for c in r.calls + r2.calls))
 
     def test_action_commands_are_exactly_the_safe_set(self):
-        self.assertEqual(set(run.ACTION_COMMANDS), {"kdcube_start"})
+        self.assertEqual(set(run.ACTION_COMMANDS), {"kdcube_start", "docker_restart"})
+        self.assertEqual(run.ACTION_COMMANDS["docker_restart"](self.cfg), ["docker", "desktop", "restart"])
         flat = " ".join(" ".join(f(self.cfg)) for f in run.ACTION_COMMANDS.values())
         for forbidden in ("refresh", "prune", "rm ", "rollback", "--replace-card"):
             self.assertNotIn(forbidden, flat)

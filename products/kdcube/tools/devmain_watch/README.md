@@ -1,14 +1,15 @@
 # dev-main watch
 
 A health watch for a maintainer's local KDCube runtime that also serves the Problem Board (the `dev-main` host).
-Every minute it checks the runtime read-only, decides, runs **at most one safe recovery action** (in v1, only `kdcube start` on the built images), records the
+Every minute it checks the runtime read-only, decides, runs **at most one safe recovery action** (`kdcube start` on the built images, or a Docker Desktop restart), records the
 incident and alerts. It needs no credential and no third-party package.
 
 ## What it checks
 
-| Check | Problem code | Safe action (v1) |
+| Check | Problem code | Safe action |
 | --- | --- | --- |
-| Docker engine answers; the VM's network is not hung (`virtio_net … TX timeout`, `no route to host`) | `docker_unreachable` | none: alert (a Docker Desktop restart also stops the operator's other local stack; it waits for her decision) |
+| Docker engine answers; the VM's network is not hung (`virtio_net … TX timeout`, `no route to host`) | `docker_unreachable` | `docker desktop restart`, on the third consecutive pass, announced before and after (the operator answered "yes": it also stops her other local stack) |
+| Memory: `vm_stat`, `sysctl vm.swapusage`, the kernel pressure level, `fseventsd`'s resident size (read by its exact PIDs) | `memory_pressure` (swap ≥ 90 %, `fseventsd` ≥ 2 GB, or the kernel at warning or above) | none: alert. It also **withholds the Docker restart**, as does memory that cannot be read: on 2–3 Dec a restart did not relieve an `fseventsd` and swap hang; a person restarts `fseventsd` (Quickstart, "Docker hung under memory pressure") |
 | The referent stack's app containers are Up, whatever their health (chat-proc, chat-ingress, metrics, web-proxy) | `stack_down` | `kdcube start --workdir <referent>` on the images already built, on the third consecutive pass |
 | chat-proc and kdcube-secrets are healthy | `service_unhealthy` | none: a person decides |
 | No Redis `Too many connections` in chat-ingress over the last two minutes | `redis_pool_exhausted` | none: alert |
@@ -19,7 +20,7 @@ incident and alerts. It needs no credential and no third-party package.
 A check that could not be made (for example no `curl`) is unknown, never read as down.
 
 **Never:** a refresh, a rollback, a prune or any removal, a descriptor change, a Card change, a relay or container
-restart. Those are runtime windows agreed with the other teams, or the operator's decision.
+restart (Docker Desktop itself is the one restart, as above). Those are runtime windows agreed with the other teams, or the operator's decision.
 
 ## Limits
 

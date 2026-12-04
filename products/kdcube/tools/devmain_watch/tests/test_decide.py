@@ -37,12 +37,47 @@ class HealthyTest(unittest.TestCase):
 
 
 class TodaysOutagesTest(unittest.TestCase):
-    def test_docker_vm_network_hang_alerts_only(self):
-        """11:35Z: the engine stops answering (virtio_net TX timeout). A Docker restart waits for the operator (W129)."""
+    def test_docker_vm_network_hang_restarts_docker_desktop_on_the_third_pass(self):
+        """11:35Z: the engine stops answering (virtio_net TX timeout). W129: the operator answered "yes"; the restart
+        comes on the third consecutive failed pass."""
         hung = replace(HEALTHY, engine_answers=False, vm_network_hung=True, board_answers=False)
         decisions = run([hung] * 3)
-        self.assertEqual([d.action for d in decisions], [None, None, None])
+        self.assertEqual([d.action for d in decisions], [None, None, "docker_restart"])
         self.assertEqual(decisions[-1].problems[0], "docker_unreachable")
+
+    def test_memory_pressure_alerts_and_never_restarts_docker(self):
+        """Quickstart's condition 1, the 2-3 Dec case: about 50 MB free, swap 18 of 19.5 GB, fseventsd at 7 GB. A Docker
+        restart did not relieve it; a person restarts fseventsd."""
+        readings = ("swap_used_pct=92", "fseventsd_mb=7100", "pressure_level=4", "free_mb=50")
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False, memory_pressure=True, memory_readings=readings)
+        decisions = run([hung] * 4)
+        self.assertEqual([d.action for d in decisions], [None] * 4)
+        self.assertEqual(decisions[-1].problems[:2], ("docker_unreachable", "memory_pressure"))
+        self.assertIn("a person restarts fseventsd", decisions[-1].reason)
+        self.assertIn("swap_used_pct=92", decisions[-1].reason)
+
+    def test_unread_memory_withholds_the_restart(self):
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False, memory_pressure=None)
+        decisions = run([hung] * 3)
+        self.assertIsNone(decisions[-1].action)
+        self.assertIn("memory could not be read", decisions[-1].reason)
+
+    def test_memory_pressure_alone_alerts_and_never_acts(self):
+        d = run([replace(HEALTHY, memory_pressure=True, memory_readings=("pressure_level=4",))] * 3)[-1]
+        self.assertEqual((d.verdict, d.problems, d.action), ("incident", ("memory_pressure",), None))
+
+    def test_a_docker_restart_never_runs_under_a_window_lock(self):
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False)
+        self.assertEqual([d.action for d in run([hung] * 4, window_open=True)], [None] * 4)
+        self.assertEqual([d.action for d in run([replace(hung, window_process=True)] * 4)], [None] * 4)
+
+    def test_a_docker_restart_keeps_the_cooldown_and_the_attempt_limit(self):
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False)
+        decisions = run([hung] * 6)                                   # passes 3 to 6 fall inside 15 minutes
+        self.assertEqual([d.action for d in decisions].count("docker_restart"), 1)
+        many = run([hung] * (3 + (ACTION_COOLDOWN_SECONDS // 60 + 1) * 3 + 2))
+        self.assertEqual([d.action for d in many].count("docker_restart"), MAX_ATTEMPTS_PER_INCIDENT)
+        self.assertEqual(many[-1].verdict, "handed_off")
 
     def test_after_docker_comes_back_with_exited_apps_the_stack_is_started(self):
         """11:49Z: the engine is back, chat-proc/ingress/metrics exited: kdcube start on the current images."""
@@ -50,7 +85,7 @@ class TodaysOutagesTest(unittest.TestCase):
         apps_down = replace(HEALTHY, app_containers_running=False, chat_proc_healthy=False, board_answers=False)
         decisions = run([hung, hung] + [apps_down] * 3)
         actions = [d.action for d in decisions if d.action]
-        self.assertEqual(actions, ["kdcube_start"])
+        self.assertEqual(actions, ["kdcube_start"])                   # two hung passes: no Docker restart yet
 
     def test_stack_down_acts_only_on_the_third_consecutive_pass(self):
         down = replace(HEALTHY, app_containers_running=False, board_answers=False)
@@ -119,7 +154,7 @@ class LimitsTest(unittest.TestCase):
 
     def test_no_action_name_outside_the_safe_set(self):
         from devmain_watch import decide as module
-        self.assertEqual(module.ACTIONS, ("kdcube_start",))
+        self.assertEqual(module.ACTIONS, ("kdcube_start", "docker_restart"))
         source = Path(module.__file__).read_text()
         for forbidden in ("refresh", "rollback", "prune", "descriptor_apply"):
             self.assertNotIn(f'"{forbidden}"', source)
