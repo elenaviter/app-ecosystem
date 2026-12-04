@@ -370,7 +370,7 @@ def test_the_queue_collapses_repeats_and_runs_drains_one_at_a_time():
         runner.request_drain("a", PROJECT)  # collapses into the first
         runner.request_drain("b", PROJECT)
         runner.request_drain("offline", PROJECT)
-        runner.start(lambda name: clients.get(name))
+        runner.start(lambda name, _project="": clients.get(name))
         for _ in range(200):
             await asyncio.sleep(0.01)
             if not runner._pending and len(speech.runs) == 2:

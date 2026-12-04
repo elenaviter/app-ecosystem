@@ -265,3 +265,24 @@ def test_a_notice_while_not_ready_queues_nothing_and_says_why():
     assert runner.notice(WORKER, PROJECT) == (True, "handled by the relay", "")
     assert queued == [(WORKER, PROJECT)]
     asyncio.run(runner.close())
+
+
+def test_the_transcriber_drains_a_further_project_on_that_projects_own_card(tmp_path):
+    """W1140: the agent's own Card is refused in a project bound to its own Card (work_worker_card_not_bound)."""
+
+    from types import SimpleNamespace
+
+    from project_board.client import relay
+
+    supervisor = make_supervisor(make_host(tmp_path)[0])
+    own, further = Client([]), Client([])
+    further_ref = "work:project:further-0a1b2c3d"
+    adapter = relay.ProblemBoardHostRelayAdapter.__new__(relay.ProblemBoardHostRelayAdapter)
+    adapter.client = own
+    adapter.project_clients = {further_ref: further}
+    adapter.project_profiles = {further_ref: "p-further", "work:project:down-0a1b2c3d": "p-down"}
+    supervisor._sessions = {"w": SimpleNamespace(adapter=adapter, closing=False)}
+    assert supervisor._transcriber_client("w", further_ref) is further
+    assert supervisor._transcriber_client("w", PROJECT) is own          # the first project: the own Card
+    assert supervisor._transcriber_client("w", "work:project:down-0a1b2c3d") is None   # its Card is not up
+    assert supervisor._transcriber_client("w") is own

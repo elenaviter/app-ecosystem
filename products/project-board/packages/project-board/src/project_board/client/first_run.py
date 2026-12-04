@@ -335,8 +335,12 @@ def first_run_status(
                     session["channel_state"] = "reconnecting"
                 session["connection"] = reconnect
             # W1116: a further project whose own Card the relay cannot connect gets no mail; say so.
-            unavailable = list((channel_status(config_path, identity.worker_name) or {})
-                               .get("project_cards_unavailable") or [])
+            status_record = channel_status(config_path, identity.worker_name) or {}
+            unavailable = list(status_record.get("project_cards_unavailable") or [])
+            # W1140: a project the board refuses this agent's Card for is that project's alone.
+            refused = list(status_record.get("projects_refused") or [])
+            if refused:
+                session["projects_refused"] = refused
             if unavailable:
                 session["project_cards_unavailable"] = unavailable
 
