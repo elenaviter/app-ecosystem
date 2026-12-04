@@ -95,6 +95,27 @@ class ServiceCardVersionStore:
             binding={"scope": scope, "caller": caller}, active_catalog=self._active_catalog, reads=read_rows))
         return {"members": _links(answer)}
 
+    async def stage_bound(self, txn: str, *, request_id: str, request_digest: str,
+                          evidence: Mapping[str, Any], catalog: Mapping[str, Any],
+                          actor_subject: str, actor_kind: str, at: datetime, scope: str,
+                          caller: str, build: Any) -> Mapping[str, Any]:
+        if self._catalog_store is None:
+            raise self._refused("storage_unavailable")
+        answer = await self._guard(self._service.stage_bound_card_version(
+            txn=txn, request_id=request_id, request_digest=request_digest, evidence=evidence,
+            catalog=dict(catalog), actor={"subject": actor_subject, "kind": actor_kind},
+            now=at, binding={"scope": scope, "caller": caller}, build=build,
+            active_catalog=self._active_catalog))
+        bases = {(row["card"]["subject_hash"], row["card"]["access_id"]): row["base_version"]
+                 for row in evidence["members"]}
+        links = [{**link, "base_version": bases[(link["card"]["subject_hash"], link["card"]["access_id"])]}
+                 for link in _links(answer["members"])]
+        if answer["kind"] == "outcome":
+            links = [{**link, "current": member["current"]}
+                     for link, member in zip(links, answer["members"])]
+        return {"kind": answer["kind"], "members": links,
+                **({"state": answer["state"]} if "state" in answer else {})}
+
     async def publish(self, txn: str, *, scope: str, caller: str, apply: Any) -> Mapping[str, Any]:
         answer = await self._guard(self._service.publish_card_version(
             txn=txn, run_effect=_port_effect(apply), binding={"scope": scope, "caller": caller}))

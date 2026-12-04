@@ -381,6 +381,14 @@ class DelegatedCardService:
         except CardMutationLockTimeout as exc:
             raise CardConflict("card_mutation_lock_timeout") from exc
 
+    async def stage_bound_card_version(self, **kwargs: Any) -> dict[str, Any]:
+        """Opt-in v2: exact durable replay or fresh planning under all signed version fences."""
+        from .card_version_bound import stage_bound
+        try:
+            return await stage_bound(self, **kwargs)
+        except CardMutationLockTimeout as exc:
+            raise CardConflict("card_mutation_lock_timeout") from exc
+
     async def _card_version_members(self, txn: str) -> list[tuple[str, str]]:
         from .transaction_store import read_card_version_marker
 

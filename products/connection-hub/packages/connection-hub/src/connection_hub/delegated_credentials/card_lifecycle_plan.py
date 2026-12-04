@@ -605,6 +605,8 @@ async def plan_card_lifecycle(
     request_id: str,
     authorization: LifecyclePlanAuthorization,
     include_board_drift: bool = False,
+    construction_at: int | None = None,
+    save_observation: bool = False,
 ) -> dict[str, Any]:
     """Propose a canonical Card group using only current reads and catalog resolution.
 
@@ -667,7 +669,13 @@ async def plan_card_lifecycle(
         )
         digest = catalog_version_digest(catalog_version, content_hash)
         cards = host._cards()
-        now = int(time.time())
+        validation_now = int(time.time())
+        now = validation_now if construction_at is None else construction_at
+        if type(now) is not int or now < 1 or construction_at is not None and not save_observation:
+            raise CardLifecyclePlanRefused("card_plan_audit_time_invalid", 400)
+        if save_observation and (creations or len(updates) != 1
+                or updates[0].get("kind") not in {"reselect_agent_card", "role_selection"}):
+            raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
         planned: dict[str, CardAuthority] = {}
         members: list[dict[str, Any]] = []
         # W607: each member's exact original (None for a creation), for the public before/after display.
@@ -1198,7 +1206,8 @@ async def plan_card_lifecycle(
                     governed_resources=raw.get("governed_resources"),
                     invocation_modes=raw.get("invocation_modes"), grantor_proof=raw.get("grantor_proof"),
                     grantor_edit=_grantor_edit(raw), load_live=load_live,
-                    allow_unchanged=_carries_held_mode(original, raw))
+                    allow_unchanged=save_observation or _carries_held_mode(original, raw),
+                    **({"validation_now": validation_now} if save_observation else {}))
                 members.append(built["member"])
                 originals[(subject_hash, access_id)] = original.to_dict()
                 continue
@@ -1231,13 +1240,21 @@ async def plan_card_lifecycle(
                         raise CardLifecyclePlanRefused("card_plan_update_scope_invalid")
                     selection = role_selection(original, raw)
                     if selection is None:
+                        if save_observation:
+                            # Successful exact planner observation, never exception-to-success conversion.
+                            members.append(group_member(original=original, candidate=dataclasses.replace(
+                                original, card_revision=original.card_revision + 1), action="update"))
+                            originals[(subject_hash, access_id)] = original.to_dict()
+                            continue
                         already_applied += 1  # the Card already holds every operation: a read, no revision
                         continue
                     try:
                         built = await build_managed_card_selection_update(
                             host, original=original, kind="agent_card", selection=selection, active=active,
                             decision=decision, project_ref=scope, actor_subject=actor, request_id=request_id,
-                            now=now, load_live=load_live)
+                            now=now, load_live=load_live,
+                            **({"allow_unchanged": True, "validation_now": validation_now}
+                               if save_observation else {}))
                     except DecisionRefused as exc:
                         # An added operation the active catalog does not declare resolves away (W810).
                         if getattr(exc, "reason", str(exc)) != "card_plan_selection_unchanged":
@@ -1446,6 +1463,8 @@ async def plan_card_lifecycle(
             "catalog_digest": digest,
             "display": display,
         }
+        if save_observation:
+            plan["save_observation"] = {"originals": originals}
         if include_board_drift:
             plan["board_drift"] = await _board_stage_drift(host, active, originals)
         return {"ok": True, "plan": plan}

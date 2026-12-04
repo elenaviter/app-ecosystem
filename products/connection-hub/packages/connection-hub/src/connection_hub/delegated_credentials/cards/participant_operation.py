@@ -126,6 +126,9 @@ class ParticipantCaller:
     # envelope (a LifecyclePlanAuthorizationPort; None = no planning).
     plan_authorization: Any = field(default=None, repr=False, compare=False)
 
+    # Explicit trusted opt-in for read-only Save impact evidence; empty keeps v1-only behavior.
+    save_impact_resource: str = ""
+
     def __post_init__(self) -> None:
         for secret in (self.request_secret, self.receipt_secret):
             raw = secret.encode("utf-8") if isinstance(secret, str) else bytes(secret or b"")

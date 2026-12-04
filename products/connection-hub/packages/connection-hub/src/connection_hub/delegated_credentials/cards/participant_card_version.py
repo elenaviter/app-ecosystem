@@ -53,6 +53,8 @@ from .lifecycle_plan_operation import MAX_REQUEST_BYTES, MAX_STEPS, _Refused as 
 from .model import CARD_STATE_ACTIVE, CardAuthority
 from .participant_effects import ParticipantEffectRefused
 from .participant_operation import MAX_SKEW_SECONDS, ParticipantCaller
+from .save_preview import (ANSWER_SCHEMA_V2, REQUEST_FIELDS_V2, REQUEST_SCHEMA_V2,
+                           SavePreview, valid_v2_request)
 
 _LOGGER = logging.getLogger("connection_hub.delegated_cards.participant_card_version")
 
@@ -79,7 +81,10 @@ _BOUNDED = 256
 
 # The contract's codes (section 3-5). A planner refusal that means "the base is
 # not what PB authorized against" is card_changed; any other is edit_invalid.
-REFUSALS = {"txn_closed": 409, "txn_unknown": 404, "card_changed": 409, "stage_catalog_moved": 409,
+REFUSALS = {"save_preview_unsupported": 409, "save_preview_invalid": 400,
+            "save_preview_stale": 409, "save_preview_overflow": 413,
+            "save_preview_policy_unavailable": 503,
+            "txn_closed": 409, "txn_unknown": 404, "card_changed": 409, "stage_catalog_moved": 409,
             "edit_invalid": 422, "effects_pending": 503, "storage_unavailable": 503,
             "request_scope_invalid": 403, "stage_txn_conflict": 409, "txn_not_staged": 409,
             # v6.3 items 5 and 7 (Ops 19:21Z): a link that is not its version file; a compensation that a
@@ -220,8 +225,10 @@ class CardVersionStore(Protocol):
 
 def card_version_request_digest(request: Mapping[str, Any]) -> str:
     """The shared helper's digest of exactly the unsigned request fields, under the closed CARD_VERSION contract."""
-    return shared_request_digest({name: request[name] for name in REQUEST_FIELDS},
-                                 contract=AnswerContract.CARD_VERSION)
+    v2 = request.get("schema") == REQUEST_SCHEMA_V2
+    fields = REQUEST_FIELDS_V2 if v2 else REQUEST_FIELDS
+    return shared_request_digest({name: request[name] for name in fields},
+                                 contract=AnswerContract.CARD_VERSION_V2 if v2 else AnswerContract.CARD_VERSION)
 
 
 def _bounded(value: Any) -> bool:
@@ -502,7 +509,7 @@ class CardVersionOperation:
         except (TypeError, ValueError):
             data = None
         try:
-            valid = _valid_request(data)
+            valid = valid_v2_request(data) if data and data.get("schema") == REQUEST_SCHEMA_V2 else _valid_request(data)
         except Exception:  # noqa: BLE001 - a non-canonical request is invalid, by name
             valid = False
         if not valid:
@@ -513,11 +520,12 @@ class CardVersionOperation:
             return _unsigned_refusal("card_participant_caller_unknown", 403)
         digest = card_version_request_digest(data)
         proof = ServiceProof(**{name: raw_proof[name] for name in PROOF_FIELDS})
+        schema = data["schema"]
         verdict = verify_admission_request(
-            secret=caller.request_secret, proof=proof, delegated_token=f"{REQUEST_SCHEMA}:{data['request_echo']}",
+            secret=caller.request_secret, proof=proof, delegated_token=f"{schema}:{data['request_echo']}",
             request=AdmissionRequest(resource=caller.hub_resource, operation=OPERATION,
                                      invocation_id=data["request_echo"], request_digest=digest,
-                                     approval_context={"protocol": REQUEST_SCHEMA}),
+                                     approval_context={"protocol": schema}),
             max_clock_skew_seconds=MAX_SKEW_SECONDS, now=int(self._clock()))
         if not verdict.allowed:
             return _unsigned_refusal("card_participant_unauthenticated", 401)
@@ -543,6 +551,8 @@ class CardVersionOperation:
         # The marker records the authenticated caller and scope at STAGE; a replay, PUBLISH or ROLLBACK
         # naming another binding refuses txn_scope_mismatch and touches nothing (Infra finding 2).
         txn, binding = data["txn"], {"scope": data["scope"], "caller": caller.service_id}
+        if data["schema"] == REQUEST_SCHEMA_V2:
+            return await SavePreview(self).dispatch(caller, data)
         if data["op"] in _STAGE_OPS:
             if data["op"] == STAGE_WITH_DRIFT and caller.audience != "problem-board@1-0":
                 raise CardVersionRefused("request_scope_invalid")
@@ -841,12 +851,15 @@ class CardVersionOperation:
 
     def _signed(self, caller: ParticipantCaller, data: Mapping[str, Any], digest: str,
                 result: Mapping[str, Any]) -> dict[str, Any]:
-        unsigned = {"schema": ANSWER_SCHEMA, "direction": DIRECTION, "audience": caller.audience,
+        v2 = data["schema"] == REQUEST_SCHEMA_V2
+        schema = ANSWER_SCHEMA_V2 if v2 else ANSWER_SCHEMA
+        contract = AnswerContract.CARD_VERSION_V2 if v2 else AnswerContract.CARD_VERSION
+        unsigned = {"schema": schema, "direction": DIRECTION, "audience": caller.audience,
                     "request_digest": digest, **{name: data[name] for name in ECHO_FIELDS},
                     "result": dict(result)}
-        proof = sign_participant_answer(unsigned, schema=ANSWER_SCHEMA, secret=caller.receipt_secret,
+        proof = sign_participant_answer(unsigned, schema=schema, secret=caller.receipt_secret,
                                         signer_id=caller.receipt_signer_id, timestamp=str(int(self._clock())),
-                                        contract=AnswerContract.CARD_VERSION)
+                                        contract=contract)
         return {"ok": result.get("kind") != "refused", "participant_answer": {**unsigned, "receipt_proof": proof}}
 
 

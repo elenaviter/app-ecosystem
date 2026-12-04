@@ -436,3 +436,19 @@ reacquired while old code still acts, so durable effects need a resource-enforce
 - **Residual without P.** The Redis lock (R) alone leaves one stall window: a holder paused past the
   lock's TTL can still write once. With P that write is refused by the row; the test
   `test_a_holder_whose_lock_expired_cannot_write_after_another_writer_published` pins it.
+
+
+## Bound Save preview consumption
+
+The explicit [v2 Save preview path](card-save-preview.md) uses the same store
+with an additional lock-local planning callback. It takes the transaction
+fence and the signed member/read fences before fresh planning. A changed
+candidate, policy, catalog, effect blueprint or dependency set refuses before
+any new marker or effect preparation.
+
+Bound markers and immutable version records carry only `stage_evidence:
+{binding_id, request_digest}` beside their existing links. This permits exact
+staged or published replay after preview expiry. Partial staging remains
+uncertain and routes to the existing owner recovery. Bound rollback keeps its
+terminal identity after cleanup, so a delayed retry cannot restart it. The
+v1 rollback and version-read behavior above remain unchanged.
