@@ -291,6 +291,53 @@ def test_another_refusal_resets_the_mismatch_count(tmp_path):
     assert [int(wait) for wait in waits] == [30, 30, 30, 30, 30]
 
 
+def test_a_standby_machine_waits_quietly_keeps_no_lease_and_serves_when_the_board_admits_it(tmp_path):
+    """W1146: "serving standby" is a quiet five-minute wait, never counted as a mismatch, and it drops the lease (a
+    stand-in handed back stops serving). When the board admits it, the resident serves again."""
+
+    standby = lambda: DomainError(rr.STANDBY_CODE, "The chosen machine serves.", status=409)  # noqa: E731
+    board = Board([_answer(token="t1"), standby(), standby(), standby(), standby(), _answer(token="t2")])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 6:
+            raise asyncio.CancelledError
+
+    server = _server(tmp_path, board, sleep=sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    assert [int(wait) for wait in waits][1:5] == [300, 300, 300, 300]
+    assert server.mismatches == 0 and server.standby is False and server.lease.renew_token == "t2"
+
+
+def test_a_standby_refusal_drops_the_lease_it_held(tmp_path):
+    server = _server(tmp_path, Board([_answer(token="t1"),
+                                      DomainError(rr.STANDBY_CODE, "The chosen machine serves.", status=409)]))
+    asyncio.run(server.register())
+    assert server.lease is not None
+    with pytest.raises(DomainError):
+        asyncio.run(server.register())
+    assert server.lease is None and server.last_code == rr.STANDBY_CODE
+
+
+def test_each_stand_by_period_logs_once_even_after_another_refusal(tmp_path, caplog):
+    standby = lambda: DomainError(rr.STANDBY_CODE, "The chosen machine serves.", status=409)  # noqa: E731
+    conflict = DomainError("work_core_view_resident_conflict", "Another machine serves it.", status=409)
+    board = Board([standby(), standby(), conflict, standby()])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 4:
+            raise asyncio.CancelledError
+
+    server = _server(tmp_path, board, sleep=sleep)
+    with caplog.at_level("INFO"), pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    assert caplog.text.count("outcome=standby") == 2 and [int(w) for w in waits] == [300, 300, 30, 300]
+
+
 def test_register_answer_without_token_is_refused(tmp_path):
     broken = _answer()
     broken["result"].pop("renew_token")

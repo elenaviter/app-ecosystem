@@ -177,6 +177,13 @@ The resident does four things:
   then chooses that machine in the Project dialog, the relay wakes its
   resident as it reports the approval (`outcome=woken`), so it takes
   serving at once instead of after up to 10 minutes.
+  A stand-by machine (approved so it may take over while the chosen one is
+  off) hears `work_core_view_serving_standby`: it keeps its resident and
+  Card, serves nothing, logs `outcome=standby` once and asks every
+  5 minutes, never counted as a mismatch. The board's `stand_in` notice
+  wakes it to register at once; a stand-in is handed back the same way,
+  by that refusal on its next renew, never by a release, which would
+  disconnect its Card.
 - **Serves from card settings only:** the register answer carries the card
   revision, the Core's location and the project's repository list. A pushed
   read with a newer `card_revision` renews first, so no read is answered

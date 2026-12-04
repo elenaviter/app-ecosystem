@@ -50,6 +50,12 @@ RETRY_SECONDS = 30.0
 MISMATCH_CODE = "work_core_view_serving_host_mismatch"
 MISMATCH_BACKOFF_AFTER = 3
 MISMATCH_BACKOFF_SECONDS = 600.0
+# W1146: an approved stand-by machine (the person allowed another to take over while the chosen one is off) hears
+# "serving standby" while the chosen machine serves. It keeps its resident and Card, serves nothing, and asks again
+# every 5 minutes; the board wakes it at once (``stand_in``) when the chosen machine is off. The stand-in is handed
+# back the same way: its next renew is refused with this code, never by a release (which disconnects the Card).
+STANDBY_CODE = "work_core_view_serving_standby"
+STANDBY_SECONDS = 300.0
 CLONE_MAX_BYTES = 2 * 1024 ** 3
 FETCH_MIN_INTERVAL_SECONDS = 60.0
 MAX_CONCURRENT_READS = 2
@@ -457,6 +463,7 @@ class ResidentServer:
     lease: ResidentLease | None = None
     last_code: str = ""
     mismatches: int = 0
+    standby: bool = False
     _register_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _reads: set[asyncio.Task[Any]] = field(default_factory=set)
     _slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_READS))
@@ -491,7 +498,7 @@ class ResidentServer:
                 answer = await self.call(REGISTER_ACTION, payload)
                 lease = ResidentLease.from_answer(answer if isinstance(answer, Mapping) else {})
             except DomainError as exc:
-                if exc.code in {"work_core_view_resident_conflict", "work_core_view_serving_host_mismatch",
+                if exc.code in {"work_core_view_resident_conflict", "work_core_view_serving_host_mismatch", STANDBY_CODE,
                                 "work_core_view_no_serving_host", "work_core_view_resident_card_required",
                                 "work_core_view_resident_operation_missing", "work_core_view_serving_host_invalid"}:
                     # A refusal is the board's answer about this machine: no lease is kept, the next try starts over.
@@ -515,12 +522,25 @@ class ResidentServer:
             try:
                 lease = await self.register()
                 self.mismatches = 0
+                if self.standby:
+                    self.standby = False
+                    LOGGER.info("Problem Board resident outcome=serving code=- step=register project=%s relay=%s "
+                                "from=standby", self.project_ref, self.relay_label)
                 delay = lease.renew_after_seconds
             except asyncio.CancelledError:
                 raise
             except DomainError as exc:
                 self.mismatches = self.mismatches + 1 if exc.code == MISMATCH_CODE else 0
                 delay = RETRY_SECONDS
+                if exc.code != STANDBY_CODE:
+                    self.standby = False   # a stand-by period ends with any other answer; the next one logs again
+                if exc.code == STANDBY_CODE:
+                    delay = STANDBY_SECONDS
+                    if not self.standby:
+                        self.standby = True
+                        LOGGER.info("Problem Board resident outcome=standby code=%s step=register project=%s "
+                                    "relay=%s retry_s=%d", STANDBY_CODE, self.project_ref, self.relay_label,
+                                    int(STANDBY_SECONDS))
                 if self.mismatches >= MISMATCH_BACKOFF_AFTER:
                     delay = MISMATCH_BACKOFF_SECONDS
                     if self.mismatches == MISMATCH_BACKOFF_AFTER:
