@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from service_foundation.coordination.participant_answer import (
-    ANSWER_FIELDS, REQUEST_FIELDS, ParticipantAnswerRefused, request_digest,
+    ANSWER_FIELDS, REQUEST_FIELDS, AnswerContract, ParticipantAnswerRefused, request_digest,
     sign_participant_answer, verify_participant_answer,
 )
 
@@ -203,3 +203,20 @@ def test_valid_bytes_key_and_floating_point_clock():
     vector = VECTORS[0]
     assert _verify(vector["answer"], vector["request"], secret=CONFIG["secret"].encode(),
                    now=float(CONFIG["now"])) == vector["answer"]["result"]
+
+
+
+def test_card_version_v2_uses_a_separate_closed_contract_and_preserves_v1_digest():
+    from service_foundation.coordination.participant_answer import CARD_VERSION_REQUEST_FIELDS
+    request = {key: None for key in CARD_VERSION_REQUEST_FIELDS}
+    request.update(schema="card-version-request.v1", op="stage", request_echo="a" * 32,
+                   scope="project:fixture", txn="txn-fixture")
+    before = request_digest(request, contract=AnswerContract.CARD_VERSION)
+    v2 = {**request, "schema": "card-version-request.v2", "impact_resource": "resource:fixture",
+          "preview_binding": None}
+    assert request_digest(v2, contract=AnswerContract.CARD_VERSION_V2) != before
+    with pytest.raises(ParticipantAnswerRefused, match="request_invalid"):
+        request_digest(v2, contract=AnswerContract.CARD_VERSION)
+    with pytest.raises(ParticipantAnswerRefused, match="request_invalid"):
+        request_digest(request, contract=AnswerContract.CARD_VERSION_V2)
+    assert request_digest(request, contract=AnswerContract.CARD_VERSION) == before

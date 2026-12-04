@@ -293,6 +293,10 @@ real filesystem policy/coordinator failure-cut checks exist. Productive
 PB/database and browser qualification is still required; these local checks
 do not assert release readiness.
 
+The opt-in [read-only Save impact preview](card-save-preview.md) adds a separate
+v2 contract for agent Saves and role follow. The v1 protocol below stays
+compatible.
+
 `card_version` serves Project Board's save. PB calls the Hub, and the Hub calls
 nothing back during the save. It has the same peer authentication and
 `plan_scope_prefix` entitlement as `card_lifecycle_plan`. The request schema is
