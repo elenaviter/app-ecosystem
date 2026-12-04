@@ -49,6 +49,7 @@ from connection_hub.delegated_credentials.automation_access import (
     _application_policy_refusal,
     _clean,
     _delegate_mutation_refusal,
+    _effective_named_service_grants,
     _record_is_credentialless,
     _selection_policy_argument,
     _serving_state_unavailable,
@@ -101,6 +102,12 @@ from connection_hub.delegated_credentials.controls.snapshot import (
 )
 from connection_hub.delegated_credentials.conversation_target_policy import (
     CONVERSATION_TARGETS_PROPERTY,
+)
+from connection_hub.delegated_credentials.object_action_ceiling import (
+    bound_ceiling_to_standard_part,
+    expand_object_action_ceiling,
+    expand_selected_object_action,
+    selection_matches,
 )
 from connection_hub.delegated_credentials.named_service_policy import (
     configured_named_service_operations,
@@ -541,15 +548,15 @@ def _descriptor_standard_maps(
     catalog_config: Any,
     descriptor_payload: Mapping[str, Any],
     selection: AgentCapabilityPolicy | None,
-    include_overridden: bool = False,
 ) -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, Any]]:
-    """Resolve consumer requests through the active provider-owned catalog."""
+    """Resolve consumer requests through the active provider-owned catalog.
 
-    if (
-        descriptor_payload.get("standard_authority_overridden") is True
-        and not include_overridden
-    ):
-        return {}, {}, {}
+    The descriptor's standard part always counts. An administrator's narrowing
+    lives only in the stored Control Card; a descriptor payload marked
+    ``standard_authority_overridden`` (sent by an SDK that still read a bundle
+    props override) no longer replaces it.
+    """
+
     request = descriptor_payload.get("standard_authority")
     if request is None:
         return {}, {}, {}
@@ -648,7 +655,7 @@ def _descriptor_standard_maps(
                 and (
                     selected_inner is None
                     or any(
-                        _operation_matches(wanted, operation)
+                        selection_matches(selected_inner)(wanted, operation)
                         for wanted in selected_inner
                     )
                 )
@@ -694,7 +701,7 @@ def _descriptor_standard_maps(
     )
 
 
-async def resolve_agent_descriptor_standard_authority(
+async def resolve_descriptor_control_ceiling(
     service: Any,
     *,
     active: Any,
@@ -704,7 +711,68 @@ async def resolve_agent_descriptor_standard_authority(
     named_service_operations: Mapping[str, Any] | str | None,
     properties: Mapping[str, Any],
 ) -> "ResolvedCardAuthority":
-    """Resolve a descriptor ceiling without treating it as a user grant.
+    """Resolve the descriptor Control ceiling: a credentialless Card.
+
+    A Control Card has no credential and no account binding, so a named-service
+    operation is backed only by the door grants it names. This entry point has
+    no account parameter on purpose: an account binding never widens a ceiling.
+    The agent's own Card resolves through ``resolve_agent_card_standard_authority``.
+    """
+
+    return await _resolve_descriptor_standard_authority(
+        service, active=active, owner_subject=owner_subject, resource_grants=resource_grants,
+        resource_operations=resource_operations, named_service_operations=named_service_operations,
+        properties=properties, operation_grants=lambda resource, door, config: list(door),
+    )
+
+
+async def resolve_agent_card_standard_authority(
+    service: Any,
+    *,
+    active: Any,
+    owner_subject: str,
+    resource_grants: Mapping[str, Any],
+    resource_operations: Mapping[str, Any] | None,
+    named_service_operations: Mapping[str, Any] | str | None,
+    properties: Mapping[str, Any],
+    account_scope: Mapping[str, Any],
+) -> "ResolvedCardAuthority":
+    """Resolve a descriptor agent's own Card, which carries an account binding.
+
+    A named-service operation is backed by its door grants or by a
+    provider-backed grant bound on ``account_scope``, exactly as a Card Save
+    decides it (``_effective_named_service_grants``; delegated-cards.md,
+    "Projection into a saved card"). ``account_scope`` is required: pass the
+    Card's binding, or ``{}`` when it binds no account. The ceiling has its own
+    entry point, which counts door grants only: a ceiling resolved like a Card
+    would refuse Cards that Save and consent accept.
+    """
+
+    return await _resolve_descriptor_standard_authority(
+        service, active=active, owner_subject=owner_subject, resource_grants=resource_grants,
+        resource_operations=resource_operations, named_service_operations=named_service_operations,
+        properties=properties,
+        operation_grants=lambda resource, door, config: _effective_named_service_grants(
+            door, account_scope=account_scope, required=config.resource_grants(resource)),
+    )
+
+
+async def _resolve_descriptor_standard_authority(
+    service: Any,
+    *,
+    active: Any,
+    owner_subject: str,
+    resource_grants: Mapping[str, Any],
+    resource_operations: Mapping[str, Any] | None,
+    named_service_operations: Mapping[str, Any] | str | None,
+    properties: Mapping[str, Any],
+    operation_grants: Any,
+) -> "ResolvedCardAuthority":
+    """The shared primitive: resolve and check descriptor standard authority.
+
+    It knows nothing about whose Card this is. ``operation_grants(resource,
+    door_grants, catalog_config)`` returns the grants that back a named-service
+    operation on that resource; the two entry points above decide it.
 
     A Control Card only narrows a participant Card. Its exact ceiling may
     therefore name authority the current user does not hold; intersection
@@ -821,7 +889,7 @@ async def resolve_agent_descriptor_standard_authority(
                 named_services=row_named_services,
                 resource=resource,
                 selection=_selection_policy_argument(selection),
-                grants=selected_grants.get(resource, ()),
+                grants=operation_grants(resource, selected_grants.get(resource, ()), catalog_config),
             )
         except ValueError as exc:
             return ResolvedCardAuthority(
@@ -990,6 +1058,22 @@ async def sync_agent_capability_control(
             active,
             owner_subject=grantor_subject,
         )
+        # The capability ceiling, the descriptive catalog and the defaults
+        # read object.action by the same rule as the standard part below.
+        authority = expand_object_action_ceiling(authority, catalog_config)
+        catalog = expand_object_action_ceiling(catalog, catalog_config)
+        control_defaults = expand_object_action_ceiling(control_defaults, catalog_config)
+        # A selection lists its actions; the parent beside them is only the call.
+        requested_selection = expand_selected_object_action(requested_selection, catalog_config)
+        descriptor_properties = {
+            **descriptor_properties,
+            **descriptor_control_properties(
+                authority=authority,
+                defaults=control_defaults,
+                metadata=capability_metadata,
+                targets=conversation_target_resources,
+            ),
+        }
         descriptor_grants, descriptor_operations, descriptor_named = (
             _descriptor_standard_maps(
                 catalog_config=catalog_config,
@@ -1009,7 +1093,8 @@ async def sync_agent_capability_control(
             named_service_operations,
             descriptor_named,
         )
-        resolved = await resolve_agent_descriptor_standard_authority(
+        # The descriptor Control ceiling: credentialless, door grants only.
+        resolved = await resolve_descriptor_control_ceiling(
             service,
             active=active,
             owner_subject=grantor_subject,
@@ -1036,8 +1121,13 @@ async def sync_agent_capability_control(
                 if requested_selection is not None
                 else ({}, {}, {})
             )
-            selected_standard = await resolve_agent_descriptor_standard_authority(
+            # The agent's requested selection. No agent Card is loaded at this
+            # point, so no account binding is known: its door grants come from the
+            # explicit request and the descriptor maps. The Card's own binding is
+            # applied when the Card is projected and aligned below.
+            selected_standard = await resolve_agent_card_standard_authority(
                 service,
+                account_scope={},
                 active=active,
                 owner_subject=grantor_subject,
                 resource_grants=_merge_authority_map(
@@ -1073,6 +1163,25 @@ async def sync_agent_capability_control(
         return resolved.error
     if selected_standard is not None and selected_standard.error is not None:
         return selected_standard.error
+
+    # The capability ceiling never exceeds the standard part it describes,
+    # so an administrator override narrows both parts of the Control alike.
+    bounded_authority = bound_ceiling_to_standard_part(authority, resolved.named_service_operations)
+    if bounded_authority is not authority:
+        authority = bounded_authority
+        descriptor_properties = {
+            **descriptor_properties,
+            **descriptor_control_properties(
+                authority=authority,
+                defaults=control_defaults,
+                metadata=capability_metadata,
+                targets=conversation_target_resources,
+            ),
+        }
+        resolved = dataclasses.replace(
+            resolved,
+            properties={**dict(resolved.properties or {}), **descriptor_properties},
+        )
 
     descriptor_evidence_payload = {
         "descriptor": copy.deepcopy(dict(descriptor_payload)),
@@ -1210,7 +1319,8 @@ async def sync_agent_capability_control(
             bounded_named = NamedServiceSelection.exact(bounded_named_map)
         else:
             bounded_named = NamedServiceSelection.none()
-        resolved = await resolve_agent_descriptor_standard_authority(
+        # The stored Control ceiling bounded by what the descriptor still allows: credentialless.
+        resolved = await resolve_descriptor_control_ceiling(
             service,
             active=active,
             owner_subject=grantor_subject,
@@ -1221,6 +1331,24 @@ async def sync_agent_capability_control(
         )
         if resolved.error is not None:
             return resolved.error
+        # A human Control edit narrows the capability ceiling with it.
+        edited_ceiling = AgentCapabilityPolicy.from_property(
+            refreshed_properties[AGENT_CAPABILITY_AUTHORITY_PROPERTY]
+        )
+        bounded_ceiling = bound_ceiling_to_standard_part(
+            edited_ceiling, resolved.named_service_operations
+        )
+        if bounded_ceiling is not edited_ceiling:
+            narrowed = {**dict(resolved.properties or {})}
+            narrowed[AGENT_CAPABILITY_AUTHORITY_PROPERTY] = bounded_ceiling.to_property()
+            raw_defaults = narrowed.get(AGENT_CAPABILITY_DEFAULTS_PROPERTY)
+            if isinstance(raw_defaults, Mapping):
+                narrowed[AGENT_CAPABILITY_DEFAULTS_PROPERTY] = (
+                    AgentCapabilityPolicy.from_property(raw_defaults)
+                    .intersection(bounded_ceiling)
+                    .to_property()
+                )
+            resolved = dataclasses.replace(resolved, properties=narrowed)
     if descriptor_is_current:
         control_authority = card_authority_from_record(existing_control)
         control_changed = False
@@ -1389,7 +1517,13 @@ async def sync_agent_capability_control(
         )
         if current_selection.resource != agent_resource:
             raise AgentCapabilityPolicyError("agent_capability_resource_mismatch")
-        if getattr(service, "_card_coordinator", None) is not None and requested_selection is not None:
+        # Only an explicit selection save is checked against the Control. A
+        # passive sync re-sends the descriptor's default selection and keeps the
+        # Card's own; refusing it whenever the descriptor allows more than an
+        # administrator-narrowed Control refused every sync of the agent, which
+        # then ran closed.
+        if (getattr(service, "_card_coordinator", None) is not None and requested_selection is not None
+                and replace_selection):
             stored_selection = (AgentCapabilityPolicy.from_property(raw_current_selection)
                                 if raw_current_selection is not None else AgentCapabilityPolicy.empty(agent_resource))
             if any(requested_selection.subtract(stored_selection).subtract(authority).capabilities.values()):
@@ -1434,18 +1568,18 @@ async def sync_agent_capability_control(
                 catalog_config=catalog_config,
                 descriptor_payload=descriptor_payload,
                 selection=None,
-                include_overridden=True,
             )
             selected_grants, selected_operations, selected_named = (
                 _descriptor_standard_maps(
                     catalog_config=catalog_config,
                     descriptor_payload=descriptor_payload,
                     selection=selected,
-                    include_overridden=True,
                 )
             )
-            projected_standard = await resolve_agent_descriptor_standard_authority(
+            # The agent's Card projected from its selection: the Card's own account binding applies.
+            projected_standard = await resolve_agent_card_standard_authority(
                 service,
+                account_scope=(existing_resident.account_scope if existing_resident is not None else {}),
                 active=active,
                 owner_subject=grantor_subject,
                 resource_grants=selected_grants,
@@ -1668,9 +1802,11 @@ async def sync_agent_capability_control(
             grants, operations, named = selected_standard_maps(resident=existing_resident if passive_sync else resident,
                 control=record_from_card(control_authority), authority=authority, selected=selected, config=catalog_config,
                 allow_additions=not passive_sync)
-            aligned = await resolve_agent_descriptor_standard_authority(service, active=active,
+            # The agent's Card aligned in its transaction: its own account binding backs provider claims.
+            aligned = await resolve_agent_card_standard_authority(service, active=active,
                 owner_subject=grantor_subject, resource_grants=grants, resource_operations=operations,
-                named_service_operations=named.to_stored(), properties=resident.properties)
+                named_service_operations=named.to_stored(), properties=resident.properties,
+                account_scope=resident.account_scope)
             if aligned.error is not None:
                 return {"retryable": False, **aligned.error}
             resident = dataclasses.replace(resident,
@@ -2118,7 +2254,8 @@ async def update_agent_capability_selection(
 
 __all__ = [
     "AGENT_CAPABILITY_CARD_LEASE_SECONDS",
-    "resolve_agent_descriptor_standard_authority",
+    "resolve_agent_card_standard_authority",
+    "resolve_descriptor_control_ceiling",
     "sync_agent_capability_control",
     "update_agent_capability_selection",
 ]

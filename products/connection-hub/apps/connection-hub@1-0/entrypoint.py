@@ -586,6 +586,50 @@ def _named_service_operations_for_resource(value: Any, resource: str) -> Any:
     return dict(per_resource) if isinstance(per_resource, Mapping) else {}
 
 
+def _merge_consent_extras(payload: Mapping[str, Any], *, resource: str, claims: list[str],
+                          resource_operations: Any, named_service_operations: Any) -> tuple[dict, Any, Any]:
+    """Merge the review's extras into the request's own grant, for one Card write.
+
+    ``extras`` lists further per-resource grants chosen in the same consent
+    review: ``{resource, claims, resource_operations?, named_service_operations?}``.
+    They join the agent's own request in one Card transaction, so either all of
+    them commit or none does. Returns ``(resource_grants, resource_operations,
+    named_service_operations)`` shaped as Card maps.
+    """
+    raw = payload.get("extras")
+    grants: dict[str, list[str]] = {resource: list(claims)}
+    if raw is None:
+        return grants, resource_operations, named_service_operations
+    if not isinstance(raw, list) or isinstance(named_service_operations, str):
+        raise ValueError("extras must be a list of per-resource grants")
+    operations = dict(resource_operations) if isinstance(resource_operations, Mapping) else (
+        {} if resource_operations is None else None)
+    named = dict(named_service_operations) if isinstance(named_service_operations, Mapping) else {}
+    for extra in raw:
+        if not isinstance(extra, Mapping):
+            raise ValueError("an extra must be an object")
+        extra_resource = str(extra.get("resource") or "").strip()
+        if not extra_resource:
+            raise ValueError("an extra names its resource")
+        extra_claims = _safe_list(extra.get("claims"))
+        grants[extra_resource] = list(dict.fromkeys([*grants.get(extra_resource, []), *extra_claims]))
+        extra_operations = _resource_operations_for(extra, extra_resource)
+        if isinstance(extra_operations, Mapping):
+            if operations is None:
+                raise ValueError("extras cannot widen an unbounded operation selection")
+            for key, values in extra_operations.items():
+                operations[key] = list(dict.fromkeys([*operations.get(key, []), *values]))
+        extra_named = _named_service_operations_for(extra, extra_resource)
+        if isinstance(extra_named, str):
+            raise ValueError("an extra names exact named-service operations")
+        for key, namespaces in (extra_named or {}).items():
+            merged = dict(named.get(key) or {})
+            for namespace, values in dict(namespaces).items():
+                merged[namespace] = list(dict.fromkeys([*_safe_list(merged.get(namespace)), *_safe_list(values)]))
+            named[key] = merged
+    return grants, (operations if operations else resource_operations), (named or named_service_operations)
+
+
 def _resource_operations_for(payload: Mapping[str, Any], resource: str) -> Any:
     """The exact outer operation selection carried by a focused grant.
 
@@ -3072,6 +3116,23 @@ async def _describe_authorities(entrypoint: Any) -> Dict[str, Any]:
         except Exception:
             discovered = []
     return {"ok": True, "platform": platform_row, "authorities": authorities_out, "discovered": discovered}
+
+
+def _removed_outside_control(payload: Mapping[str, Any]) -> Optional[Dict[str, Dict[str, list]]]:
+    """``removed_outside_control``: resource -> namespace -> operations the owner removes from the Card."""
+    raw = payload.get("removed_outside_control")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("removed_outside_control must be an object")
+    out: Dict[str, Dict[str, list]] = {}
+    for resource, namespaces in raw.items():
+        if not isinstance(namespaces, Mapping):
+            raise ValueError("removed_outside_control entries must be objects")
+        out[str(resource)] = {str(namespace): [str(op) for op in (operations or []) if str(op or "").strip()]
+                              for namespace, operations in namespaces.items()
+                              if isinstance(operations, (list, tuple))}
+    return out
 
 
 def _runtime_tenant_project(entrypoint: Any) -> tuple[str, str]:
@@ -7515,7 +7576,17 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         )
         try:
             access_service = await _automation_access_service(self, request)
-            if "reset_to_control_defaults" in payload:
+            if "return_to_descriptor" in payload:
+                # The administrator hands a descriptor Control back to its descriptor.
+                if payload.get("return_to_descriptor") is not True:
+                    raise ValueError("return_to_descriptor must be true")
+                _result = await access_service.return_control_to_descriptor(
+                    user,
+                    access_id=_access_id_for_log,
+                    expected_card_revision=_expected_card_revision(payload),
+                    expected_catalog_version=str(payload.get("expected_catalog_version") or "").strip() or None,
+                )
+            elif "reset_to_control_defaults" in payload:
                 if payload.get("reset_to_control_defaults") is not True:
                     raise ValueError("reset_to_control_defaults must be true")
                 if "selected_capabilities" in payload:
@@ -7599,6 +7670,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                         if "composition_mode" in payload
                         else None
                     ),
+                    # Held choices outside the Control the owner removes explicitly.
+                    removed_outside_control=_removed_outside_control(payload),
                 )
             LOGGER.info(
                 "[automation-access.update] result access_id=%s ok=%s error=%s status=%s mismatched=%s message=%s",
@@ -8072,12 +8145,20 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 # an edit — the UI calls delegated_access_revoke for that.
                 replace = bool(payload.get("replace"))
                 try:
+                    if payload.get("extras") is not None and replace:
+                        # An invocation policy stays keyed to the request's own
+                        # operation, so extras may join a once/always grant; a
+                        # replacing edit has no review to join.
+                        raise ValueError("extras join only a merging grant")
+                    grants, merged_operations, merged_named = _merge_consent_extras(
+                        payload, resource=resource, claims=claims, resource_operations=resource_operations,
+                        named_service_operations=named_service_operations)
                     result = await access_service.create_access(
                         user,
                         label=str(payload.get("label") or "").strip() or client_id,
-                        resource_grants={resource: claims},
-                        resource_operations=resource_operations,
-                        named_service_operations=named_service_operations,
+                        resource_grants=grants,
+                        resource_operations=merged_operations,
+                        named_service_operations=merged_named,
                         account_scope=account_scope,
                         ttl_seconds=payload.get("ttl_seconds") or AGENT_GRANT_DEFAULT_TTL_SECONDS,
                         client_id=client_id,
