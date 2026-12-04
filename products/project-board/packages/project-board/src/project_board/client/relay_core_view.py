@@ -659,6 +659,9 @@ async def _fetch_newest(*, clone: Path, core_path: str, state_root: Path, projec
     commit = (await _git(["rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}"], cwd=clone)).decode().strip()
     if not _COMMIT.fullmatch(commit):
         raise CoreViewError("core_view_git_failed", "The default branch did not resolve to a commit.", step="snapshot")
+    if not core_path:
+        # W1082 v3: a linked repository is read whole; there is no Core folder to require.
+        return commit, branch
     listed = await _git(["ls-tree", "-d", "--name-only", commit, "--", str(PurePosixPath(core_path))], cwd=clone)
     if not listed.strip():
         raise CoreViewError(

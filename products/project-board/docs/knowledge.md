@@ -116,6 +116,60 @@ agent attends, and names under `servable` the ones whose package is on this
 machine (`present`): those are the projects one knowledge viewer here can
 serve, each at its `knowledge_local_path`.
 
+### The serving machine (resident)
+
+The PM Center console's reads are answered by the project's serving machine,
+the card's keeper host, with no agent session running. On that host the login
+relay service holds one **resident** Card per project it serves: an OAuth
+Card in the machine's native credential store, with the scope
+`work:profile:resident`. That scope grants exactly
+`project.core.serving.register`, `project.core.view.publish`,
+`project.core.view.fail` and `project.github.use` (Use GitHub, for the
+resident's own GitHub key to the project's repositories). A project admin
+approves it once, on their own device:
+
+```bash
+pb host resident authorize --project-ref work:project:<id> --device
+pb host resident list
+pb host resident forget --project-ref work:project:<id>   # then revoke the Card in Connection Hub
+```
+
+The profile is recorded in `residents.json` beside the host's `relay.json`,
+and the relay starts serving on its next cycle. `--replace-card` approves the
+new Card under a staging profile first and revokes the old one only after
+that; a refused approval keeps the old Card, and a refused revoke keeps both
+(`work_resident_replacement_staged_old_card_kept`) for the admin to decide. The resident does four
+things:
+
+- **Registers and renews:** it calls `project.core.serving.register` with
+  the host id, gets a 90 s lease, and renews it every 30 s with the last
+  renew token from its own loop, independent of coding sessions. A refusal
+  keeps its code (for example `work_core_view_resident_conflict` while
+  another machine's lease lives) and the resident tries again 30 s later.
+- **Serves from card settings only:** the register answer carries the card
+  revision, the Core's location and the project's repository list. A pushed
+  read with a newer `card_revision` renews first, so no read is answered
+  from a location the card no longer names.
+- **Receives each read as one live push** to its Card
+  (`project.resident.view.input.v1`, at most 16 KiB, never stored). There is
+  no control.
+- **Reads its own clones:** one per repository label under the relay
+  state's `core-view/residents/<project>/clones/<label>`, never an agent's
+  working tree. Each clone is fetched over HTTPS with the resident Card's
+  GitHub key, at most once a minute, and refused above 2 GiB
+  (`core_view_clone_too_large`). Before a clone's first fetch the resident
+  reads the repository's size from GitHub with the same key and checks free
+  disk, so an oversized repository (`core_view_clone_too_large`) or a disk
+  that cannot hold it (`core_view_disk_low`) is refused before anything is
+  written. Linked repositories fetch side by side, two at a time. A linked repository the machine cannot
+  read is left out, so only the nodes that need it are marked; the read
+  still answers. A `host:` Core is read in place, only inside the host's
+  approved roots (`core_view_location_outside_roots`).
+
+Each read ends with `project.core.view.publish` or `project.core.view.fail`,
+and one log line with its code, step, request id and sizes, never its input,
+answer or a local path.
+
 For a Git package with a local branch and remote-tracking upstream, the
 listing also gives `core_checkout` with `path`, `branch` and `upstream`.
 When the upstream's `project.yaml` names a results home that matches the

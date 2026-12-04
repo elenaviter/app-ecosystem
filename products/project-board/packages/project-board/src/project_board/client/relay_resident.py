@@ -1,0 +1,857 @@
+"""The project's serving machine: a resident that answers Project Core console reads with no agent session.
+
+W1082 serving design v3 (accepted 4 Dec 2026). The login relay service holds one resident Card per project it
+serves: an OAuth automation Card in native custody, scope ``work:profile:resident``, approved by a project admin.
+With it the resident
+
+- registers on the board (``project.core.serving.register``) and renews that 90 s lease every 30 s from its own
+  loop, independent of coding sessions; the answer carries the card revision, the Core's location and the project's
+  repository list, so the resident never reads worker state;
+- receives each console read as one live push to its Card (``project.resident.view.input.v1``; there is no control);
+- reads the Core and the linked repositories from its own clones under the relay state root, never an agent's
+  working tree, fetched with its own Card's GitHub key;
+- answers through ``project.core.view.publish`` / ``fail`` on the direct HTTPS route.
+
+Logging carries codes, steps, ids and sizes only: never an input, an answer, a token or a local path.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import logging
+import os
+import random
+import re
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any, Awaitable, Callable, Mapping
+
+from ..contract.errors import DomainError
+from ..contract.resident_view import RESIDENT_VIEW_INPUT_EVENT, RESIDENT_VIEW_INPUT_MAX_BYTES
+from . import relay_core_view
+from .io import atomic_write_json, exclusive_lock, read_json, utc_now
+
+LOGGER = logging.getLogger("project_board.relay.resident")
+
+RESIDENT_SCOPE = "work:profile:resident"
+REGISTER_ACTION = "project.core.serving.register"
+RESIDENTS_FILENAME = "residents.json"
+RESIDENTS_SCHEMA = "problem-board.residents.v1"
+INPUT_HOOK_PREFIX = "problem-board.resident-input:"
+
+DEFAULT_RENEW_AFTER_SECONDS = 30.0
+RETRY_SECONDS = 30.0
+CLONE_MAX_BYTES = 2 * 1024 ** 3
+FETCH_MIN_INTERVAL_SECONDS = 60.0
+MAX_CONCURRENT_READS = 2
+MAX_QUEUED_READS = 16
+PINS_KEEP = 2
+LINKED_FETCH_CONCURRENCY = 2
+
+_PROJECT_REF = re.compile(r"^work:project:[A-Za-z0-9_-]{1,128}$")
+_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+_REQUEST_ID = re.compile(r"^cv_[0-9a-f]{8,64}$")
+
+
+# --- configuration: residents.json beside relay.json ------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ResidentConfig:
+    project_ref: str
+    profile: str
+
+
+def residents_path(config_path: str | Path) -> Path:
+    return Path(config_path).expanduser().resolve().parent / RESIDENTS_FILENAME
+
+
+def load_residents(config_path: str | Path) -> tuple[ResidentConfig, ...]:
+    """The residents this machine serves; none when the file is absent or unreadable (logged, never raised)."""
+
+    path = residents_path(config_path)
+    if not path.is_file():
+        return ()
+    try:
+        value = read_json(path)
+    except Exception as exc:  # noqa: BLE001 - a broken file serves nothing and says so
+        LOGGER.warning("Problem Board resident outcome=refused code=resident_config_unreadable error=%s",
+                       type(exc).__name__)
+        return ()
+    if value.get("schema") != RESIDENTS_SCHEMA:
+        LOGGER.warning("Problem Board resident outcome=refused code=resident_config_schema")
+        return ()
+    rows = []
+    for row in value.get("residents") or []:
+        if not isinstance(row, Mapping):
+            continue
+        project_ref, profile = str(row.get("project_ref") or ""), str(row.get("profile") or "")
+        if _PROJECT_REF.fullmatch(project_ref) and profile:
+            rows.append(ResidentConfig(project_ref=project_ref, profile=profile))
+    return tuple(rows)
+
+
+def set_resident(config_path: str | Path, *, project_ref: str, profile: str) -> ResidentConfig:
+    if not _PROJECT_REF.fullmatch(project_ref or ""):
+        raise DomainError("work_resident_project_invalid", "Name the project as work:project:<id>.", status=400)
+    path = residents_path(config_path)
+    with exclusive_lock(path.with_suffix(".json.lock")):
+        value = read_json(path, required=False) if path.is_file() else {}
+        rows = [dict(row) for row in (value.get("residents") or []) if isinstance(row, Mapping)
+                and str(row.get("project_ref") or "") != project_ref]
+        rows.append({"project_ref": project_ref, "profile": profile})
+        atomic_write_json(path, {"schema": RESIDENTS_SCHEMA, "residents": rows, "updated_at": utc_now()})
+    return ResidentConfig(project_ref=project_ref, profile=profile)
+
+
+def remove_resident(config_path: str | Path, *, project_ref: str) -> bool:
+    path = residents_path(config_path)
+    if not path.is_file():
+        return False
+    with exclusive_lock(path.with_suffix(".json.lock")):
+        value = read_json(path)
+        rows = [dict(row) for row in (value.get("residents") or []) if isinstance(row, Mapping)]
+        kept = [row for row in rows if str(row.get("project_ref") or "") != project_ref]
+        if len(kept) == len(rows):
+            return False
+        atomic_write_json(path, {"schema": RESIDENTS_SCHEMA, "residents": kept, "updated_at": utc_now()})
+    return True
+
+
+def resident_profile_name(host_id: str, profile_scope: str, project_ref: str) -> str:
+    digest = hashlib.sha256(f"{host_id}\0{profile_scope}\0{project_ref}".encode("utf-8")).hexdigest()[:12]
+    return f"problem-board-resident-{digest}"
+
+
+def resident_client_metadata(config: Any, project_ref: str) -> dict[str, Any]:
+    """Public correlation facts only: Connection Hub renders them and never treats them as authority."""
+
+    return {
+        "kdcube_app_id": config.bundle_id,
+        "kdcube_credential_use": "multi_resource",
+        "kdcube_target_id": config.target_id,
+        "kdcube_machine_id": config.host_id,
+        "kdcube_machine_label": config.host_label,
+        "kdcube_relay_id": config.relay_id,
+        "kdcube_authorization_profile": "resident",
+        "kdcube_project_ref": project_ref,
+    }
+
+
+def resident_client_name(config: Any, project_ref: str) -> str:
+    return f"{config.host_label or config.host_id} · Problem Board resident · {project_ref}"
+
+
+# --- the lease ------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ResidentLease:
+    """The board's register answer: the lease, and what the resident serves from (card settings, never worker state)."""
+
+    project_ref: str
+    host_id: str
+    card_revision: int
+    renew_token: str
+    renew_after_seconds: float
+    lease_expires_at: str
+    knowledge: Mapping[str, Any]
+    repositories: tuple[Mapping[str, Any], ...]
+
+    @classmethod
+    def from_answer(cls, answer: Mapping[str, Any]) -> "ResidentLease":
+        body = _operation_result(answer)
+        try:
+            revision = int(body.get("card_revision"))
+        except (TypeError, ValueError):
+            raise DomainError("work_resident_register_answer_invalid", "The register answer names no card revision.",
+                              status=502) from None
+        token = str(body.get("renew_token") or "")
+        if not token:
+            raise DomainError("work_resident_register_answer_invalid", "The register answer carries no renew token.",
+                              status=502)
+        try:
+            renew_after = float(body.get("renew_after_seconds") or DEFAULT_RENEW_AFTER_SECONDS)
+        except (TypeError, ValueError):
+            renew_after = DEFAULT_RENEW_AFTER_SECONDS
+        knowledge = body.get("knowledge") if isinstance(body.get("knowledge"), Mapping) else {}
+        repositories = tuple(dict(row) for row in (body.get("repositories") or []) if isinstance(row, Mapping))
+        return cls(project_ref=str(body.get("project_ref") or ""), host_id=str(body.get("host_id") or ""),
+                   card_revision=revision, renew_token=token,
+                   renew_after_seconds=min(max(renew_after, 5.0), 60.0),
+                   lease_expires_at=str(body.get("lease_expires_at") or ""), knowledge=dict(knowledge),
+                   repositories=repositories)
+
+
+def _operation_result(answer: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The governed operation's result body, whichever envelope level the direct route returns."""
+
+    value: Any = answer
+    for _ in range(4):
+        if not isinstance(value, Mapping):
+            break
+        if value.get("ok") is False:
+            error = value.get("error") if isinstance(value.get("error"), Mapping) else {}
+            raise DomainError(str(error.get("code") or "work_resident_register_failed"),
+                              str(error.get("message") or "The board refused the resident."),
+                              status=int(error.get("status") or 409),
+                              details=dict(error.get("details")) if isinstance(error.get("details"), Mapping) else {})
+        if "card_revision" in value or "renew_token" in value:
+            return value
+        value = value.get("result") if isinstance(value.get("result"), Mapping) else None
+    return answer
+
+
+# --- the input push -------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ResidentInput:
+    project_ref: str
+    request_id: str
+    tool: str
+    input: Mapping[str, Any]
+    size: int
+    card_revision: int | None
+
+
+def parse_input(event: Any) -> ResidentInput | None:
+    """A ``project.resident.view.input.v1`` push, or None for any other event; a malformed one raises its code."""
+
+    try:
+        data = event.get("data") if isinstance(event.get("data"), Mapping) else event
+        if str(data.get("kind") or "") != RESIDENT_VIEW_INPUT_EVENT:
+            return None
+    except Exception:  # noqa: BLE001 - not a mapping: not ours
+        return None
+    refs = data.get("refs") if isinstance(data.get("refs"), Mapping) else {}
+    request_id, project_ref = str(refs.get("request_id") or ""), str(refs.get("project_ref") or "")
+    if not _REQUEST_ID.fullmatch(request_id) or not _PROJECT_REF.fullmatch(project_ref):
+        raise relay_core_view.CoreViewError("core_view_input_invalid", "The pushed read names no valid request.",
+                                            step="input")
+    payload = data.get("payload") if isinstance(data.get("payload"), Mapping) else None
+    if payload is None:
+        raise relay_core_view.CoreViewError("core_view_input_invalid", "The pushed read carries no payload.",
+                                            step="input")
+    raw_input = payload.get("input")
+    if raw_input is None:
+        raw_input = {}
+    if not isinstance(raw_input, Mapping):
+        raise relay_core_view.CoreViewError("core_view_input_invalid", "The pushed input is not an object.",
+                                            step="input")
+    try:
+        import json
+
+        size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    except Exception:  # noqa: BLE001 - unmeasurable is refused, never logged
+        raise relay_core_view.CoreViewError("core_view_input_invalid", "The pushed input cannot be measured.",
+                                            step="input") from None
+    if size > RESIDENT_VIEW_INPUT_MAX_BYTES:
+        raise relay_core_view.CoreViewError("core_view_input_too_large", "The pushed input is larger than 16 KB.",
+                                            step="input")
+    try:
+        revision: int | None = int(refs["card_revision"]) if str(refs.get("card_revision") or "") else None
+    except (TypeError, ValueError):
+        revision = None
+    return ResidentInput(project_ref=project_ref, request_id=request_id, tool=str(payload.get("tool") or "")[:64],
+                         input=dict(raw_input), size=size, card_revision=revision)
+
+
+# --- the resident's own clones ----------------------------------------------------------------------------------
+
+def _tree_bytes(root: Path) -> int:
+    total = 0
+    for directory, _dirs, files in os.walk(root):
+        for name in files:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(directory, name)).st_size
+    return total
+
+
+@dataclass
+class _Fetched:
+    commit: str
+    at: float
+
+
+def github_repository_bytes(repository: str, key: str, *, timeout: float = 10.0) -> int | None:
+    """The repository's size as GitHub reports it (``size``, in KiB), or None when it cannot be read.
+
+    The key goes in the request header only; nothing about it is logged or returned.
+    """
+
+    import json
+    import urllib.request
+
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repository}",
+        headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {key}",
+                 "User-Agent": "project-board-resident"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed https host
+            body = json.loads(response.read(65_536).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - the post-fetch cap still bounds the clone
+        LOGGER.warning("Problem Board resident outcome=unmeasured code=core_view_size_unread step=size error=%s",
+                       type(exc).__name__)
+        return None
+    size = body.get("size") if isinstance(body, Mapping) else None
+    return int(size) * 1024 if isinstance(size, int) and size >= 0 else None
+
+
+class ResidentClones:
+    """One clone per repository label under ``<state>/clones/<label>``, owned by the resident and nothing else.
+
+    Each clone is created on first read with the card's ``owner/repo`` as its HTTPS origin, fetched through the
+    shared verified fetch (``relay_core_view._fetch_newest``: HTTPS only, origin bound to the listed repository),
+    at most once a minute, and refused above :data:`CLONE_MAX_BYTES` (``core_view_clone_too_large``).
+
+    Full objects, not a blobless partial clone: the viewer reads Git objects itself, and a lazy blob fetch from a
+    promisor remote would need the GitHub key inside the viewer's process. The project repositories measured on
+    4 Dec 2026 are at most a few hundred MB; the size cap bounds the rest.
+    """
+
+    def __init__(self, state_root: Path, *, clock: Callable[[], float] = time.monotonic,
+                 max_bytes: int = CLONE_MAX_BYTES, min_interval: float = FETCH_MIN_INTERVAL_SECONDS,
+                 measure: Callable[[str, str], int | None] | None = None,
+                 free_bytes: Callable[[Path], int] | None = None) -> None:
+        self.root = state_root / "clones"
+        self._measure = measure or (lambda repository, key: github_repository_bytes(repository, key))
+        self._free_bytes = free_bytes or (lambda path: shutil.disk_usage(path).free)
+        self._clock = clock
+        self._max_bytes = int(max_bytes)
+        self._min_interval = float(min_interval)
+        self._fetched: dict[tuple[str, str], _Fetched] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def path(self, label: str) -> Path:
+        if not _LABEL.fullmatch(label or ""):
+            raise relay_core_view.CoreViewError("core_view_location_invalid", "A repository label is not plain.",
+                                                step="snapshot")
+        return self.root / label
+
+    async def _ensure(self, label: str, repository: str) -> Path:
+        clone = self.path(label)
+        origin = f"https://github.com/{repository}.git"
+        if (clone / ".git").is_dir():
+            current = (await relay_core_view._git(["config", "--get", "remote.origin.url"], cwd=clone)).decode(
+                "utf-8", errors="replace").strip()
+            if relay_core_view._github_repository(current) == repository.lower():
+                return clone
+            # The card now lists another repository under this label: the old clone is not reused.
+            await asyncio.to_thread(shutil.rmtree, clone, True)
+        clone.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)
+        await relay_core_view._git(["init", "--quiet"], cwd=clone)
+        await relay_core_view._git(["remote", "add", "origin", origin], cwd=clone)
+        return clone
+
+    async def fetch(self, *, label: str, repository: str, core_path: str, project_id: str,
+                    token: Callable[[], Awaitable[str]] | None) -> tuple[Path, str]:
+        """(clone, commit): the label's clone at its default branch's newest commit, fetched at most once a minute."""
+
+        if not _REPOSITORY.fullmatch(repository or ""):
+            raise relay_core_view.CoreViewError("core_view_repository_unlisted",
+                                                f"The project lists no GitHub repository for {label}.",
+                                                step="snapshot")
+        lock = self._locks.setdefault(label, asyncio.Lock())
+        async with lock:
+            clone = await self._ensure(label, repository.lower())
+            key = (label, core_path)
+            cached = self._fetched.get(key)
+            if cached is not None and self._clock() - cached.at < self._min_interval:
+                return clone, cached.commit
+            if not await asyncio.to_thread(_has_commits, clone):
+                await self._refuse_before_first_fetch(label, repository.lower(), clone, token)
+            commit, _branch = await relay_core_view._fetch_newest(
+                clone=clone, core_path=core_path, state_root=self.root.parent, project_id=project_id,
+                token=token, expected_repository=repository.lower())
+            size = await asyncio.to_thread(_tree_bytes, clone)
+            if size > self._max_bytes:
+                await asyncio.to_thread(shutil.rmtree, clone, True)
+                self._fetched.pop(key, None)
+                raise relay_core_view.CoreViewError(
+                    "core_view_clone_too_large",
+                    f"The {label} repository is larger than this machine serves (2 GiB).", step="snapshot")
+            self._fetched[key] = _Fetched(commit=commit, at=self._clock())
+            return clone, commit
+
+    async def _refuse_before_first_fetch(self, label: str, repository: str, clone: Path,
+                                         token: Callable[[], Awaitable[str]] | None) -> None:
+        """Review of #1087: an oversized repository, or a disk that cannot hold it, is refused before any object
+        is written. GitHub's own size is read with the same key; when it cannot be read, the cap is assumed."""
+
+        expected: int | None = None
+        if token is not None:
+            key = await token()
+            if key:
+                expected = await asyncio.to_thread(self._measure, repository, key)
+        if expected is not None and expected > self._max_bytes:
+            await asyncio.to_thread(shutil.rmtree, clone, True)
+            raise relay_core_view.CoreViewError(
+                "core_view_clone_too_large",
+                f"The {label} repository is larger than this machine serves (2 GiB).", step="snapshot")
+        need = expected if expected is not None else self._max_bytes
+        if await asyncio.to_thread(self._free_bytes, self.root) < need:
+            await asyncio.to_thread(shutil.rmtree, clone, True)
+            raise relay_core_view.CoreViewError(
+                "core_view_disk_low",
+                f"This machine has too little free disk to hold the {label} repository.", step="snapshot")
+
+
+def _has_commits(clone: Path) -> bool:
+    objects = clone / ".git" / "objects"
+    if (clone / ".git" / "packed-refs").is_file():
+        return True
+    refs = clone / ".git" / "refs" / "remotes"
+    return objects.is_dir() and refs.is_dir() and any(refs.rglob("*"))
+
+
+def prune_pins(snapshot_root: Path, keep: int = PINS_KEEP) -> None:
+    """Keep the newest ``keep`` entries the viewer wrote under the pins folder (the current pin and the previous)."""
+
+    if not snapshot_root.is_dir():
+        return
+    entries = []
+    for entry in snapshot_root.iterdir():
+        with contextlib.suppress(OSError):
+            entries.append((entry.stat().st_mtime, entry))
+    entries.sort(key=lambda row: row[0], reverse=True)
+    for _mtime, entry in entries[keep:]:
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            with contextlib.suppress(OSError):
+                entry.unlink()
+
+
+# --- the server -----------------------------------------------------------------------------------------------------
+
+Call = Callable[[str, Mapping[str, Any]], Awaitable[Any]]
+TokenFor = Callable[[str], "Callable[[], Awaitable[str]] | None"]
+
+
+@dataclass
+class ResidentServer:
+    """One project's resident: the lease loop, the push hook and the reads.
+
+    ``call(action, payload)`` is the direct HTTPS governed call with the resident's Card. ``token_for(repository)``
+    is the resident Card's GitHub key issuer for one ``owner/repo`` (None outside GitHub). ``relay_label`` names this
+    relay in logs.
+    """
+
+    project_ref: str
+    host_id: str
+    call: Call
+    token_for: TokenFor
+    state_root: Path
+    relay_label: str = "resident"
+    allowed_roots: tuple[str, ...] = ()
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    lease: ResidentLease | None = None
+    last_code: str = ""
+    _register_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _reads: set[asyncio.Task[Any]] = field(default_factory=set)
+    _slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_READS))
+    _clones: ResidentClones | None = None
+
+    def __post_init__(self) -> None:
+        if not _PROJECT_REF.fullmatch(self.project_ref):
+            raise DomainError("work_resident_project_invalid", "Name the project as work:project:<id>.", status=400)
+        self.state_root = Path(self.state_root) / self.project_id
+        if self._clones is None:
+            self._clones = ResidentClones(self.state_root)
+
+    @property
+    def project_id(self) -> str:
+        return self.project_ref.split(":", 2)[2]
+
+    @property
+    def hook_key(self) -> str:
+        return f"{INPUT_HOOK_PREFIX}{self.project_ref}"
+
+    # -- the lease --
+
+    async def register(self) -> ResidentLease:
+        """Register, or renew with the last token; the answer replaces the lease. Refusals keep their code."""
+
+        async with self._register_lock:
+            payload: dict[str, Any] = {"host_id": self.host_id}
+            if self.lease is not None:
+                payload["renew_token"] = self.lease.renew_token
+            try:
+                answer = await self.call(REGISTER_ACTION, payload)
+                lease = ResidentLease.from_answer(answer if isinstance(answer, Mapping) else {})
+            except DomainError as exc:
+                if exc.code in {"work_core_view_resident_conflict", "work_core_view_serving_host_mismatch",
+                                "work_core_view_no_serving_host", "work_core_view_resident_card_required",
+                                "work_core_view_resident_operation_missing", "work_core_view_serving_host_invalid"}:
+                    # A refusal is the board's answer about this machine: no lease is kept, the next try starts over.
+                    self.lease = None
+                self.last_code = exc.code
+                LOGGER.warning("Problem Board resident outcome=refused code=%s step=register project=%s relay=%s",
+                               exc.code, self.project_ref, self.relay_label)
+                raise
+            changed = self.lease is None or self.lease.card_revision != lease.card_revision
+            self.lease = lease
+            self.last_code = ""
+            (LOGGER.info if changed else LOGGER.debug)(
+                "Problem Board resident outcome=registered code=- step=register project=%s relay=%s revision=%d",
+                self.project_ref, self.relay_label, lease.card_revision)
+            return lease
+
+    async def run(self) -> None:
+        """Register and renew until cancelled; a refusal or a transport failure retries after 30 s (with jitter)."""
+
+        while True:
+            try:
+                lease = await self.register()
+                delay = lease.renew_after_seconds
+            except asyncio.CancelledError:
+                raise
+            except DomainError:
+                delay = RETRY_SECONDS
+            except Exception as exc:  # noqa: BLE001 - a transport failure keeps the loop, logged by type only
+                self.last_code = "work_resident_register_unavailable"
+                LOGGER.warning("Problem Board resident outcome=failed code=work_resident_register_unavailable "
+                               "step=register project=%s relay=%s error=%s", self.project_ref, self.relay_label,
+                               type(exc).__name__)
+                delay = RETRY_SECONDS
+            await self.sleep(delay + random.uniform(0.0, 1.0))
+
+    # -- the push --
+
+    def on_input(self, event: Mapping[str, Any]) -> bool:
+        """The Data Bus hook: consume this project's resident reads and start each one; leave other events alone."""
+
+        try:
+            parsed = parse_input(event)
+        except relay_core_view.CoreViewError as exc:
+            LOGGER.warning("Problem Board resident outcome=refused code=%s step=input project=%s relay=%s",
+                           exc.code, self.project_ref, self.relay_label)
+            return True
+        if parsed is None:
+            return False
+        if parsed.project_ref != self.project_ref:
+            return False
+        if len(self._reads) >= MAX_CONCURRENT_READS + MAX_QUEUED_READS:
+            self._spawn(self._fail(parsed, "core_view_resident_busy",
+                                   "This machine is answering many console reads; try again in a moment.", "queue",
+                                   time.monotonic()))
+            return True
+        self._spawn(self.serve(parsed))
+        return True
+
+    def _spawn(self, coroutine: Awaitable[Any]) -> None:
+        task = asyncio.ensure_future(coroutine)
+        self._reads.add(task)
+        task.add_done_callback(self._reads.discard)
+
+    async def close(self) -> None:
+        for task in list(self._reads):
+            task.cancel()
+        for task in list(self._reads):
+            with contextlib.suppress(BaseException):
+                await task
+
+    # -- one read --
+
+    async def serve(self, read: ResidentInput) -> tuple[bool, str]:
+        started = time.monotonic()
+        step = "request"
+        commit = ""
+        async with self._slots:
+            try:
+                if read.tool not in relay_core_view.CORE_VIEW_TOOLS:
+                    raise relay_core_view.CoreViewError("core_view_tool_refused",
+                                                        "This machine answers only the console's read tools.",
+                                                        step="request")
+                step = "lease"
+                if self.lease is None or (read.card_revision is not None
+                                          and read.card_revision != self.lease.card_revision):
+                    # Renew first: never answer from a location the card no longer names.
+                    await self.register()
+                request = relay_core_view.CoreViewRequest(request_id=read.request_id, tool=read.tool,
+                                                          input=dict(read.input))
+                step = "package"
+                paths = relay_core_view.package_paths()
+                step = "location"
+                source = await self.source()
+                commit = source.source_commit
+                step = "viewer"
+                answer = await relay_core_view.answer_read(request, source, paths, state_root=self.state_root)
+                size = relay_core_view.answer_bytes(answer)
+                if source.snapshot_root:
+                    await asyncio.to_thread(prune_pins, Path(source.snapshot_root))
+                step = "publish"
+                await self.call(relay_core_view.PUBLISH_ACTION,
+                                {"request_id": read.request_id, "answer": dict(answer), "source_commit": commit})
+            except relay_core_view.CoreViewError as exc:
+                return await self._fail(read, exc.code, exc.reason, exc.step, started, commit)
+            except DomainError as exc:
+                if step == "publish":
+                    relay_core_view.log_outcome("refused", exc.code, step, project=self.project_ref, tool=read.tool,
+                                                request=read.request_id, commit=commit,
+                                                elapsed_ms=int((time.monotonic() - started) * 1000))
+                    return False, exc.code
+                code = exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "") else "core_view_relay_error"
+                return await self._fail(read, code, "This machine could not prepare the read.", step, started, commit)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - every read ends with a code, never a traceback to the page
+                LOGGER.warning("Problem Board resident outcome=failed code=core_view_relay_error step=%s project=%s "
+                               "request=%s relay=%s error=%s", step, self.project_ref, read.request_id,
+                               self.relay_label, type(exc).__name__)
+                return await self._fail(read, "core_view_relay_error", "This machine could not answer the read.",
+                                        step, started, commit)
+        relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,
+                                    request=read.request_id, commit=commit, answer_size=size,
+                                    elapsed_ms=int((time.monotonic() - started) * 1000))
+        return True, ""
+
+    async def _fail(self, read: ResidentInput, code: str, reason: str, step: str, started: float,
+                    commit: str = "") -> tuple[bool, str]:
+        relay_core_view.log_outcome("failed", code, step, project=self.project_ref, tool=read.tool,
+                                    request=read.request_id, commit=commit,
+                                    elapsed_ms=int((time.monotonic() - started) * 1000))
+        try:
+            await self.call(relay_core_view.FAIL_ACTION, {"request_id": read.request_id, "code": code,
+                                                         "reason": reason[: relay_core_view.REASON_MAX]})
+        except Exception as exc:  # noqa: BLE001 - the page's own timeout tells the person; the code stays logged
+            LOGGER.warning("Problem Board resident outcome=refused code=%s step=fail project=%s request=%s relay=%s",
+                           getattr(exc, "code", "") or type(exc).__name__, self.project_ref, read.request_id,
+                           self.relay_label)
+        return False, code
+
+    # -- the source --
+
+    def _repository_for(self, alias: str) -> str:
+        for row in (self.lease.repositories if self.lease else ()):
+            if str(row.get("alias") or "") == alias:
+                return relay_core_view._github_repository(str(row.get("repository") or row.get("url") or "")) or (
+                    str(row.get("repository") or "").lower())
+        return ""
+
+    async def source(self) -> relay_core_view.CoreSource:
+        """What the viewer reads, from the lease's card settings only: built-ins, a host folder, or the Core pinned
+        at its default branch's newest commit in the resident's own clone, with every linked repository beside it."""
+
+        lease = self.lease
+        knowledge = dict(lease.knowledge) if lease else {}
+        kind = str(knowledge.get("kind") or "")
+        if not kind or not str(knowledge.get("location") or knowledge.get("path") or knowledge.get("alias") or ""):
+            # The operator: "Show the package's built-in content until a project's own Core is adopted".
+            return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]))
+        if kind == "host":
+            return await asyncio.to_thread(self._host_source, str(knowledge.get("path") or ""))
+        if kind != "git":
+            raise relay_core_view.CoreViewError("core_view_location_invalid",
+                                                f"The card's knowledge location kind {kind[:16]!r} is not served.",
+                                                step="location")
+        alias = str(knowledge.get("alias") or "")
+        core_path = str(PurePosixPath(str(knowledge.get("path") or ".")))
+        if core_path.startswith("/") or ".." in PurePosixPath(core_path).parts:
+            raise relay_core_view.CoreViewError("core_view_location_invalid", "The Core's path leaves its repository.",
+                                                step="location")
+        repository = (relay_core_view._github_repository(str(knowledge.get("repository") or ""))
+                      or str(knowledge.get("repository") or "").lower() or self._repository_for(alias))
+        assert self._clones is not None
+        clone, commit = await self._clones.fetch(label=alias, repository=repository, core_path=core_path,
+                                                 project_id=self.project_id, token=self.token_for(repository))
+        repositories = {alias: str(clone.resolve())}
+        pins: dict[str, Any] = {"core": {"repository": alias, "commit": commit, "path": core_path}}
+        wanted: list[tuple[str, str]] = []
+        for row in (lease.repositories if lease else ()):
+            label = str(row.get("alias") or "")
+            linked = (relay_core_view._github_repository(str(row.get("repository") or row.get("url") or ""))
+                      or str(row.get("repository") or "").lower())
+            if not label or label == alias or not _LABEL.fullmatch(label) or not _REPOSITORY.fullmatch(linked or ""):
+                continue
+            wanted.append((label, linked))
+        # Review of #1087: linked repositories fetch side by side, at most LINKED_FETCH_CONCURRENCY at a time, so the
+        # first read after a quiet minute does not pay every fetch in turn.
+        gate = asyncio.Semaphore(LINKED_FETCH_CONCURRENCY)
+
+        async def fetch_linked(label: str, linked: str) -> tuple[str, Path, str] | None:
+            async with gate:
+                try:
+                    linked_clone, linked_commit = await self._clones.fetch(
+                        label=label, repository=linked, core_path="", project_id=self.project_id,
+                        token=self.token_for(linked))
+                except relay_core_view.CoreViewError as exc:
+                    # A linked repository this machine cannot read marks only its nodes (v3 point 5).
+                    LOGGER.warning("Problem Board resident outcome=skipped code=%s step=linked project=%s label=%s "
+                                   "relay=%s", exc.code, self.project_ref, label, self.relay_label)
+                    return None
+            return label, linked_clone, linked_commit
+
+        for fetched in await asyncio.gather(*(fetch_linked(label, linked) for label, linked in wanted)):
+            if fetched is None:
+                continue
+            label, linked_clone, linked_commit = fetched
+            repositories[label] = str(linked_clone.resolve())
+            pins[label] = {"repository": label, "commit": linked_commit, "path": ""}
+        settings = await self._settings_at(clone, commit, core_path)
+        snapshot_root = self.state_root / "pins"
+        snapshot_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(snapshot_root, 0o700)
+        return relay_core_view.CoreSource(
+            project_root=(clone / Path(*PurePosixPath(core_path).parts)).resolve(), source_commit=commit,
+            builtin=False, config_base=relay_core_view._config_from_settings(settings), source_pins=pins,
+            repositories=repositories, snapshot_root=str(snapshot_root.resolve()))
+
+    async def _settings_at(self, clone: Path, commit: str, core_path: str) -> dict[str, Any]:
+        import yaml
+
+        relative = PurePosixPath(core_path)
+        for candidate in (relative / relay_core_view.PACKAGE_DATA / "project.yaml", relative / "project.yaml"):
+            try:
+                text = (await relay_core_view._git(["show", f"{commit}:{candidate}"], cwd=clone)).decode(
+                    "utf-8", errors="replace")
+            except relay_core_view.CoreViewError:
+                continue
+            try:
+                value = yaml.safe_load(text)
+            except yaml.YAMLError:
+                value = None
+            return dict(value) if isinstance(value, Mapping) else {}
+        return {}
+
+    def _host_source(self, raw: str) -> relay_core_view.CoreSource:
+        """A ``host:`` Core, read in place: inside an approved root, with no symlink leaving it."""
+
+        if not raw:
+            raise relay_core_view.CoreViewError("core_view_location_invalid", "The card names no host folder.",
+                                                step="location")
+        folder = Path(raw).expanduser()
+        try:
+            resolved = folder.resolve(strict=True)
+        except OSError:
+            raise relay_core_view.CoreViewError("core_view_core_unavailable",
+                                                "The card's host folder is not on this machine.",
+                                                step="location") from None
+        roots = [Path(root).expanduser().resolve() for root in self.allowed_roots if root]
+        if not any(resolved == root or root in resolved.parents for root in roots):
+            raise relay_core_view.CoreViewError("core_view_location_outside_roots",
+                                                "The card's host folder is outside this machine's approved roots.",
+                                                step="location")
+        return relay_core_view.CoreSource(project_root=resolved, source_commit="", builtin=False,
+                                          config_base=relay_core_view.project_config(resolved))
+
+
+# --- the supervisor's part ------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ResidentChannel:
+    """The connector's view of a resident: a profile and stable labels, never a worker."""
+
+    profile: str
+    worker_name: str
+    worker_identity: str
+    project_ref: str
+
+
+def resident_channel(host_id: str, resident: ResidentConfig) -> ResidentChannel:
+    digest = hashlib.sha256(f"{host_id}\0{resident.project_ref}".encode("utf-8")).hexdigest()[:12]
+    return ResidentChannel(profile=resident.profile, worker_name=f"resident-{digest}",
+                           worker_identity=f"resident:{resident.project_ref}", project_ref=resident.project_ref)
+
+
+class ResidentRunner:
+    """One task per configured resident in the login relay process, independent of every worker turn.
+
+    ``connector(host, channel, replacement_epoch=...)`` is the relay's Card connector (the same one a worker uses)
+    and yields a Data Bus client with ``set_event_hook`` and ``github_key``. ``direct(host, channel, action,
+    project_ref, payload)`` is the direct HTTPS governed call with that Card.
+    """
+
+    def __init__(self, *, connector: Any, direct: Callable[..., Awaitable[Any]],
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
+        self._connector = connector
+        self._direct = direct
+        self._sleep = sleep
+        self._tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
+        self.servers: dict[str, ResidentServer] = {}
+
+    def reconcile(self, host: Any, config_path: str | Path, state_root: Path) -> None:
+        """Start a task for each resident in ``residents.json``; stop the ones no longer named there."""
+
+        wanted = {(row.project_ref, row.profile): row for row in load_residents(config_path)}
+        for key, task in list(self._tasks.items()):
+            if key not in wanted or task.done():
+                if key not in wanted:
+                    task.cancel()
+                self._tasks.pop(key, None)
+        for key, resident in wanted.items():
+            if key not in self._tasks:
+                self._tasks[key] = asyncio.ensure_future(self._run_one(host, resident, state_root))
+
+    async def _run_one(self, host: Any, resident: ResidentConfig, state_root: Path) -> None:
+        channel = resident_channel(str(host.host_id), resident)
+        epoch = 0
+        while True:
+            epoch += 1
+            server: ResidentServer | None = None
+            try:
+                async with self._connector(host, channel, replacement_epoch=epoch) as client:
+                    issuer = getattr(client, "github_key", None)
+
+                    def token_for(repository: str, _issuer: Any = issuer) -> Callable[[], Awaitable[str]] | None:
+                        if not repository or _issuer is None:
+                            return None
+
+                        async def token() -> str:
+                            try:
+                                issued = await _issuer(resident.project_ref, repository)
+                            except Exception as exc:  # noqa: BLE001 - the refusal is named, never the token
+                                raise relay_core_view.CoreViewError(
+                                    "core_view_github_key_refused",
+                                    "Connection Hub gave this machine's resident no GitHub key for "
+                                    f"{repository}: {getattr(exc, 'code', '') or type(exc).__name__}.",
+                                    step="snapshot") from exc
+                            return str(getattr(issued, "token", "") or "")
+
+                        return token
+
+                    async def call(action: str, payload: Mapping[str, Any]) -> Any:
+                        return await self._direct(host, channel, action, resident.project_ref, dict(payload))
+
+                    server = ResidentServer(
+                        project_ref=resident.project_ref, host_id=str(host.host_id), call=call, token_for=token_for,
+                        state_root=state_root, relay_label=channel.worker_name,
+                        allowed_roots=tuple(getattr(host, "allowed_roots", ()) or ()))
+                    self.servers[resident.project_ref] = server
+                    client.set_event_hook(server.hook_key, server.on_input)
+                    try:
+                        await server.run()
+                    finally:
+                        with contextlib.suppress(Exception):
+                            client.set_event_hook(server.hook_key, None)
+            except asyncio.CancelledError:
+                if server is not None:
+                    await server.close()
+                raise
+            except Exception as exc:  # noqa: BLE001 - the Card session failed: logged by code, retried
+                LOGGER.warning("Problem Board resident outcome=failed code=%s step=connect project=%s relay=%s",
+                               getattr(exc, "code", "") or type(exc).__name__, resident.project_ref,
+                               channel.worker_name)
+            if server is not None:
+                await server.close()
+            await self._sleep(RETRY_SECONDS + random.uniform(0.0, 5.0))
+
+    async def aclose(self) -> None:
+        tasks = list(self._tasks.values())
+        self._tasks.clear()
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(BaseException):
+                await task
+
+
+__all__ = [
+    "ResidentChannel", "ResidentRunner", "resident_channel",
+    "INPUT_HOOK_PREFIX", "REGISTER_ACTION", "RESIDENT_SCOPE", "ResidentClones", "ResidentConfig", "ResidentInput",
+    "ResidentLease", "ResidentServer", "load_residents", "parse_input", "prune_pins", "remove_resident",
+    "resident_client_metadata", "resident_client_name", "resident_profile_name", "residents_path", "set_resident",
+]

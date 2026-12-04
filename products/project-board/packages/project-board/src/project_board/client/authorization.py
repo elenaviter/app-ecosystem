@@ -947,6 +947,132 @@ def authorization_observation(error: BaseException) -> dict[str, Any]:
     }
 
 
+RESIDENT_AUTHORIZATION_PROFILE_SCOPE = "work:profile:resident"
+
+
+async def authorize_resident_profile(
+    config_path: str | Path,
+    *,
+    project_ref: str,
+    wait_seconds: float = 600.0,
+    no_open: bool = False,
+    callback_port: int | None = None,
+    device: bool = False,
+    replace_card: bool = False,
+    device_presenter: Any = None,
+) -> dict[str, Any]:
+    """W1082 v3: this machine's resident Card for one project, approved by a project admin on their own device.
+
+    An OAuth automation Card in native custody, scope ``work:profile:resident`` (the board's descriptor profile with
+    exactly the serving operations). It names no worker: the login relay service holds it, with zero agent sessions.
+    The profile is recorded in ``residents.json`` beside the host config once the consent succeeds; the relay starts
+    serving on its next cycle. The board binds it on its first register when its grantor is a project admin.
+    """
+
+    from . import relay_resident
+
+    path = Path(config_path).expanduser().resolve()
+    project = str(project_ref or "").strip()
+    if not project.startswith("work:project:"):
+        raise DomainError("work_resident_project_invalid", "Name the project as work:project:<id>.", status=400)
+    if device and (no_open or callback_port is not None):
+        raise DomainError("oauth_device_option_conflict",
+                          "Device authorization does not use --callback-port or --no-open.", status=400)
+    config = HostRelayConfig.load(path)
+    try:
+        from connection_hub.caller.paths import StatePaths
+        from connection_hub.caller.services import build_caller_services
+    except ImportError as exc:
+        raise DomainError("connection_hub_client_not_installed",
+                          "The Project Board host command requires the connection-hub[client] package.",
+                          status=500) from exc
+    paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
+             else StatePaths.default())
+    services = build_caller_services(paths=paths)
+    profile_name = relay_resident.resident_profile_name(config.host_id, config.profile_scope, project)
+    sys.stderr.write(f"Authorizing the Project Board resident of {config.host_label or config.host_id} for {project} "
+                     f"({config.target_id}).\n"
+                     "A project admin approves it; the credential stays in this machine's native custody for the "
+                     "login relay.\n")
+    sys.stderr.flush()
+    existing = services.profiles.get(profile_name)
+    previous = ""
+    if existing is not None:
+        if existing.endpoint.rstrip("/") != config.endpoint.rstrip("/"):
+            raise DomainError("work_relay_profile_endpoint_mismatch",
+                              "The resident profile points at a different governed MCP endpoint.", status=409,
+                              details={"profile": profile_name})
+        if not replace_card:
+            try:
+                await services.profile_service.probe_profile(profile_name)
+            except Exception as exc:  # noqa: BLE001 - named, never the credential
+                raise DomainError(
+                    "work_resident_reauthorization_required",
+                    "This machine's resident Card could not be proved; run the command again with --replace-card.",
+                    status=409, details={"profile": profile_name,
+                                         "cause": str(getattr(exc, "code", "") or type(exc).__name__)}) from exc
+            relay_resident.set_resident(path, project_ref=project, profile=profile_name)
+            return {"action": "already_authorized", "project_ref": project, "profile": profile_name,
+                    "access_id": existing.access_id, "message": f"Card {existing.access_id} is already connected."}
+        # Review of #1087 (the W1140 order): the old Card is ended only after its replacement is approved.
+        previous = str(existing.access_id or "")
+        if services.profiles.get(f"{profile_name}.replacement") is not None:
+            raise DomainError("work_relay_replacement_already_staged",
+                              "A replacement resident Card is already staged from an earlier attempt; nothing was "
+                              "changed. A project admin decides whether to keep it or revoke it in Connection Hub.",
+                              status=409, details={"profile": profile_name})
+    staging = f"{profile_name}.replacement" if previous else profile_name
+    oauth = services.oauth_profile_sessions
+    if oauth is None:
+        raise DomainError("oauth_profiles_unavailable",
+                          "OAuth-backed caller profiles are unavailable in this process.", status=500)
+    options: dict[str, Any] = {}
+    if device:
+        options["device"] = True
+        options["device_presenter"] = device_presenter or _device_authorization_presenter
+    elif no_open:
+        options["browser_opener"] = _manual_browser_opener
+    if callback_port is not None and not device:
+        options["callback_port"] = callback_port
+    try:
+        result = await oauth.authorize(
+            name=staging,
+            endpoint=config.endpoint,
+            scope=RESIDENT_AUTHORIZATION_PROFILE_SCOPE,
+            client_name=relay_resident.resident_client_name(config, project),
+            client_metadata=relay_resident.resident_client_metadata(config, project),
+            timeout_seconds=max(30.0, min(float(wait_seconds), 1800.0)),
+            **options,
+        )
+    except Exception as exc:
+        raise _connection_hub_error(exc) from exc
+    if previous:
+        try:
+            await services.profile_service.disconnect(profile_name, force=True)
+        except Exception as exc:  # noqa: BLE001 - both Cards are kept; the admin decides
+            raise DomainError(
+                "work_resident_replacement_staged_old_card_kept",
+                "The new resident Card is approved and kept under its staging profile; the old Card could not be "
+                "revoked, so it still serves. A project admin revokes the old Card in Connection Hub, then runs "
+                "this command again.",
+                status=409,
+                details={"profile": profile_name, "staging_profile": staging, "access_id": previous,
+                         "new_access_id": str(result.profile.access_id or ""),
+                         "cause": str(getattr(exc, "code", "") or type(exc).__name__)}) from exc
+        staged = services.profiles.remove(staging)
+        moved = replace(staged, name=profile_name)
+        try:
+            services.profiles.add(moved)
+        except Exception:
+            services.profiles.add(staged)
+            raise
+    relay_resident.set_resident(path, project_ref=project, profile=profile_name)
+    access_id = str(result.profile.access_id or "")
+    return {"action": "replaced_card" if previous else "authorized", "project_ref": project,
+            "profile": profile_name, "access_id": access_id, "previous_access_id": previous,
+            "message": f"Authorized resident Card {access_id}; the relay serves {project} from its next cycle."}
+
+
 __all__ = [
     "COORDINATOR_AUTHORIZATION_PROFILE_SCOPE",
     "PROFILE_METADATA_ABSENT",
@@ -955,6 +1081,8 @@ __all__ = [
     "authorization_command",
     "authorization_observation",
     "authorize_worker_profile",
+    "authorize_resident_profile",
+    "RESIDENT_AUTHORIZATION_PROFILE_SCOPE",
     "worker_scope_request",
     "inspect_profile_metadata",
 ]
