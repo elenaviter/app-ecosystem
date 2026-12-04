@@ -8943,10 +8943,12 @@ class ProblemBoardRelaySupervisor:
             # W1146: the chosen machine is off and the person allowed another to take over. A stand-by resident
             # registers now instead of after its stand-by interval; the board decides whether it may serve.
             woken = self._residents.wake(link.project_ref)
-            logger.info("Problem Board resident stand-in link=%s project=%s woken=%s", link.link_id, link.project_ref,
-                        woken)
+            code = "" if woken else "work_relay_resident_not_running"
+            (logger.info if woken else logger.warning)(
+                "Problem Board resident stand-in outcome=%s code=%s link=%s project=%s",
+                "woken" if woken else "not_running", code or "-", link.link_id, link.project_ref)
             if not woken:
-                return True, "resident stand-in: no resident here", "work_relay_resident_not_running"
+                return True, "resident stand-in: no resident here", code
             return True, "resident stand-in: woken", ""
         report = self._card_link_report(host, channel, link.project_ref)
         if link.action == "release":

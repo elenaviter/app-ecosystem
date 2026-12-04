@@ -321,6 +321,23 @@ def test_a_standby_refusal_drops_the_lease_it_held(tmp_path):
     assert server.lease is None and server.last_code == rr.STANDBY_CODE
 
 
+def test_each_stand_by_period_logs_once_even_after_another_refusal(tmp_path, caplog):
+    standby = lambda: DomainError(rr.STANDBY_CODE, "The chosen machine serves.", status=409)  # noqa: E731
+    conflict = DomainError("work_core_view_resident_conflict", "Another machine serves it.", status=409)
+    board = Board([standby(), standby(), conflict, standby()])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 4:
+            raise asyncio.CancelledError
+
+    server = _server(tmp_path, board, sleep=sleep)
+    with caplog.at_level("INFO"), pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    assert caplog.text.count("outcome=standby") == 2 and [int(w) for w in waits] == [300, 300, 30, 300]
+
+
 def test_register_answer_without_token_is_refused(tmp_path):
     broken = _answer()
     broken["result"].pop("renew_token")

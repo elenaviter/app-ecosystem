@@ -532,6 +532,8 @@ class ResidentServer:
             except DomainError as exc:
                 self.mismatches = self.mismatches + 1 if exc.code == MISMATCH_CODE else 0
                 delay = RETRY_SECONDS
+                if exc.code != STANDBY_CODE:
+                    self.standby = False   # a stand-by period ends with any other answer; the next one logs again
                 if exc.code == STANDBY_CODE:
                     delay = STANDBY_SECONDS
                     if not self.standby:

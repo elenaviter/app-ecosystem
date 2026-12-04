@@ -110,10 +110,12 @@ async def test_stand_in_wakes_the_resident_here_and_reports_nothing(tmp_path, mo
 
 
 @pytest.mark.asyncio
-async def test_stand_in_where_no_resident_runs_is_logged_with_its_code(tmp_path, monkeypatch):
+async def test_stand_in_where_no_resident_runs_is_logged_with_its_code(tmp_path, monkeypatch, caplog):
     world = _World(tmp_path, monkeypatch)   # wake answers False: this relay runs no resident for the project
-    handled, _summary, code = world.notice(action="stand_in", link_id="rl-9")
+    with caplog.at_level("INFO"):
+        handled, _summary, code = world.notice(action="stand_in", link_id="rl-9")
     assert (handled, code) == (True, "work_relay_resident_not_running") and world.reports == []
+    assert "outcome=not_running code=work_relay_resident_not_running link=rl-9" in caplog.text
 
 
 @pytest.mark.asyncio
