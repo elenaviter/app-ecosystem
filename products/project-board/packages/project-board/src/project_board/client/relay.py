@@ -6605,6 +6605,11 @@ class ProblemBoardHostRelayAdapter:
             if isinstance(item, Mapping) and item.get("project_ref")
         ]
         projects: list[dict[str, Any]] = []
+        # A project no longer attended (unlinked) is no longer skipped either: its recorded cause goes with it, so
+        # pb status never keeps naming it (review of #1101).
+        attended_refs = {str(item.get("project_ref") or "") for item in attendances}
+        for stale in [ref for ref in self.__dict__.get("_card_missing_causes", {}) if ref not in attended_refs]:
+            self._note_project_card_missing(stale, missing=False)
         for attendance in attendances:
             parsed = parse_ref(str(attendance["project_ref"]))
             if parsed.kind != "project":
