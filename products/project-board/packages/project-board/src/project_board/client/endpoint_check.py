@@ -4,7 +4,7 @@ W304 finding 14 (2026-09-27): a person setting up a second machine grepped the
 first machine's relay.json for "endpoint", found the worker-stream address
 first, and almost gave that to `pb setup`. Nothing would have said so until the
 relay failed. The operator's ruling: the setup values come from the board's
-"Connect a machine" panel, and `pb setup` checks the endpoint answers as the
+"Set up on a machine" dialog, and `pb setup` checks the endpoint answers as the
 board's MCP before it writes anything.
 
 The check sends no credential. An unauthenticated MCP `initialize` to the
@@ -27,7 +27,7 @@ from ..contract.errors import DomainError
 EXPECTED_SHAPE = (
     "<server>/api/integrations/bundles/<tenant>/<project>/problem-board@1-0/public/mcp/problem_board"
 )
-WHERE_TO_COPY = "Copy the setup line from 'Connect a machine' in the board's top bar."
+WHERE_TO_COPY = "Copy the setup line from 'Set up on a machine' in the board's top bar."
 _RESOURCE_METADATA = re.compile(r'resource_metadata="([^"]+)"')
 # The deployment's tenant and project are part of the board's own address.
 _BUNDLE_PATH = re.compile(

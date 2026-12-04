@@ -474,6 +474,12 @@ def _render_first_run_status(result: Mapping[str, Any]) -> list[str]:
                 session.get("control_plane_state") or "-", len(session.get("attended_project_refs") or []),
             )
         )
+    for project_ref in session.get("project_cards_unavailable") or []:
+        lines.append(f"project card: {project_ref} · not connected (work_relay_project_card_unavailable) · "
+                     "its mail waits on the board; the relay retries it")
+    for project_ref in session.get("projects_refused") or []:
+        lines.append(f"project: {project_ref} · refused (work_worker_card_not_bound) · its owner re-links this "
+                     "agent to it on the board; the other projects keep working")
     connection = _mapping(session.get("connection"))
     if connection:
         lines.append(
@@ -1048,6 +1054,25 @@ def _render_worker_context(result: Mapping[str, Any]) -> list[str]:
         for name, role in sorted(roles.items()):
             # A role the project never declared says nothing (review P3).
             if not isinstance(role, Mapping) or str(role.get("state") or "none") == "none":
+                continue
+            if isinstance(role.get("holders"), list):
+                holders, count = _bounded(role["holders"])
+                lines.append(f"role {name}: state {role.get('state')} · holders {count} · revision {role.get('revision', 0)}")
+                for index, member in enumerate(holders):
+                    if not isinstance(member, Mapping):
+                        continue
+                    reason = str(member.get("unavailable_reason") or ("online" if member.get("online") else "offline"))
+                    lines.append(
+                        f"role {name}.holders[{index}]: {member.get('worker_name') or '-'}"
+                        f" · host {member.get('host_id') or '-'} · current host {member.get('current_host_id') or '-'}"
+                        f" · eligible {member.get('eligible', 'unknown')} · {reason}"
+                    )
+                _note_omitted(lines, f"role {name} holders", shown=len(holders), total=count)
+                if len(holders) < count:
+                    project_ref = str(result.get("project_ref") or "<project-ref>")
+                    payload = json.dumps({"role": name}, separators=(",", ":"))
+                    lines.append(f"read all role holders: pb coordinate project.role.get --object-ref {shlex.quote(project_ref)}"
+                                 f" --payload-json {shlex.quote(payload)} --format json")
                 continue
             holder = role.get("holder") if isinstance(role.get("holder"), Mapping) else {}
             pending = role.get("pending_handovers")
@@ -1663,6 +1688,9 @@ def _render_receive(result: Mapping[str, Any], flags: list[str]) -> list[str]:
             active.get("total_held_count", "?"),
         )
     )
+    for project_ref in result.get("project_cards_unavailable") or []:
+        lines.append(f"NOTE: project {project_ref} has no connected Card on this machine "
+                     "(work_relay_project_card_unavailable); its mail waits on the board until the relay connects it.")
     total_held = active.get("total_held_count")
     if isinstance(total_held, int) and total_held > len(items):
         lines.append(
@@ -2625,7 +2653,7 @@ def _team_member_lines(
     alias = str(member.get("worker_alias") or "-")
     name = str(member.get("worker_name") or "-")
     lines = [
-        "--- team member {} of {}: {} ({}) · role {} · runtime {} · host {} · pool {} · presence {}".format(
+        "--- team member {} of {}: {} ({}) · role {} · runtime {} · host {} · pool {} · session {} · relay {}".format(
             index + 1,
             total,
             alias,
@@ -2634,6 +2662,7 @@ def _team_member_lines(
             member.get("runtime_kind") or "-",
             member.get("host_label") or member.get("host_id") or "-",
             member.get("pool_status") or "-",
+            member.get("model_presence") or "unknown",
             member.get("presence") or "-",
         ),
         "  " + _runtime_model_brief(member),
@@ -2710,7 +2739,8 @@ def _team_row(member: Mapping[str, Any], shared: Mapping[str, int], project_ref:
         str(member.get("role") or "worker"),
         str(member.get("runtime_kind") or "-"),
         str(member.get("host_label") or member.get("host_id") or "-"),
-        str(member.get("presence") or "-"),
+        f"session {member.get('model_presence') or 'unknown'}",
+        f"relay {member.get('presence') or 'unknown'}",
         runtime,
     ]
     state = member.get("limit_state")
@@ -2730,6 +2760,9 @@ def _team_row(member: Mapping[str, Any], shared: Mapping[str, int], project_ref:
         facts.append(usage)
     else:
         facts.append("usage not reported")
+    shared = _team_shared_fact(member)
+    if shared:
+        facts.append(shared)
     info = " ".join(str(member.get("info_text") or "").split())
     if info:
         size = len(info.encode("utf-8"))
@@ -2743,6 +2776,16 @@ def _team_row(member: Mapping[str, Any], shared: Mapping[str, int], project_ref:
     if disk:
         lines.append(disk)
     return lines
+
+
+def _team_shared_fact(member: Mapping[str, Any]) -> str:
+    """Whether a teammate also works in other projects (W1070): a count only, never their names."""
+
+    try:
+        count = max(0, int(member.get("other_project_count") or 0))
+    except (TypeError, ValueError):
+        count = 0
+    return f"shared: {count} other project{'s' if count != 1 else ''}" if count else ""
 
 
 def _gigabytes(value: Any) -> str:

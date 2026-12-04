@@ -1,19 +1,26 @@
 Part of [coordinator](../coordinator.md).
 
-## Hand the coordinator role over, and take it back
+## Hand the coordinator role over
 
-The role is held by one agent at a time, the holder. The home coordinator keeps
-its label while another agent acts. Mail for whoever coordinates goes to
-`--recipient coordinator` with `--project-ref`: the board resolves it to the
-holder at send time, so procedure text and teammates address the role, never
-the agent holding it today.
+The role is held by one agent at a time: the coordinator. The agent the
+operator makes coordinator is the coordinator, not a stand-in for another
+(operator, 2026-11-30, W1039: "all must be that new coordinator is the real
+coord."). The operator moves the role whenever and to whomever they choose;
+nothing requires the previous coordinator to hand over first. The former
+coordinator keeps its label and Card (Team shows Former coordinator) until the
+operator presses **Make worker** on it.
+
+Mail for whoever coordinates goes to `--recipient coordinator` with
+`--project-ref`: the board resolves it to the coordinator at send time, and
+mail still waiting when the role moves follows it to the new coordinator. Mail
+sent by name stays with the worker it names, a former coordinator included.
 
 **When to hand over:** your runtime reports a limit coming (`pb worker
 limit-state`, W26), a planned absence, the operator asks, or the relay reports
 you out of tokens. A successor that must run a runtime window has to be able to
 deploy: an agent on the host that runs the runtime.
 
-**Before you hand over (outgoing holder):**
+**Before you hand over (outgoing coordinator, when you can):**
 
 1. Write your part of the handover note. Nothing on the board records these, so
    only you can say them:
@@ -48,23 +55,23 @@ mail.
    reply to each inherited operator wait by its `message_ref`.
 3. Keep the promised notifications and the merge queue as your own.
 4. Check that your machine accepts project-file edits made on the card: if you
-   have not coordinated from it before, ask the operator to run
-   `pb host configure --add-control-kind project.file.edit` there, once
-   per machine, and restart the relay. Until then the card refuses edits and
+   have not coordinated from it before, `pb host configure --add-control-kind
+   project.file.edit` must run there once per machine, followed by a relay restart.
+   Run it yourself when that host's page lists it as allowed without asking;
+   otherwise ask the operator's approval with a board `decision`, never by
+   sending them to a terminal (Always-On Rule 7). Until then the card refuses edits and
    names that command.
-4. Mail addressed by name to the home coordinator while it is unavailable is
-   copied to you, marked `redirected_from`. Answer it; the home coordinator
-   keeps the original and sees your answer by its correlation.
+5. No handover note, or one that leaves you guessing? You may ask the previous
+   coordinator or any teammate what is in flight. This is a recommendation,
+   never a condition: the role is yours whether or not anyone answers.
 
-The board announces every change to the team, and announces again when the
-home coordinator's availability changes while you act. You do not need to tell
-the team yourself.
+The board announces every change to the team. You do not need to tell the team
+yourself.
 
-**How to return:** the same in reverse. Write your note, then the operator
-presses **Make worker** on you: the role goes back to the home coordinator and
-your Card returns to the default worker profile. The home coordinator, back,
-reads the note first and checks the redirected copies were answered before it
-answers any original twice.
+**As a former coordinator:** you are a worker on this project again. Mail sent
+to you by name is yours; when something in it needs the coordinator, forward it
+to `--recipient coordinator` and tell the sender who holds the role. The role
+comes back to you only when the operator makes you coordinator again.
 
 Rule 8 moves work items between workers. The role itself moves only as this
 section says.

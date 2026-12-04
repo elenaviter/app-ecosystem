@@ -6,26 +6,26 @@ repository on the project card in ``<workspace>/<alias>``, one state each:
 
 - ``reachable``: this machine reaches it, and it is cloned, or fetched and
   fast-forwarded, as project-workspace.md step 2 says;
-- ``needs_key``: a GitHub repository this machine does not reach yet. The
-  machine's deploy key for it is made (or reused) with its ``github-<alias>``
-  SSH block, exactly as add-a-worker-host step 7 makes them, and a grant is
-  printed for the person to add on GitHub;
+- ``needs_github_grant``: a GitHub repository this project's GitHub key does
+  not serve yet (W1098: no deploy key, SSH route or machine credential stands
+  in for it). Nothing is cloned; the reason names the grant to give and the
+  key's own answer. An existing SSH clone is reported the same way and never
+  used for push;
 - ``unreachable``: not reachable and not on GitHub (a local path that is not
-  on this machine reads "local to another machine"), or a key or SSH block
-  that differs from what this command would make, with the reason;
+  on this machine reads "local to another machine"), with the reason;
 - ``left_unchanged``: reachable, but the folder holds another repository,
   uncommitted work or a history that does not fast-forward. Nothing is forced.
 
 Each row also says whether this agent can open pull requests there
 (``pull_requests``, W304 finding 23): ``ready`` when gh is signed in with
 write access, ``missing`` with the reason, ``not_applicable`` for a local or
-non-GitHub repository. It never blocks the clone: deploy keys push branches,
-and without gh the coordinator opens the pull requests.
+non-GitHub repository. It never blocks the clone: without gh the
+coordinator opens the pull requests.
 
-A repository this machine already reaches, by any route, is not given a key.
-A key and block another agent of this Linux user made are reused; one that
-differs is named with its path and never overwritten. Revoking keys stays in
-add-a-worker-host step 7, which sees every project of the host.
+GitHub repositories are cloned and fetched over HTTPS with the owner's GitHub
+key only (W371, W416, W1098). Old deploy keys and ``github-<alias>`` SSH blocks
+on the machine are left as they are and never used; revoking them stays in
+add-a-worker-host step 7.
 
 Every call takes list arguments, no shell, a timeout, and never waits on a
 prompt. Clone and fetch move a whole repository, so they get their own limit
@@ -39,6 +39,8 @@ so the next run starts clean.
 
 from __future__ import annotations
 
+import logging
+
 import os
 import re
 import shutil
@@ -48,13 +50,30 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from .github_key import DEPLOY_KEY_REMOTE, clone_config
+from .github_key import GITHUB_HOST, SSH_SCHEMES, _github_host, clone_config
 from .workspace_report import comparable_url
 
-CONNECT_STATES = ("reachable", "needs_key", "unreachable", "left_unchanged")
-# The workspace report's reason for a needs_key repository: the panel shows it
-# under "not reachable yet" (agreed with the board panel, 2026-09-27).
-NEEDS_KEY_REASON = "needs this machine's deploy key"
+CONNECT_STATES = ("reachable", "needs_github_grant", "unreachable", "left_unchanged")
+# W1098 (the operator, 2 Dec 2026 ~23:07Z, on the deploy-key fallback: "ohh yes remove that backdoor"): a GitHub
+# repository is reached only with the owner's GitHub key for this project, over HTTPS. Without it nothing is
+# cloned or fetched over SSH; the row names the grant to give.
+NEEDS_GRANT_REASON = "needs this project's GitHub grant"
+LOGGER = logging.getLogger(__name__)
+
+
+def grant_step(project_ref: str, key_reason: str) -> str:
+    """The person's next action when this project's GitHub key does not answer (W1098), with the key's own reason."""
+
+    project = project_ref or "this project"
+    why = f" (the key answered: {key_reason})" if key_reason else ""
+    return (
+        f"This project's GitHub key is not available{why}. In Connection Hub, tick Use GitHub "
+        f"(project.github.use) on this agent's Card for {project} and on the project's Control Card; the owner "
+        "connects GitHub on My Card and sets a commit email there. Then run `pb worker connect-project` again. "
+        "Nothing is cloned or pushed over SSH or with this machine's deploy key."
+    )
+
+
 # A repository whose URL is a path that is not on this machine (a local-only
 # project, whose repository lives on the operator's computer).
 LOCAL_ELSEWHERE_REASON = "local to another machine"
@@ -63,10 +82,6 @@ PULL_REQUEST_FALLBACK = (
     "and ask the coordinator to open the pull request, with the branch, base and title."
 )
 WRITE_PERMISSIONS = frozenset({"WRITE", "MAINTAIN", "ADMIN"})
-GRANT_STEPS = (
-    "Open the page, choose Add deploy key, enter the title, paste the key, "
-    "tick Allow write access, and choose Add key."
-)
 
 Runner = Callable[[Sequence[str], "Path | None", float, "Mapping[str, str] | None"], "subprocess.CompletedProcess[str]"]
 
@@ -123,14 +138,22 @@ def local_path(url: str) -> str:
 
 
 def github_repository(url: str) -> str:
-    """``owner/name`` of a github.com URL, as the card spells it; empty for any other remote."""
+    """``owner/name`` of a github.com URL, as the card spells it; empty for any other remote.
+
+    W1098 review: the old ``github-<alias>`` SSH alias names a GitHub repository too (as in
+    ``github_key.repository_name``), so such a card row is gated on the key and cloned over HTTPS, never
+    through the alias's deploy key.
+    """
 
     text = str(url or "").strip()
     match = _URL_FORM.match(text) or _SCP_FORM.match(text)
     if not match:
         return ""
     host, path = (match.group(2), match.group(3)) if match.re is _URL_FORM else (match.group(1), match.group(2))
-    if host.lower() != "github.com":
+    # Review of #1047: the `github-<alias>` host is an SSH alias only (scp form or ssh://), as in
+    # ``github_key.repository_name``; any other scheme must name github.com itself.
+    ssh = match.re is _SCP_FORM or match.group(1).lower() in SSH_SCHEMES
+    if not (_github_host(host) if ssh else host.lower() == GITHUB_HOST):
         return ""
     path = path.strip("/")
     if path.endswith(".git"):
@@ -149,11 +172,6 @@ class Machine:
     def ssh_config(self) -> Path:
         return self.ssh_dir / "config"
 
-    def key(self, alias: str) -> Path:
-        return self.ssh_dir / f"deploy_{alias}"
-
-    def grant_title(self) -> str:
-        return f"{self.host_id} agents"
 
 
 class Connector:
@@ -186,6 +204,7 @@ class Connector:
         self.helper = helper
         self.alias_name = alias_name
         self._key_state: dict[str, str] = {}
+        self._key_codes: dict[str, str] = {}
         self.commit_email = ""
         # W762: the Card's GitHub account, stamped with the project in each clone.
         self.account = ""
@@ -206,6 +225,7 @@ class Connector:
                     token = self.github_key(repo)
                 except Exception as exc:  # noqa: BLE001 - GitHubKeyRefused and transport failures alike
                     self._key_state[repo] = str(getattr(exc, "message", "") or exc)
+                    self._key_codes[repo] = str(getattr(exc, "code", "") or type(exc).__name__)
                 else:
                     self._key_state[repo] = "ready"
                     self.commit_email = self.commit_email or str(getattr(token, "commit_email", "") or "")
@@ -221,21 +241,6 @@ class Connector:
             project_ref=self.project_ref,
         ):
             self._git(step, folder)
-
-    def _set_deploy_remote(self, folder: Path, url: str) -> None:
-        """Keep this machine's deploy-key route as the `deploykey` remote (W371 fallback)."""
-
-        if not url or url.startswith("https://"):
-            return
-        found = self._git(["remote", "get-url", DEPLOY_KEY_REMOTE], folder)
-        verb = "set-url" if found.returncode == 0 else "add"
-        self._git(["remote", verb, DEPLOY_KEY_REMOTE, url], folder)
-
-    def _key_config_with_deploy_route(self, folder: Path, alias_url: str) -> None:
-        self._key_config(folder)
-        # A new HTTPS clone gains the deploy-key route only when this machine's key reaches it.
-        if alias_url and self._answers(alias_url, through_alias=True):
-            self._set_deploy_remote(folder, alias_url)
 
     def _key_flags(self) -> list[str]:
         return [
@@ -309,62 +314,6 @@ class Connector:
         except (OSError, subprocess.TimeoutExpired):
             return False
 
-    # -- the deploy key ----------------------------------------------------
-
-    def ensure_key(self, alias: str, repo: str) -> tuple[str, str]:
-        """Make or reuse this machine's deploy key and github-<alias> block: (public key, refusal)."""
-
-        key = self.machine.key(alias)
-        public = key.with_name(key.name + ".pub")
-        comment = f"{self.machine.host_id} deploy key: {alias} {repo}"
-        if public.is_file():
-            # The repository a key was made for is the last word of its comment, as step 7 reads it.
-            words = public.read_text(encoding="utf-8").split()
-            recorded = words[-1] if len(words) > 2 and "/" in words[-1] else ""
-            if recorded and recorded.lower() != repo.lower():
-                return "", (
-                    f"{public} was made for {recorded}, and the project lists {repo} under {alias}: "
-                    "add-a-worker-host step 7 retires it. Left unchanged."
-                )
-        self.machine.ssh_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not key.is_file():
-            made = self.run(
-                ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(key)], None, self.timeout, None
-            )
-            if made.returncode != 0 or not key.is_file():
-                return "", f"ssh-keygen could not make {key} (exit {made.returncode})."
-        if not public.is_file():
-            derived = self.run(["ssh-keygen", "-y", "-f", str(key)], None, self.timeout, None)
-            if derived.returncode != 0:
-                return "", f"ssh-keygen could not read {key} (exit {derived.returncode})."
-            public.write_text(" ".join(derived.stdout.split()[:2]) + f" {comment}\n", encoding="utf-8")
-        host, files = self._resolve(alias)
-        config = self.machine.ssh_config
-        if host == f"github-{alias}":
-            existed = config.is_file()
-            with config.open("a", encoding="utf-8") as handle:
-                handle.write(
-                    f"\n# problem-board deploy key\nHost github-{alias}\n  HostName github.com\n"
-                    f"  User git\n  IdentityFile {key}\n  IdentitiesOnly yes\n"
-                )
-            if not existed:
-                config.chmod(0o600)
-        elif host != "github.com" or self._canon(str(key)) not in {self._canon(file) for file in files}:
-            return "", f"github-{alias} in {config} resolves to {host} without {key}. Left unchanged."
-        return " ".join(public.read_text(encoding="utf-8").split()), ""
-
-    def grant(self, alias: str, repo: str, public_key: str) -> dict[str, str]:
-        return {
-            "alias": alias,
-            "repository": repo,
-            "page": f"https://github.com/{repo}/settings/keys",
-            "title": self.machine.grant_title(),
-            "allow_write_access": "yes",
-            "key": public_key,
-        }
-
-    # -- pull requests -----------------------------------------------------
-
     def pull_requests(self, url: str) -> dict[str, str]:
         """Whether gh can open a pull request on this repository for this Linux user."""
 
@@ -409,7 +358,6 @@ class Connector:
         branch = str(repository.get("branch") or "").strip()
         folder = self.workspace / alias
         repo = github_repository(url)
-        alias_url = f"github-{alias}:{repo}.git" if repo else ""
 
         def row(state: str, reason: str = "", **extra: Any) -> dict[str, Any]:
             return {"alias": alias, "url": url, "state": state, "reason": reason, **extra}
@@ -431,6 +379,20 @@ class Connector:
         key = self.key_state(repo)
         if key:
             row = _with(row, github_key=key)
+        if repo and key != "ready":
+            # W1098: no deploy key, SSH route or machine credential stands in for the project's GitHub grant.
+            extra: dict[str, Any] = {}
+            if exists:
+                found = self._git(["remote", "get-url", "origin"], folder)
+                origin_url = found.stdout.strip() if found.returncode == 0 else ""
+                if origin_url and not origin_url.startswith("https://"):
+                    extra["origin"] = "ssh_not_used"
+            key_code = self._key_codes.get(repo, "") or ("no_github_key" if key else "")
+            # The operator's 20:46Z rule: codes and ids only, never the key's free text.
+            LOGGER.warning("connect-project refused step=connect_project code=needs_github_grant key_code=%s alias=%s "
+                           "repository=%s project=%s", key_code or "-", alias, repo, self.project_ref or "-")
+            return row("needs_github_grant", grant_step(self.project_ref, key), report_reason=NEEDS_GRANT_REASON,
+                       github_key_code=key_code, **extra)
         if key == "ready" and not exists:
             # W371: a new clone goes over HTTPS with the owner's GitHub key.
             https_url = f"https://github.com/{repo}.git"
@@ -442,7 +404,7 @@ class Connector:
                 through_alias=False,
                 row=row,
                 flags=self._key_flags(),
-                after_clone=lambda cloned: self._key_config_with_deploy_route(cloned, alias_url),
+                after_clone=self._key_config,
             )
             return {**result, "route": "github_key"} if result.get("state") == "reachable" else result
         origin = ""
@@ -455,27 +417,14 @@ class Connector:
             if key == "ready":
                 # W371 review: the helper answers https://github.com only, so an
                 # SSH origin kept pushing with the deploy key. With the owner's key
-                # ready, origin (fetch and push) goes over HTTPS; SSH stays only
-                # where the key does not answer.
+                # ready, origin (fetch and push) goes over HTTPS (W1098: never SSH).
                 return self._update_over_key(folder, origin, repo, branch, row)
         else:
-            # Project-workspace step 2: a new clone goes through github-<alias> when it resolves to github.com.
-            source = alias_url if repo and self._resolve(alias)[0] == "github.com" else url
-        through_alias = bool(alias_url) and source == alias_url
+            # W1098: only a repository that is not on GitHub reaches here (a GitHub one needs the key, above).
+            source = url
+        through_alias = False
         if not self._answers(source, through_alias=through_alias):
-            if not repo:
-                return row("unreachable", "The remote did not answer and is not on GitHub: ask the operator for access.")
-            public_key, refusal = self.ensure_key(alias, repo)
-            if refusal:
-                return row("unreachable", refusal)
-            if through_alias or not self._answers(alias_url, through_alias=True):
-                return row(
-                    "needs_key", NEEDS_KEY_REASON, report_reason=NEEDS_KEY_REASON, grant=self.grant(alias, repo, public_key)
-                )
-            source, through_alias = alias_url, True
-            if exists:
-                # The same repository, through the key that reaches it.
-                self._git(["remote", "set-url", "origin", alias_url], folder)
+            return row("unreachable", "The remote did not answer and is not on GitHub: ask the operator for access.")
         return self._clone_or_update(folder, source, branch, exists=exists, through_alias=through_alias, row=row)
 
     def _update_over_key(
@@ -487,14 +436,17 @@ class Connector:
         self._key_config(folder)
         switched = origin != https_url
         if switched:
-            # The SSH route stays aside for `pb worker push` when the key is unavailable.
-            self._set_deploy_remote(folder, origin)
+            # W1098: no SSH route is kept aside; pushes go over HTTPS with the key only.
             self._git(["remote", "set-url", "origin", https_url], folder)
+        # An old deploy-key remote left by an earlier pb is removed, so no plain `git push` can use it.
+        removed_deploykey = self._git(["remote", "remove", "deploykey"], folder).returncode == 0
         # A push URL of its own would keep pushes on the old route.
         self._git(["config", "--unset-all", "remote.origin.pushurl"], folder)
         result = self._clone_or_update(folder, https_url, branch, exists=True, through_alias=False, row=row)
         if result.get("state") == "reachable":
             result = {**result, "route": "github_key"}
+        if removed_deploykey:
+            result = {**result, "deploykey_removed": True}
         return {**result, "origin_switched": "ssh_to_https"} if switched else result
 
     def _clone_or_update(
@@ -599,10 +551,10 @@ def next_step(rows: Sequence[Mapping[str, Any]]) -> str:
 
     states = {str(row.get("state") or "") for row in rows}
     parts = []
-    if "needs_key" in states:
+    if "needs_github_grant" in states:
         parts.append(
-            "Show the person each grant: " + GRANT_STEPS + " When they say the keys are added, "
-            "run `pb worker connect-project` again."
+            "Show the person each repository's grant step (its reason): this project's GitHub key is not "
+            "granted, so nothing was cloned. When they say it is granted, run `pb worker connect-project` again."
         )
     if states & {"unreachable", "left_unchanged"}:
         parts.append("Tell the operator each repository that is unreachable or left unchanged, with its reason.")
@@ -616,10 +568,9 @@ def next_step(rows: Sequence[Mapping[str, Any]]) -> str:
 __all__ = [
     "CONNECT_STATES",
     "Connector",
-    "GRANT_STEPS",
     "Machine",
     "LOCAL_ELSEWHERE_REASON",
-    "NEEDS_KEY_REASON",
+    "NEEDS_GRANT_REASON",
     "PULL_REQUEST_FALLBACK",
     "connect_repositories",
     "github_repository",

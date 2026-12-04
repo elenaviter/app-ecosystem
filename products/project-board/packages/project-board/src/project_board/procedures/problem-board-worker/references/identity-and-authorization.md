@@ -24,7 +24,7 @@ Keep these values separate:
 | Alias | Mutable operator-readable label | Display only |
 | Logical host and relay | The configured receiving machine and transport | Delivery path, not model identity |
 | Connection Hub profile | Non-secret metadata locating one worker Card | Credential binding metadata |
-| Project Board project attendance | The one current project, or none | Project mail and context |
+| Project Board project attendance | Up to three projects of the same owner; one for a coordinator | Project-scoped mail, Cards and context |
 | Assignment | Fenced ownership of one work item | Work mutation/report authority |
 
 The alias changes without touching anything else. `pb worker listen --alias
@@ -113,6 +113,17 @@ missing":
   case: never ask for re-authorization because of one (W457).
 - `credential_expired_or_invalid`: reauthorize the same profile after the user
   confirms; do not create a second worker.
+- `delegated_card_expired` with no matching refusal in the Hub is usually an
+  expired socket session, not an expired Card: the channel's socket keeps the
+  access-token expiry from when it connected and refuses after it. Run the plain
+  `pb worker authorize <profile> --device` first; it opens a new session, and an
+  `already_authorized` answer ("Card … is already connected") ends it. Only
+  when that command opens a device flow does the person approve, as for
+  `pending_authorization`. Never clear it with `--replace-card` on a managed
+  project Card: the replacement revokes the Card's refresh grant, and the Hub
+  refuses to retire a managed Card outside a Card transaction
+  (`card_transactions_direct_write_refused`), which leaves the agent with a Card
+  that neither works nor retires.
 - metadata or authority mismatch: correlate the worker, profile, Card, resource,
   and Client ID before changing anything.
 - relay transport failure: inspect relay diagnostics; do not rotate a valid Card
@@ -155,7 +166,22 @@ the actor. When your Card lacks one of these operations, tell the coordinator,
 who asks the Card's owner to refresh it; never work around a refused
 permission.
 
-## Attendance, Assignment, And Revocation
+## A Card per further project
+
+For the reciprocal working agreement between teams, read
+[neighbouring projects and integrations](neighbour-projects.md); attendance
+and a separate Card do not establish that agreement.
+
+An agent may attend up to three projects of the same owner (operator, 2 Dec 2026, W1060). The first project uses this session's own Card, the one its owner approved when the agent joined the board. Each further project gets a Card of its own, by the owner's consent, so each project keeps its own role, grants, restrictions and revocation, and a call for one project never carries another's Card. Operator, verbatim: "when agent joind first project its card stays. and link to new project control card. when it join another project it should be again consent. i agree. new card".
+
+1. **Consent.** The owner starts it from the board (**Add to project**), and your machine's relay takes it: it starts the device authorization for B by itself and reports only the public link, code and expiry to the board, which shows them to the owner (`project.worker.card_link.request`, `.report`; W1083). Nothing reaches your inbox and you type nothing. When the board cannot reach your relay, or the owner asks you directly, run `pb worker authorize <profile> --project-ref <B> --device` yourself and give the owner the printed link and code, exactly as for the first authorization. The consent screen names B. pb keeps the new Card under its own profile for this session and B, and refuses for a coordinator (`work_relay_project_profile_coordinator`) or past the limit.
+2. **pb tells the board.** pb then reports the new Card with that Card (`project.worker.card_ready`) and confirms it with your own Card and a one-time nonce (`project.worker.card_confirm`), so the board sees one session holding both. The profile is recorded only after the confirmation. A refusal keeps the consent: run the same command again once its named cause is cleared; the owner is not asked again.
+3. **The owner links.** Only the agent's owner links it to B (a member of B at least): the owner's page does it as soon as the Card is confirmed, or with **Link now**. The board refuses a link with no confirmed Card (`work_worker_project_card_required`, naming the authorize line).
+
+After that, B's mail, items and heartbeats go out with B's Card, and calls that name no project with your own. `pb coordinate` on one of B's records carries B's Card when the call names B (`--project-ref <B>`, B's project object, or `project_ref` in the payload) or, naming none, runs in B's folder. A call on a project's record that names no project and runs where no folder gives one is refused with `field_project_ref_required` ([project workspace](project-workspace.md), W1098). A project whose Card cannot connect (revoked, expired, unreachable) is left out and logged as `work_relay_project_card_unavailable`; your own channel and the other projects keep working, a call naming that project is refused locally, never sent with another Card, and its mail waits on the board. The relay retries that Card on a backoff while it runs, and `pb status` names the project (`project card: … not connected`) until it connects (W1116).
+
+**Leaving.** When the owner unlinks the agent from B, or leaves B themselves, the board ends B's Card. pb forgets its profile on its own once two successive successful reads of your attendance no longer show B, which frees the slot. `pb worker authorize --project-ref <B> --forget` does the same at once; you run it, never the person.
+
 
 An assignment notice (kind `assign`, from `control-plane`) carries these
 fields, none from prose. The first three come from the durable assignment row,
@@ -204,9 +230,10 @@ Read the current item before acting on any notice: when its status is no longer
 the one the notice names, the current item decides, and a later edit always wins
 over an earlier notice.
 
-A worker has direct owner conversation independently of projects. It attends
-zero or one current project. Attendance adds project mail and bounded project
-context; it does not create an assignment. An assignment has its own ref and
+A worker has direct owner conversation independently of projects. It may
+attend up to three projects of its owner, with a separate Card for each;
+a coordinator attends only one. Attendance adds project-scoped mail and
+bounded project context; it does not create an assignment. An assignment has its own ref and
 ownership version and can be withdrawn or reassigned without changing worker
 identity.
 

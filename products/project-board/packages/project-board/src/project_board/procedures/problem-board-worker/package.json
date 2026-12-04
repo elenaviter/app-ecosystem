@@ -1,7 +1,7 @@
 {
   "schema": "problem-board.procedure-source.v1",
   "package_id": "problem-board-worker",
-  "revision": "2026.11.08.1",
+  "revision": "2026.12.04.4",
   "entrypoint": "SKILL.md",
   "references": [
     "references/identity-and-authorization.md",
@@ -19,6 +19,7 @@
     "references/coordinator/keep-what-the-project-learned-in-the-journal.md",
     "references/coordinator/plan-every-batch-with-a-roles-table-and-dispatch-from-it.md",
     "references/coordinator/reconcile-the-work-not-the-inbox.md",
+    "references/coordinator/keep-the-work-moving.md",
     "references/coordinator/confirm-that-work-started.md",
     "references/coordinator/check-a-silent-worker-do-not-wait-for-it.md",
     "references/coordinator/name-who-a-wait-is-on-and-receive-before-you-repeat-it.md",
@@ -58,11 +59,14 @@
     "references/brief-output.md",
     "references/pb-command-interface.md",
     "references/project-workspace.md",
+    "references/project-mind.md",
     "references/journaling.md",
     "references/knowledge-keeper.md",
+    "references/lab-role.md",
     "references/signals.md",
     "references/start-or-resume.md",
     "references/source-and-review.md",
-    "references/foundations-and-procedure-gaps.md"
+    "references/foundations-and-procedure-gaps.md",
+    "references/neighbour-projects.md"
   ]
 }

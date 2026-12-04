@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from datetime import timedelta
@@ -60,7 +61,9 @@ def _sized_record(value: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
 
 # The receipt-read fields a deferral keeps as evidence (W574): bounded,
 # board-written states and timestamps, never a payload or a message.
-_RECEIPT_EVIDENCE_FIELDS = ("receipt_read", "admitted_at", "ledger_cutover_at")
+_RECEIPT_EVIDENCE_FIELDS = ("receipt_read", "admitted_at", "ledger_cutover_at", "fault_id")
+
+logger = logging.getLogger(__name__)
 
 
 def _transport_error_evidence(error: DomainError) -> dict[str, Any]:
@@ -128,6 +131,7 @@ class CoordinateQueue:
         payload: Mapping[str, Any],
         timeout_seconds: float = DEFAULT_COORDINATE_TIMEOUT_SECONDS,
         request_id: str = "",
+        card_project_ref: str = "",
     ) -> dict[str, Any]:
         """Publish one request. A caller that must track it across an
         interruption names its ``request_id`` before publishing (W404)."""
@@ -160,6 +164,12 @@ class CoordinateQueue:
                 object_ref, field="object_ref", maximum=1000
             ),
             "payload": dict(payload),
+            # W1060: the project whose own Card carries a call on one of its records.
+            **(
+                {"card_project_ref": bounded_text(card_project_ref, field="card_project_ref", maximum=256)}
+                if card_project_ref
+                else {}
+            ),
             "created_at": utc_now(),
             "expires_at": _utc_after(timeout),
             "not_before": "",
@@ -599,11 +609,60 @@ class CoordinateQueue:
             leased = self._path("leased", row["worker_name"], row["request_id"])
             pending = self._path("pending", row["worker_name"], row["request_id"])
             atomic_write_json(leased, row)
-            pending.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            os.replace(leased, pending)
-            retry_at = parse_utc(row["not_before"]).timestamp()
-            os.utime(pending, (retry_at, retry_at))
+            # The unknown outcome is durable from here, in the leased row the
+            # lease reclaimer recovers with its evidence. Publishing it as
+            # pending and its retry time only make the retry prompt: a failure
+            # below is logged, never raised as if the deferral had not
+            # happened (W574 review); the row is reclaimed when its lease file
+            # ages out, and the claim still checks its not_before.
+            try:
+                pending.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                os.replace(leased, pending)
+            except OSError:
+                logger.warning(
+                    "Could not publish a deferred coordinate request as pending "
+                    "worker=%s request_id=%s; it stays leased with its unknown outcome "
+                    "and is reclaimed when the lease ages out",
+                    row["worker_name"],
+                    row["request_id"],
+                    exc_info=True,
+                )
+                return row
+            try:
+                retry_at = parse_utc(row["not_before"]).timestamp()
+                os.utime(pending, (retry_at, retry_at))
+            except (OSError, ValueError):
+                logger.warning(
+                    "Could not set the retry time of a deferred coordinate request "
+                    "worker=%s request_id=%s; its not_before still applies",
+                    row["worker_name"],
+                    row["request_id"],
+                    exc_info=True,
+                )
             return row
+
+    def recorded_unknown(self, request: Mapping[str, Any]) -> dict[str, Any] | None:
+        """The unknown outcome this request durably records, in any recoverable row.
+
+        W574: tells a deferral that failed before it was recorded from one
+        that was recorded and failed afterwards. Looks in the pending and the
+        leased row (a deferral is committed once the leased row holds it).
+        None is confirmed absence; a row that cannot be read raises, so the
+        caller never mistakes unreadable evidence for absence.
+        """
+
+        worker_name = component(request.get("worker_name"), field="worker_name")
+        request_id = component(request.get("request_id"), field="request_id")
+        with exclusive_lock(self._lock_path(worker_name)):
+            rows = [
+                read_json(self._path(state, worker_name, request_id), required=False)
+                for state in ("pending", "leased")
+            ]
+        for row in rows:
+            evidence = row.get("last_transport_error") if isinstance(row, Mapping) else None
+            if isinstance(evidence, Mapping) and evidence.get("code") == "data_bus_outcome_unknown":
+                return dict(evidence)
+        return None
 
     def complete(
         self,

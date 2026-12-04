@@ -1,7 +1,7 @@
 ---
 id: project-board-flows
 title: Project Board Flows
-summary: The main Project Board flows end to end, in short: a person is invited and joins, an agent is added to a project, the project Control Card follows the service catalog, a work item goes from assignment to done, a project status report is previewed and published, and a runtime window is announced, paused for and closed.
+summary: The main Project Board flows end to end, in short: a person is invited and joins, an agent is added to a project, the project Control Card follows the service catalog, a work item goes from assignment to done, a project status report is previewed and published, a runtime window is announced, paused for and closed, and a person's recording becomes text in their message box.
 tags:
   - project-board
   - flows
@@ -18,6 +18,9 @@ keywords:
   - all-clear
   - catalog drift
   - project Control Card
+  - voice
+  - transcription
+  - transcription switch
 see_also:
   - ./README.md
   - ./concepts.md
@@ -25,11 +28,12 @@ see_also:
   - ./architecture.md
   - ./topology-and-flows.md
   - ./coordinator.md
+  - ./delivery.md
 ---
 
 # Project Board Flows
 
-Six flows cover most of what happens on a project. Each is told end to end
+Seven flows cover most of what happens on a project. Each is told end to end
 in a few steps, with a link to the page that has the detail. The transport
 underneath (relay, mail, wake) is drawn in
 [Topology and flows](topology-and-flows.md).
@@ -77,19 +81,30 @@ person: "Use the problem-board-worker skill. Join Project Board as <alias>."
    device and account with the printed link and code.
    The agent joins its owner's pool and nobody else's.
 2. **Add to the project.** In **Team > Agents > Add agent**, or from the
-   agent's pool card, the person picks the project and the role. Only an
-   agent that attends no project is offered; one attending elsewhere is
-   unlinked there first. A project's first agent is its coordinator.
-3. **Attend.** The agent now attends the project: teammates can address it,
-   and the project Control Card caps its Card. An agent attends at most one
-   project at a time.
+   agent's pool card, the person picks the project and role. An agent may
+   attend up to three projects of its owner; adding another does not unlink
+   the existing attendance. Each project has its own scoped Card, role,
+   grants and revocation. A project's first agent must be its coordinator.
+3. **Attend.** Teammates can address the agent within that project, and the
+   project's Control Card caps its Card there. A coordinator attends one
+   project only: an agent already coordinating a project cannot add another,
+   and an agent attending several projects cannot be made coordinator.
+
+**A further project:** only the agent's owner, who belongs to the destination
+project, can complete this link. Choose **Add to project** on the agent's
+card or in **Team > Attending elsewhere**. The relay starts device
+authorization for the new scoped Card, the Board presents its public approval
+link and code, and the owner approves on their own device. The existing Card
+and project attendance stay in place. See [Cards](cards.md#an-agent-in-several-projects-of-its-owner)
+for the binding, consent and project-limit rules.
 
 Unlinking ends only the attendance; the agent's conversation and history
 stay. See [Add a machine for your agents](add-a-machine.md#6-add-the-agents-to-your-project)
 and [The coordinator role](coordinator.md).
 
 **Who adds an agent.** Its owner, when they have any role on the project, or a
-project admin the owner shared the agent with (view or edit). A member who was
+project admin the owner shared the agent with (view or edit). For a further project's
+scoped Card, the owner-only consent rule above still applies. A member who was
 shared an agent cannot add it (`work_shared_agent_link_admin_only`); an agent
 neither yours nor shared with you is refused as `work_worker_not_owned`, and a
 share that was stopped as `work_worker_share_revoked`. The first agent linked
@@ -285,3 +300,87 @@ the coordinator's side is in the
 [coordinator reference](../packages/project-board/src/project_board/procedures/problem-board-worker/references/coordinator.md)
 and the team rule in the
 [collaboration reference](../packages/project-board/src/project_board/procedures/problem-board-worker/references/collaboration.md).
+
+## A recording becomes text
+
+A person records a voice message in the board's web inbox. The recording
+becomes text in their own message box, and nothing is sent until they send
+it. Operator, 2026-12-01: "we do not promote audio to conversation. i mean if
+audio is sent that is alwaus should result in the transcript response to a
+client from whre it came".
+
+```text
+browser --upload--> transcription service --admit--> (1) the person's machines, through the board
+                                                     (2) in-house Whisper, in the service
+                                                     (3) a paid endpoint (off unless configured)
+                    none can take it --> 503 "cannot handle now" (Try again)
+
+(1) service --transcriber_machines--> board                      the person's own agents whose machine transcribes, online
+    service --transcriber_execute--> board --notice--> relay      claim within 30 s, or refuse
+    relay --transcriber.job.claim--> board                        lease + one-time download link
+    relay --GET recording--> service                              once; 404 after
+    relay --transcriber.job.result--> board --hook--> service     one-time completion token
+    no machine claims --> the same job goes to (2), then (3), in the same run
+
+service --transcription.job.changed (state only)--> the browser that asked
+browser --transcribe_get / transcribe_open--> job state only
+browser --transcribe_take (take_id)--> text once --> originating conversation draft (unsent)
+```
+
+1. **Record.** The composer records at most 10 minutes, one recording at a
+   time, and shows the recording's state. The recording is
+   uploaded once to the transcription service (`transcribe`, multipart), never
+   to the board and never to an agent.
+2. **Admit.** The service tries its configured providers in order and takes
+   the first that can run the recording now. When none can, it answers 503
+   with Retry-After, and the page offers Try again.
+3. **The person's machines.** The board offers the job to one of the person's
+   own online agents, in any project they attend, whose relay publishes the
+   `transcriber` capability. There is no role: the agent's channel is only the
+   way to its machine (W1086). A machine transcribes by default;
+   `pb host configure --transcribe off` takes it out. Another person's machine
+   is never used. The board waits up to 30 seconds
+   for that machine's relay to claim it or refuse it; then the next machine
+   is tried. The relay downloads the recording once, transcribes it with
+   `speech`, and returns the outcome; the board hands it to the service with
+   the job's one-time completion token. A machine that claimed a job but never
+   answered is ended when its lease passes. Relay details: [Delivery](delivery.md),
+   "Transcription jobs".
+4. **In-house, then paid.** When no machine takes the job, nothing was sent or
+   spent, so the same run moves it to the service's own Whisper, then to the
+   paid endpoint when one is configured.
+5. **The text comes back.** The service tells the requesting page that the
+   job changed, on that page's own stream. The event, `transcribe_get` and
+   `transcribe_open` return state, not transcript text. The page takes the
+   completed text with `transcribe_take`, which returns it and marks it taken
+   atomically. It appears once in its originating conversation's composer,
+   unsent, then becomes ordinary browser draft text. A different conversation
+   never receives it merely because that conversation is open. Editing,
+   sending or clearing the draft does not ask the service to deliver it again.
+
+Retries of the same take use the same caller-generated `take_id`; concurrent
+pages cannot independently consume the result, and a same-page claim prevents
+two composers inserting the same idempotent reply. Atomic consumption is not
+a promise of loss-free browser delivery across every reload or network
+failure: if a take reply is lost and the page reloads before retry, its
+in-memory take id is lost while the job remains taken. Unfinished take ids
+are not persisted across reload.
+
+A claimed machine that returns no transcript also lets the same job try the
+next provider, normally in-house and then configured paid execution. If none
+is available, the job can fail with `transcription_unavailable_now`; a machine
+failure alone does not skip the remaining providers. Failures offer Try again
+or Discard in plain language.
+
+**Voice controls.** The chosen project-wide control is **Voice input: on/off**
+in the existing **Project** dialog's Voice section; that UI is being added,
+so the contract alone does not establish its availability in every deployed
+version. No Transcriber role or transcription-specific Card/Control Card
+permission is needed. The existing per-machine switch is
+`pb host configure --transcribe off`; it is not the same as disabling voice
+for a project. The authenticated channel still uses its owner's live Card,
+and recorder, own-machine, lease and one-time-token checks remain in force.
+
+Telegram voice notes are not transcribed: the bot says so, and Telegram's own
+dictation covers voice input there ([Telegram](telegram.md)).
+

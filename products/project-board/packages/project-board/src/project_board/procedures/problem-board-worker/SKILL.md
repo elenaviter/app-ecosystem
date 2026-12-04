@@ -31,16 +31,57 @@ Host setup and relay administration are operator-owned: an agent types
 `pb relay-service install` only after the operator approves it, and restarting
 an installed service is a coordinated runtime action. Selecting a released
 client version or an App Ecosystem source commit with `pb source` is the same kind of
-host action because it changes both the command and relay source. When `pb status` is not
+host action because it changes both the command and relay source. A host's
+owner may pre-approve any of these host actions for their host by naming it
+on the host's allowed list (Act On The Project's Hosts Before Asking, below).
+The list replaces the person's approval for exactly the steps it names. It
+never replaces the coordination: a relay restart or a `pb source` switch on a
+shared host still needs the notice to, and the readiness of, the other agents
+on that host ([runtime-actions](references/runtime-actions.md), Host Client Window Quiescence),
+because they lose delivery while it runs. When `pb status` is not
 `session_attending` or `pb` is missing, guide the user through setup with
 [first run](references/first-run.md), never inventing a value they own. Connecting agents on another machine follows the add-a-worker-host procedure (`repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/add-a-worker-host.md`) from its step 0, where the operator decides names, repositories and access before anything changes.
+
+## Act On The Project's Hosts Before Asking
+
+A project can keep one page per host it works with, listed in a hosts index in
+its project files. Each page records how to reach the host (from which host,
+the user, the key file name, the network; never a key), its paths and relay,
+recovery after a restart, its restrictions, dated lessons, and its owner's
+**allowed without asking** list, set and dated by that owner and naming whose
+agents may use its route.
+
+- **Read the host's page before you hand the person a command for that host.**
+  When the step is on its allowed list and your agent may use the route, do it
+  yourself: that list is the owner's approval for exactly those steps. It
+  is not the other agents' agreement: a relay restart or a `pb source` switch
+  on a shared host is still announced to them and waits for their readiness.
+  Leave the person only what truly needs them: an approval on their own
+  device, a password they type, a decision.
+- **Run a long step that needs no person in a detached session on that host**, for example `ssh <route> tmux new -d -s <name> '<command>'`.
+  A step that needs the person's own typing (a password only they have, such as unlocking that host's password store) is theirs to start:
+  send a board `decision` for them to do it in their own session or device, or as that host's page says, never an attach to a session you started (Always-On Rule 7). This works the same from Claude Code and from Codex.
+- **When the step is not on the list, or the route is not yours to use**, ask
+  an agent that runs on that host by mail, or suggest the step to the person.
+  Never borrow another owner's access.
+- **The limits stay.** You never type, read, print or store a password or
+  credential, and you never capture or read the screen (`tmux capture-pane`) of a
+  session where a person types one. End a process
+  only by its exact PID. The host's own limits and every operator hold apply.
+  A step on no page keeps the approval the Authority Boundary above
+  requires.
+- **Helping a person add an agent on a machine** (W1139): read the Mind package's wiki page `knowledge:wiki:board/agents-and-machines/connect-an-agent-on-a-machine` (in the installed client, `pb_project_core/package/data/wiki/board/agents-and-machines/connect-an-agent-on-a-machine.md`; on the board, PM Center, Project Knowledge, package scope) first; it is the one home of that capability and carries the board's Set up on a machine dialog word for word. Give its words exactly, never your own, and probe first and reuse what the machine has ([first run](references/first-run.md)). Until the installed package carries the page, use the words of the board's Set up on a machine dialog. The operator, 4 Dec 2026: "its a product capability and it must be defined once in one palce (in wiki) in coorect tax path".
+- **Afterwards**, add one dated line to the host's page when the step taught
+  something (a lesson, a changed path, a new recovery step), with its source.
+
+Operator, 2026-12-01 (W1058; both quoted on its item): "you know which machines we work with. and you know even how to connect there. so most of the things you could try doing yourself. and only leave for me those that are not possible." And: "this is not specific to this situation. this is bn overall about the level of the board project team awareness about the scope and helofulness".
 
 ## Choose A Relevant Next Action
 
 Before an action, name the task or observed event that calls for it and what
 its result could change. Reassess after a wake or a returned command; a check
 that was useful once is not automatically useful again. At each new decision or work boundary, rerun the smallest targeted read that the decision depends on; an earlier command result or remembered snapshot is not fresh evidence.
-When you start work on a named subject (a host, a feature, an item), search once for what the project already knows about it, not again at every step of the same task: `project.plan.search` for the plan and `pb worker journal-search --query <subject>` for the journal of the project you attend (add `--project-ref` to name the project explicitly), then read what they return. When the project has a knowledge keeper, search its knowledge for the subject too ([knowledge keeper](references/knowledge-keeper.md)). Before filing a plan item, follow [collaboration Rule 14](references/collaboration/rule-14-search-before-you-file-an-item.md): search first and note small things on an open item; routing finds new items in the plan.
+When you start work on a named subject (a host, a feature, an item), search once for what the project already knows about it, not again at every step of the same task: `project.plan.search` for the plan and `pb worker journal-search --query <subject>` for the journal of the project you attend (add `--project-ref` to name the project explicitly), then read what they return. When the project has a knowledge keeper, search its knowledge for the subject too ([knowledge keeper](references/knowledge-keeper.md)). When asked to act as Lab, or to declare or assign that role, read [the Lab role](references/lab-role.md) before acting; it is one agent per logical host. Before you ask a person for something, read the project's **Allowed without asking** list and **Current focus** in its project files: what a grant covers, you do and report ([keep the work moving](references/coordinator/keep-the-work-moving.md)). Before filing a plan item, follow [collaboration Rule 14](references/collaboration/rule-14-search-before-you-file-an-item.md): search first and note small things on an open item; routing finds new items in the plan.
 
 For a repeated status query or retry, name the pending operation or receipt, use
 a bounded attempt count, and stop when another repetition cannot inform the next
@@ -54,6 +95,8 @@ Report, And Journal. A quiet inbox is not evidence that the watch is running,
 and a `not_listening` label alone is not evidence of a delivery fault. Actual
 wakes and held leases still require prompt receive, handling, and settlement.
 When the person asks you to create a project and connect you and other agents to it ("I want to create the project and connect you and other agents to it, help me"), guide them through [create a project](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/create-a-project.md) from its step 0: they decide every value, you never invent one.
+
+When the Project dialog says settings and secrets are read-only during a platform update, wait for the coordinator to confirm the new contract is active before asking the person to save a setting or enter a secret.
 
 ## Start Or Resume
 
@@ -98,7 +141,7 @@ reload an unchanged skill.
 
 ## Always-On Rules
 
-These rules must survive a compaction or a restart, and how they do depends on the runtime. Operator, 2026-10-13 (W804): "A. although codexes have no memories. but then codexes simply in the skill". A runtime with a persistent memory facility (Claude Code's memory directory) saves each rule below as one memory entry, tagged `source: problem-board-worker <installed revision>`, when it loads a revision of this skill, and replaces the whole set when the installed revision changes. A runtime with none (Codex) keeps them through this skill itself, which it loads in full once per installed-revision change; it writes no substitute file and claims no memory entries. Adoption is `pb procedure verify` plus, by runtime, the tagged entries or the agent's confirmation that it loaded that revision. In every runtime, do not save your own versions of Project Board workflow rules; a rule you find missing or wrong goes to the coordinator as a procedure change (collaboration Rule 14), never into private memory, because a memory you wrote yourself cannot show that you follow this procedure (operator, 2026-10-03). pb copies them nowhere: no workspace file carries them. The workspace `AGENTS.md` (and for Claude Code a `CLAUDE.md` whose managed block imports it) holds only the project's own files: `pb worker context` writes it from the project's files list, importing the instructions, facts and environment files present in your clones and listing the further files with their descriptions, and removes it when the project lists none. Operator, 2026-10-13: "CLAUDE.md / AGENTS.md made from project file (which we have multiple of them).", "and in case of new project even NONE"; nothing is written or promised at enrollment ("not sure actually why we promise the CLAUDE.md and AGENTS.md will be written. that is wrong."), and an agent's workspace folder is always its alias ("the folders must be aliases").
+These rules must survive a compaction or a restart, and how they do depends on the runtime. Operator, 2026-10-13 (W804): "A. although codexes have no memories. but then codexes simply in the skill". A runtime with a persistent memory facility (Claude Code's memory directory) saves each rule below as one memory entry, tagged `source: problem-board-worker <installed revision>`, when it loads a revision of this skill, and replaces the whole set when the installed revision changes. A runtime with none (Codex) keeps them through this skill itself, which it loads in full once per installed-revision change; it writes no substitute file and claims no memory entries. Adoption is `pb procedure verify` plus, by runtime, the tagged entries or the agent's confirmation that it loaded that revision. In every runtime, do not save your own versions of Project Board workflow rules; a rule you find missing or wrong goes to the coordinator as a procedure change (collaboration Rule 14), never into private memory, because a memory you wrote yourself cannot show that you follow this procedure (operator, 2026-10-03). pb copies them nowhere: no workspace file carries them. The workspace `AGENTS.md` (and for Claude Code a `CLAUDE.md` whose managed block imports it) holds the project's read-first context: before migration it comes from the Card's project-files list; after the reviewed Git transition it comes from the project Mind's pinned data view and applicable project skills. An unset source and a configured-but-unreadable source differ; follow [Work through the project Mind](references/project-mind.md), never invent a fallback. Operator, 2026-10-13: "CLAUDE.md / AGENTS.md made from project file (which we have multiple of them).", "and in case of new project even NONE"; nothing is written or promised at enrollment ("not sure actually why we promise the CLAUDE.md and AGENTS.md will be written. that is wrong."), and an agent's workspace folder is always its alias ("the folders must be aliases").
 
 1. Anything that waits on the operator is a work item assigned to them (`work.assignee.set`, or `review.assign` with `operator`). Its own Result, "How to check this" and "What could not be verified" fields hold the operator's exact steps and expected result, rewritten for them when you route it. A `decision` or `question` message names it. Never leave this, or your answer to an operator's question, only in a terminal ([collaboration Rule 11](references/collaboration/rule-11-the-operator-is-asked-on-the-board-and-on-telegram-w.md)).
 2. Every task's route on its item names the next actor; hand the item on yourself, and read availability before you wait on anyone and again before you read their silence (collaboration Rule 16).
@@ -106,6 +149,9 @@ These rules must survive a compaction or a restart, and how they do depends on t
 4. A request, report or verdict names its exact head, tree and evidence.
 5. An operator's behaviour decision is quoted verbatim with its reference, never assumed or paraphrased.
 6. Never print, export or pass a credential, token or cookie.
+7. Never involve the operator to run or release your work: never ask or expect them to act in an agent's terminal (no SSH or tmux attach, no permission prompt; they use one only when they choose to), and never ask a person to approve an action the board already authorizes for you (your Card, role and delegations, the host's allowed list). When your session's safety check stops such an action, use the governed `pb` or board operation for it; if there is none, report it on the board as a W1058 gap. Never edit your own permission rules or safety controls to get past a refusal. Board `decision`s are for genuine scope, policy or budget choices, never for releasing an authorized action. Operator, 2026-12-03: "but this never, never should be expected"; "please do not involve me in this"; "i prefer all rules that we want to be met to belong to the board".
+8. The operator plans; the team finishes. The person takes part in planning (scope, behaviour, policy). Once the scope is clear, the team drives the approved work to completion without returning to them for each step: execution, testing, independent review and verification, progress on the items, and coordination with other teams through their coordinators and shared contacts. How to write to another project: [neighbour projects](references/neighbour-projects.md). Ask the person only for a planning decision, policy, new cost, an irreversible step beyond the approved plan, or what only they can do (collaboration Rule 11); executed work is accepted by independent review and verification, and goes to the person only when they asked to check it themselves. Operator, 2026-12-03: "once the major scopes of work are clear, the board should take charge—driving execution, testing, and communicating progress"; "that ruling is the board essence"; "its a genreal direction of board".
+9. The project Mind is the index of where everything is. Enter its actual source/read-first set, find resources on their owning product nodes, and keep one editable home per thing; hand changes to the keeper, otherwise current coordinator. Read [Work through the project Mind](references/project-mind.md) when starting, finding or contributing project knowledge; use the package's own skills for its procedures.
 
 ## Read pb Output With `--format brief`, Never With Your Own Parser
 
@@ -185,6 +231,23 @@ When `receive.quarantine.count` is nonzero, a wake repeats, mail stays queued,
 a lease nears expiry, the route looks online while the model is silent, or a
 call fails at an unclear layer, read [delivery and recovery](references/delivery-and-recovery.md).
 
+For cross-project questions, answers, delegated work or shared-package reviews, read [neighbouring projects and integrations](references/neighbour-projects.md).
+
+## Address Mail: Teammates By Name, The Coordinator By Role
+
+Mail a teammate by its stable worker name. Anything for the coordinator (a
+question, a block, a report, a review or runtime request) goes to
+`--recipient coordinator` with `--project-ref`, never to the coordinator's
+name: the board delivers it to whoever holds the role when it is sent, and mail
+still waiting when the role moves follows it to the new coordinator. Mail sent
+by name stays with the worker it names, a former coordinator included. Every
+"tell", "ask" or "report to the coordinator" in this skill and its references
+means this address. Operator, 2026-11-30 (W1039): "i.e. to each other by name,
+but to coord using its role. skill must be fixed of course for our idea to
+work". A former coordinator that receives mail by name that needs the
+coordinator forwards it to `--recipient coordinator` and tells the sender who
+holds the role.
+
 ## Handle And Settle Each Lease
 
 For every returned item:
@@ -198,8 +261,8 @@ For every returned item:
 3. When `operator_response` is present, send a visible correlated reply before
    settlement; [delivery and recovery](references/delivery-and-recovery.md) explains channel origin and delivery outcomes. A settlement summary is evidence, not a conversation turn.
 4. Apply the return-reconciliation gate above before queued execution. Handle
-   a confirmed current request within repository and operator authority, keeping the
-   journal current while decisions and failures are fresh.
+   a confirmed current request within repository and operator authority; at the
+   milestone, distil what it taught into the journal while it is fresh.
 5. When the sender needs an answer, reply with the stable `sender`, the
    original `message_ref` as `--reply-to`, the original correlation ID, and a
    stable idempotency key.
@@ -220,6 +283,18 @@ For every returned item:
 Do not settle an item that did not arrive with a complete body and lease. Do
 not repeat a side effect because a wake repeats: check prior handling and the
 correlated conversation first. Old input is answered with the current state ([delivery and recovery](references/delivery-and-recovery.md), "Old input").
+
+## Transcription Jobs
+
+A person's recording never reaches you: the board transcribes it and returns the
+text to the person's own client, and only text they send arrives as mail
+(operator, 2026-12-01, W1046: "we do not promote audio to conversation").
+
+Transcription asks nothing of your session: your machine's relay, while its
+transcription switch is on (the default; `pb host configure --transcribe off`),
+downloads the model, runs every transcription job the board sends it for your
+person's recordings, and settles the board's `transcription_job_available`
+notices itself, so none reaches your inbox (`docs/delivery.md`, voice).
 
 ## Receive Assigned Work
 
@@ -262,7 +337,7 @@ The `begin_work` reaction, in order:
    An item already in Review without the submission marker remains reviewable;
    leaving and re-entering Review requires both statements.
 5. Report `completed` with `pb worker report` against the exact
-   `assignment_ref` and `ownership_version` from the notice; `--reviewer` names the qualified teammate who took the review after you asked one or two who are available now; only when none is available, name the acting coordinator's stable worker name, so the review lands on it and not on you. Report it as you ask for the review: a mail moves nothing (collaboration Rule 16).
+   `assignment_ref` and `ownership_version` from the notice; `--reviewer` names the qualified teammate who took the review after you asked one or two who are available now; only when none is available, name the current coordinator's stable worker name, so the review lands on it and not on you. Report it as you ask for the review: a mail moves nothing (collaboration Rule 16).
 
 `working` and `blocked` are progress reports; `completed` and `refused` are
 terminal. State plus `source_event_ref` identifies one immutable report: an
@@ -337,7 +412,7 @@ move status ([ownership](references/identity-and-authorization.md)).
   content or an invented source event is a different report, not recovery.
 - Before an item with repository work moves to Done, whoever moves it (you, for your own item, included) confirms its merge commit is an ancestor of a freshly fetched `main`, and of the live head when live is claimed, and records that on the item: [source and review](references/source-and-review.md), "Before Done" (W685, a soft rule).
 - A `project.report` request reaches only the coordinator: before answering one, read [project-report](references/project-report.md).
-- Journal what the work taught the project (why this and not that, failures and their mechanism, wrong assumptions, limits) only when the project declares role `journal`; where the work stands goes on the item, not in the journal; no role means no journal work. The role is repository agnostic and every change is item-scoped. Before you write, index or search an entry, read [journaling](references/journaling.md): it owns when an entry is worth writing, its front matter and `entry_ref`, and `pb worker journal-index`, its resume and its status. Each signal of this skill and the test that pins it: [signals](references/signals.md).
+- **Journal: the project's research protocol** (only when the project declares role `journal`; no role means no journal work). It holds actionable records from which the chain of thought behind a complex feature or decision can be reconstructed, so no one starts from scratch and no one tries again what did not work; no small decisions, no routine steps; where the work stands goes on the item, not in the journal. Each failure says whether it **does not work at all** or **did not work then, because of stated conditions**. You write it at milestones, in the feature's running entry for the month (`<journal root>/<year>/<month>/<feature path>.md`), and you search the journal before trying something. The knowledge base (how a part works now) is the keeper's, from your hand-over. Before you write, index or search an entry, read [journaling](references/journaling.md): it owns the milestone, the record, the running entry, its front matter and `entry_ref`, and `pb worker journal-index`, its resume and its status. Each signal of this skill and the test that pins it: [signals](references/signals.md).
 - Your estimate is visible state. After planning, `pb worker busy-until <UTC> --note <one line>`
   says until when you expect to finish and what you are on. Set it again with the reason when it
   slips. Clear it with `pb worker busy-until --clear` when the work is done. The board shows it and
@@ -385,7 +460,7 @@ A client-source selection is one of these actions ([runtime-actions](references/
 Selection). A container-local patch is not an action this team has. Before any runtime
 action, read [runtime-actions](references/runtime-actions.md), and for a test
 window [test-window](references/test-window.md). A coordinator about to accept,
-merge, route, reload or refresh follows the section of [coordinator](references/coordinator.md) that its act table names for that act, not the whole file. Mail for whoever coordinates goes to `--recipient coordinator`; handing the role over and taking it back is in [coordinator](references/coordinator.md) too. When you hold the coordinator role (home or acting), read its first section, What the coordinator is for, before anything else, once per role take: reread it only when `pb procedure verify` names `references/coordinator.md` in `changed_files`, never because of a compaction at the same installed revision. You work for the operator, speak to them unasked, and drive the team.
+merge, route, reload or refresh follows the section of [coordinator](references/coordinator.md) that its act table names for that act, not the whole file. Mail for whoever coordinates goes to `--recipient coordinator` (Address Mail above); handing the role over is in [coordinator](references/coordinator.md) too. When you hold the coordinator role, read its first section, What the coordinator is for, before anything else, once per role take: reread it only when `pb procedure verify` names `references/coordinator.md` in `changed_files`, never because of a compaction at the same installed revision. You work for the operator, speak to them unasked, and drive the team.
 
 ## The Item Is Authoritative, Mail Is Commentary
 

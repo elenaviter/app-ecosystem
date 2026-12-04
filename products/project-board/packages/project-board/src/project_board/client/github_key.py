@@ -39,10 +39,13 @@ CARD_BEARER_HEADER = "X-Connection-Hub-Card-Bearer"
 GITHUB_HOST = "github.com"
 GIT_USERNAME = "x-access-token"
 _REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
-# The SSH host alias the add-a-worker-host procedure writes for a repository's
-# deploy key (`Host github-<alias>` with `HostName github.com`). Its origin
-# names a GitHub repository; only this prefix is read as one (W416).
+# The SSH host alias earlier versions of add-a-worker-host wrote for a
+# repository's deploy key (`Host github-<alias>` with `HostName github.com`).
+# An old clone's origin on it still names a GitHub repository, so the key is
+# asked for that repository; nothing is ever sent over the alias (W416, W1098).
 _GITHUB_SSH_ALIAS = re.compile(r"^github-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+# The URL schemes git runs over SSH; the `github-<alias>` host counts only in these and the scp form.
+SSH_SCHEMES = frozenset({"ssh", "git+ssh"})
 
 
 def _github_host(host: str) -> bool:
@@ -107,9 +110,6 @@ class GitHubKeyRefused(Exception):
         self.availability = availability
 
 
-# The remote connect-project keeps for this machine's deploy key once origin
-# goes over HTTPS. `pb worker push` never pushes through it (W416).
-DEPLOY_KEY_REMOTE = "deploykey"
 _AVAILABILITY_STATUSES = frozenset({408, 429})
 
 
@@ -159,7 +159,7 @@ def repository_name(value: str) -> str:
     if "://" in text:
         parts = urlsplit(text)
         host = (parts.hostname or "").lower()
-        if parts.scheme.lower() == "ssh":
+        if parts.scheme.lower() in SSH_SCHEMES:
             if not _github_host(host):
                 return ""
         elif host != GITHUB_HOST:
@@ -408,7 +408,6 @@ def gh_forwarded_args(args: list[str]) -> list[str]:
 
 __all__ = [
     "CARD_BEARER_HEADER",
-    "DEPLOY_KEY_REMOTE",
     "classify_failure",
     "GH_LOCATIONS",
     "find_gh",

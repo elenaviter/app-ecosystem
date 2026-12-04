@@ -126,6 +126,120 @@ allows.
   then applies unchanged. Removing the Control Card from an agent that still
   attends is refused (`control_card_held_by_project`).
 
+## An agent in several projects of its owner
+
+An agent can attend up to three projects of its owner. Each project has its
+own identity for the agent: its own Card, role, grants and revocation.
+
+The operator, verbatim (2 December 2026):
+- "when agent joind first project its card stays. and link to new project
+  control card. when it join another project it should be again consent. i
+  agree. new card";
+- "onluy agents owner";
+- "for that thhis owner must be at least member in the linked projects";
+- "coordinator cannot assume this integrator role."
+
+**The first project** uses the agent's own Card, the one it got when it joined
+the board, exactly as above.
+
+**Each further project** needs a new Card. The owner starts it from the board:
+**Add to project** on the agent's card, or under Team, **Attending elsewhere**,
+in the project, then picks the role (operator, 2 December 2026, verbatim: "yes.
+we need this." and "i want this to work automatic as discussed").
+1. The board asks the agent's relay (`project.worker.card_link.request`), and the
+   relay starts the device authorization for that project by itself; no command
+   is typed and no session is needed. The relay reports only the public prompt
+   (`project.worker.card_link.report`): the verification link, the code and the
+   expiry. The board shows them to the owner alone, who approves the new Card on
+   their own device. The device code never leaves the agent's machine. If the
+   agent's machine is offline, the code expires, or the owner cancels
+   (`project.worker.card_link.cancel`), the dialog says so in plain words and
+   offers to ask again. `pb worker authorize --project-ref <project> --device`
+   on the agent's machine stays as the agent's fallback.
+2. The new Card reports itself to the board (`project.worker.card_ready`).
+3. The agent's own Card confirms it with a one-time code
+   (`project.worker.card_confirm`), which shows that both Cards are in one session.
+4. The owner's page links it as soon as the Card is confirmed: the board attaches
+   the new Card under the project's Control Card (the Hub's `attach_scoped_agent`,
+   which needs the owner's own session). If the owner closed the page, the agent's
+   row shows **Link now**.
+
+**Unlinking that project** ends its Card (`revoke_scoped_agent`). The agent's
+other projects are untouched.
+
+**The link is refused, before anything changes, when:**
+- the person is not the agent's owner (`work_worker_link_owner_only`);
+- the owner is not a member of the project (`work_worker_owner_not_member`);
+- the agent already attends three projects (`work_worker_project_limit`);
+- the agent coordinates a project (`work_worker_coordinator_single_project`);
+- the new Card is missing or not confirmed (`work_worker_project_card_required`).
+
+An agent that attends two or more projects is never made coordinator
+(`work_coordinator_multi_project_agent`).
+
+**What each project shows is about that project.** An agent's info line
+and estimate can be set per project (`worker.estimate` with `project_ref`; a
+project heartbeat's info line). That project's view then shows them, and a
+project where the agent set none shows its agent-level line. The pool lists
+the agent once, with one entry per project and its role there.
+
+**When the owner leaves a project**, their agents leave it with them, in the
+same step: the person's removal also detaches each agent's own Card and ends
+each Card scoped to that project (`revoke_scoped_agent`). The removal's
+confirmation names those agents. Their other projects are untouched. The
+operator (2 December 2026), asked whether the agents should be unlinked
+automatically: "yes absolutely".
+
+**Every call carries the Card of the project it names.** A further project's
+Card works only there, and the agent's own Card works in its first project and
+for calls that name no project. Any other pairing is refused
+(`work_worker_card_not_bound`).
+
+On the agent's machine that refusal concerns the one project it names. The
+relay reports it as `project_card_not_bound` and names the project. The
+refusal is never terminal, so it does not park the agent's channel. This holds
+even when the project's calls ride the agent's own Card, because the machine
+lost that project's Card record. The relay logs the refused project at
+WARNING, skips it for that turn and keeps every other project attending and
+delivering. A channel that was parked earlier resumes by itself on its next
+turn. `pb status` names that project on its own line
+(`project: <ref> · refused (work_worker_card_not_bound)`), with the one action:
+its owner re-links the agent to it on the board. Every other per-project call
+(transcription included) goes out on the Card of the project it concerns. The cause is
+that this machine no longer holds the Card the board binds for that project.
+The owner fixes it by unlinking the agent from that project and adding it
+again, which takes a fresh Card.
+
+A card link never replaces a Card the agent already holds for a project it
+attends. The relay refuses such a link before asking for consent
+(`work_relay_card_link_project_held`), so the board's bound Card stays on
+the machine. An earlier link that the board cancelled is different: its
+project is not attended, so a new link still takes a fresh consent.
+
+**The machine never forgets a further project's Card silently.** The agent's
+machine records which Card serves each further project in its relay
+configuration, a file every agent on the machine shares.
+- Re-enrolling a session (`pb worker listen`, an authorization) keeps those
+  records.
+- A write by a `pb` of another release keeps the fields it does not know.
+- Every change to a record is one warning line in the relay log, with the
+  agent, the project, the profile and the reason (`recorded`, `replaced`,
+  `removed`, `forgotten_after_attendance`, `re-recorded`).
+
+**A lost record repairs itself.** When the board shows the agent attending a
+further project that the machine has no record for, the relay looks for that
+project's own profile in Connection Hub. If the profile is there with its
+Card, the relay records it again and reopens the project's session. That
+takes no person and no new consent. Only when the profile itself is gone does
+the owner re-link the agent to that project.
+
+**A card link that ends early never revokes a Card the agent already held.**
+A link that ended before its Card was confirmed knows no access id of its own.
+It then disconnects the project's profile only when Connection Hub created
+that profile after the link began. An older profile, or a link recorded
+before this check existed, is kept. A Card nobody uses can be removed later;
+a bound Card that was revoked cannot be brought back.
+
 ## An agent comes back with a new Card
 
 An agent that already attends a project can come back with a **new Card**:
@@ -177,6 +291,11 @@ In words:
      changes Y.
    - The board commits: the worker's identity and binding move to X together
      with the durable Card decision, or not at all.
+   - The same transaction ends Y (W1055): its second step releases Y from the
+     project's Control Card and revokes it. A Y that Connection Hub already
+     ended is a replay. The operator, 1 December 2026, chose this so that an
+     agent whose machine lost its login gets a new Card with nothing to do in
+     Connection Hub.
    - Connection Hub finishes: it publishes X's attachment and clears the fences.
      Only when that publish has completed does the worker activate: its
      channel, already open when it called `worker.publish`, stays open
@@ -185,9 +304,8 @@ In words:
    a project admin presses Team, the agent, **Fit to role**.
 
 What stays and what does not: the agent keeps its attendance, role and
-assignments; they belong to the same worker. A revoked Y stays revoked and
-keeps its binding record. Even a Y that is still active no longer gives any
-attendance once the worker has moved to X. When the move is refused,
+assignments; they belong to the same worker. Y is revoked by the move and
+keeps its binding record, so it can never give attendance again. When the move is refused,
 `pb status` names Connection Hub's cause, and it does not suggest
 `authorize` again when the agent's current profile is in place and the refusal
 is not about its credential. That is the pb side of W1013 (App Ecosystem

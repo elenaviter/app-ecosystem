@@ -104,7 +104,9 @@ def test_without_an_access_id_it_only_reads_and_names_the_access_id_to_revoke(tm
     assert result["state_root"].endswith("connection-hub")
     assert result["next_command"] == "pb worker forget-card problem-board-claude-1 --access-id aut_old"
     assert result["state_root"] == str(tmp_path / "connection-hub")
-    assert "Revoke access_id aut_old in Connection Hub" in result["next"]
+    assert "revoke access_id aut_old in Connection Hub" in result["next"]
+    # W1055: an agent on a project is not revoked first; its project ends the old Card on the move.
+    assert "its project ends Card aut_old when the agent moves to its new Card" in result["next"]
     assert services.removed == []
 
 

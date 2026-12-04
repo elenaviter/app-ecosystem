@@ -72,6 +72,21 @@ LOCAL: each participating machine
     revisioned agent-readable plan export
 ```
 
+## Optional role assignments
+
+PostgreSQL owns role declarations and their revision fences, plus current
+several-holder assignments. Lab membership retains the logical host id chosen
+at assignment time; a scoped unique index prevents two assignments on one
+host, and a constraint refuses Lab rows without a valid logical host. These
+are operator-chosen logical ids, never hostnames, paths or machine fingerprints.
+
+Departure, retirement, loss of presence or a worker host change does not erase
+that binding. Role views retain the unavailable assignment for explicit
+removal. Removal deletes the current member row; undeclaration deletes all
+current members in the same revision/event transaction. The attributable role
+service events preserve assignment history, and redeclaration revives no old
+assignment. See [Optional project roles](concepts.md#optional-project-roles).
+
 ## Mailbox Reconciliation Receipts
 
 A host-local mailbox reconciliation run that archives mail, sends a failure
@@ -198,7 +213,7 @@ number of operations in flight.
 | undeliverable mail | project, original recipient, message id | recipient `pending/` until its sender notice is terminal | 30 days, 100 MiB, 50,000 records | reconciliation reads pending notices only |
 | mail quarantine | project, recipient, message id | `quarantine/` | 1,000 records; overflow remains retryable and emits a bound error | listed only by the quarantine command |
 | source-scope leases | project, worker, lease id | worker `pending/` while active | 30 days, 50 MiB, 50,000 records | conflict checks active pending rows only |
-| journal receipts | project, `-`, entry id | none | 90 days, 100 MiB, 50,000 records | exact entry lookup or newest-hour listing |
+| journal receipts (the current hash and `commit`, plus at most 100 `local_operations` labelled `scope: local`; the durable content history is the entry's Git history, W1031) | project, `-`, entry id | none | 90 days, 100 MiB, 50,000 records | exact entry lookup or newest-hour listing |
 | journal-index operations | `-`, operation id; step pointers use step, field and value hash | `-/pending/` until complete | 30 days, 50 MiB, 25,000 operations | operation and status-by-outbox are exact lookups |
 | assignments | project, worker, assignment id | worker `pending/` | active projection only | observers and sync read pending assignments only |
 | agent sessions | project, worker, session id | mutable current-state rows | detached rows: 90 days; 1,000 rows per worker | bounded current-state listing |
@@ -278,6 +293,11 @@ no sender-local path travels in the Board envelope. A content-bound retry
 reuses the committed control and links instead of creating another message.
 Staged mail inputs remain subject to staging expiry so an outcome-unknown
 retry can use the same upload or an identical newly staged file.
+
+The signed upload slot carries the filename. The client sends the original
+bytes as `application/octet-stream` when the file's media type would invoke
+KDCube's JSON or multipart operation parser. The signed upload handler still
+checks and stages the file.
 
 `worker forward` requires the original message's exact unexpired session
 lease and verifies its local file manifest before creating a new outbox
@@ -477,14 +497,14 @@ excluded from timeline results, so one message appears once.
 
 ## Service-Event Archive
 
-Service events older than the board's hot window move from Postgres to the
-board's bundle storage. The window is the board's own bundle property
-`event_archive_hot_days`, **14 days** by default (the operator, 2026-10-07:
-"default is 14 days"). The template sets it explicitly; absent or empty means
-14, and any other value that is not a whole number of days of at least 1
-archives nothing and logs an error. The
-board's `event-archive` job runs once a day at 02:40 UTC, one instance per
-tenant and project, and logs the window and where it came from:
+Service events, inbox mail and controls older than their hot window move from
+Postgres to the board's bundle storage. Project owners and admins can set
+**Retention days** in the Project dialog. Projects that use the board default
+and direct mail use the bundle property `event_archive_hot_days`, **14 days**
+by default. An invalid bundle value stops the job and logs an error.
+The `event-archive` job runs once a day at 02:40 UTC per tenant and deployment
+project. Each project override applies to its own rows, including undelivered
+control expiry. Archive records remain available to dated reads.
 
 ```text
 <board bundle storage>/events/<project-id>/<yyyy>/<mm>/<dd>/
@@ -619,6 +639,28 @@ place, as for events):
   `date_to`), not the platform's turn catalog, which holds only live turns.
   A search with text still uses the platform's ranked search, which reaches
   archived turns through its own cold arm.
+
+### Original role hand-overs
+
+The current authorized holder uses `project.role.handover.read` to read one
+pending original by the role listing's full hand-over reference. The Board
+links that row to the durable mail envelope across delivery attempts and
+sender retirement. Cold originals use the same verified date-range reader
+with the original persisted timestamp and actual archive partition. The
+read leaves delivery, queue, and archive state intact.
+
+A missing verified link is reported as unverified. An indexed archive part
+that cannot be read or verified is reported as unavailable. A failed lookup
+alone does not establish permanent loss. Some originals predate durable
+worker mail. Keep a historical hand-over queued when its original is
+proven lost, with the gap recorded. Recover historical originals only when
+their identity, payload and integrity can be verified through a scoped review.
+
+Attachment descriptors record the original files. Adding the exact
+`file_ref` to the read asks the Board to verify custody and issue one download
+link after rechecking the current holder and Card. The link has a 24-hour
+token lifetime. Losing the role or Card blocks new links. An issued link is
+still governed by its existing token validation and expiration.
 
 **The way back.** Code without the mail archive cannot read archived
 messages. A rollback past it would hide them, although they stay in their

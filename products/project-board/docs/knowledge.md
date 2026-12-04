@@ -70,3 +70,388 @@ The application interface documentation describes these deployment
 properties. Enabling knowledge follows the project's normal reviewed
 release process. This guide describes the feature; its presence in the
 documentation does not mean a particular deployment has enabled it.
+
+## The project's knowledge package, as each agent sees it
+
+A project's card names where its knowledge package lives, and which release of
+the package it uses:
+
+- `git:<repo-alias>/<path>`: a folder in one of the project's repositories. Each
+  agent reads it in its own clone.
+- `host:<host-id>:<path>`: a folder on one of the project's hosts, with no git
+  remote. The path is absolute or starts with `~/`, the host's machine user.
+  The folder is never cloned: only an agent on that host reads it directly,
+  and elsewhere that host serves it. A host id is one listed in the project's
+  hosts index: a file at `hosts/hosts.yaml` that the card lists among the
+  project's files. Until the card lists it, every `host:` location reads
+  `hosts_index_missing`. Once the card lists no files and the location is
+  `git:`, the index is the package's own
+  `wiki/project/environment/hosts/hosts.yaml` instead (W1066).
+
+The Board checks the form of a location; pb checks a host id against the
+hosts index, both when the location is set (`pb coordinate
+project.knowledge.set` refuses an unlisted host before calling the Board) and
+every time `pb worker context` reads it. Context reports the section in `knowledge_location`,
+`knowledge_kind`, `knowledge_alias` or `knowledge_host_id`, `knowledge_path`,
+`knowledge_release`, `knowledge_revision`, `knowledge_local_path` and
+`knowledge_state`, and the knowledge keeper's host: `knowledge_keeper_host`
+(for a `host:` location always that host) and `knowledge_keeper_here`, true
+when this agent's host is the keeper's. A Board that does not send the section yet gives none of
+these fields.
+
+| `knowledge_state` | Meaning |
+| --- | --- |
+| `present` | the folder is on this machine, at `knowledge_local_path` |
+| `missing` | the clone or the host is here, the folder is not |
+| `not_cloned` | a `git:` location, and this agent has no clone of that repository |
+| `elsewhere` | a `host:` location on another host; that host serves it |
+| `host_unmatched` | this agent is in no host's `agents` list in the hosts index; add it to its host's entry |
+| `host_unknown` | the location's host id is not in the hosts index |
+| `hosts_index_missing` | the project lists no hosts index, or it is not in this agent's clone |
+| `invalid` | the stored location does not parse |
+| `unset` | the card names no location |
+
+`pb worker knowledge-projects` lists the same fields for every project this
+agent attends, and names under `servable` the ones whose package is on this
+machine (`present`): those are the projects one knowledge viewer here can
+serve, each at its `knowledge_local_path`.
+
+### The serving machine (resident)
+
+The PM Center console's reads are answered by the project's serving machine,
+the card's keeper host, with no agent session running. On that host the login
+relay service holds one **resident** Card per project it serves: an OAuth
+Card in the machine's native credential store, with the scope
+`work:profile:resident`. That scope grants exactly
+`project.core.serving.register`, `project.core.view.publish`,
+`project.core.view.fail` and `project.github.use` (Use GitHub, for the
+resident's own GitHub key to the project's repositories). A project admin
+approves it once, on their own device:
+
+```bash
+pb host resident authorize --project-ref work:project:<id> --device
+pb host resident list
+pb host resident forget --project-ref work:project:<id>   # then revoke the Card in Connection Hub
+```
+
+The profile is recorded in `residents.json` beside the host's `relay.json`,
+and the relay starts serving on its next cycle. `--replace-card` approves the
+new Card under a staging profile first and revokes the old one only after
+that; a refused approval keeps the old Card, and a refused revoke keeps both
+(`work_resident_replacement_staged_old_card_kept`) for the admin to decide.
+
+**Started from the board (W1082).** A project admin doesn't need the
+command. The board sends the request to the keeper host as a card link with
+`kind: "resident"` and the host's id. It is addressed to an agent of the
+project on that machine, because a resident names no worker. That machine's
+relay runs:
+- **`authorize`:** the same device flow as the command above. It reports the
+  verification link and code (`prompted`), then `confirmed` with the resident
+  Card's access id, through `project.worker.card_link.report` on the receiving
+  agent's own Card. The resident then registers on its next cycle. A Card the
+  machine already held is reported as it is and never counts as the link's.
+- **`cancel`:** stops a running approval. A Card the link took and confirmed
+  before the cancel is disconnected, fenced on that Card's access id.
+- **`release`:** stops serving the project here. It leaves `residents.json`,
+  disconnects this machine's resident Card for the project and reports
+  `released`, also when nothing served. The board sends it to the old machine
+  only after the new one has registered, so PM Center is never left without a
+  machine.
+
+A link for another machine is refused (`work_relay_card_link_other_host`).
+Resident links are kept apart from every agent's links, in
+`card-links/resident.json`, and a restart reports those it left waiting.
+
+The resident does four things:
+
+- **Registers and renews:** it calls `project.core.serving.register` with
+  the host id, gets a 90 s lease, and renews it every 30 s with the last
+  renew token from its own loop, independent of coding sessions. A refusal
+  keeps its code (for example `work_core_view_resident_conflict` while
+  another machine's lease lives) and the resident tries again 30 s later.
+- **Serves from card settings only:** the register answer carries the card
+  revision, the Core's location and the project's repository list. A pushed
+  read with a newer `card_revision` renews first, so no read is answered
+  from a location the card no longer names.
+- **Receives each read as one live push** to its Card
+  (`project.resident.view.input.v1`, at most 16 KiB, never stored). There is
+  no control.
+- **Reads its own clones:** one per repository label under the relay
+  state's `core-view/residents/<project>/clones/<label>`, never an agent's
+  working tree. Each clone is fetched over HTTPS with the resident Card's
+  GitHub key, at most once a minute, and refused above 2 GiB
+  (`core_view_clone_too_large`). Before a clone's first fetch the resident
+  reads the repository's size from GitHub with the same key and checks free
+  disk, so an oversized repository (`core_view_clone_too_large`) or a disk
+  that cannot hold it (`core_view_disk_low`) is refused before anything is
+  written. Linked repositories fetch side by side, two at a time. A linked repository the machine cannot
+  read is left out, so only the nodes that need it are marked; the read
+  still answers. A `host:` Core is read in place, only inside the host's
+  approved roots (`core_view_location_outside_roots`).
+
+Each read ends with `project.core.view.publish` or `project.core.view.fail`,
+and one log line with its code, step, request id and sizes, never its input,
+answer or a local path.
+
+For a Git package with a local branch and remote-tracking upstream, the
+listing also gives `core_checkout` with `path`, `branch` and `upstream`.
+When the upstream's `project.yaml` names a results home that matches the
+Card's experiment-results repository and path, `results_home` gives the
+repository alias, path and branch. The results checkout supplies the branch
+when the settings omit it and the checkout has a current branch. These
+are local discovery fields. Discovery uses existing refs and carries out no fetch.
+For each present Git package, `core_view_diagnostics` reports the discovery
+outcomes with stable codes and reasons, including an unavailable upstream or
+an omitted results home.
+
+The installed package must be the release the card pins: an installed
+`<release>.postN` (the same content rebuilt) matches `<release>`. pb refuses
+by name otherwise:
+
+- `knowledge_platform_unsupported`: the package runs on macOS arm64 and Linux
+  x86_64 or aarch64 only;
+- `knowledge_not_installed`: the `pb-knowledge-base` package is not installed
+  with pb;
+- `knowledge_package_missing`, `knowledge_ui_missing`: an install whose package
+  folder or console is incomplete;
+- `knowledge_binary_missing`, `knowledge_binary_not_executable`: a program of
+  the package, named in `details.program`;
+- `knowledge_release_unknown`, `knowledge_release_unpinned`,
+  `knowledge_release_invalid`, `knowledge_release_mismatch`: the release
+  checks, the last with both versions;
+- `knowledge_location_invalid`, `knowledge_host_unknown`,
+  `knowledge_hosts_index_missing`: a location, or a keeper's host, refused
+  when it is set.
+
+## Project files from the knowledge package
+
+The project's files (its instructions, facts, environment and further files)
+can move from the card into the package's **project area**, the `project` node
+of its tree. The card's location names the package's **project root**: the folder
+holding `project.yaml` and `data/`. The knowledge, and with it the project
+area, is under `data/`, so every package path below (`wiki/project/…`,
+`ontology/product-tree/…`, the hosts index) is relative to
+`<location>/data/`, as the package's own model has it. `pb worker context` then writes the workspace's AGENTS.md (and a
+Claude Code workspace's CLAUDE.md) from the package:
+
+- **While the card lists any project files,** they make the block, as before.
+  A project with no package is unchanged.
+- **Once the card lists none and a `git:` location is set,** the block comes
+  from the package in this agent's clone. *Read first* holds
+  `wiki/project/instructions.md` and the pages the first section of that page
+  links. *Further files* holds every other page under `wiki/project/` and
+  every `SKILL.md` under `skills/*/project/`, each with its `summary`.
+- **When this agent cannot read the package** (`not_cloned`, `missing`,
+  `elsewhere`, a host or index state), the block is one line naming the
+  location and why. It never falls back to the card, because a moved card has
+  nothing left there.
+- **A package here without `wiki/project/instructions.md`** (a new project) gets
+  no block, as a project with no files at all.
+
+A `host:` location keeps its files on the card, and the card's rule applies to
+it: its package is readable on one machine only, and every other agent still
+needs the project's instructions.
+
+### Moving the card's files into the package
+
+`pb worker knowledge-migrate --project-ref <project>` moves them, in three
+steps; the card changes only in the last.
+
+1. **The plan** (no flag) maps each card file to its place in the package:
+   - the instructions file goes to `wiki/project/instructions.md`;
+   - the facts file is split into `wiki/project/facts/<subject>.md`, one page
+     per `##` section, with the text before the first section as `overview.md`;
+   - the environment file goes to `wiki/project/environment/overview.md`;
+   - the hosts index goes to `wiki/project/environment/hosts/hosts.yaml`, and
+     the host pages it names to `wiki/project/environment/<host>.md`;
+   - each further file goes to `wiki/project/<name>.md`, with its description
+     as the page's summary;
+   - the tree nodes are added under `project`.
+
+   Relative links follow their files. A link to a file in another
+   repository becomes `repo:<alias>/<path>`, and a link with a scheme
+   (`repo:`, `https:`) stays as written. The moved hosts index names each host
+   page from its new place. The plan refuses by name, writing nothing, when:
+   - the package's folder has uncommitted changes;
+   - a page already exists at a target;
+   - a listed file is missing from the clone;
+   - a file has no place in the package (a `SKILL.md` or another non-Markdown
+     file).
+
+   A `host:` location is refused with
+   `work_relay_knowledge_migration_host_location`: its project keeps the card's
+   files.
+2. **`--apply`** writes the pages on a new branch of the package's repository
+   and commits. The branch starts at the repository's merged branch
+   (`--merged-ref`, `origin/HEAD` by default, fetched first), and the command
+   refuses with `work_relay_knowledge_migration_base` unless the clone has
+   exactly that commit checked out. The pages are drafts, each with its source file and commit and
+   a dated note. The command prints the manifest, which records every source
+   line range and its target, and the push and pull-request commands. A
+   project's rulings stay quoted verbatim.
+3. **`--retire-card-files`,** once the change request has merged and been
+   fetched, checks that every page is on the merged branch and that the
+   hosts index resolves through the package. It then empties the card's files
+   list, and from then on agents read the package.
+
+   **Retire only when every host the project's agents work on runs a pb with
+   this support.** An older pb reads only the card, so its agents would lose
+   their project files and the hosts index. The coordinator checks that in the
+   client table first.
+
+To undo it, set the card's files back with `pb coordinate project.set_files`
+(the output lists them); the package pages stay, unused.
+
+## Experiments: results and hosts
+
+The knowledge package runs experiments and keeps their records: definitions,
+plans, the ledger, runs and receipts. Its settings live in its own
+`project.yaml`, and the board checks them against the card, copying nothing.
+
+- **Results:** `experiments.results: {repository, path, push}` names where each
+  finished run, plan and ledger entry is committed. On the card that is the
+  repository with role `experiment-results`; that role needs a path, so
+  several projects can share one repository. The card declares one.
+- **Hosts:** `experiments.hosts: [{host, ops_agent, provides, capacity}]` names
+  the experiment hosts. Each `host` must be in the project's hosts index, and
+  each `ops_agent` must be the stable name of a worker attending the project.
+
+`pb worker context` reports `experiments_state` and every mismatch in
+`experiments_refusals`, each named:
+- `work_relay_experiments_results_role_missing`: no card repository has the
+  `experiment-results` role;
+- `work_relay_experiments_results_mismatch`: the repository and path differ
+  from the card's;
+- `work_relay_experiments_hosts_index_missing`: there are hosts but no hosts
+  index;
+- `work_relay_experiments_host_unknown`: a host is not in the hosts index;
+- `work_relay_experiments_ops_agent_not_attending`: an ops agent does not
+  attend the project.
+
+A package with no experiment hosts (only experiments the built-in `workspace`
+runner prepares) needs no hosts index. The state is `unset`, `not_git`,
+`package_not_here`, `no_settings` or `no_experiments` when there is nothing to
+check here.
+
+
+## Experiments: requests to ops agents as board mail
+
+The package has no board identity, so the agent running an experiment carries
+its requests to the experiment hosts' ops agents. The board's mail kinds stay
+as they are: PROVISION, EXTEND and RELEASE go as a `request`, and READY,
+FAILED, EXTENDED, RELEASED and KEPT come back as a `reply` to it.
+
+- **Sending:** `pb worker experiment-relay --project-ref P --root RUN` lists
+  the run's open requests (`experiment provisions`) and mails each one to its
+  `to`, the ops agent's stable name:
+  - the subject is `PROVISION <experiment>/<fold>` (EXTEND and RELEASE add the
+    instance);
+  - the correlation id is the request's `correlation`;
+  - the request's JSON is attached whole.
+
+  Each request is sent once under the idempotency key `exp-<verb>-<correlation>`.
+  A request already sent is listed as `already_sent` and does not count
+  against the pass's 50 new sends, so a request still waiting, or a refused
+  one, never holds back the requests after it. Queuing is durable across a
+  stop: the receipt is written before the outbox row, so a retry after a crash
+  queues that same mail, not a second one. A request whose ops agent cannot be
+  reached (a retired or unlinked worker) is refused for that request alone,
+  with its code, and the pass goes on to the next one. A request whose last mail
+  the board refused waits before it is mailed again: 15 minutes, doubling up to
+  6 hours. It is listed as `held` and never takes the pass's budget.
+- **Answering (ops agent):** `pb worker experiment-reply --project-ref P
+  --message-ref <the request> --lease-id L --reply-file reply.json`. The file
+  is one JSON object: `{kind: ready, receipt}`, `{kind: failed|kept, reason}`
+  or `{kind: extended|released}`. Before anything is queued, the command
+  checks:
+  - that the leased mail is a `request` addressed to you, on its request's
+    correlation;
+  - the kind against the request's kind;
+  - that a `ready` receipt is one the package accepts: its instance, each
+    commit it was built from, and a location with a `url` or a `path`
+    relative to the experiment agent's workspaces folder (never absolute,
+    never through `..`);
+  - that nothing names a secret.
+
+  Then it replies to the request with the checked JSON attached and the
+  request's source ref in the payload (`experiment_request_ref`). The same
+  reply sent twice is one mail. A corrected reply, with different content, is
+  a new mail.
+- **Writing back:** with the leased reply, `pb worker experiment-relay
+  --project-ref P --root RUN --message-ref M --lease-id L`. Before the
+  attachment is read, the mail must be a `reply`, from the request's `to`, on
+  its correlation, and naming the source ref of the request this agent sent.
+  Then the reply is checked again and handed to the run
+  (`experiment provision <correlation> …`); you settle the lease. A
+  correlation the run already holds a reply for is skipped (`state: skipped`),
+  so the first reply the run accepts is kept. When the package itself fails,
+  times out or cannot start, that proves nothing about the reply: the relay
+  reads the reply the run stored for that request (only its exact record under
+  the request's plan, with the reply schema and a kind valid for it). If it is this reply, the
+  state is `written` (`reconciled: true`). If it is another one (a second valid
+  reply won), the state is `already_answered`. If there is none, the error
+  stands, the ops agent is told nothing, and the same lease can be written back
+  later. A reply refused at this step
+  draws one notice to the ops agent with the refusal's code. The request stays
+  open for a corrected reply.
+- **No secrets in requests or receipts.** A receipt names references only:
+  the host, the instance id, URLs, the path of a secret file the ops agent
+  keeps, and secret names. These are refused with
+  `work_relay_experiment_secret_in_receipt`:
+  - a field named `password`, `passwd`, `token`, `credential`, `secret`,
+    `bearer`, `api_key`, `apikey`, `access_key`, `secret_key` or `private_key`,
+    or ending `_password`, `_token`, `_credential` or `_secret`;
+  - a value holding a URL with a password (`scheme://user:pass@host`), also
+    inside a command or a note.
+
+  Nothing is sent or written. A reply refused at write-back draws one notice
+  to its sender naming the field paths.
+- **Diagnostics carry no untrusted values.** Refusals give a fixed code, this
+  agent's own values (the request's correlation and `to`) and sanitized field
+  paths. They never give a value from the reply, and never the `experiment`
+  program's output or arguments: a program failure names only the command and
+  its exit status, and a program that runs past 120 seconds is
+  `work_relay_experiment_program_timeout`.
+- **Every decision is logged and shown with the same code and reason.** The
+  command writes its own bounded log, `logs/experiment-relay.log` beside the
+  host config (rotated like `relay.log`, which only the relay process writes).
+  Each send pass entry under `refused` or `held` carries its `code` and a fixed
+  `reason`, logged as `experiment request refused|held code=…
+  step=experiment.send project=… worker=… correlation=… reason="…"`. Each
+  write-back outcome logs `experiment write-back <outcome> code=… step=…
+  project=… worker=… message=… correlation=… reason="…"`, and the answer
+  carries the same code and reason. A refusal raised before a write-back
+  decision (the sender binding, a malformed attachment) is logged as
+  `experiment write-back refused` with its code and fixed message. The codes:
+  `work_relay_experiment_reply_without_open_request` (skipped),
+  `work_relay_experiment_reply_reconciled_written` or
+  `work_relay_experiment_reply_already_answered` (reconciled),
+  `work_relay_experiment_reply_written`, or the refusal's own code, also when a
+  package failure leaves the lease for a later try. No receipt field, reply text
+  or program output is logged.
+
+Other refusals are named too:
+- `work_relay_experiment_reply_not_a_reply`: the mail is not a reply;
+- `work_relay_experiment_reply_sender_mismatch`: the sender is not the
+  request's `to`;
+- `work_relay_experiment_reply_request_mismatch`: the reply does not name the
+  request this agent sent;
+- `work_relay_experiment_reply_correlation_mismatch`: the reply names another
+  correlation;
+- `work_relay_experiment_reply_kind_invalid`: for example, `released` to a
+  PROVISION;
+- `work_relay_experiment_reply_invalid`: no JSON attachment, a receipt the
+  package would refuse (the field is named), or no reason;
+- `work_relay_experiment_request_invalid`: the request has an unknown schema or
+  kind, a malformed correlation or `to`, or is addressed to another agent;
+- `work_relay_experiment_program_failed`: the package's `experiment` program
+  exited with an error.
+
+**Running an experiment on a host** needs no new operation. The coordinator
+names or files an item and sends a `request` "run experiment E: plan <path>
+<sha256>" to an attending worker on a host that `experiments.hosts` lists.
+That worker reports on the item.
+
+The relay service will run the sending pass by itself, and wake the agent
+when its own run waits for it (W1067 PR c). Until then, run the sending pass
+by hand after each wait for a host.

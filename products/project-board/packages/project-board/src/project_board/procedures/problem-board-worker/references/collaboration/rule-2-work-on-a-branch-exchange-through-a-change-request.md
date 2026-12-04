@@ -84,8 +84,12 @@ exchanged as a change request against the integration ref.
   approves the source on the change request and in an item note,
   `Source approved: <repository> <head> .... Outstanding: <proof>.` It does not accept the item: on an
   operator-final item (`review_requirement.kind` operator) the service
-  refuses that, and on a `qualified` item an accept closes it as Done. So ask
-  the coordinator to make such an item operator-final (W414, 2026-09-30).
+  refuses that, and on a `qualified` item an accept closes it as Done. After
+  the verified deploy the coordinator routes the Review to an independent
+  verifier, which checks the live result and accepts with its evidence
+  (Always-On Rule 8). Ask the coordinator to make an item operator-final only
+  when the operator asked to check it themselves or it is a planning or policy
+  decision (W414, 2026-09-30; W1112, 2026-12-03).
   [Review](repo:app-ecosystem/products/project-board/docs/review.md#source-approval-and-closing)
   owns the rule.
 - **The merger the item's route names, or the coordinator when none is

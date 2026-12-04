@@ -51,4 +51,4 @@ def test_the_coordinator_and_the_reviewer_apply_it():
     assert "Never close such an item as done on source alone" in coordinator  # W853: "close", never "accept"
     collaboration = _words(PROCEDURES / "collaboration.md")
     assert "**A source verdict is not final acceptance.**" in collaboration
-    assert "ask the coordinator to make such an item operator-final" in collaboration
+    assert "Ask the coordinator to make an item operator-final only when the operator asked to check it themselves or it is a planning or policy decision" in collaboration

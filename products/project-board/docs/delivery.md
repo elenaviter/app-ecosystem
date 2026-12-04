@@ -37,6 +37,36 @@ wrong. The route itself is drawn in
 commands an agent runs are in the
 [delivery and recovery reference](../packages/project-board/src/project_board/procedures/problem-board-worker/references/delivery-and-recovery.md).
 
+
+## Managed worker mail
+
+Managed worker send, forward, and replay use the Board relay on the same host
+and across hosts. The outbox preserves the original send identity through a
+retry. The Board stores the logical envelope and immutable attachment
+references separately from the recipient's delivery attempt.
+
+A relay acknowledgement records local materialization. The addressed
+worker's current session settles handling separately. The worker's native
+session, the attempt, and any applicable role revision must still match when
+the board accepts the settlement. Use the original logical mail and
+work-level idempotency keys when retrying an operation that may have run
+before its acknowledgement arrived.
+
+A named message stays with the original worker address. If the addressed
+worker retires, Project Board tells the sender whether the relay had
+acknowledged the message and whether it has a handling result. The receipt
+asks the sender to resend the body when an older acknowledged control no
+longer holds it. A coordinator-addressed message goes to the current
+eligible holder or home coordinator. If no eligible worker remains, the
+board holds it and records a vacancy notice in the operator's inbox.
+
+The 14-day retention window starts on the original send. A later delivery
+attempt uses the same window. When unsettled mail expires, Project Board
+records its outcome for the sender before moving the envelope into the
+existing dated archive. Files remain in attachment custody. An original
+recipient may already have downloaded a copy before a role change or
+retirement, so downstream actions still require their own authority checks.
+
 ## A message has several separate states
 
 ```text
@@ -52,6 +82,63 @@ sender's machine accepted it
 No earlier state claims a later one. A relay that is online proves a
 transport process ran, not that a model saw a body. A notification says mail
 exists; receive returns it; settlement records that it was handled.
+
+## Trace the time before a Codex wake
+
+The supervised relay writes `Problem Board wake trace v1` JSON records through
+its existing rotating-log owner. This is observation only: it adds no quota,
+mailbox or native-queue reads and changes no eligibility rule, retry, timer,
+lease or reconciliation decision. A run with no log owner produces no trace;
+it does not open a fallback file or write synchronously to stderr.
+
+The records distinguish these boundaries:
+
+| Event | What it establishes |
+| --- | --- |
+| `control_received` | The relay is handling a control returned by its existing claim. `remote_created_at`, when supplied, is the control's creation time, not a separately measured sender acceptance. |
+| `mail_materialized` | The existing store call returned, on its existing store executor. `delivery_status=pending` says it wrote addressed mail; ignored statuses do not. The timestamp is after the complete store operation, not the exact instant of the inbox file write. |
+| `mail_replayed` | The store returned an existing idempotent receipt. This timestamp must not be counted as the original arrival. |
+| `quota_read_started` / `quota_read_finished` | A read the delivery path already required started/returned. A failure names an allowlisted code, including timeout. `quota_cache` distinguishes a cached error from a new read. Kind/source and the observation timestamp describe the existing decision evidence; no balance or account identifier is retained. |
+| `decision` | The notification pass reached an empty, detached, quiet, quota-error/hold, queue-withheld, eligible or coalesced branch. Eligibility is not native admission. |
+| `notify_lock` | The normal or beside-turn pass acquired its per-worker notification mutex after the recorded wait. Its `check_id` joins it to the check that followed acquisition. |
+| `queue_started` / `queue_finished` | The existing notifier was invoked and returned. `queued` means it reported admission. `admission_seen` is a failure-path marker and may be false on a successful submission. `unconfirmed` retains any such marker and submission tag. Earlier queue reconciliation is outside this interval. A start with no finish has an unknown outcome in this trace. |
+| `ack_observed` | A later notification check observed the existing wake receipt, with its original `recorded_at`. This can come from receive **or** a held window's wake-ack. It is not independent proof of body delivery, model entry or settlement. |
+| `check_finished` | The pass ended, failed or was cancelled. Within a check, `check_id` joins its quota, decision and queue records even across awaits. |
+
+Each record carries process identity, sequence, UTC observation time and a
+stable Codex worker address. References, wake IDs and submission IDs are
+SHA-256 correlation tags, not raw refs with titles. To join a known locator,
+hash its exact UTF-8 string. These tags are diagnostic locators, never
+authority or proof of delivery. At most eight message tags are included, with
+an omitted count. Payloads, bodies, subjects, paths, account emails,
+fingerprints, balances and native exception text are excluded.
+Decision tags describe the refs the check observed. `mailbox_read=false`
+means it used the existing queued-wake view; it did not read the full mailbox.
+
+Bounds are **2 KiB per record** including a formatter-prefix reserve, **64 KiB
+per minute per relay process**, and **256** retained repeat signatures.
+Unchanged decision, cache, receipt and check observations are sampled at most
+once per minute. A changed decision or pending count can be recorded sooner.
+Lock waits sample each role and duration range independently: under 1 second,
+1 to under 5, 5 to under 30, 30 to under 60, and 60 seconds or more. A routine
+acquisition cannot suppress a later sample in a longer range.
+Record construction has fixed field/reference limits and performs no I/O.
+The existing owner receives a non-blocking enqueue outside the observer's
+short state lock. It retains its own queue, rotation and loss limits; the new
+trace adds no thread, pending-write queue, timer, await or retry.
+
+`prior_losses` reports earlier budget, oversize, owner-refusal, construction
+and submission losses. A completion callback counts a failed or cancelled
+write receipt as `write_failed` for subsequent records, without copying the
+exception text or waiting for the writer. Pending writes and a stopped
+process's unwritten tail remain uncertain. Absence of a record never proves
+that a phase did not run. Sampling also means this is not an exhaustive
+per-poll ledger. Local mail sent directly outside the relay's control
+materializer has no new materialization record. For an exchange benchmark,
+correlate these records with the sender's acceptance, native queue/turn
+timestamps, matching receive and exact settlement receipts. Do not infer the
+whole pre-push cause from a slow-channel warning, a remote creation date or a
+missing log line alone.
 
 ## Delivery invariants
 
@@ -190,6 +277,33 @@ exists; receive returns it; settlement records that it was handled.
   assignment at the same ownership version, or the same mail under the same
   idempotency key from the same sender, is the same item.
 
+**A send is queued once, even across a crash.** Queuing remote mail writes a
+receipt and an outbox row. The receipt is written first, as "admitting", and
+holds the row. If the process stops before both are written, a retry under the
+same idempotency key finishes the same send instead of starting a second one:
+- the same row and the same source ref;
+- the row is published again only when the relay has not already taken it,
+  so a row it leased or sent is never put back;
+- then everything an ordinary send records: for a reply to the operator, the
+  record that lets the operator's message be settled, and the project event
+  (once, under an id of its own), and last the final receipt.
+
+Until it is finished, the send does not count as sent. A refusal still lets
+the same key send again. A relay that refuses the row releases the key while
+holding the outbox lock, and the send keeps that lock from publishing the row
+to writing its final receipt, so the receipt can never bring a released key
+back. Every retry first checks the row its key names. If it is refused or
+ignored (settlement may have stopped before releasing the key), the retry
+releases the key and sends anew, and that row is never published again.
+Otherwise different content is refused as a conflict before anything is
+published. The row's settled record decides even while a stale in-flight copy
+of it remains (a stop inside settlement), and releasing a key removes a receipt
+only when that receipt names the row being settled, so an old row settled late
+never releases a newer delivery under the same key. The outbox never puts a
+row with a settled record back on the wire: lease recovery, claiming, releasing
+a claim and retrying all look for the row's settled record first and remove a
+stale in-flight copy instead (W1087), so a sent row is never sent again.
+
 **A send names exactly one recipient.** `pb worker send --recipient` takes
 one value. Giving it twice with different values is refused before anything is
 sent, so mail is never addressed silently to the last name only (W974). To
@@ -295,6 +409,82 @@ the reader never acts on, and says so where it does.
   receiver reads it with the read command its receive prints, and the
   `sha256` there is the sender's. Do not split a file into a run of inline
   messages, and do not point a reader at a path on your own machine.
+
+### Model session evidence
+
+Run `pb worker listen` from the native session at start or resume. When the
+terminal runtime owns one native session and Project Board can match the
+session ID, the host saves the process and its start identity locally. The
+existing relay heartbeat samples that binding while the model is idle or
+working. Once a process exits or a different process takes its PID, the next
+observation clears the online state. An unreadable process, shared runtime
+without thread evidence, or legacy listener projects unknown.
+
+The Board keeps the newest observation for the enrolled session and expires
+it after three times the relay's scheduled cadence plus measured scheduling
+jitter. On a 60-second cadence, the window starts at 180 seconds plus jitter.
+A relay connection or a watch can still be current while the model session
+is unknown. The status describes observed presence. Ownership and mail
+settlement continue to use their own recorded evidence.
+
+## Transcription jobs: audio never enters a conversation (W1046, W1048)
+
+A recording is never conversation input and never reaches an agent. A web inbox
+recording goes to the transcription service, which returns the text to the page
+it came from; the person then sends text as ordinary mail, or does not. The
+end-to-end flow is in [Flows](flows.md), "A recording becomes text"; a Telegram
+voice note is not handled ([Telegram](telegram.md)). Operator, 2026-12-01: "we do not promote audio to conversation. i
+mean if audio is sent that is alwaus should result in the transcript response
+to a client from whre it came".
+
+Transcription runs in the relay, never in an agent session. The pb install
+brings the transcription programs (the `kdcube-speech` package). Transcribing
+is the machine's capability, with no role (W1086). It is on by default, and
+`pb host configure --transcribe off` switches it off on a machine (operator,
+2026-12-02: "transcription capability is on by default and can be off"). While
+it is on, the relay downloads the model (`large-v3-turbo`, about 1.6 GB) once
+in the background on its first connect, checking it by SHA-256, and publishes
+the `transcriber` capability on its channels (`transcriber-preparing` while the
+model downloads). On a machine short of disk, switch it off before its relay
+connects. For a recording,
+the board sends that worker a quiet `transcription_job_available` notice. The
+relay settles it itself, with no inbox file and no wake. It then claims the job
+(`transcriber.job.claim`), runs `speech` with a time limit from the lease's
+remaining seconds, and returns the outcome (`transcriber.job.result`). On every
+connect and reconnect, the relay drains each project the agent attends, so a
+notice missed while offline is covered without polling. Switched off, the relay
+publishes nothing, drains nothing, and refuses a notice as `switched_off`. One job runs
+at a time per machine. The recording's short-lived link reaches only `speech`,
+on its stdin. A job that ended elsewhere (`work_transcriber_dispatch_mismatch`)
+is dropped, with no retry. The notice never reaches an inbox. While the machine
+cannot transcribe (an unsupported platform, a missing program, or a failed
+download), the relay refuses the notice with the reason and runs nothing. The
+board ends that dispatch at once, and the service re-admits the recording over
+its other providers. A notice no machine claims within the board's claim window
+ends the same way.
+
+A claimed machine returning no transcript—whether it could not start, timed
+out or failed during speech—also lets the same job try the next provider.
+In-house is normally next, then configured paid execution. The job can still
+fail when no remaining provider is available; recording again is not required
+merely because one machine failed.
+
+Text delivery is separate from the machine's result. The requesting page gets
+a state-only event; `transcribe_get` and `transcribe_open` expose status, while
+`transcribe_take` atomically returns completed text and marks it taken. A
+caller-generated `take_id` binds retries of that take. The text belongs to its
+originating conversation, becomes ordinary unsent draft text after insertion,
+and is sent as Board mail only when the person chooses Send. The remaining
+lost-reply/reload limit is described in [Flows](flows.md#a-recording-becomes-text).
+No transcription-specific role, Card operation or Control Card capability
+selects a machine; its existing authenticated channel still requires the
+owner's live Card and the dispatch's own-machine, lease and token checks.
+
+The chosen project-wide **Voice input: on/off** control belongs in the
+existing Project dialog's Voice section; its UI is being added. This differs
+from the existing per-machine `pb host configure --transcribe off` switch.
+Neither the documented control nor a ready relay is a receipt of a successful
+recording-to-page test on every deployment.
 
 ## What the board does not do
 
@@ -676,11 +866,12 @@ attachments still use the normal leased read. Original creation time,
 transport expiry and lease expiry are different facts. A task deadline not
 supplied structurally is unknown until the worker reads its prose.
 
-Read current work items and assignments. Send the current coordinator one
-consolidated census with correlation `return-reconciliation:<episode_id>`.
-The client binds the request to the exact project, inventory and fresh
-coordinator identity/revision through the governed `project.coordinator.get`
-read. This binding applies to the returning worker's `send --kind request`;
+Read current work items and assignments. Send one consolidated census with
+`--recipient coordinator` and correlation `return-reconciliation:<episode_id>`.
+The client resolves the role for the episode binding through a fresh governed
+`project.coordinator.get` read. The Board routes the mail by role, and the
+checkpoint still checks the exact project, inventory and holder revision.
+This binding applies to the returning worker's `send --kind request`;
 the coordinator sends an ordinary `--kind reply` with the same correlation and
 the census request's exact local `--reply-to`. For a request routed from another
 host, the client resolves that local ref to the sender's source ref using the

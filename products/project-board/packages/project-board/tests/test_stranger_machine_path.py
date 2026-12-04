@@ -134,12 +134,12 @@ def test_first_run_has_one_session_set_up_and_enroll_and_finds_pb():
     first_run = " ".join((source_package_path() / "references" / "first-run.md").read_text(encoding="utf-8").split())
     for piece in (
         "## One Session Sets Up, Then Becomes The Worker",
-        # The same words as the README and the board's Connect a machine panel.
+        # The same words as the README and the board's Set up on a machine dialog.
         'ALIAS=<name>@<machine>',
         'tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS \'$HOME/.claude-accounts/$ACCOUNT\' && cd ~/.kdcube/pb/workspaces/$ALIAS && env CLAUDE_CONFIG_DIR=\'$HOME/.claude-accounts/$ACCOUNT\' claude --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"',
         'tmux attach -t "$ALIAS"',
         "Edit only the ALIAS and ACCOUNT lines, for example ana@mint and ana@example.com. Use letters, digits, '-' and '@' in ALIAS: tmux does not allow '.' and ':' in a session name.",
-        "Help me set up Project Board on this machine, then enroll this session as a Project Board worker with alias <name>@<machine>",
+        "Check this machine's Project Board setup, reuse what is there and set up only what is missing, then enroll this session as a Project Board worker with alias <name>@<machine>",
         "whatever session enrolls becomes the worker",
         "**A session started without that line**",
         '"Read outside the working directories"',
@@ -150,7 +150,7 @@ def test_first_run_has_one_session_set_up_and_enroll_and_finds_pb():
         "stand alone at the end of your reply",
         "source versions",
         'Do not ask the person for "the approved version"',
-        "**Connect a machine** in the board's top bar",
+        "**Set up on a machine** in the board's top bar",
         "as this machine reaches it",
         "`work_setup_endpoint_not_board`",
         "`work_setup_endpoint_unreachable`",
@@ -167,5 +167,5 @@ def test_connect_a_machine_is_named_where_it_is_the_boards_top_bar():
     readme = " ".join((package / "README.md").read_text(encoding="utf-8").split())
     first_run = " ".join((source_package_path() / "references" / "first-run.md").read_text(encoding="utf-8").split())
     for text in (readme, first_run, endpoint_check.WHERE_TO_COPY):
-        assert "Connect a machine" in text and "top bar" in text
-        assert "Project dialog" not in text.split("Connect a machine", 1)[1][:80]
+        assert "Set up on a machine" in text and "top bar" in text
+        assert "Project dialog" not in text.split("Set up on a machine", 1)[1][:80]

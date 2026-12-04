@@ -23,6 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from project_board.contract.portable_refs import parse_repository_ref
 from project_board.client import relay
 from project_board.contract.errors import DomainError
 from test_workspace_clone_journal import HOME, ENTRY, PROJECT, host  # noqa: F401  (fixture)
@@ -166,7 +167,7 @@ def test_stamps_of_a_symlink_free_tree_equal_the_resolving_ones(host):
     [(_, source)] = sources.items()
     home = host["workers"]["current"]["workspace"] / "journals" / HOME
     files = []
-    for path in workspace._journal_paths(home):
+    for path in workspace._journal_paths(home, parse_repository_ref(source["journal_home_ref"])):
         assert home in path.resolve().parents
         metadata = path.stat()
         files.append((path.relative_to(home).as_posix(), metadata.st_size,

@@ -189,6 +189,7 @@ async def build_managed_card_selection_update(
     invocation_modes: Mapping[str, Any] | None = None, grantor_proof: str | None = None,
     grantor_edit: Mapping[str, Any] | None = None, load_live: Any = None,
     account_scope_policy: str | None = None, governed_resources: Any = None,
+    validation_now: int | None = None,
 ) -> dict[str, Any]:
     """One exact P or agent-Card update from a host-authorized selection, without a write (W723: and its acceptance).
 
@@ -243,7 +244,7 @@ async def build_managed_card_selection_update(
         grantor_bound = {"governed": tuple(sorted(set(governed_resources))) if governed_resources else listed,
                          "authority": _verified_owner_authority(
                              host, original, grantor_proof, edit=grantor_edit or {}, actor_subject=actor_subject,
-                             request_id=request_id, now=now)}
+                             request_id=request_id, now=now if validation_now is None else validation_now)}
     elif kind == "project_control" and governed_resources:
         # W941: the managing application names the resources its delegable grants bound (its own); every
         # other resource of the Control is bounded by the saver's own proven authority, refused without it.
@@ -253,7 +254,7 @@ async def build_managed_card_selection_update(
         grantor_bound = {"governed": tuple(sorted(set(governed_resources))),
                          "authority": _verified_saver_authority(
                              host, original, grantor_proof, edit=grantor_edit or {}, actor_subject=actor_subject,
-                             request_id=request_id, now=now)}
+                             request_id=request_id, now=now if validation_now is None else validation_now)}
     elif grantor_proof is not None or governed_resources:
         raise _refuse("card_plan_selection_invalid")
     catalog_config = await host._catalog_config(active, owner_subject=original.grantor_subject)

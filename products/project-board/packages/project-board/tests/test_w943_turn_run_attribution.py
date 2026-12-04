@@ -57,7 +57,8 @@ def test_outbox_sends_and_uploads_are_timed_on_the_current_turn(monkeypatch) -> 
     adapter = object.__new__(relay.ProblemBoardHostRelayAdapter)
     adapter.client = Board()
 
-    async def upload(files):
+    async def upload(files, client=None, *, project_ref=""):
+        assert project_ref == ""
         await asyncio.sleep(0.02)
         return ["ref"]
 
@@ -65,8 +66,8 @@ def test_outbox_sends_and_uploads_are_timed_on_the_current_turn(monkeypatch) -> 
 
     async def turn_body():
         turn = accounting.begin_turn("w1")
-        assert await adapter._outbox_action(object_ref="x", action="note", payload={}) == {"ok": True}
-        assert await adapter._outbox_upload(["f"]) == ["ref"]
+        assert await adapter._outbox_action({}, object_ref="x", action="note", payload={}) == {"ok": True}
+        assert await adapter._outbox_upload({}, ["f"]) == ["ref"]
         return accounting.end_turn(turn, "failed", code="fixture")
 
     summary = asyncio.run(turn_body())
@@ -90,7 +91,7 @@ def test_a_failed_send_is_still_counted() -> None:
     async def turn_body():
         turn = accounting.begin_turn("w1")
         try:
-            await adapter._outbox_action(object_ref="x", action="note", payload={})
+            await adapter._outbox_action({}, object_ref="x", action="note", payload={})
         except RuntimeError:
             pass
         return accounting.end_turn(turn, "failed", code="transport")

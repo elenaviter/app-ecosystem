@@ -75,6 +75,24 @@ class ChannelStatusBook:
             record["last_success_at"] = now
         self._changed = True
 
+    def note_project_cards_unavailable(self, name: str, project_refs: list[str]) -> None:
+        """W1116: the further projects whose own Card is not connected now (sorted refs; empty when all are)."""
+
+        refs = sorted(str(ref) for ref in project_refs if str(ref or ""))
+        record = self._channels.setdefault(name, {})
+        if record.get("project_cards_unavailable", []) != refs:
+            record["project_cards_unavailable"] = refs
+            self._changed = True
+
+    def note_projects_refused(self, name: str, project_refs: list[str]) -> None:
+        """W1140: the projects whose calls the board refuses for this agent's Card now (sorted refs)."""
+
+        refs = sorted(str(ref) for ref in project_refs if str(ref or ""))
+        record = self._channels.setdefault(name, {})
+        if record.get("projects_refused", []) != refs:
+            record["projects_refused"] = refs
+            self._changed = True
+
     def forget(self, name: str) -> None:
         if self._channels.pop(name, None) is not None:
             self._changed = True
@@ -98,6 +116,8 @@ class ChannelStatusBook:
                     "last_turn_at": _iso(record.get("last_turn_at")),
                     "last_outcome": str(record.get("last_outcome") or ""),
                     "last_code": str(record.get("last_code") or ""),
+                    "project_cards_unavailable": list(record.get("project_cards_unavailable") or []),
+                    "projects_refused": list(record.get("projects_refused") or []),
                 }
                 for name, record in sorted(self._channels.items())
             },

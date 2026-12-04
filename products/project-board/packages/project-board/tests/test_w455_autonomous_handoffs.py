@@ -223,7 +223,7 @@ def test_each_actor_hands_on_along_the_route_including_to_the_operator() -> None
     """Operator, 2026-10-03: workers assign along the concluded route, the operator included."""
     collaboration = _words("references/collaboration.md")
     assert "hands the item to the next actor the route names itself, the operator included" in collaboration
-    assert "When the next action is the operator's (a test, a decision, an approval, a choice of behaviour), assign the item to the operator yourself, without waiting for the coordinator" in collaboration
+    assert "When the next action is the operator's (a planning or policy decision, a choice of behaviour, new cost, or a check they asked for; Rule 11), assign the item to the operator yourself, without waiting for the coordinator" in collaboration
 
 
 def test_the_skill_names_the_always_on_rules_the_workspace_keeps() -> None:
@@ -252,9 +252,57 @@ def test_the_skill_names_the_always_on_rules_the_workspace_keeps() -> None:
         "names its exact head, tree and evidence",
         "quoted verbatim with its reference",
         "Never print, export or pass a credential",
+        "Never involve the operator to run or release your work",
+        "The operator plans; the team finishes.",
     ):
         assert requirement in section, requirement
 
+
+def test_no_place_sends_the_operator_to_an_agent_terminal() -> None:
+    """Operator, 2026-12-03: "but this never, never should be expected"; "make sure this is in board skills"."""
+    skill = _words("SKILL.md")
+    assert "never an attach to a session you started (Always-On Rule 7)" in skill
+    assert "Never edit your own permission rules or safety controls to get past a refusal" in skill
+    assert "the person types it into the prompt you started" not in skill
+    coordinator = _words("references/coordinator/what-the-coordinator-is-for.md")
+    assert "Never route the operator into an agent's terminal" in coordinator
+    handover = _words("references/coordinator/hand-the-coordinator-role-over-and-take-it-back.md")
+    assert "ask the operator to run" not in handover
+    assert "never by sending them to a terminal (Always-On Rule 7)" in handover
+
+
+
+def test_the_team_carries_approved_work_to_completion() -> None:
+    """Operator, 2026-12-03 (W1112): "that ruling is the board essence"; "its a genreal direction of board"."""
+    skill = _words("SKILL.md")
+    assert "executed work is accepted by independent review and verification, and goes to the person only when they asked to check it themselves" in skill
+    # Operator, 2026-12-03: soft guidance for cross-project messages, not an Always-On Rule.
+    assert "it names no agent of your project and plans none of theirs" not in skill
+    neighbours = _words("references/neighbour-projects.md")
+    assert "## Write a cross-project message about the matter" in neighbours
+    assert "Name only an agent that attends both projects" in neighbours
+    assert "by its `host_id` from the projects' hosts lists" in neighbours
+    assert "\"this is soft message which must be included in the board skill, about cross-project collaboration\"" in neighbours
+    rule2 = _words("references/collaboration/rule-2-work-on-a-branch-exchange-through-a-change-request.md")
+    assert "So ask the coordinator to make such an item operator-final (W414" not in rule2
+    assert "the coordinator routes the Review to an independent verifier" in rule2
+    rule6 = _words("references/collaboration/rule-6-your-visible-state-says-where-you-are-and-what-you-ar.md")
+    assert "(a test, a decision, an approval, a choice of behaviour)" not in rule6
+    index = _words("references/collaboration.md")
+    assert "for a test, a decision, an approval, a choice or an acceptance" not in index
+    rule11 = _words("references/collaboration/rule-11-the-operator-is-asked-on-the-board-and-on-telegram-w.md")
+    assert "for a test, a decision, an approval, a choice or an acceptance" not in rule11
+    assert "Executed work is not one of these" in rule11
+    assert "a finished change the operator asked to check themselves" in rule11
+    accept = _words("references/coordinator/accept-return-cancel.md")
+    assert "is accepted on an independent verifier's PASS against its acceptance lines" in accept
+    assert "An item is operator-final only when the operator asked to check it themselves" in accept
+    assert "whenever `review.look_at` or `review.could_not_verify` needs a person's browser or account" not in accept
+    assert "**an independent verifier**, an agent that did not do the work" in accept
+    assert "that is a request for proof, not an operator review" in accept
+    review_doc = " ".join((Path(__file__).resolve().parents[3] / "docs" / "review.md").read_text(encoding="utf-8").split())
+    assert "An item whose acceptance needs a deploy, a live test or the operator's proof is **operator-final**" not in review_doc
+    assert "An item is **operator-final** only when the operator asked to check it themselves" in review_doc
 
 def test_older_directives_agree_with_the_route_split() -> None:
     """Infra review return, 13:16Z: Rule 2 and round-2 items 7 and 8 named the coordinator for every step."""
@@ -281,7 +329,7 @@ def test_a_window_retries_only_available_workers() -> None:
 def test_an_operator_request_says_how_to_report_respects_refusals_and_is_not_repeated() -> None:
     """Root GO 13:24Z with the operator instruction: acceptance included, report path, permission caps, no duplicates."""
     rule = _section("references/collaboration.md", "## Rule 11.")
-    assert "a test, a decision, an approval, a choice or an acceptance" in rule
+    assert "needs them only for what only they can give: a planning decision (scope, behaviour, policy), new cost, an irreversible step beyond the approved plan, or something only they can do" in rule
     assert "and how to report the result with the controls the person has (below)" in rule
     assert "When the routing or the message is refused, never work around the permission" in rule
     assert "report the refused action, its code and who can clear it" in rule

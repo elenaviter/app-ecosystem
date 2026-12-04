@@ -1461,7 +1461,10 @@ usage policy.
 #### An agent Card under a project
 
 An agent attending a project has its Card bound under the project's Control
-P, and a Save is made by the project's own Card transaction. Its bound is
+P, and a Save is made by the project's own Card transaction. An agent attending
+several projects of its owner has a further Card for each project after its
+first, scoped to that project ([card transactions](card-transactions.md),
+"An agent's further projects"). Its bound is
 split by resource:
 
 - **What the project governs** (the resources P lists) is bounded by the

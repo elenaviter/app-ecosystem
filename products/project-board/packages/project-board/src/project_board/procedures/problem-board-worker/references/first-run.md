@@ -30,7 +30,24 @@ again after each step, because each step changes what the next one is.
 ## One Session Sets Up, Then Becomes The Worker
 
 The person starts this session as the worker from the words the README and
-the board's **Connect a machine** panel give them. At the machine, a terminal tab is enough: the agent runs while the tab stays open. Over ssh, use tmux, so the agent keeps running when the connection drops.
+the board's **Set up on a machine** dialog give them. The same words, and what
+the person and the agent each do, have one home: the Mind package's wiki page `knowledge:wiki:board/agents-and-machines/connect-an-agent-on-a-machine` (in the installed client, `pb_project_core/package/data/wiki/board/agents-and-machines/connect-an-agent-on-a-machine.md`; on the board, PM Center, Project Knowledge, package scope). At the machine, a terminal tab is enough: the agent runs while the tab stays open. Over ssh, use tmux, so the agent keeps running when the connection drops.
+
+**Probe first, reuse what exists** (W1139; the operator, 4 Dec 2026: "why it
+ever may want to set it up again? it should have been make a proba and if
+something exist simply use it!"). `pb status` names the profile in use
+(`target`) and whether its relay runs. When this board is already a profile on
+the machine with a running relay, never run `pb setup` or `pb relay-service
+install` again: go straight to enrolling this session, which `next` names. A
+machine with more than one profile lists them in the `work_profile_unknown`
+answer to `pb status --profile <any name>`; run this session with
+`PB_PROFILE=<name>` for this board's. Ask the person only when two existing
+profiles could both be this board, and name them.
+
+**What the person does, and what the board and the agent then do by themselves,**
+is the wiki page's, not this procedure's: give it from there. Until the installed
+package carries that page, use the words of the board's **Set up on a machine**
+dialog. The operator, 4 Dec 2026: "why i am as a user mus tdo anything? no i dont".
 
 At the machine: a terminal tab
 
@@ -49,9 +66,10 @@ tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '$HOME/
 tmux attach -t "$ALIAS"
 ```
 
-and says "Use the problem-board-worker skill. Help me set up Project Board on
-this machine, then enroll this session as a Project Board worker with alias
-<name>@<machine>", with the same name as in ALIAS. Edit only the ALIAS and
+and says "Use the problem-board-worker skill. Check this machine's Project
+Board setup, reuse what is there and set up only what is missing, then enroll
+this session as a Project Board worker with alias <name>@<machine>", with the
+same name as in ALIAS. Edit only the ALIAS and
 ACCOUNT lines, for example ana@mint and ana@example.com. Use letters, digits,
 '-' and '@' in ALIAS: tmux does not allow '.' and ':' in a session name. ACCOUNT is the Claude
 account the agent works under: its folder `~/.claude-accounts/<email>` holds
@@ -252,7 +270,7 @@ that carries messages between the agents here and that server.
 
 When `next.step` is `configure_target`:
 
-1. Ask for the endpoint only. It comes from **Connect a machine** in the
+1. Ask for the endpoint only. It comes from **Set up on a machine** in the
    board's top bar in the Project Board web app (it needs no project), filled
    in and copyable: ask them to copy it. Without the panel, ask for the
    endpoint URL, the address ending in `/public/mcp/problem_board`, as this
@@ -341,18 +359,18 @@ work with.
 
 ## Part 2: Connect To A Project
 
-Part 2 of the board's **Connect a machine** panel, **Connect to a project**,
-runs per machine and project, and the person can reopen it from the project.
-Its steps, word for word as the panel shows them:
+Part 2 of the board's **Set up on a machine** dialog, **Connect to a
+project**, is the person's choice on the board, not instructions to you. Its
+steps, word for word as the dialog shows them:
 
 1. **Pick the project**
 2. **Add the agent**
-3. **Your GitHub key for this project**: "Your agents push and open pull requests under your GitHub key, linked on your My Card for this project in Connection Hub." It comes before the sentence, so the setup clones over HTTPS with the key and makes no deploy key it does not need.
-4. **Say to your agent**: "Use the problem-board-worker skill. Set up this project's repositories on this machine."
-5. **Add this machine's keys on GitHub** (fallback, "Needed only for a repository your GitHub key does not reach yet."): "For each repository this machine cannot reach yet, your agent shows a page, a title and a key. Open the page, choose Add deploy key, enter the title, paste the key, tick Allow write access, and choose Add key."
-6. **Tell your agent the keys are added**: "Your agent runs the setup again: it clones what it can now reach, and each repository shows as reachable here."
+3. **What you will see**: "The board tells your agent it was added, and the agent connects the project's repositories on this machine by itself. Each repository shows below as the agent reports it."
 
-When the person says step 3's sentence, or you are added to a project, run:
+The person says nothing to you for this (the operator, 4 Dec 2026: "my only
+action is to start it and send it invite prompt and get the authorization link
+from it and run it in borwser. the rest must happen automatically (nad it
+does)."). When the board tells you that you were added to a project, run:
 
 ```bash
 pb worker connect-project --format brief
@@ -381,30 +399,21 @@ things, each refused by name when missing:
 - the repository is on the project card (`repository_not_on_card`) and the
   GitHub App is installed on it (the My Card coverage names the link).
 
-Tell your owner the refusal's words. Until the key answers, deploy keys are
-the fallback:
+Tell your owner the refusal's words. **There is no fallback** (W1098; the
+operator, 2 Dec 2026, on the deploy-key fallback: "ohh yes remove that
+backdoor"): no deploy key, SSH route or other credential stands in for the
+key, even when this machine's SSH would reach the repository.
 
-- `reachable`: this machine reaches it; it is cloned, or fetched and
-  fast-forwarded. A repository this machine already reaches gets no key.
-- `needs_key`: a GitHub repository this machine does not reach yet. The
-  command made this machine's deploy key and its `github-<alias>` SSH block,
-  as add-a-worker-host step 7 makes them, or reused the ones another agent of
-  this Linux user made. Show the person each entry of `grants[]` exactly:
-
-  ```text
-  Page: <page>
-  Title: <title>                  # "<host-id> agents"
-  Allow write access: yes
-  Key: <key>
-  ```
-
-  with the panel's step 4 sentence. When they say the keys are added, run the
-  command again.
+- `reachable`: cloned over HTTPS with the key, or fetched and fast-forwarded.
+- `needs_github_grant`: a GitHub repository this project's key does not serve
+  yet. Nothing is cloned. Its `reason` is the grant step, with the key's own
+  answer: tell the person that one step, in one line (the dialog then shows
+  the key step under the repository). When they say it is granted, run the
+  command again. An old SSH clone is reported the same way
+  (`origin: ssh_not_used`), left as it is and never fetched or pushed over SSH.
 - `unreachable`: with its reason. A local repository (a folder path or
   `file://`) whose folder is not on this machine reads "local to another
-  machine"; a key or SSH block that differs from what the command would make
-  is named with its path and never overwritten; a remote that is not on
-  GitHub needs the operator's access.
+  machine"; a remote that is not on GitHub needs the operator's access.
 - `left_unchanged`: the folder holds another repository, uncommitted work, or
   a history that does not fast-forward. Nothing is forced; tell the
   coordinator.
@@ -418,7 +427,7 @@ profile).
 
 It then sets the project's commit identity in each clone and reports the
 workspace, so the panel shows each repository as reachable, or "not reachable
-yet" with the reason ("needs this machine's deploy key"). Each GitHub
+yet" with the reason ("needs this project's GitHub grant"). Each GitHub
 repository also says whether you can open pull requests there
 (`pull_requests`): `ready`, `missing` with the reason, or `not_applicable`.
 With your owner's key it reads `ready` via `pb worker gh`. When it is
@@ -453,6 +462,12 @@ Until then `pb coordinate`
 refuses at once with `work_coordinate_channel_reconnecting`. Why: a worker
 that cannot reach the board should learn that at once, not after a 90-second
 deadline behind "the relay did not claim the operation".
+
+When the channel shows `pending_authorization` but the agent is authorized,
+attends at least one project and has no credential refusal on record,
+`next.step` is `wait_for_recheck` with no command: the relay checks that Card
+again by itself within a minute. Say so in one sentence and wait; never run an
+authorize for it (W1140).
 
 ## `session_attending`
 

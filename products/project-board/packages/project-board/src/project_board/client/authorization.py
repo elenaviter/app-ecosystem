@@ -2,14 +2,26 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping
+from dataclasses import replace
+import logging
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 from ..contract.errors import PERMANENT_CREDENTIAL_CODES, DomainError
 from ..contract.runtime_account import normalize_runtime_account
 from .credential_refusal import RECONNECT_CODES, requires_browser_reconnect as _requires_browser_reconnect
-from .host_config import HostRelayConfig, WorkerChannelConfig
+from .agent_session import project_profile_name
+from .host_config import (
+    MAX_PROJECT_PROFILES,
+    HostRelayConfig,
+    WorkerChannelConfig,
+    remove_worker_project_profile,
+    set_worker_project_profile,
+)
+from ..contract.worker_identity import WorkerSessionIdentity
 from .runtime_account import read_runtime_account
+
+logger = logging.getLogger("project_board.relay.project_profiles")
 
 
 PROFILE_METADATA_ABSENT = "profile_metadata_absent"
@@ -22,15 +34,18 @@ def _worker_client_name(
     channel: WorkerChannelConfig,
     *,
     coordinator: bool = False,
+    project_ref: str = "",
 ) -> str:
     # W304 finding 22: a Card's title leads with who it is (the alias), not
     # with the tool that registered it; the session id stays, for the exact
     # address.
     role = "coordinator" if coordinator else "worker"
     session = f"{channel.runtime_kind}:{channel.runtime_session_id}"
+    # W1060: a further project's Card names its project, so the owner consents to exactly it.
+    project = f" · {project_ref}" if project_ref else ""
     if channel.worker_alias:
-        return f"{channel.worker_alias} · Problem Board {role} · {session}"
-    return f"Problem Board {role} · {session}"
+        return f"{channel.worker_alias} · Problem Board {role}{project} · {session}"
+    return f"Problem Board {role}{project} · {session}"
 
 
 def _worker_client_metadata(
@@ -39,6 +54,7 @@ def _worker_client_metadata(
     *,
     coordinator: bool = False,
     runtime_account: Mapping[str, Any] | None = None,
+    project_ref: str = "",
 ) -> dict[str, Any]:
     """Public correlation facts asserted by this enrolled worker.
 
@@ -62,6 +78,8 @@ def _worker_client_metadata(
             "coordinator" if coordinator else "worker"
         ),
     }
+    if project_ref:
+        metadata["kdcube_project_ref"] = project_ref
     account = normalize_runtime_account(runtime_account)
     if account:
         metadata["kdcube_agent_account"] = account
@@ -203,7 +221,7 @@ def authorization_command(
 def _matching_channel(
     config: HostRelayConfig, profile_name: str
 ) -> WorkerChannelConfig:
-    matches = [channel for channel in config.workers if channel.profile == profile_name]
+    matches = [channel for channel in config.workers if profile_name in channel.all_profiles()]
     if len(matches) != 1:
         raise DomainError(
             "work_relay_authorization_profile_not_enrolled",
@@ -373,8 +391,336 @@ async def authorize_worker_profile(
     device: bool = False,
     replace_card: bool = False,
     coordinator: bool = False,
+    project_ref: str = "",
+    forget: bool = False,
+    device_presenter: Any = None,
+    card_link_id: str = "",
+    before_card_ready: Any = None,
+    own_card_call: Any = None,
+    new_card_call: Any = None,
 ) -> dict[str, Any]:
-    """Authorize one enrolled channel from the user's interactive desktop."""
+    """Authorize one enrolled channel from the user's interactive desktop.
+
+    W1060: with ``project_ref`` it authorizes this session's own Card for that
+    further project: a new Card under its own profile, which the owner consents
+    to on their device, recorded on the channel once the consent succeeds.
+    """
+
+    project = str(project_ref or "").strip()
+    if forget and not project:
+        raise DomainError(
+            "work_relay_project_profile_forget_arguments",
+            "--forget names the project left: pass --project-ref.",
+            status=400,
+        )
+    if not project:
+        return await _authorize_worker_profile(
+            config_path, profile_name=profile_name, wait_seconds=wait_seconds, no_open=no_open,
+            callback_port=callback_port, device=device, replace_card=replace_card, coordinator=coordinator)
+    if coordinator:
+        raise DomainError(
+            "work_relay_project_profile_coordinator",
+            "A coordinator attends only its own project, so it never takes a Card for another one.",
+            status=409,
+        )
+    path = Path(config_path).expanduser().resolve()
+    config = HostRelayConfig.load(path)
+    channel = _matching_channel(config, profile_name)
+    identity = WorkerSessionIdentity.create(channel.runtime_kind, channel.runtime_session_id)
+    if forget:
+        # W1060 R1: a left project's profile frees its slot; nothing is asked of the owner.
+        _updated, removed = remove_worker_project_profile(path, identity=identity, project_ref=project)
+        return {"project_ref": project, "forgotten_profile": removed,
+                "rule": "Forgotten: this agent may take another further project." if removed
+                else "This agent kept no profile for that project; nothing changed."}
+    project_profile = channel.project_profiles.get(project) or project_profile_name(
+        identity, config.profile_scope, project)
+    if project not in channel.project_profiles and len(channel.project_profiles) >= MAX_PROJECT_PROFILES:
+        # Before the owner is asked: a consent the channel cannot record would be wasted.
+        raise DomainError(
+            "work_relay_project_profile_limit",
+            "An agent attends at most 3 projects: its first on its own Card and two more on Cards of their own.",
+            status=409,
+            details={"projects": sorted(channel.project_profiles)},
+        )
+    if card_link_id and project in channel.project_profiles and project in channel.project_profiles_attended:
+        # W1140 (4 Dec, a shared agent lost its KDCube Card): a link takes its consent under the project's own profile
+        # with replace_card, so a link for a project this channel already holds a Card for would replace the Card the
+        # board binds there, and a later discard of the link would leave the project with none. Refused before any
+        # consent; the owner unlinks the project first, which ends the bound Card through its Card transaction. A
+        # recorded project the board does not show attended (a confirmed link it then cancelled) still takes a fresh
+        # consent.
+        raise DomainError(
+            "work_relay_card_link_project_held",
+            "This agent already holds its own Card for that project here; a card link never replaces it. Unlink the "
+            "agent from the project first, then add it again.",
+            status=409,
+            details={"project_ref": project, "profile": project_profile, "step": "card_link"},
+        )
+    # W1083 (review P1): a board-driven link always takes a fresh consent, so a Card left by an earlier link
+    # (cancelled, expired or closed, confirmed or not) is never reused without the owner's approval. The board
+    # opens a card link only for a project the agent does not attend, so no attached Card is replaced.
+    fresh = bool(card_link_id)
+    result = await _authorize_worker_profile(
+        path, profile_name=project_profile, wait_seconds=wait_seconds, no_open=no_open,
+        callback_port=callback_port, device=device, replace_card=replace_card or fresh,
+        channel=channel, project_ref=project, device_presenter=device_presenter)
+    if before_card_ready is not None:
+        # W1083 (review P1): the board accepts card_ready only once it holds this link's prompt.
+        await before_card_ready()
+    # W1060 R3: the relay opens a project's connection only for a recorded profile, so
+    # the profile is recorded once the board confirmed the Card. A refusal keeps the
+    # consent in Connection Hub: the same command retries without asking the owner again.
+    confirmed = await _confirm_project_card(config, channel, project, project_profile, card_link_id=card_link_id,
+                                            own_card_call=own_card_call, new_card_call=new_card_call)
+    set_worker_project_profile(path, identity=identity, project_ref=project, profile=project_profile)
+    return {**result, "project_ref": project, "project_profile": project_profile, "project_card": confirmed}
+
+
+# W1070/W1071: the board learns a further project's Card in two calls, so it can see
+# that one session holds both Cards. card_ready goes with the new Card and returns a
+# one-time nonce; card_confirm goes with the agent's own Card and presents it.
+CARD_READY_ACTION = "project.worker.card_ready"
+CARD_CONFIRM_ACTION = "project.worker.card_confirm"
+
+
+def _answer_value(answer: Any, key: str, depth: int = 0) -> Any:
+    if not isinstance(answer, Mapping) or depth > 4:
+        return None
+    if key in answer:
+        return answer[key]
+    for value in answer.values():
+        found = _answer_value(value, key, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+async def _with_step(step: str, call: Any) -> Any:
+    """A Data Bus call raises the board's refusal as it is; name the step it came from, so the relay's log and the
+    link's report say where (the operator, 2 Dec: everything logged). The board's own code is kept."""
+
+    try:
+        return await call
+    except DomainError as exc:
+        details = dict(getattr(exc, "details", None) or {})
+        if details.get("step"):
+            raise
+        raise DomainError(exc.code, str(exc), status=getattr(exc, "status", 409),
+                          details={**details, "step": step}) from exc
+
+
+def _refused(answer: Any, step: str) -> DomainError | None:
+    if isinstance(answer, Mapping) and answer.get("ok") is False:
+        error = answer.get("error")
+        code = str((error or {}).get("code") if isinstance(error, Mapping) else error or "")
+        return DomainError(
+            code or "work_relay_project_card_refused",
+            f"The board refused {step} for this project's Card. The consent is kept: run the same "
+            "command again once the cause is cleared.",
+            status=int(answer.get("status") or 409),
+            details={"step": step},
+        )
+    return None
+
+
+def _written_since(created_at: str, since: str) -> bool:
+    """Whether a profile created at ``created_at`` is no older than ``since`` (both ISO UTC); False when unknown."""
+
+    from datetime import datetime
+
+    def parse(value: str) -> datetime | None:
+        try:
+            return datetime.fromisoformat(value.strip().replace("Z", "+00:00")) if value.strip() else None
+        except ValueError:
+            return None
+
+    written, began = parse(created_at), parse(since)
+    if written is None or began is None:
+        return False
+    if written.tzinfo is None or began.tzinfo is None:
+        return False
+    return written >= began
+
+
+def recover_project_profiles(config_path: str | Path, *, identity: WorkerSessionIdentity,
+                             attending: Iterable[str]) -> list[str]:
+    """W1140: re-record a further project's Card mapping that this host lost, when Connection Hub still holds it.
+
+    For each project the board shows this session attending that has no mapping recorded here, the project's own
+    profile name is deterministic (``project_profile_name``). When Connection Hub still holds that profile with a
+    Card (an access id), the mapping is recorded again (logged at WARNING by the recorder) and the session reopens
+    on it, with no person and no new consent. A project whose profile is gone is left alone: its Card is lost and
+    only its owner's re-link restores it. The first project (the base Card) has no project profile, so it is never
+    touched. Returns the projects re-recorded.
+    """
+
+    path = Path(config_path).expanduser().resolve()
+    config = HostRelayConfig.load(path)
+    channel = config.worker(identity)
+    if channel is None:
+        return []
+    wanted = [str(item).strip() for item in attending
+              if str(item).strip() and str(item).strip() not in channel.project_profiles]
+    if not wanted:
+        return []
+    from connection_hub.caller.paths import StatePaths
+    from connection_hub.caller.services import build_caller_services
+
+    paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
+             else StatePaths.default())
+    services = build_caller_services(paths=paths)
+    recovered: list[str] = []
+    for project in wanted:
+        try:
+            name = project_profile_name(identity, config.profile_scope, project)
+        except DomainError:
+            continue
+        if name == channel.profile:
+            continue
+        held = services.profiles.get(name)
+        if held is None or not str(getattr(held, "access_id", "") or ""):
+            continue
+        if held.endpoint.rstrip("/") != config.endpoint.rstrip("/"):
+            continue
+        try:
+            set_worker_project_profile(path, identity=identity, project_ref=project, profile=name)
+        except DomainError as exc:   # the slot limit, or a profile another channel holds: never forced
+            logger.warning("Problem Board project profile not re-recorded worker=%s project=%s profile=%s code=%s",
+                           channel.worker_name, project, name, exc.code)
+            continue
+        logger.warning("Problem Board project profile re-recorded worker=%s project=%s profile=%s "
+                       "reason=hub_profile_present", channel.worker_name, project, name)
+        recovered.append(project)
+    return recovered
+
+
+async def discard_project_card(config_path: str | Path, *, profile_name: str, project_ref: str,
+                               access_id: str = "", since: str = "") -> dict[str, Any]:
+    """W1083 (review P1): end the Card a board-driven link took for ``project_ref`` when the link ends unattached.
+
+    Fenced on the link's own Card:
+    - ``access_id`` given (a confirmed link the board then cancelled or let lapse): only while the project's
+      Connection Hub profile still holds exactly that Card is its channel record removed and the profile
+      disconnected (which revokes the Card). A replacement link's newer Card, or an attached one, is kept.
+    - no ``access_id`` (a link that ended before card_confirm): its consent never reached the channel record, so
+      the profile is disconnected only when the channel records nothing for the project AND Connection Hub
+      created the profile no earlier than ``since`` (when the link began). A recorded profile, an older one (a
+      Card the agent already held, which a lost mapping made look unrecorded: W1140), or a link record without
+      ``since`` keeps the Card; keeping an unused Card is recoverable, revoking a bound one is not.
+    The agent's own profile and every other project's are untouched. Returns what was done.
+    """
+
+    path = Path(config_path).expanduser().resolve()
+    config = HostRelayConfig.load(path)
+    channel = _matching_channel(config, profile_name)
+    identity = WorkerSessionIdentity.create(channel.runtime_kind, channel.runtime_session_id)
+    project = str(project_ref or "").strip()
+    project_profile = channel.project_profiles.get(project) or project_profile_name(
+        identity, config.profile_scope, project)
+    if project_profile == channel.profile:
+        raise DomainError("work_relay_project_profile_invalid", "A project profile is never the agent's own.",
+                          status=409)
+    from connection_hub.caller.paths import StatePaths
+    from connection_hub.caller.services import build_caller_services
+
+    paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
+             else StatePaths.default())
+    services = build_caller_services(paths=paths)
+    existing = services.profiles.get(project_profile)
+    held = str(getattr(existing, "access_id", "") or "") if existing is not None else ""
+    recorded = project in channel.project_profiles
+    if access_id:
+        ours = existing is not None and held == str(access_id)
+    else:
+        # W1140: without the link's own access id, only a profile written since the link began can be the link's;
+        # an older one is a Card the agent already held (possibly bound on the board) and is never disconnected.
+        ours = (existing is not None and not recorded
+                and _written_since(str(getattr(existing, "created_at", "") or ""), since))
+    forgotten = disconnected = False
+    if existing is not None and not ours:
+        logger.warning("Problem Board project Card kept worker=%s project=%s profile=%s reason=%s",
+                       channel.worker_name, project, project_profile,
+                       "access_id_differs" if access_id else ("recorded" if recorded else "older_than_link"))
+    if ours:
+        logger.warning("Problem Board project Card discarded worker=%s project=%s profile=%s reason=card_link_ended",
+                       channel.worker_name, project, project_profile)
+        if recorded:
+            _updated, removed = remove_worker_project_profile(path, identity=identity, project_ref=project)
+            forgotten = bool(removed)
+        await services.profile_service.disconnect(project_profile)
+        disconnected = True
+    return {"project_ref": project, "profile": project_profile, "forgotten": forgotten,
+            "disconnected": disconnected}
+
+
+async def _confirm_project_card(
+    config: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str, project_profile: str, *, card_link_id: str = "",
+    own_card_call: Any = None,
+    new_card_call: Any = None,
+) -> dict[str, Any]:
+    """Tell the board about this session's new Card for ``project_ref``, and prove the session holds both.
+
+    ``new_card_call`` (the relay, W1083 live 2 Dec, try 4) sends ``card_ready`` with the **new** Card over a Data Bus
+    connection opened with it: the Card minted for the further project need not consent to ``card_ready`` (its
+    operations come from that project's preset), and Connection Hub's MCP guard refused it there; the Data Bus admits
+    any active Card for the board and leaves the decision to the board.
+
+    ``own_card_call`` (the relay, W1083 live 2 Dec) sends ``card_confirm`` with the agent's own Card over its live
+    Data Bus channel: Connection Hub's MCP guard checks an existing Card's own operation list, which predates
+    ``card_confirm`` on many Cards, while the Data Bus admits any active Card for the board and leaves the decision
+    to the board.
+    """
+
+    from .cli import _coordinate_direct  # lazy: cli imports this module
+
+    ready_payload = {"runtime_kind": channel.runtime_kind, "runtime_session_id": channel.runtime_session_id,
+                     # W1083: the board then accepts this Card only for that open link and moves exactly it.
+                     **({"link_id": card_link_id} if card_link_id else {})}
+    if new_card_call is not None:
+        ready = await _with_step(CARD_READY_ACTION, new_card_call(
+            project_profile=project_profile, action=CARD_READY_ACTION, object_ref=project_ref, payload=ready_payload))
+    else:
+        ready = await _coordinate_direct(
+            config=config, channel=replace(channel, profile=project_profile), action=CARD_READY_ACTION,
+            object_ref=project_ref, payload=ready_payload)
+    refused = _refused(ready, CARD_READY_ACTION)
+    if refused is not None:
+        raise refused
+    nonce = _answer_value(ready, "confirm_nonce")
+    if type(nonce) is not str or not nonce:
+        raise DomainError("work_relay_project_card_nonce_missing",
+                          "The board answered card_ready without a confirmation nonce.", status=502)
+    if own_card_call is not None:
+        confirmed = await _with_step(CARD_CONFIRM_ACTION, own_card_call(
+            action=CARD_CONFIRM_ACTION, object_ref=project_ref, payload={"confirm_nonce": nonce}))
+    else:
+        confirmed = await _coordinate_direct(
+            config=config, channel=channel, action=CARD_CONFIRM_ACTION, object_ref=project_ref,
+            payload={"confirm_nonce": nonce})
+    refused = _refused(confirmed, CARD_CONFIRM_ACTION)
+    if refused is not None:
+        raise refused
+    # The nonce is single-use and never kept or printed.
+    return {"state": str(_answer_value(confirmed, "state") or ""),
+            "access_id": str(_answer_value(ready, "access_id") or ""),
+            "expires_at": str(_answer_value(confirmed, "expires_at") or "")}
+
+
+async def _authorize_worker_profile(
+    config_path: str | Path,
+    *,
+    profile_name: str,
+    wait_seconds: float = 600.0,
+    no_open: bool = False,
+    callback_port: int | None = None,
+    device: bool = False,
+    replace_card: bool = False,
+    coordinator: bool = False,
+    channel: WorkerChannelConfig | None = None,
+    project_ref: str = "",
+    device_presenter: Any = None,
+) -> dict[str, Any]:
 
     path = Path(config_path).expanduser().resolve()
     if device and (no_open or callback_port is not None):
@@ -384,7 +730,8 @@ async def authorize_worker_profile(
             status=400,
         )
     config = HostRelayConfig.load(path)
-    channel = _matching_channel(config, profile_name)
+    if channel is None:
+        channel = _matching_channel(config, profile_name)
     try:
         from connection_hub.caller.paths import StatePaths
         from connection_hub.caller.services import build_caller_services
@@ -485,7 +832,7 @@ async def authorize_worker_profile(
                 options: dict[str, Any] = {}
                 if device:
                     options["device"] = True
-                    options["device_presenter"] = _device_authorization_presenter
+                    options["device_presenter"] = device_presenter or _device_authorization_presenter
                 elif no_open:
                     options["browser_opener"] = _manual_browser_opener
                 if callback_port is not None and not device:
@@ -575,7 +922,8 @@ async def authorize_worker_profile(
     options: dict[str, Any] = {}
     if device:
         options["device"] = True
-        options["device_presenter"] = _device_authorization_presenter
+        # W1083: the relay passes a presenter that reports the public prompt to the board; the CLI prints it.
+        options["device_presenter"] = device_presenter or _device_authorization_presenter
     elif no_open:
         options["browser_opener"] = _manual_browser_opener
     if callback_port is not None and not device:
@@ -592,12 +940,14 @@ async def authorize_worker_profile(
             client_name=_worker_client_name(
                 channel,
                 coordinator=coordinator,
+                project_ref=project_ref,
             ),
             client_metadata=_worker_client_metadata(
                 config,
                 channel,
                 coordinator=coordinator,
                 runtime_account=runtime_account,
+                project_ref=project_ref,
             ),
             timeout_seconds=max(30.0, min(float(wait_seconds), 1800.0)),
             **options,
@@ -679,6 +1029,11 @@ def authorization_observation(error: BaseException) -> dict[str, Any]:
             "repair_relay_credential_access",
             False,
         )
+    elif code == "work_worker_card_not_bound":
+        # W1140: the board binds another Card for one project of this agent. Only that project is affected (its own
+        # Card is missing here, so the agent's own Card went out), never the channel: it stays non-terminal and the
+        # next step names the project (the owner unlinks and adds the agent again there).
+        state, action, terminal = "project_card_not_bound", "relink_project", False
     elif code in PERMANENT_CREDENTIAL_CODES:
         # W461 C4: the relay already treats these as permanent; a revoked or
         # unknown Card, a missing grant or a refused refresh never comes back
@@ -686,7 +1041,7 @@ def authorization_observation(error: BaseException) -> dict[str, Any]:
         state, action, terminal = _PERMANENT_STATES.get(code, ("delegated_card_not_active", "authorize")) + (True,)
     else:
         state, action, terminal = "connection_unavailable", "retry", False
-    return {
+    observation = {
         "state": state,
         "error_type": type(error).__name__,
         "error_code": code or type(error).__name__,
@@ -694,6 +1049,137 @@ def authorization_observation(error: BaseException) -> dict[str, Any]:
         "action": action,
         "terminal_channel": terminal,
     }
+    details = getattr(error, "details", None)
+    project_ref = str(details.get("project_ref") or "") if isinstance(details, dict) else ""
+    if project_ref:
+        observation["project_ref"] = project_ref  # the refused project, so the next step names it (W1140)
+    return observation
+
+
+RESIDENT_AUTHORIZATION_PROFILE_SCOPE = "work:profile:resident"
+
+
+async def authorize_resident_profile(
+    config_path: str | Path,
+    *,
+    project_ref: str,
+    wait_seconds: float = 600.0,
+    no_open: bool = False,
+    callback_port: int | None = None,
+    device: bool = False,
+    replace_card: bool = False,
+    device_presenter: Any = None,
+) -> dict[str, Any]:
+    """W1082 v3: this machine's resident Card for one project, approved by a project admin on their own device.
+
+    An OAuth automation Card in native custody, scope ``work:profile:resident`` (the board's descriptor profile with
+    exactly the serving operations). It names no worker: the login relay service holds it, with zero agent sessions.
+    The profile is recorded in ``residents.json`` beside the host config once the consent succeeds; the relay starts
+    serving on its next cycle. The board binds it on its first register when its grantor is a project admin.
+    """
+
+    from . import relay_resident
+
+    path = Path(config_path).expanduser().resolve()
+    project = str(project_ref or "").strip()
+    if not project.startswith("work:project:"):
+        raise DomainError("work_resident_project_invalid", "Name the project as work:project:<id>.", status=400)
+    if device and (no_open or callback_port is not None):
+        raise DomainError("oauth_device_option_conflict",
+                          "Device authorization does not use --callback-port or --no-open.", status=400)
+    config = HostRelayConfig.load(path)
+    try:
+        from connection_hub.caller.paths import StatePaths
+        from connection_hub.caller.services import build_caller_services
+    except ImportError as exc:
+        raise DomainError("connection_hub_client_not_installed",
+                          "The Project Board host command requires the connection-hub[client] package.",
+                          status=500) from exc
+    paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
+             else StatePaths.default())
+    services = build_caller_services(paths=paths)
+    profile_name = relay_resident.resident_profile_name(config.host_id, config.profile_scope, project)
+    sys.stderr.write(f"Authorizing the Project Board resident of {config.host_label or config.host_id} for {project} "
+                     f"({config.target_id}).\n"
+                     "A project admin approves it; the credential stays in this machine's native custody for the "
+                     "login relay.\n")
+    sys.stderr.flush()
+    existing = services.profiles.get(profile_name)
+    previous = ""
+    if existing is not None:
+        if existing.endpoint.rstrip("/") != config.endpoint.rstrip("/"):
+            raise DomainError("work_relay_profile_endpoint_mismatch",
+                              "The resident profile points at a different governed MCP endpoint.", status=409,
+                              details={"profile": profile_name})
+        if not replace_card:
+            try:
+                await services.profile_service.probe_profile(profile_name)
+            except Exception as exc:  # noqa: BLE001 - named, never the credential
+                raise DomainError(
+                    "work_resident_reauthorization_required",
+                    "This machine's resident Card could not be proved; run the command again with --replace-card.",
+                    status=409, details={"profile": profile_name,
+                                         "cause": str(getattr(exc, "code", "") or type(exc).__name__)}) from exc
+            relay_resident.set_resident(path, project_ref=project, profile=profile_name)
+            return {"action": "already_authorized", "project_ref": project, "profile": profile_name,
+                    "access_id": existing.access_id, "message": f"Card {existing.access_id} is already connected."}
+        # Review of #1087 (the W1140 order): the old Card is ended only after its replacement is approved.
+        previous = str(existing.access_id or "")
+        if services.profiles.get(f"{profile_name}.replacement") is not None:
+            raise DomainError("work_relay_replacement_already_staged",
+                              "A replacement resident Card is already staged from an earlier attempt; nothing was "
+                              "changed. A project admin decides whether to keep it or revoke it in Connection Hub.",
+                              status=409, details={"profile": profile_name})
+    staging = f"{profile_name}.replacement" if previous else profile_name
+    oauth = services.oauth_profile_sessions
+    if oauth is None:
+        raise DomainError("oauth_profiles_unavailable",
+                          "OAuth-backed caller profiles are unavailable in this process.", status=500)
+    options: dict[str, Any] = {}
+    if device:
+        options["device"] = True
+        options["device_presenter"] = device_presenter or _device_authorization_presenter
+    elif no_open:
+        options["browser_opener"] = _manual_browser_opener
+    if callback_port is not None and not device:
+        options["callback_port"] = callback_port
+    try:
+        result = await oauth.authorize(
+            name=staging,
+            endpoint=config.endpoint,
+            scope=RESIDENT_AUTHORIZATION_PROFILE_SCOPE,
+            client_name=relay_resident.resident_client_name(config, project),
+            client_metadata=relay_resident.resident_client_metadata(config, project),
+            timeout_seconds=max(30.0, min(float(wait_seconds), 1800.0)),
+            **options,
+        )
+    except Exception as exc:
+        raise _connection_hub_error(exc) from exc
+    if previous:
+        try:
+            await services.profile_service.disconnect(profile_name, force=True)
+        except Exception as exc:  # noqa: BLE001 - both Cards are kept; the admin decides
+            raise DomainError(
+                "work_resident_replacement_staged_old_card_kept",
+                "The new resident Card is approved and kept under its staging profile; the old Card could not be "
+                "revoked, so it still serves. A project admin revokes the old Card in Connection Hub, then runs "
+                "this command again.",
+                status=409,
+                details={"profile": profile_name, "staging_profile": staging, "access_id": previous,
+                         "new_access_id": str(result.profile.access_id or ""),
+                         "cause": str(getattr(exc, "code", "") or type(exc).__name__)}) from exc
+        staged = services.profiles.remove(staging)
+        moved = replace(staged, name=profile_name)
+        try:
+            services.profiles.add(moved)
+        except Exception:
+            services.profiles.add(staged)
+            raise
+    relay_resident.set_resident(path, project_ref=project, profile=profile_name)
+    access_id = str(result.profile.access_id or "")
+    return {"action": "replaced_card" if previous else "authorized", "project_ref": project,
+            "profile": profile_name, "access_id": access_id, "previous_access_id": previous,
+            "message": f"Authorized resident Card {access_id}; the relay serves {project} from its next cycle."}
 
 
 __all__ = [
@@ -704,6 +1190,8 @@ __all__ = [
     "authorization_command",
     "authorization_observation",
     "authorize_worker_profile",
+    "authorize_resident_profile",
+    "RESIDENT_AUTHORIZATION_PROFILE_SCOPE",
     "worker_scope_request",
     "inspect_profile_metadata",
 ]
