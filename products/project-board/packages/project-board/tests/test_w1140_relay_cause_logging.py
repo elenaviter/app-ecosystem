@@ -160,3 +160,41 @@ def test_a_short_recheck_never_exceeds_the_cap_and_a_plain_permanent_keeps_thirt
     assert pacing._state["channels"]["a"]["next_at"] == now + 60.0
     assert pacing._state["channels"]["b"]["next_at"] == now + relay_pacing.CHANNEL_BACKOFF_CAP_SECONDS
     assert pacing._state["channels"]["c"]["next_at"] == now + relay_pacing.CHANNEL_BACKOFF_CAP_SECONDS
+
+
+def test_the_data_bus_socket_token_expiry_is_a_reconnect_never_a_parked_card(tmp_path):
+    """KDCube W115 (4 Dec 2026, from 12:20Z): the Data Bus answered ``delegated_card_expired`` for active Cards.
+
+    It checks the expiry of the access token the socket connected with (``data_bus_scope.expires_at``), so a
+    long-lived socket is refused once that token lapses. The relay reconnects with a fresh token instead.
+    """
+
+    from app_foundation.data_bus import DataBusIngressRejected
+
+    from project_board.client.authorization import authorization_observation
+    from test_w448_transport_evidence import _domain_error
+
+    error = _domain_error(DataBusIngressRejected(
+        "data_bus_ingress_rejected", "delegated Card is expired",
+        details={"error_type": "delegated_card_expired", "status": 401}))
+
+    assert error.code == "work_relay_card_session_expired"
+    observation = authorization_observation(error)
+    assert observation["terminal_channel"] is False and observation["action"] == "retry"
+    host, _identity, _channel = make_host(tmp_path)
+    supervisor = relay.ProblemBoardRelaySupervisor(config_path=host.path, connector=None)
+    try:
+        assert supervisor._is_retryable(error)
+    finally:
+        supervisor._store_executors.shutdown()
+
+
+def test_an_active_card_refused_by_the_socket_expiry_is_never_parked(tmp_path, caplog):
+    host, identity, _channel = make_host(tmp_path)
+    caplog.set_level(logging.INFO, logger=relay.logger.name)
+
+    _cycle(_refusing_supervisor(host, DomainError("work_relay_card_session_expired", "Synthetic socket expiry.",
+                                                  status=401)))
+
+    assert host_config.HostRelayConfig.load(host.path).worker(identity).state == "active"
+    assert _parked_lines(caplog) == []
