@@ -83,8 +83,8 @@ These four App Ecosystem distributions ship at the same version:
 - `app-foundation` and `service-foundation`: the shared foundations both use.
 
 On macOS ARM64, Linux x86_64, and Linux ARM64, the client also installs
-`pb-project-core==0.2.3` with the Project Core programs and console.
-Project Core has its own release version. A regular install or client update
+`pm-center==0.2.4` with the PM Center programs and console.
+PM Center has its own release version. A regular install or client update
 resolves the dependency.
 
 ### Start using Project Core 0.2.3

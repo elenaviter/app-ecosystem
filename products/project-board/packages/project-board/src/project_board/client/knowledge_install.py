@@ -1,6 +1,6 @@
 """Where this machine's Project Core programs are, and whether they are the project's release.
 
-The ``pb-project-core`` package ships the built ``project-viewer``,
+The ``pm-center`` package ships the built ``project-viewer``,
 ``knowledge`` and ``experiment`` programs, the package folder they read at run
 time and the built console. This module finds them, names any missing piece,
 and checks the installed package release against the release a project pins
@@ -28,8 +28,8 @@ from typing import Any, Callable
 
 from ..contract.errors import DomainError
 
-PACKAGE = "pb_project_core"
-# The platforms pb-project-core has wheels for: (sys.platform prefix, machine).
+PACKAGE = "pm_center"
+# The platforms pm-center has wheels for: (sys.platform prefix, machine).
 SUPPORTED = (("darwin", "arm64"), ("linux", "x86_64"), ("linux", "aarch64"))
 PROGRAMS = ("project-viewer", "knowledge", "experiment")
 _COMPONENT_REFUSALS = {
@@ -84,7 +84,7 @@ def resolve(
     except ImportError:
         raise DomainError(
             "knowledge_not_installed",
-            "The pb-project-core package is not installed with this pb; reinstall pb on a supported platform.",
+            "The pm-center package is not installed with this pb; reinstall pb on a supported platform.",
             status=409,
         ) from None
     try:
