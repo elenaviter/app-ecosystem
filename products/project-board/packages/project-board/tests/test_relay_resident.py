@@ -193,6 +193,46 @@ def test_run_renews_on_its_own_loop_and_survives_failures(tmp_path):
     assert server.lease.renew_token == "t3"
 
 
+def test_repeated_serving_host_mismatch_backs_off_to_ten_minutes_and_resets(tmp_path, caplog):
+    """W1082: a machine PM Center moved away from asks every 10 minutes after three mismatches in a row, logs the
+    back-off once, and returns to 30 s as soon as the board answers anything else."""
+    mismatch = lambda: DomainError(rr.MISMATCH_CODE, "Another machine serves it.", status=409)  # noqa: E731
+    board = Board([mismatch(), mismatch(), mismatch(), mismatch(), _answer(token="t1"), mismatch()])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 6:
+            raise asyncio.CancelledError
+
+    caplog.set_level(logging.WARNING, logger="project_board.relay.resident")
+    server = _server(tmp_path, board, sleep=sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    rounded = [int(wait) for wait in waits]
+    assert rounded == [30, 30, 600, 600, 30, 30]
+    assert server.mismatches == 1
+    assert caplog.text.count("outcome=backoff") == 1
+    assert f"code={rr.MISMATCH_CODE}" in caplog.text and "retry_s=600" in caplog.text
+
+
+def test_another_refusal_resets_the_mismatch_count(tmp_path):
+    mismatch = lambda: DomainError(rr.MISMATCH_CODE, "Another machine serves it.", status=409)  # noqa: E731
+    conflict = DomainError("work_core_view_resident_conflict", "Another machine serves it.", status=409)
+    board = Board([mismatch(), mismatch(), conflict, mismatch(), mismatch()])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 5:
+            raise asyncio.CancelledError
+
+    server = _server(tmp_path, board, sleep=sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    assert [int(wait) for wait in waits] == [30, 30, 30, 30, 30]
+
+
 def test_register_answer_without_token_is_refused(tmp_path):
     broken = _answer()
     broken["result"].pop("renew_token")
