@@ -50,6 +50,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping
 
 import yaml
@@ -139,17 +140,38 @@ class CoreSource:
 
 
 def log_outcome(outcome: str, code: str, step: str, *, project: str, tool: str, request: str, commit: str = "",
-                answer_size: int = 0, elapsed_ms: int = 0) -> None:
+                answer_size: int = 0, elapsed_ms: int = 0, worker: str = "", steps: Mapping[str, int] | None = None,
+                age_ms: int | None = None) -> None:
     """One line per read (operator, 2 Dec 2026: every outcome is logged with its code).
 
-    Ids, codes, sizes and timings only: never the input, the answer or a local path, at any level.
+    Ids, codes, sizes and timings only: never the input, the answer or a local path, at any level. ``worker`` is the
+    agent whose channel served the read; ``steps`` the milliseconds of each step it ran (input, location, viewer,
+    publish); ``age_ms`` how old the board's control was when this relay picked it up (the wait before ``ms``).
     """
 
     (LOGGER.info if outcome == "answered" else LOGGER.warning)(
-        "Problem Board core view outcome=%s code=%s step=%s project=%s tool=%s request=%s commit=%s bytes=%d ms=%d",
+        "Problem Board core view outcome=%s code=%s step=%s project=%s tool=%s request=%s commit=%s bytes=%d ms=%d "
+        "worker=%s steps=%s age_ms=%s",
         outcome, code or "-", step, project or "-", tool or "-", request or "-", commit or "-",
-        int(answer_size), int(elapsed_ms),
+        int(answer_size), int(elapsed_ms), worker or "-",
+        ",".join(f"{name}:{int(value)}" for name, value in (steps or {}).items()) or "-",
+        "-" if age_ms is None else int(age_ms),
     )
+
+
+def control_age_ms(created_at: Any, *, now: datetime | None = None) -> int | None:
+    """Milliseconds since the board created a control (its ``created_at``), or None when it carries none."""
+
+    text = str(created_at or "").strip()
+    if not text:
+        return None
+    try:
+        created = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return max(0, int(((now or datetime.now(timezone.utc)) - created).total_seconds() * 1000))
 
 
 # --- the request ---------------------------------------------------------------------------------------------------
@@ -606,6 +628,55 @@ def _prune(project_state: Path, keep: str) -> None:
             continue
 
 
+FETCH_FRESH_SECONDS = 30.0
+_clock = time.monotonic  # the read cache's clock, replaceable in tests without touching the event loop's
+# Network and git failures only: a read keeps the last good commit through these. A refusal about the copy itself
+# (an unlisted or rewritten origin, not HTTPS, the Core missing at the commit) is never masked.
+_TRANSIENT_FETCH_CODES = frozenset({"core_view_fetch_failed", "core_view_git_failed", "core_view_git_timeout"})
+_FETCHED: dict[tuple[str, str, str, str], tuple[str, str, float]] = {}
+_FETCH_LOCKS: dict[tuple[str, ...], asyncio.Lock] = {}
+
+
+async def _fetch_newest_for_reads(*, clone: Path, core_path: str, state_root: Path, project_id: str,
+                                  token: Callable[[], Awaitable[str]] | None, expected_repository: str,
+                                  ) -> tuple[str, str]:
+    """(commit, branch) for PM Center reads, fetched at most once per ``FETCH_FRESH_SECONDS`` for one clone, repository and folder.
+
+    Only the read path (``git_pin``) uses this; the resident's and the agents' context snapshots keep their own
+    throttles. A PM Center click is a read: it needs a recent commit, not a network fetch of its own. Each read used to run
+    ``ls-remote`` and ``fetch`` against GitHub (about 2 s of a 3-5 s read, 4 Dec 2026); now a burst of clicks
+    shares one fetch, concurrent reads wait for the same one, and a new commit is seen within the window. A failed
+    fetch is never kept: after a network or git failure the last good commit keeps serving, logged with
+    ``core_view_fetch_failed_serving_last``; a refusal about the copy itself is never masked.
+    """
+
+    key = (str(Path(clone).resolve()), str(expected_repository or "").lower(), str(core_path or ""), project_id)
+    kept = _FETCHED.get(key)
+    if kept is not None and _clock() - kept[2] < FETCH_FRESH_SECONDS:
+        return kept[0], kept[1]
+    # One lock per event loop: an asyncio lock belongs to the loop that first waits on it.
+    lock = _FETCH_LOCKS.setdefault((*key, str(id(asyncio.get_running_loop()))), asyncio.Lock())
+    async with lock:
+        kept = _FETCHED.get(key)
+        if kept is not None and _clock() - kept[2] < FETCH_FRESH_SECONDS:
+            return kept[0], kept[1]
+        try:
+            commit, branch = await _fetch_newest(
+                clone=clone, core_path=core_path, state_root=state_root, project_id=project_id, token=token,
+                expected_repository=expected_repository)
+        except CoreViewError as exc:
+            if kept is None or exc.code not in _TRANSIENT_FETCH_CODES:
+                raise
+            # Review of #1106: the last good commit keeps serving; its time is left as it was, so the next read
+            # tries again.
+            LOGGER.warning("core view fetch outcome=serving_last code=core_view_fetch_failed_serving_last cause=%s "
+                           "project=%s commit=%s kept_age_ms=%d", exc.code, project_id, kept[0][:12],
+                           int((_clock() - kept[2]) * 1000))
+            return kept[0], kept[1]
+        _FETCHED[key] = (commit, branch, _clock())
+        return commit, branch
+
+
 async def _fetch_newest(*, clone: Path, core_path: str, state_root: Path, project_id: str,
                         token: Callable[[], Awaitable[str]] | None, expected_repository: str) -> tuple[str, str]:
     """(commit, branch): the remote default branch's newest commit, fetched over the verified address only."""
@@ -887,9 +958,9 @@ async def git_pin(*, clone: Path, core_path: str, state_root: Path, project_id: 
     if not _LABEL.fullmatch(label or ""):
         raise CoreViewError("core_view_location_invalid", "The Core's repository alias is not a plain label.",
                             step="snapshot")
-    commit, _branch = await _fetch_newest(clone=clone, core_path=core_path, state_root=state_root,
-                                          project_id=project_id, token=token,
-                                          expected_repository=expected_repository)
+    commit, _branch = await _fetch_newest_for_reads(clone=clone, core_path=core_path, state_root=state_root,
+                                                    project_id=project_id, token=token,
+                                                    expected_repository=expected_repository)
     relative = PurePosixPath(core_path)
     settings: dict[str, Any] = {}
     for candidate in (relative / PACKAGE_DATA / "project.yaml", relative / "project.yaml"):

@@ -7,6 +7,8 @@ answer must come from the remote default branch's newest commit, read from a sna
 
 from __future__ import annotations
 
+import re
+
 import asyncio
 import logging
 import json
@@ -279,6 +281,8 @@ def test_an_allowed_read_is_answered_unchanged_at_the_remote_default_branchs_new
     [line] = [r.getMessage() for r in caplog.records if "core view outcome=" in r.getMessage()]
     assert "outcome=answered" in line and f"request={REQUEST_ID}" in line and f"commit={core_clone.newest}" in line
     assert "tool=knowledge_search" in line and "headers" not in line and "newest" not in line
+    # Where the time goes: the serving worker, each step's milliseconds, and the control's age (operator, 4 Dec 2026).
+    assert re.search(r" worker=\S+ steps=input:\d+,location:\d+,viewer:\d+,publish:\d+ age_ms=", line), line
 
 
 def test_an_operation_tool_gets_request_id_and_input_and_a_version_read_gets_empty_arguments(
@@ -1025,3 +1029,108 @@ def test_a_console_fixture_that_is_not_a_readable_object_is_too_old_too(package,
     with pytest.raises(cv.CoreViewError) as refused:
         cv.package_paths()
     assert refused.value.code == "core_view_package_too_old"
+
+
+def test_a_controls_age_is_read_from_its_created_at():
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 4, 19, 0, 5, tzinfo=timezone.utc)
+    assert cv.control_age_ms("2026-12-04T19:00:00Z", now=now) == 5000
+    assert cv.control_age_ms("2026-12-04T19:00:00.500000+00:00", now=now) == 4500
+    assert cv.control_age_ms("", now=now) is None
+    assert cv.control_age_ms("not a time", now=now) is None
+
+
+def test_a_burst_of_reads_shares_one_fetch_and_a_stale_one_fetches_again(tmp_path, monkeypatch):
+    import asyncio
+
+    calls = []
+
+    async def fake_fetch(**kwargs):
+        calls.append(kwargs["project_id"])
+        await asyncio.sleep(0.01)
+        return "a" * 40, "main"
+
+    monkeypatch.setattr(cv, "_fetch_newest", fake_fetch)
+    now = [100.0]
+    monkeypatch.setattr(cv, "_clock", lambda: now[0])
+    args = dict(clone=tmp_path, core_path="core", state_root=tmp_path, project_id="p1", token=None,
+                expected_repository="owner/repo")
+
+    async def burst():
+        return await asyncio.gather(*[cv._fetch_newest_for_reads(**args) for _ in range(4)])  # noqa: SLF001
+
+    assert asyncio.run(burst()) == [("a" * 40, "main")] * 4
+    assert calls == ["p1"], "four concurrent reads, one fetch"
+    now[0] += cv.FETCH_FRESH_SECONDS + 1
+    asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: SLF001
+    assert calls == ["p1", "p1"], "after the window, the next read fetches again"
+
+
+def test_a_failed_fetch_is_never_kept(tmp_path, monkeypatch):
+    import asyncio
+
+    outcomes = [cv.CoreViewError("core_view_git_failed", "no", step="snapshot"), ("b" * 40, "main")]
+
+    async def fake_fetch(**kwargs):
+        result = outcomes.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(cv, "_fetch_newest", fake_fetch)
+    args = dict(clone=tmp_path, core_path="core", state_root=tmp_path, project_id="p1", token=None,
+                expected_repository="owner/repo")
+    with pytest.raises(cv.CoreViewError):
+        asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: SLF001
+    assert asyncio.run(cv._fetch_newest_for_reads(**args)) == ("b" * 40, "main")  # noqa: SLF001
+
+
+def test_a_failed_fetch_after_the_window_keeps_serving_the_last_good_commit(tmp_path, monkeypatch, caplog):
+    import asyncio
+
+    outcomes = [("a" * 40, "main"), cv.CoreViewError("core_view_fetch_failed", "no", step="snapshot"),
+                ("b" * 40, "main")]
+
+    async def fake_fetch(**kwargs):
+        result = outcomes.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(cv, "_fetch_newest", fake_fetch)
+    now = [100.0]
+    monkeypatch.setattr(cv, "_clock", lambda: now[0])
+    args = dict(clone=tmp_path, core_path="core", state_root=tmp_path, project_id="p1", token=None,
+                expected_repository="owner/repo")
+    read = lambda: asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: E731, SLF001
+    assert read() == ("a" * 40, "main")
+    now[0] += cv.FETCH_FRESH_SECONDS + 1
+    with caplog.at_level("WARNING"):
+        assert read() == ("a" * 40, "main"), "the network failed: the last good commit keeps serving"
+    [line] = [r.getMessage() for r in caplog.records if "core view fetch" in r.getMessage()]
+    assert "code=core_view_fetch_failed_serving_last cause=core_view_fetch_failed" in line and "kept_age_ms=31000" in line
+    assert read() == ("b" * 40, "main"), "the next read tried again and the new commit replaced it"
+
+
+def test_a_refusal_about_the_copy_itself_is_never_masked_by_a_kept_commit(tmp_path, monkeypatch):
+    import asyncio
+
+    outcomes = [("a" * 40, "main"), cv.CoreViewError("core_view_origin_mismatch", "no", step="snapshot")]
+
+    async def fake_fetch(**kwargs):
+        result = outcomes.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(cv, "_fetch_newest", fake_fetch)
+    now = [100.0]
+    monkeypatch.setattr(cv, "_clock", lambda: now[0])
+    args = dict(clone=tmp_path, core_path="core", state_root=tmp_path, project_id="p1", token=None,
+                expected_repository="owner/repo")
+    asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: SLF001
+    now[0] += cv.FETCH_FRESH_SECONDS + 1
+    with pytest.raises(cv.CoreViewError) as refused:
+        asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: SLF001
+    assert refused.value.code == "core_view_origin_mismatch"

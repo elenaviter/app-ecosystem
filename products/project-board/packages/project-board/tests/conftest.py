@@ -92,3 +92,15 @@ def history_now(monkeypatch):
     monkeypatch.setattr(local_store, "datetime", _Pinned)
     monkeypatch.setattr(keyed_history, "datetime", _Pinned)
     return HISTORY_NOW
+
+
+@pytest.fixture(autouse=True)
+def _fresh_core_view_fetches():
+    """PM Center reads share a fetched commit for 30 s; every test starts without one."""
+
+    from project_board.client import relay_core_view
+
+    relay_core_view._FETCHED.clear()  # noqa: SLF001
+    relay_core_view._FETCH_LOCKS.clear()  # noqa: SLF001
+    yield
+    relay_core_view._FETCHED.clear()  # noqa: SLF001

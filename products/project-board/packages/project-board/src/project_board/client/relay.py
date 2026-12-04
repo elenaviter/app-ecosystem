@@ -3803,6 +3803,17 @@ class ProblemBoardHostRelayAdapter:
         tool = str(payload.get("tool") or "")[:64]
         commit = ""
         step = "request"
+        # Where a read's time goes (operator, 4 Dec 2026: a warm read took 4-7 s): each step's milliseconds and the
+        # control's age when picked up, on the one outcome line.
+        timing: dict[str, Any] = {"steps": {}, "age_ms": relay_core_view.control_age_ms(control.get("created_at")),
+                                  "worker": self.config.worker_name, "mark": started}
+        self._core_view_timing = timing
+
+        def lap(name: str) -> None:
+            now = time.monotonic()
+            timing["steps"][name] = int((now - timing["mark"]) * 1000)
+            timing["mark"] = now
+
         try:
             if str(control.get("project_ref") or "") != project_ref:
                 raise relay_core_view.CoreViewError(
@@ -3811,16 +3822,20 @@ class ProblemBoardHostRelayAdapter:
             request = relay_core_view.parse_request(payload)
             step = "input"
             request = relay_core_view.with_input(request, await self._core_view_input(control))
+            lap("input")
             step = "package"
             paths = relay_core_view.package_paths()
             step = "location"
             source = await self._core_view_source(project_ref)
             commit = source.source_commit
+            lap("location")
             step = "viewer"
             answer = await relay_core_view.answer_read(request, source, paths, state_root=self._core_view_state_root())
             size = relay_core_view.answer_bytes(answer)
+            lap("viewer")
             step = "publish"
             await self._core_view_answer(project_ref, request.request_id, answer, commit)
+            lap("publish")
         except relay_core_view.CoreViewError as exc:
             return await self._core_view_failed(project_ref, request_id, tool, exc.code, exc.reason, exc.step,
                                                 commit, started)
@@ -3831,8 +3846,10 @@ class ProblemBoardHostRelayAdapter:
                     project_ref, request_id, tool, exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "")
                     else "core_view_relay_error", "This machine could not prepare the read.", step, commit, started)
             # The board refused the publish (expired, already answered, too large): logged, nothing more to tell it.
+            lap(step)
             relay_core_view.log_outcome("refused", exc.code, step, project=project_ref, tool=tool, request=request_id,
-                                        commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000))
+                                        commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000),
+                                        **self._core_view_timing_fields())
             return False, f"Project Core view refused by the board: {exc.code}", exc.code
         except Exception as exc:  # noqa: BLE001 - every outcome is told and logged, never a silent branch
             # Review of #1051: fixed safe metadata only, never a traceback (it can carry input or answer text).
@@ -3843,7 +3860,8 @@ class ProblemBoardHostRelayAdapter:
                 f"This machine's relay failed while answering ({type(exc).__name__}).", step, commit, started)
         relay_core_view.log_outcome("answered", "", "publish", project=project_ref, tool=tool, request=request_id,
                                     commit=commit, answer_size=size,
-                                    elapsed_ms=int((time.monotonic() - started) * 1000))
+                                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                                    **self._core_view_timing_fields())
         return True, "Project Core view answered.", ""
 
     async def _core_view_failed(self, project_ref: str, request_id: str, tool: str, code: str, reason: str,
@@ -3857,8 +3875,16 @@ class ProblemBoardHostRelayAdapter:
         else:
             told = "not_told:no_request_id"
         relay_core_view.log_outcome(f"failed:{told}", code, step, project=project_ref, tool=tool, request=request_id,
-                                    commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000))
+                                    commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000),
+                                    **self._core_view_timing_fields())
         return False, f"Project Core view failed: {code}", code
+
+    def _core_view_timing_fields(self) -> dict[str, Any]:
+        """The serving worker, each step's milliseconds and the control's age, for the read being logged."""
+
+        timing = getattr(self, "_core_view_timing", None) or {}
+        return {"worker": str(timing.get("worker") or self.config.worker_name),
+                "steps": dict(timing.get("steps") or {}), "age_ms": timing.get("age_ms")}
 
     async def _serve_journal_view(self, control: Mapping[str, Any]) -> str:
         if self.journal_workspace is None:
