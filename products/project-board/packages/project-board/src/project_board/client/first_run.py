@@ -234,6 +234,17 @@ def _next_step(state: str, *, config: str, relay: Mapping[str, Any], session: Ma
         or session.get("channel_state") == "pending_authorization"
     ):
         refusal = dict(session.get("refusal") or {})
+        if (session.get("authorization") == AUTHORIZED and session.get("attended_project_refs")
+                and refusal.get("credential") is not True and not refusal.get("connection_hub_error")):
+            # W1140: an authorized agent that attends projects, with no credential refusal on record, is not asked to
+            # authorize again; the relay rechecks a parked channel by itself within a minute (a plain authorize
+            # answered already_authorized in the field, and --replace-card broke a live Card).
+            return {
+                "step": "wait_for_recheck",
+                "command": "",
+                "approval": "none",
+                "explain": "The relay is checking this agent's Card again by itself; nothing to do now.",
+            }
         if (refusal.get("connection_hub_error") and refusal.get("credential") is not True
                 and session.get("authorization") == AUTHORIZED):
             cause = refusal.get("connection_hub_error") or refusal.get("reason") or "channel refusal"
@@ -335,8 +346,12 @@ def first_run_status(
                     session["channel_state"] = "reconnecting"
                 session["connection"] = reconnect
             # W1116: a further project whose own Card the relay cannot connect gets no mail; say so.
-            unavailable = list((channel_status(config_path, identity.worker_name) or {})
-                               .get("project_cards_unavailable") or [])
+            status_record = channel_status(config_path, identity.worker_name) or {}
+            unavailable = list(status_record.get("project_cards_unavailable") or [])
+            # W1140: a project the board refuses this agent's Card for is that project's alone.
+            refused = list(status_record.get("projects_refused") or [])
+            if refused:
+                session["projects_refused"] = refused
             if unavailable:
                 session["project_cards_unavailable"] = unavailable
 

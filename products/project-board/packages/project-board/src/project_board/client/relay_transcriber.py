@@ -380,7 +380,7 @@ class TranscriberRunner:
         if self._wake is not None:
             self._wake.set()
 
-    def start(self, client_for: Callable[[str], ActionClient | None]) -> None:
+    def start(self, client_for: Callable[[str, str], ActionClient | None]) -> None:
         """Run the queue on the current event loop until :meth:`close`."""
 
         if self._loop_task is not None or self._closed:
@@ -390,14 +390,16 @@ class TranscriberRunner:
             self._wake.set()
         self._loop_task = asyncio.ensure_future(self._serve(client_for))
 
-    async def _serve(self, client_for: Callable[[str], ActionClient | None]) -> None:
+    async def _serve(self, client_for: Callable[[str, str], ActionClient | None]) -> None:
         assert self._wake is not None
         while not self._closed:
             await self._wake.wait()
             self._wake.clear()
             while self._pending and not self._closed:
                 (worker_name, project_ref), _ = self._pending.popitem(last=False)
-                client = client_for(worker_name)
+                # W1140: the client of this project's own Card (a further project's Card for a further project);
+                # the agent's own Card is refused there (work_worker_card_not_bound).
+                client = client_for(worker_name, project_ref)
                 if client is None:
                     self._log.info(
                         "Problem Board transcriber drain skipped worker=%s project=%s reason=channel_offline",

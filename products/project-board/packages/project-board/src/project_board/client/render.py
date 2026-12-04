@@ -477,6 +477,9 @@ def _render_first_run_status(result: Mapping[str, Any]) -> list[str]:
     for project_ref in session.get("project_cards_unavailable") or []:
         lines.append(f"project card: {project_ref} · not connected (work_relay_project_card_unavailable) · "
                      "its mail waits on the board; the relay retries it")
+    for project_ref in session.get("projects_refused") or []:
+        lines.append(f"project: {project_ref} · refused (work_worker_card_not_bound) · its owner re-links this "
+                     "agent to it on the board; the other projects keep working")
     connection = _mapping(session.get("connection"))
     if connection:
         lines.append(

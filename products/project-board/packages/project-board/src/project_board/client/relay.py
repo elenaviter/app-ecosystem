@@ -6491,6 +6491,11 @@ class ProblemBoardHostRelayAdapter:
         """Log once when a further project starts and stops being skipped for want of its own Card (W1116)."""
 
         skipped = self.__dict__.setdefault("_card_missing_projects", set())
+        causes = self.__dict__.setdefault("_card_missing_causes", {})
+        if missing:
+            causes[project_ref] = cause or "-"
+        else:
+            causes.pop(project_ref, None)
         if missing and project_ref not in skipped:
             skipped.add(project_ref)
             logger.warning(
@@ -6600,6 +6605,11 @@ class ProblemBoardHostRelayAdapter:
             if isinstance(item, Mapping) and item.get("project_ref")
         ]
         projects: list[dict[str, Any]] = []
+        # A project no longer attended (unlinked) is no longer skipped either: its recorded cause goes with it, so
+        # pb status never keeps naming it (review of #1101).
+        attended_refs = {str(item.get("project_ref") or "") for item in attendances}
+        for stale in [ref for ref in self.__dict__.get("_card_missing_causes", {}) if ref not in attended_refs]:
+            self._note_project_card_missing(stale, missing=False)
         for attendance in attendances:
             parsed = parse_ref(str(attendance["project_ref"]))
             if parsed.kind != "project":
@@ -8247,6 +8257,13 @@ class ProblemBoardRelaySupervisor:
 
         profiles = dict(getattr(channel, "project_profiles", None) or {})
         clients = getattr(session, "project_clients", None)
+        status_book = getattr(self, "_channel_status", None)
+        if status_book is not None:
+            # W1140: projects the board refuses this agent's Card for (work_worker_card_not_bound), each by name, so
+            # pb status says which project needs its owner's re-link while the others keep working.
+            causes = dict(getattr(getattr(session, "adapter", None), "_card_missing_causes", None) or {})
+            status_book.note_projects_refused(
+                channel.worker_name, sorted(ref for ref, code in causes.items() if code == "work_worker_card_not_bound"))
         if clients is None:
             return
         if not profiles:
@@ -10557,13 +10574,21 @@ class ProblemBoardRelaySupervisor:
         self._transcribe_setting = (mtime, enabled)
         return enabled
 
-    def _transcriber_client(self, worker_name: str) -> ControlClient | None:
-        """A worker's live channel client for the transcriber; None while closing or reconnecting."""
+    def _transcriber_client(self, worker_name: str, project_ref: str = "") -> ControlClient | None:
+        """A worker's live client for the transcriber in ``project_ref``: that project's own Card for a further
+        project (W1140: the agent's own Card is refused there), else the agent's own; None while closing,
+        reconnecting, or while the project's own Card is not connected."""
 
         session = self._sessions.get(worker_name)
         if session is None or session.closing:
             return None
-        client = session.adapter.client
+        if project_ref:
+            try:
+                client = session.adapter._project_client(project_ref)
+            except DomainError:
+                return None
+        else:
+            client = session.adapter.client
         if not getattr(client, "connected", True):
             return None
         return client

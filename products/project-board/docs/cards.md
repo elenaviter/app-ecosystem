@@ -202,7 +202,10 @@ even when the project's calls ride the agent's own Card, because the machine
 lost that project's Card record. The relay logs the refused project at
 WARNING, skips it for that turn and keeps every other project attending and
 delivering. A channel that was parked earlier resumes by itself on its next
-turn. The cause is
+turn. `pb status` names that project on its own line
+(`project: <ref> · refused (work_worker_card_not_bound)`), with the one action:
+its owner re-links the agent to it on the board. Every other per-project call
+(transcription included) goes out on the Card of the project it concerns. The cause is
 that this machine no longer holds the Card the board binds for that project.
 The owner fixes it by unlinking the agent from that project and adding it
 again, which takes a fresh Card.
