@@ -3830,7 +3830,8 @@ class ProblemBoardHostRelayAdapter:
             commit = source.source_commit
             lap("location")
             step = "viewer"
-            answer = await relay_core_view.answer_read(request, source, paths, state_root=self._core_view_state_root())
+            answer = await relay_core_view.answer_read(request, source, paths, state_root=self._core_view_state_root(),
+                                                      project=project_ref)
             size = relay_core_view.answer_bytes(answer)
             lap("viewer")
             step = "publish"
