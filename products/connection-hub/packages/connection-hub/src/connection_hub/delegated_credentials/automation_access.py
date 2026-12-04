@@ -7470,6 +7470,18 @@ class AutomationAccessService:
             if _keep_grants:
                 kept_named = (existing.named_service_operations.to_stored()
                               if not existing.named_service_operations.is_unknown else None)
+                if isinstance(kept_named, Mapping) and isinstance(removed_outside_control, Mapping):
+                    # A choice the owner removes explicitly (one the Control no longer
+                    # allows) leaves the grants too: keeping what was granted is for
+                    # older conversations, never for what the owner chose to drop.
+                    kept_named = {
+                        resource: {
+                            namespace: [operation for operation in operations if operation not in set(
+                                _as_list(dict(removed_outside_control.get(resource) or {}).get(namespace, [])))]
+                            for namespace, operations in namespaces.items()
+                        }
+                        for resource, namespaces in kept_named.items()
+                    }
                 new_named = (selected_named_service_operations.to_stored()
                              if hasattr(selected_named_service_operations, "to_stored")
                              else selected_named_service_operations)
