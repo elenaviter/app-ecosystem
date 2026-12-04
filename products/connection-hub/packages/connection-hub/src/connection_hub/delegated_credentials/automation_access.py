@@ -2841,6 +2841,8 @@ class AutomationAccessService:
                 # automation caller Card) may change its conversation
                 # applications; a managed or Control-bound Card may not.
                 own_conversation_targets=kind == "caller_card" and record.control_card is None,
+                administrator_preset=(kind == "control"
+                                      and _clean(record.issuer_kind) == AGENT_DESCRIPTOR_ISSUER_KIND),
             )
         candidate = replace_fields(record, resource_operations=selected.get(
             "resource_operations", record.resource_operations))
