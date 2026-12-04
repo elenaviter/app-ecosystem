@@ -378,7 +378,10 @@ class SavePreview:
                 seen.add(coordinate)
                 child = reads[coordinate]
                 chain.append(child)
-            return compose_resolved_control_hierarchy(card, tuple(chain)).effective_card
+            # Impact concerns the configured named service's coordinator profile.
+            # Caller-owned connector families are outside that policy; explicitly
+            # close their project-chain gates, as in structural Card composition.
+            return compose_resolved_control_hierarchy(card, tuple(chain), project_families=None).effective_card
 
         def authority(card: CardAuthority) -> Mapping[str, Any]:
             value = effective(card)
