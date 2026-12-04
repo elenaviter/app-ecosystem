@@ -242,13 +242,20 @@ def _control(tool="knowledge_search", inputs: Any = ..., **payload_fields):
     return control
 
 
+async def _pull_and_serve(adapter):
+    """One pull, then the reads it started (each runs in its own task beside the loop)."""
+
+    await adapter._pull_controls()  # noqa: SLF001
+    await adapter._drain_core_views(timeout=60)  # noqa: SLF001
+
+
 def _run(tmp_path, workspace, control, *, location="git:applications/core"):
     push = control.pop("_push", None)
     board = Board([control])
     adapter = _adapter(board, FakeField(tmp_path, location=location), workspace)
     if push is not None:
         adapter._on_core_view_input(push)  # noqa: SLF001
-    asyncio.run(adapter._pull_controls())  # noqa: SLF001
+    asyncio.run(_pull_and_serve(adapter))
     return board
 
 
@@ -389,7 +396,7 @@ def test_a_publish_the_board_refuses_is_logged_and_the_control_refused(tmp_path,
     caplog.set_level("INFO", logger="project_board.relay.core_view")
     board = RefusingBoard([_control("viewer_bootstrap")])
     adapter = _adapter(board, FakeField(tmp_path, location="git:applications/core"), core_clone.workspace)
-    asyncio.run(adapter._pull_controls())  # noqa: SLF001
+    asyncio.run(_pull_and_serve(adapter))
     [settle] = board.named("control.refuse")
     assert settle["payload"]["result"] == {"core_view": {"refused": "work_core_view_publish_rejected"}}
     assert any("outcome=refused code=work_core_view_publish_rejected step=publish" in r.getMessage()
@@ -525,7 +532,7 @@ def test_without_a_direct_route_nothing_is_sent_on_the_data_bus(tmp_path, packag
     adapter = _adapter(board, FakeField(tmp_path, location="git:applications/core"), core_clone.workspace)
     adapter.core_view_direct = None
     with caplog.at_level(logging.WARNING):
-        asyncio.run(adapter._pull_controls())  # noqa: SLF001
+        asyncio.run(_pull_and_serve(adapter))
     assert not board.named("project.core.view.publish") and not board.named("project.core.view.fail")
     assert any("code=core_view_direct_unavailable step=answer" in r.getMessage() for r in caplog.records)
 
@@ -721,7 +728,7 @@ def test_one_read_of_the_cards_repositories_binds_the_fetch_and_the_github_key(t
     field = FakeField(tmp_path, location="git:applications/core")
     adapter = _adapter(board, field, core_clone.workspace)
     adapter.client.github_key = github_key
-    asyncio.run(adapter._pull_controls())  # noqa: SLF001
+    asyncio.run(_pull_and_serve(adapter))
     assert board.named("project.core.view.publish")
     assert field.repository_reads == 1
     assert issued == [(PROJECT_REF, "example/core")]

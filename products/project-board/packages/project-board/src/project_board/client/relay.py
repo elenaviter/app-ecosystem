@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import logging
@@ -821,6 +822,15 @@ def _required(value: Any, field: str) -> str:
 
 
 # W875: the counts of a turn that pulled nothing because no catch-up was due.
+# PM Center reads (operator, 4 Dec 2026: clicks queued behind each other for 14 to 32 s): each read runs in its own
+# task, at most this many at once per channel, and gives up after the deadline with a coded failure.
+CORE_VIEW_CONCURRENCY = 3
+CORE_VIEW_DEADLINE_SECONDS = 45.0
+# The read being served in this task: its steps, age and serving worker (a context variable, so concurrent reads
+# never share one).
+_CORE_VIEW_TIMING: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "core_view_timing", default=None)
+
 _NO_CONTROLS: dict[str, int] = {"controls_materialized": 0, "controls_refused": 0, "controls_deferred": 0}
 
 
@@ -2672,6 +2682,7 @@ class ProblemBoardHostRelayAdapter:
         )
 
     async def aclose(self) -> None:
+        await self._drain_core_views()
         await self._journal_refresh_worker.aclose()
 
     def _journal_binding_error(self, binding: Mapping[str, Any], exc: DomainError) -> dict[str, Any]:
@@ -3302,24 +3313,8 @@ class ProblemBoardHostRelayAdapter:
                 )
                 continue
             if kind == relay_core_view.CORE_VIEW_KIND:
-                answered, summary, code = await self._serve_core_view(item)
-                settle_core: dict[str, Any] = {
-                    "lease_id": lease_id,
-                    "lease_owner": self.config.relay_id,
-                    "result_summary": summary,
-                }
-                if answered:
-                    settle_core["result_ref"] = ""
-                else:
-                    settle_core["result"] = {"core_view": {"refused": code}}
-                await self._settle_leased_control(
-                    command_ref,
-                    action="control.acknowledge" if answered else "control.refuse",
-                    kind=kind,
-                    payload=settle_core,
-                )
-                if not answered:
-                    counts["controls_refused"] += 1
+                # Served beside the loop, never inline: a slow read no longer holds the next click or other controls.
+                self._start_core_view(item, command_ref, lease_id, kind)
                 continue
             if kind in {"journal.catalog", "journal.read", FILE_VIEW_KIND}:
                 try:
@@ -3801,9 +3796,13 @@ class ProblemBoardHostRelayAdapter:
         step = "request"
         # Where a read's time goes (operator, 4 Dec 2026: a warm read took 4-7 s): each step's milliseconds and the
         # control's age when picked up, on the one outcome line.
-        timing: dict[str, Any] = {"steps": {}, "age_ms": relay_core_view.control_age_ms(control.get("created_at")),
-                                  "worker": self.config.worker_name, "mark": started}
-        self._core_view_timing = timing
+        # The task's own record when one was opened (the deadline path reads it); one of its own otherwise.
+        timing = _CORE_VIEW_TIMING.get()
+        if timing is None:
+            timing = {}
+            _CORE_VIEW_TIMING.set(timing)
+        timing.update({"steps": {}, "age_ms": relay_core_view.control_age_ms(control.get("created_at")),
+                       "worker": self.config.worker_name, "mark": started, "started": started})
 
         def lap(name: str) -> None:
             now = time.monotonic()
@@ -3860,6 +3859,74 @@ class ProblemBoardHostRelayAdapter:
                                     **self._core_view_timing_fields())
         return True, "Project Core view answered.", ""
 
+    def _start_core_view(self, item: Mapping[str, Any], command_ref: str, lease_id: str, kind: str) -> None:
+        """Serve one PM Center read in its own task, at most ``CORE_VIEW_CONCURRENCY`` at once on this channel."""
+
+        tasks: set[asyncio.Task[None]] = self.__dict__.setdefault("_core_view_tasks", set())
+        gate = self.__dict__.get("_core_view_gate")
+        if gate is None:
+            gate = self._core_view_gate = asyncio.Semaphore(CORE_VIEW_CONCURRENCY)
+        task = asyncio.create_task(self._core_view_and_settle(item, command_ref, lease_id, kind, gate),
+                                   name=f"core-view:{lease_id}")
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _core_view_and_settle(self, item: Mapping[str, Any], command_ref: str, lease_id: str, kind: str,
+                                    gate: asyncio.Semaphore) -> None:
+        _CORE_VIEW_TIMING.set({})
+        try:
+            async with gate:
+                try:
+                    answered, summary, code = await asyncio.wait_for(self._serve_core_view(item),
+                                                                     timeout=CORE_VIEW_DEADLINE_SECONDS)
+                except asyncio.TimeoutError:
+                    answered, summary, code = await self._core_view_deadline(item)
+                settle_core: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if answered:
+                    settle_core["result_ref"] = ""
+                else:
+                    settle_core["result"] = {"core_view": {"refused": code}}
+                await self._settle_leased_control(
+                    command_ref,
+                    action="control.acknowledge" if answered else "control.refuse",
+                    kind=kind,
+                    payload=settle_core,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a read's task must log its end, never die silently
+            code = exc.code if isinstance(exc, DomainError) and exc.code else type(exc).__name__
+            logger.warning("core view settle outcome=failed code=%s lease=%s worker=%s", code, lease_id,
+                           self.config.worker_name)
+
+    async def _core_view_deadline(self, control: Mapping[str, Any]) -> tuple[bool, str, str]:
+        """A read past its deadline: told to the board with a code, so the page stops waiting."""
+
+        payload = control.get("payload") if isinstance(control.get("payload"), Mapping) else {}
+        timing = _CORE_VIEW_TIMING.get() or {}
+        started = float(timing.get("started") or time.monotonic() - CORE_VIEW_DEADLINE_SECONDS)
+        return await self._core_view_failed(
+            f"work:project:{self.config.project_id}", str(payload.get("request_id") or ""),
+            str(payload.get("tool") or "")[:64], "core_view_deadline_exceeded",
+            "This machine took too long to prepare the read; open it again.", "deadline",
+            "", started)
+
+    async def _drain_core_views(self, timeout: float = 5.0) -> None:
+        """On close: let running reads finish briefly, then cancel the rest (the board expires their controls)."""
+
+        tasks = list(self.__dict__.get("_core_view_tasks") or ())
+        if not tasks:
+            return
+        _done, pending = await asyncio.wait(tasks, timeout=timeout)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
     async def _core_view_failed(self, project_ref: str, request_id: str, tool: str, code: str, reason: str,
                                 step: str, commit: str, started: float) -> tuple[bool, str, str]:
         told = "told"
@@ -3878,7 +3945,7 @@ class ProblemBoardHostRelayAdapter:
     def _core_view_timing_fields(self) -> dict[str, Any]:
         """The serving worker, each step's milliseconds and the control's age, for the read being logged."""
 
-        timing = getattr(self, "_core_view_timing", None) or {}
+        timing = _CORE_VIEW_TIMING.get() or {}
         return {"worker": str(timing.get("worker") or self.config.worker_name),
                 "steps": dict(timing.get("steps") or {}), "age_ms": timing.get("age_ms")}
 
