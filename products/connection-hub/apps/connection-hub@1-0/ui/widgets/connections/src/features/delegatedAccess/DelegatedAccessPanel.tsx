@@ -1,4 +1,6 @@
 import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { controlNarrowingRows, controlNarrowingSource, outsideRowKey, outsideRowRemovable, removedOutsideControl, outsideOperationKey, outsideRowOfKey } from './controlNarrowing';
+import { bridgeToAdd, bridgeToRemove } from './bridgeTools';
 import { CONNECTORS_OWNER_ONLY_NOTE, connectorsOwnerOnly, isConnectorResource } from './connectorOwnership';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { PaneGroup } from '../../components/Pane';
@@ -34,6 +36,7 @@ import {
   cardAgentCapabilityMetadata,
   cardAgentCapabilitySelection,
   isAgentDescriptorControl,
+  descriptorOpenActions,
   type AgentCapabilitySelection,
 } from './agentCapabilitySelection';
 import { AgentCapabilityPolicyView } from './AgentCapabilityPolicyView';
@@ -139,6 +142,9 @@ import type {
   DelegatedAccessResourceOperations,
   DelegatedAccessStoredNamedServices,
   DelegatedCatalogDrift,
+  DelegatedOutsideControl,
+  DelegatedAgentSyncRefusal,
+  DelegatedDescriptorPublication,
   DelegatedControlCardAuthority,
   DelegatedControlCardBinding,
   DelegatedInvocationPolicy,
@@ -156,6 +162,7 @@ import {
   renewDelegatedAccess,
   revokeDelegatedAccess,
   updateAgentCapabilitySelection,
+  returnControlToDescriptor,
   updateDelegatedAccess,
   loadProjectAgentCard,
 } from './delegatedAccessSlice';
@@ -182,6 +189,7 @@ import {
   type LinkedControlSwitch,
   unmatchedAccessCardFocusState,
 } from './accessCardFocus';
+import { defaultsSeedRecord, grantedBeyondDefaults } from './hostedAgentDefaults';
 import {
   CONTROL_OPEN_READ_SECONDS,
   CONTROL_OPEN_TIMEOUT_MESSAGE,
@@ -195,9 +203,11 @@ import {
   pinAtStart,
   withLinkedOperation,
 } from './cardFreshness';
+import { DESCRIPTOR_CONTROL_CHANGED, descriptorPublicationNotice } from './descriptorPublication';
 import {
   linkedControlOpenTarget,
   projectPersonControlCoordinates,
+  applicationHolder,
 } from './projectPersonControl';
 import {
   agentOnlyOnPersonCard, catalogDriftForPersonCard, hiddenHeldGrants, namedServicesShownOnPersonCard, namedServicesShownOnPersonMyCard,
@@ -1020,9 +1030,12 @@ function driftLabel(row: { resource: string; namespace?: string; claim?: string;
 function DriftCatalogRow({
   row,
   removed,
+  caption,
 }: {
   row: { resource: string; namespace?: string; claim?: string; operation?: string };
   removed: boolean;
+  /** A row outside the Control says what happens to it instead. */
+  caption?: string;
 }) {
   const kind = row.claim ? 'Permission' : row.namespace ? 'Service action' : row.operation ? 'Tool' : 'Service';
   const subject = readableIdentifier(row.claim || row.operation || doorAlias(row.resource) || row.resource);
@@ -1035,7 +1048,7 @@ function DriftCatalogRow({
         {subject || 'Unnamed capability'}
       </span>
       <InfoMark text={`Exact catalog identifier: ${driftLabel(row)}`} />
-      <small>{removed ? 'Unavailable now; saving removes it from the card.' : 'Available now; it remains ungranted until selected.'}</small>
+      <small>{caption || (removed ? 'Unavailable now; saving removes it from the card.' : 'Available now; it remains ungranted until selected.')}</small>
     </li>
   );
 }
@@ -1101,6 +1114,122 @@ function CatalogDriftNotice({ drift }: { drift?: DelegatedCatalogDrift }) {
           </div>
         ) : null}
       </details>
+    </div>
+  );
+}
+
+/** Choices this Card keeps that its Control no longer allows, and a
+ *  refused descriptor sync. Both come from the server; the panel only renders. */
+function DescriptorPublicationBanner({ publication }: { publication?: DelegatedDescriptorPublication }) {
+  const notice = descriptorPublicationNotice(publication);
+  if (!notice) return null;
+  return (
+    <div
+      className={`notice descriptor-publication-notice${notice.tone === 'warn' ? ' notice-warn' : ''}`}
+      role="status"
+      data-testid="descriptor-publication-notice"
+      style={{ marginTop: 10, marginBottom: 10 }}
+    >
+      <strong>{notice.title}</strong>
+      <div>{notice.body}</div>
+    </div>
+  );
+}
+
+/** What existing conversations keep beyond the defaults a new conversation starts from. */
+function GrantedBeyondDefaultsNotice({ record }: { record: DelegatedAccessRecord }) {
+  const rows = grantedBeyondDefaults(record);
+  if (!rows.length) return null;
+  return (
+    <div className="notice granted-beyond-defaults-notice" data-testid="granted-beyond-defaults"
+      style={{ marginTop: 10, marginBottom: 10 }}>
+      <strong>Granted to existing conversations, not to new ones</strong>
+      <div>
+        The boxes below are what a new conversation starts with. These stay with the conversations that
+        already chose them; the revoking Save withdraws the unticked ones from every conversation.
+      </div>
+      <details>
+        <summary>{rows.length === 1 ? '1 permission' : `${rows.length} permissions`}</summary>
+        <ul className="catalog-drift-list">
+          {rows.map((row) => (
+            <li key={`granted-${row.resource}-${row.namespace}-${row.operation}`}>
+              {driftLabel({ resource: row.resource, namespace: row.namespace, operation: row.operation })}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
+function ControlNarrowingNotice({
+  outside,
+  refusal,
+  removed,
+  onToggleRemove,
+}: {
+  outside?: DelegatedOutsideControl;
+  refusal?: DelegatedAgentSyncRefusal;
+  /** While editing: the outside-Control choices the owner removes with this Save. */
+  removed?: ReadonlySet<string>;
+  onToggleRemove?: (key: string) => void;
+}) {
+  const rows = controlNarrowingRows(outside);
+  if (!rows.length && !refusal) return null;
+  const narrowedBy = controlNarrowingSource(outside);
+  return (
+    <div className="notice control-narrowing-notice" style={{ marginTop: 10, marginBottom: 10 }}>
+      {refusal ? (
+        <div className="control-sync-refusal">
+          <strong>The last update from this agent's descriptor was refused</strong>
+          <div>
+            Nothing on this Card changed. Reason: <code>{refusal.error}</code>
+            {refusal.at ? ` (${new Date(refusal.at * 1000).toLocaleString()})` : ''}.
+            {refusal.retryable ? ' It is retried with the next message.' : ''}
+          </div>
+        </div>
+      ) : null}
+      {rows.length ? (
+        <div>
+          <strong>Not in this agent's Control</strong>
+          <div>
+            {narrowedBy} no longer allows these choices. They stay on this Card, grant
+            nothing, and apply again once the Control allows them.
+          </div>
+          <details>
+            <summary>{rows.length === 1 ? '1 choice' : `${rows.length} choices`}</summary>
+            <ul className="catalog-drift-list">
+              {rows.map((row) => {
+                const key = outsideRowKey(row);
+                const removing = Boolean(removed?.has(key));
+                return (
+                  <li key={`outside-${driftLabel(row)}`} style={{ listStyle: 'none' }}>
+                    <ul className="catalog-drift-list" style={{ margin: 0, padding: 0 }}>
+                      <DriftCatalogRow
+                        row={row}
+                        removed
+                        caption={removing
+                          ? 'Removed from this Card when you save.'
+                          : 'Inactive now; it stays on this Card when you save and applies again once the Control allows it.'}
+                      />
+                    </ul>
+                    {onToggleRemove && outsideRowRemovable(row) ? (
+                      <button
+                        className="btn btn-small"
+                        type="button"
+                        data-testid="remove-outside-control"
+                        onClick={() => onToggleRemove(key)}
+                      >
+                        {removing ? 'Keep on card' : 'Remove from card'}
+                      </button>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1219,6 +1348,28 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
   const editBaseCatalog = useRef<string | null>(null);
   const editRequest = useRef<string | null>(null);
   const [editRefusedStale, setEditRefusedStale] = useState(false);
+  // The outside-Control choices the owner removes with this Save (outsideRowKey).
+  const [editRemovedOutside, setEditRemovedOutside] = useState<ReadonlySet<string>>(() => new Set());
+  // Removing an outside-Control choice unticks its row too, and keeping it ticks
+  // the row again, so the Save never sends as selected what the owner removed.
+  const toggleRemovedOutside = (key: string) => {
+    const removing = !editRemovedOutside.has(key);
+    setEditRemovedOutside((current) => {
+      const next = new Set(current);
+      if (removing) next.add(key); else next.delete(key);
+      return next;
+    });
+    const { resource, namespace, operation } = outsideRowOfKey(key);
+    setEditNamedServiceOperations((current) => {
+      const namespaces = { ...(current[resource] || {}) };
+      const held = new Set(namespaces[namespace] || []);
+      if (removing) held.delete(operation); else held.add(operation);
+      if (held.size) namespaces[namespace] = [...held]; else delete namespaces[namespace];
+      const next = { ...current };
+      if (Object.keys(namespaces).length) next[resource] = namespaces; else delete next[resource];
+      return next;
+    });
+  };
   const [openReadError, setOpenReadError] = useState('');
   // W360: while a project person's or invitation's Control Card is edited,
   // the catalog it is offered leaves out what the service marks
@@ -1308,6 +1459,12 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
   const [editOpenPermissions, setEditOpenPermissions] = useState<Record<string, boolean>>({});
   const [editOpenTools, setEditOpenTools] = useState<Record<string, boolean>>({});
   // Namespace narrowing being edited: {resource: {namespace: [operation]}}.
+  // Bridge tools ticked for the operations that need them, keyed
+  // "<resource>\n<bridge>", so the editor can say what each one is for.
+  const [addedBridges, setAddedBridges] = useState<Record<string, string[]>>({});
+  // The linked Control could not be read when an operation was ticked, so no
+  // bridge tool was offered beside it.
+  const [bridgeControlUnavailable, setBridgeControlUnavailable] = useState(false);
   const [editNamedServiceOperations, setEditNamedServiceOperations] =
     useState<DelegatedAccessNamedServiceOperations>({});
   // Card resource -> catalog row, for the record being edited.
@@ -1859,11 +2016,20 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
   // button arms a "Revoke? Confirm / Cancel" row on the same spot.
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [confirmRenew, setConfirmRenew] = useState<{ accessId: string; mode: 'prolong' | 'reissue' } | null>(null);
+  const [confirmReturnToDescriptor, setConfirmReturnToDescriptor] = useState<{
+    accessId: string;
+    holderSubject?: string;
+    cardRevision: number;
+    catalogVersion: string;
+    label: string;
+  } | null>(null);
   const [confirmAgentReset, setConfirmAgentReset] = useState<{
     accessId: string;
     cardRevision: number;
     label: string;
   } | null>(null);
+  // The Agent Card whose unticked permissions are about to be withdrawn everywhere.
+  const [confirmRevokeUnselected, setConfirmRevokeUnselected] = useState<DelegatedAccessRecord | null>(null);
   const nowSeconds = Math.floor(Date.now() / 1000);
   const [railGroupBy, setRailGroupBy] = useState<CardGroupBy>('kind');
   const [pendingLeave, setPendingLeave] = useState<{ kind: 'switch'; item: DelegatedAccessRecord } | { kind: 'leave' } | null>(null);
@@ -1882,6 +2048,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
       const projectControl = projectControlCardUpdateTarget(item);
       void dispatch(loadControlCard({
         controlId: item.access_id,
+        holderSubject: applicationHolder(item) || undefined,
         projectRef: projectPersonControl?.projectRef || projectControl?.projectRef,
         targetSubject: projectPersonControl?.kind === 'person'
           ? projectPersonControl.targetSubject : undefined,
@@ -2352,8 +2519,12 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
     editBaseRevision.current = pinAtStart(item);
     editBaseCatalog.current = catalogPinAtStart(item);
     setEditRefusedStale(false);
+    setEditRemovedOutside(new Set());
+    // A hosted agent's editor shows the defaults a new conversation starts
+    // from; the grants existing conversations keep are listed apart.
+    const seed = defaultsSeedRecord(item);
     const picks: Record<string, boolean> = {};
-    Object.entries(item.resource_grants || {}).forEach(([resource, grants]) => {
+    Object.entries(seed.resource_grants || {}).forEach(([resource, grants]) => {
       grants.forEach((claim) => { picks[`${resource}:${claim}`] = true; });
     });
     setEditingAccessId(item.access_id);
@@ -2363,7 +2534,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
       [item.access_id]: 'caller',
     }));
     setEditPicks(picks);
-    setEditResourceOperations(seedEditResourceOperations(item));
+    setEditResourceOperations(seedEditResourceOperations(seed));
     setEditApplicationRolePolicy(seedApplicationOperationRolePolicy(
       item.properties,
       item.resource_grants,
@@ -2384,7 +2555,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
     // believing they widen it.
     setEditNamedServiceOperations(
       seedNamedServiceOperations(
-        item,
+        seed,
         offeredNamedServiceOperations(
           resources,
           Object.keys(item.resource_grants || {}),
@@ -2426,6 +2597,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
         const projectControl = projectControlCardUpdateTarget(item);
         const result = await dispatch(loadControlCard({
           controlId: item.access_id,
+          holderSubject: applicationHolder(item) || undefined,
           projectRef: personControl?.projectRef || projectControl?.projectRef,
           targetSubject: personControl?.kind === 'person' ? personControl.targetSubject : undefined,
           invitationRef: personControl?.kind === 'invitation' ? personControl.invitationRef : undefined,
@@ -3038,6 +3210,21 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
     grants: string[],
     checked: boolean,
   ) => {
+    // Unticking a held choice the Control no longer allows is its explicit removal.
+    {
+      const editing = items.find((item) => item.access_id === editingAccessId)
+        || (focusedCard?.access_id === editingAccessId ? focusedCard : undefined);
+      const key = editing
+        ? outsideOperationKey(linkedControlCard(editing)?.outside_control, resource, namespace, operation)
+        : null;
+      if (key) {
+        setEditRemovedOutside((current) => {
+          const next = new Set(current);
+          if (checked) next.delete(key); else next.add(key);
+          return next;
+        });
+      }
+    }
     if (checked) {
       const resourceOption = catalogRowFor(resources, resource, editRowFor);
       const namespaceOption = resourceOption?.named_services?.find(
@@ -3050,6 +3237,48 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
         ...current,
         ...Object.fromEntries(required.map((grant) => [`${resource}:${grant}`, true])),
       }));
+      // The agent calls this operation through an MCP bridge tool; tick
+      // it too when the draft lacks it and the Control allows it. Its Once or
+      // Every time choice stays the owner's, as for any added permission.
+      const editing = items.find((item) => item.access_id === editingAccessId)
+        || (focusedCard?.access_id === editingAccessId ? focusedCard : undefined);
+      const control = editing ? linkedControlCard(editing) : undefined;
+      const controlAllowed = control?.state === 'active'
+        ? (control.control_authority?.resource_operations || {})[resource] || []
+        : undefined;
+      const controlUnavailable = Boolean(control) && control?.state !== 'active';
+      if (controlUnavailable) setBridgeControlUnavailable(true);
+      const bridge = bridgeToAdd(operation, {
+        offered: (resourceOption?.operations || []).map((item) => item.name),
+        selected: editResourceOperations[resource] || [],
+        controlAllowed,
+        controlUnavailable,
+      });
+      if (bridge) {
+        setEditResourceOperations((current) => withLinkedOperation(current, resource, bridge));
+        setAddedBridges((current) => ({
+          ...current,
+          [`${resource}\n${bridge}`]: Array.from(new Set([...(current[`${resource}\n${bridge}`] || []), operation])),
+        }));
+      }
+    }
+    if (!checked) {
+      // The bridge this operation was called through goes with the last
+      // ticked operation that needs it.
+      const offered = (catalogRowFor(resources, resource, editRowFor)?.operations || []).map((item) => item.name);
+      const stillTicked = Object.entries(editNamedServiceOperations[resource] || {}).flatMap(
+        ([name, operations]) => (operations || []).filter((item) => !(name === namespace && item === operation)));
+      const bridge = bridgeToRemove(operation, { offered, selected: editResourceOperations[resource] || [], stillTicked });
+      if (bridge) {
+        setEditResourceOperations((current) => ({
+          ...current, [resource]: (current[resource] || []).filter((item) => item !== bridge),
+        }));
+        setAddedBridges((current) => {
+          const next = { ...current };
+          delete next[`${resource}\n${bridge}`];
+          return next;
+        });
+      }
     }
     setEditNamedServiceOperations((current) => {
       const namespaces = { ...(current[resource] || {}) };
@@ -3069,9 +3298,12 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
     editBaseRevision.current = null;
     editBaseCatalog.current = null;
     setEditRefusedStale(false);
+    setEditRemovedOutside(new Set());
     setEditingAccessId(null);
     setEditPicks({});
     setEditResourceOperations({});
+    setAddedBridges({});
+    setBridgeControlUnavailable(false);
     setEditApplicationRolePolicy({ defaultRole: '', operationRoles: {} });
     setEditOpenResources({});
     setEditOpenPermissions({});
@@ -3117,6 +3349,63 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
       setEditActionError(`Control defaults were not applied: ${String(error || 'request refused')}`);
     }
   };
+
+  const returnToDescriptor = async () => {
+    const pending = confirmReturnToDescriptor;
+    if (!pending) return;
+    setConfirmReturnToDescriptor(null);
+    setEditActionError('');
+    try {
+      const result = await dispatch(returnControlToDescriptor({
+        accessId: pending.accessId,
+        holderSubject: pending.holderSubject,
+        expectedCardRevision: pending.cardRevision,
+        expectedCatalogVersion: pending.catalogVersion,
+      })).unwrap();
+      if (!result || result.ok === false) {
+        setEditActionError(
+          result?.status === 409
+            ? 'This Control changed while the dialog was open. Review the current Control and try again.'
+            : `The Control was not returned to its descriptor: ${result?.error || 'request refused'}`,
+        );
+        void dispatch(loadDelegatedAccess());
+        return;
+      }
+      clearEditState();
+      void dispatch(loadDelegatedAccess());
+    } catch (error) {
+      setEditActionError(`The Control was not returned to its descriptor: ${String(error || 'request refused')}`);
+    }
+  };
+
+  const renderReturnToDescriptorDialog = () => (
+    <ConfirmDialog
+      open={confirmReturnToDescriptor !== null}
+      title={`Return ${confirmReturnToDescriptor?.label || 'this Control'} to its descriptor?`}
+      body="Your explicit list stops applying. At the agent's next synchronization the Control is seeded from the current descriptor again, and later descriptor changes, additions included, reach it. Choices people kept on their Agent Cards apply again where the descriptor allows them."
+      confirmLabel="Return to descriptor"
+      onCancel={() => setConfirmReturnToDescriptor(null)}
+      onConfirm={() => { void returnToDescriptor(); }}
+    />
+  );
+
+  const renderRevokeUnselectedDialog = () => (
+    <ConfirmDialog
+      open={confirmRevokeUnselected !== null}
+      title={`Revoke unticked permissions of ${confirmRevokeUnselected ? cardTitle(confirmRevokeUnselected) : 'this Agent Card'}?`}
+      body={'Save keeps every permission already granted, so conversations that chose one keep it; only new '
+        + 'conversations start from your selection. This saves your selection and also withdraws every permission '
+        + 'you left unticked from this agent: every conversation, older ones included, loses it at once. '
+        + 'To give one back later, tick it and grant it again.'}
+      confirmLabel="Save and revoke"
+      onCancel={() => setConfirmRevokeUnselected(null)}
+      onConfirm={() => {
+        const pending = confirmRevokeUnselected;
+        setConfirmRevokeUnselected(null);
+        if (pending) void saveEdit(pending, true);
+      }}
+    />
+  );
 
   const renderAgentResetDialog = () => (
     <ConfirmDialog
@@ -3348,7 +3637,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
     );
   };
 
-  const saveEdit = async (item: DelegatedAccessRecord) => {
+  const saveEdit = async (item: DelegatedAccessRecord, revokeUnselected = false) => {
     // W587: a stale edit is refused here; no request leaves the browser.
     if (staleEdit(editBaseRevision.current, item.card_revision, editRefusedStale)) {
       setEditActionError(STALE_EDIT_MESSAGE);
@@ -3493,6 +3782,8 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
     const projectControlCard = projectControlCardUpdateTarget(item);
     const baseArgs = {
       accessId: item.access_id,
+      // An application's shared descriptor Control is saved for its holder.
+      holderSubject: applicationHolder(item) || undefined,
       label: editLabel.trim() || item.label || 'Automation access',
       resourceGrants: routedKept,
       resourceOperations: savedResourceOperations,
@@ -3517,6 +3808,9 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
       projectAgentCard: projectAgentCard || undefined,
       projectControlCard: projectControlCard || undefined,
       invocationModes,
+      revokeUnselected: revokeUnselected || undefined,
+      removedOutsideControl: removedOutsideControl(
+        controlNarrowingRows(linkedControlCard(item)?.outside_control), editRemovedOutside),
     };
     // W755: one Save is one request and one project transaction. A refusal changes nothing and keeps the draft.
     // Operator, 2026-10-11 21:03Z: "the card version is comapred to server. if on server newer exist this is
@@ -3545,7 +3839,9 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
         // No automatic re-read (operator, 14:50); "Reload this Card" reads it.
         editBaseRevision.current = pinAfterRefusal(editBaseRevision.current);
         setEditRefusedStale(true);
-        setEditActionError(STALE_EDIT_MESSAGE);
+        setEditActionError(updated?.error === DESCRIPTOR_CONTROL_CHANGED && updated?.message
+          ? `Save was not applied: ${updated.message} Reload this Control; your draft is kept until then.`
+          : STALE_EDIT_MESSAGE);
         return;
       }
       setEditActionError(isBoardRestarting(updated?.error)
@@ -4365,6 +4661,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
     selectionParent = '',
     composition?: EffectiveCompositionView,
     resourceFamilyRoot = false,
+    controlBound?: EffectiveCompositionView,
   ) => {
     const resourceOption = catalogRowFor(
       resources, resource, (key) => (item.catalog_row_by_resource || {})[key] || key,
@@ -4770,6 +5067,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
           <DelegatedResourceCatalog
             resource={shownResourceOption || resourceOption}
             heldManagedOperations={heldManagedNamedOperations}
+            openActions={descriptorOpenActions(item)}
             selectedGrants={editedGrants}
             selectedOperations={editNamedServiceOperations[resource] || {}}
             onOperationChange={(namespace, operation, operationGrants, checked) => {
@@ -4780,6 +5078,16 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
             }}
             providers={providers}
             accounts={accounts}
+            controlBound={controlBound ? {
+              mode: controlBound.mode,
+              controlOperations: (
+                controlBound.control.effective_named_service_operations?.[resource]
+                || (controlBound.control.named_service_operations !== '*'
+                  ? controlBound.control.named_service_operations?.[resource]
+                  : undefined)
+                || {}
+              ),
+            } : undefined}
             composition={composition ? {
               mode: composition.mode,
               controlLabel,
@@ -4834,6 +5142,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
   const renderEditResourceSections = (
     item: DelegatedAccessRecord,
     composition?: EffectiveCompositionView,
+    controlBound?: EffectiveCompositionView,
   ) => {
     const problems = editSaveProblems(item);
     const secretOffer = (item.resource_offers || []).find(
@@ -4903,6 +5212,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
         parent,
         composition,
         resourceFamilyRoots.has(resource),
+        controlBound,
       )
     );
     return (
@@ -5240,7 +5550,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
               ? ' The linked card applies at every guarded operation.'
               : ' Operations governed by this link are closed.'}</small>
           </span>
-          {binding.control_id ? (
+          {binding.control_id && control.viewer_may_open !== false ? (
             <button
               type="button"
               className="btn btn-ghost control-card-composition__open"
@@ -5497,6 +5807,16 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
       ? 'or'
       : 'and';
     const callerDraft = pendingCallerAuthority(record);
+    // The Control bounds what the Card may hold in either view;
+    // only the diff markers follow the Effective Card view.
+    const controlBound: EffectiveCompositionView | undefined = linkedControl?.control_authority
+      ? {
+          mode: compositionMode,
+          control: linkedControl.control_authority,
+          effective: linkedControl.control_authority,
+          controlLabel,
+        }
+      : undefined;
     const effectiveComposition: EffectiveCompositionView | undefined = showingEffective
       && linkedControl?.control_authority
       ? {
@@ -5607,6 +5927,36 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
             </div>
           ) : null}
           <CatalogDriftNotice drift={cardCatalogDrift(record)} />
+          <DescriptorPublicationBanner publication={record.descriptor_publication} />
+          <ControlNarrowingNotice
+            outside={linkedControlCard(record)?.outside_control}
+            refusal={record.agent_sync_refusal || linkedControlCard(record)?.agent_sync_refusal}
+            removed={editingAccessId === record.access_id ? editRemovedOutside : undefined}
+            onToggleRemove={editingAccessId === record.access_id ? toggleRemovedOutside : undefined}
+          />
+          <GrantedBeyondDefaultsNotice record={record} />
+          {bridgeControlUnavailable ? (
+            <div className="notice" role="status" data-testid="bridge-control-unavailable">
+              This agent&apos;s Control cannot be read right now, so no bridge tool was added for the operations you ticked.
+              Reload the Card once its Control is available.
+            </div>
+          ) : null}
+          {Object.keys(addedBridges).length ? (
+            <div className="notice added-bridges-notice" role="status" data-testid="added-bridges-notice">
+              <strong>Bridge tools added for the operations you ticked</strong>
+              <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                {Object.entries(addedBridges).map(([key, operations]) => {
+                  const bridge = key.split('\n')[1];
+                  return (
+                    <li key={key}>
+                      <code>{bridge}</code> is needed for {operations.map((operation) => <code key={operation} style={{ marginRight: 4 }}>{operation}</code>)}.
+                      {' '}Choose Once or Every time for it before saving.
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
           {/* W681: the My Card's GitHub link stays in view while the Card is edited; Edit never hides it. */}
           {isMyCard(record)
             ? <MyCardGithubSection projectRef={myCardProjectRef(record)} openParams={openParams} />
@@ -5663,6 +6013,35 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
                   </div>
                 )}
               </Field>
+              {descriptorCapabilityControl && (
+                record.provenance?.agent_descriptor_card_edited === true
+                // A Control the first build of this button left without descriptor
+                // evidence: every sync refuses until it is returned again.
+                || !Object.values(record.resource_acceptance || {}).some((item) => item?.kind === 'kdcube_agent_descriptor')
+              ) ? (
+                <Field label="Explicit list" wide>
+                  <div className="control-return-to-descriptor">
+                    <small>
+                      An administrator saved this Control, so descriptor changes only narrow it and
+                      actions added later do not reach it.
+                    </small>
+                    <button
+                      className="btn btn-ghost"
+                      type="button"
+                      disabled={busy || typeof record.card_revision !== 'number'}
+                      onClick={() => setConfirmReturnToDescriptor({
+                        accessId: record.access_id,
+                        holderSubject: applicationHolder(record) || undefined,
+                        cardRevision: record.card_revision as number,
+                        catalogVersion: record.catalog_version || '',
+                        label: cardTitle(record),
+                      })}
+                    >
+                      Return to descriptor
+                    </button>
+                  </div>
+                </Field>
+              ) : null}
             </div>
           ) : null}
           {record.source !== 'agent' && !descriptorCapabilityControl ? (
@@ -5706,7 +6085,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
           {(record.source === 'agent'
             || record.source === 'control'
             || Object.keys(record.resource_grants || {}).length)
-            ? renderEditResourceSections(record, effectiveComposition)
+            ? renderEditResourceSections(record, effectiveComposition, controlBound)
             : null}
           {renderAccountScopePicker(
               editAccountScope,
@@ -5812,6 +6191,21 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
             >
               Save
             </button>
+            {residentCapabilityCard ? (
+              <button
+                className="btn btn-danger"
+                type="button"
+                disabled={busy
+                  || problems.length > 0
+                  || staleEdit(editBaseRevision.current, record.card_revision, editRefusedStale)
+                  || Boolean(cardSaveBlockedReason(record, focusedViewer))
+                  || !residentCapabilityAuthority}
+                title="Save, and withdraw every unticked permission from all of this agent's conversations"
+                onClick={() => setConfirmRevokeUnselected(record)}
+              >
+                Save and revoke unticked
+              </button>
+            ) : null}
             <button className="btn btn-ghost" type="button" disabled={busy} onClick={clearEditState}>
               Cancel
             </button>
@@ -6026,6 +6420,10 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
                         </div>
                       ) : null}
                       <CatalogDriftNotice drift={cardCatalogDrift(item)} />
+                      <ControlNarrowingNotice
+                        outside={linkedControlCard(item)?.outside_control}
+                        refusal={item.agent_sync_refusal}
+                      />
                       {isMyCard(item)
                         ? <MyCardGithubSection projectRef={myCardProjectRef(item)} openParams={openParams} />
                         : null}
@@ -6199,6 +6597,8 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
     <section className="card">
       {renderRenewDialog()}
       {renderAgentResetDialog()}
+      {renderRevokeUnselectedDialog()}
+      {renderReturnToDescriptorDialog()}
 
       {accessCardFocus && accessCardFocusState === 'loading' ? (
         <div className="notice" role="status">Opening the requested Card...</div>
