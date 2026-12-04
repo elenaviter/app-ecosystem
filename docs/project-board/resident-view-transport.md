@@ -14,8 +14,12 @@ those checks before local delivery. All ingress replicas need that SDK guard
 before use. The adapter does not replace project/source policy or enrollment
 admission.
 
-The input must be a JSON object no larger than 16 KiB. It is privately copied
-before the transport awaits authority. Identifiers are bounded and generations
+The input must be a plain Python `dict` representing a JSON object no larger
+than 16 KiB. Object keys must be strings at every depth; values may be plain
+`dict`, `list`, string, integer, finite float, boolean or `None`. Non-string
+keys, tuple/set/bytes values, custom containers, cycles and non-finite numbers
+are refused before transport, without coercion or input text in errors.
+It is privately copied before the transport awaits authority. Identifiers are bounded and generations
 fit a positive signed 64-bit integer. Provider failures expose only
 `work_resident_route_unavailable`; cancellation propagates. A return value of
 one means queued, not delivered. The adapter writes no payload record and does

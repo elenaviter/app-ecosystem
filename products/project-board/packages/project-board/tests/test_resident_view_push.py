@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import UserDict
 from types import SimpleNamespace
 
 import pytest
@@ -70,6 +71,62 @@ def test_caller_mutation_during_authority_await_cannot_change_private_input():
         assert calls[0]["data"]["payload"] == {"input": {"query": "original"}}
 
     asyncio.run(scenario())
+
+
+def test_nested_json_values_are_preserved_without_coercion():
+    calls = []
+
+    async def publish(**kwargs):
+        calls.append(kwargs)
+
+    payload = {"input": [None, True, False, 7, -2, 1.5, "text", {"1": "string-key"}]}
+    push, route = adapter(publish)
+    assert asyncio.run(send(push, route, payload=payload)) == 1
+    body = calls[0]["data"]["payload"]
+    assert body == payload and body is not payload
+    assert body["input"] is not payload["input"]
+
+
+@pytest.mark.parametrize("payload", [
+    {1: "PRIVATE_PAYLOAD_SENTINEL"},
+    {True: "PRIVATE_PAYLOAD_SENTINEL"},
+    {None: "PRIVATE_PAYLOAD_SENTINEL"},
+    {1.5: "PRIVATE_PAYLOAD_SENTINEL"},
+    {1: "PRIVATE_PAYLOAD_SENTINEL", "1": "collision"},
+    {"input": {1: "PRIVATE_PAYLOAD_SENTINEL", "1": "collision"}},
+    {"input": [{False: "PRIVATE_PAYLOAD_SENTINEL"}]},
+    {"input": ("PRIVATE_PAYLOAD_SENTINEL",)},
+    {"input": {"PRIVATE_PAYLOAD_SENTINEL"}},
+    {"input": b"PRIVATE_PAYLOAD_SENTINEL"},
+    {"input": UserDict({"key": "PRIVATE_PAYLOAD_SENTINEL"})},
+    UserDict({"input": "PRIVATE_PAYLOAD_SENTINEL"}),
+    {"input": float("inf")},
+    {"input": float("-inf")},
+])
+def test_non_json_keys_and_containers_are_refused_without_transport_or_input_text(payload):
+    async def forbidden(**_kwargs):
+        pytest.fail("non-JSON input reached transport")
+
+    push, route = adapter(forbidden)
+    with pytest.raises(ValueError) as failure:
+        asyncio.run(send(push, route, payload=payload))
+    assert "PRIVATE_PAYLOAD_SENTINEL" not in str(failure.value)
+    assert failure.value.__suppress_context__ is True or type(payload) is not dict
+
+
+@pytest.mark.parametrize("container", ["object", "array"])
+def test_cyclic_input_is_refused_before_transport(container):
+    async def forbidden(**_kwargs):
+        pytest.fail("cyclic input reached transport")
+
+    child = {} if container == "object" else []
+    if container == "object":
+        child["self"] = child
+    else:
+        child.append(child)
+    push, route = adapter(forbidden)
+    with pytest.raises(ValueError, match="^A resident input must contain JSON data\\.$"):
+        asyncio.run(send(push, route, payload={"input": child}))
 
 
 @pytest.mark.parametrize("field", ["tenant", "project", "bundle_id"])

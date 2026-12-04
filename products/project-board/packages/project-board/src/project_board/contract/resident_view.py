@@ -6,10 +6,24 @@ and holding-replica validation. This adapter does not enroll a caller.
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 
 RESIDENT_VIEW_INPUT_EVENT = "project.resident.view.input.v1"
 RESIDENT_VIEW_INPUT_MAX_BYTES = 16 * 1024
+
+
+def _require_json_value(value: Any) -> None:
+    """Reject coercions such as integer object keys and tuple-to-array conversion."""
+    if type(value) is dict:
+        for key, child in value.items():
+            if type(key) is not str:
+                raise ValueError("A resident input must contain JSON data.")
+            _require_json_value(child)
+    elif type(value) is list:
+        for child in value:
+            _require_json_value(child)
+    elif type(value) not in (str, int, float, bool, type(None)):
+        raise ValueError("A resident input must contain JSON data.")
 
 
 class ResidentRouteUnavailable(RuntimeError):
@@ -52,7 +66,7 @@ class ResidentViewPush:
         enrollment_id: str,
         generation: int,
         request_id: str,
-        payload: Mapping[str, Any],
+        payload: dict[str, Any],
     ) -> int:
         if self.scope != tuple(getattr(route, field, None) for field in ("tenant", "project", "bundle_id")):
             raise ResidentRouteUnavailable()
@@ -61,12 +75,13 @@ class ResidentViewPush:
                            and all(ord(c) >= 32 for c in value)
                            for value in (project_ref, enrollment_id, request_id))):
             raise ValueError("A resident input requires a bounded enrollment and request binding.")
-        if not isinstance(payload, Mapping):
+        if type(payload) is not dict:
             raise ValueError("A resident input payload must be an object.")
         # Snapshot before the SDK awaits authority. A caller cannot change the
         # measured input while its recipient is being validated.
         try:
-            encoded = json.dumps(dict(payload), separators=(",", ":"), ensure_ascii=False,
+            _require_json_value(payload)
+            encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False,
                                  allow_nan=False).encode("utf-8")
         except (TypeError, ValueError, UnicodeError, RecursionError):
             raise ValueError("A resident input must contain JSON data.") from None
