@@ -206,6 +206,16 @@ never kept: after a network or git failure the read keeps the last good
 commit and logs `core_view_fetch_failed_serving_last`, while a refusal about
 the machine's copy itself (an unlisted or rewritten origin) is never masked.
 
+Both travel on the Card the read was answered with. When that Card was never
+consented for one of them, Hub refuses it with
+`delegated_capability_not_granted`. Then the board can't be told through
+that Card, and the page ends on its own timeout. The relay logs a second
+line, `card_not_consented operation=<the operation> project=<ref>
+request=<id> next=extend_card`. The fix is to extend the same Card with the
+missing operation, by the consent `pb worker authorize <profile> --device`
+offers (for a resident, `pb host resident authorize --project-ref
+<ref> --device`). Never use a new or replaced Card for this.
+
 **One warm viewer per (project, commit).** The relay, an agent's relay or a
 resident, keeps the Project Core viewer it starts for a project at a commit,
 and sends later reads at that commit to it as further MCP `tools/call`, one
