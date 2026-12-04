@@ -191,8 +191,14 @@ class SavePreview:
                 for effect in effects:
                     await self.op._prepare(data["txn"], effect)
 
+            async def before_admission() -> None:
+                current_time = int(self.op._clock())
+                if current_time < evidence["observed_at"] or current_time >= min(
+                        evidence["expires_at"], fresh["binding"]["expires_at"]):
+                    raise _refuse("save_preview_stale")
+
             return {"members": material["members"], "reads": evidence["reads"], "effects": effects,
-                    "prepare": prepare}
+                    "prepare": prepare, "before_admission": before_admission}
 
         from .participant_card_version import _at
         return await self.op._store.stage_bound(

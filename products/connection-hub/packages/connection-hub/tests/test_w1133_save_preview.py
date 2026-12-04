@@ -225,7 +225,8 @@ async def test_expired_exact_stage_replays_and_completed_publish_uses_immutable_
     assert len(host.plans) == 2  # no replan after possible dispatch
     assert (await operation._store.publish(v1.TXN, scope=sent["scope"], caller=caller.service_id,
                                            apply=operation._apply))["members"]
-    assert not tx.card_version_marker_path(host.store, v1.TXN).exists()
+    terminal = await tx.read_card_version_marker(host.store, v1.TXN)
+    assert terminal["state"] == "published" and terminal["effects"] == []
     replay = request(agent, clock, op="stage_bound", envelope=envelope)
     result = verified(await operation.answer(replay), replay, clock)
     assert result["kind"] == "outcome" and result["state"] == "published"
@@ -365,3 +366,65 @@ async def test_fixed_construction_time_never_freezes_current_grantor_proof_valid
     result = verified(await operation.answer(sent), sent, clock)
     assert result["kind"] == "refused" and result["code"] == "card_grantor_proof_invalid"
     assert not tx.card_version_marker_path(host.store, v1.TXN).exists()
+
+
+@pytest.mark.asyncio
+async def test_bound_rollback_keeps_v1_outcome_and_repeated_rollback_wire_receipts(tmp_path, monkeypatch):
+    host, service, operation, caller, project, agent, clock = await world(tmp_path, monkeypatch)
+    envelope, binding = await preview(operation, agent, clock)
+    sent = request(agent, clock, op="stage_bound", envelope=envelope)
+    staged = verified(await operation.answer(sent), sent, clock)
+    links = [{"card": {key: member["card"][key] for key in ("subject_hash", "access_id")},
+              "base_version": member["base_version"], "version": member["version"], "checksum": member["checksum"]}
+             for member in staged["members"]]
+    for op in ("rollback", "outcome", "rollback", "outcome"):
+        sent = v1._request(op, scope="work:project:w607", links=links)
+        result = v1._verified(await operation.answer(sent), sent)
+        if op == "outcome":
+            assert result == {"kind": "outcome", "state": "unknown_txn", "members": []}
+        else:
+            assert result == {"kind": "rollback", "state": "rolled_back"}
+    assert (await tx.read_card_version_marker(host.store, v1.TXN))["state"] == "rolled_back"
+
+
+@pytest.mark.asyncio
+async def test_completed_bound_transaction_rejects_another_binding_and_replays_after_current_advances(tmp_path, monkeypatch):
+    host, service, operation, caller, project, agent, clock = await world(tmp_path, monkeypatch)
+    envelope, binding = await preview(operation, agent, clock)
+    sent = request(agent, clock, op="stage_bound", envelope=envelope)
+    assert verified(await operation.answer(sent), sent, clock)["kind"] == "staged"
+    await operation._store.publish(v1.TXN, scope=sent["scope"], caller=caller.service_id, apply=operation._apply)
+    current = (await host._cards().load_current(agent.access_id, subject_hash=subject_hash_for(agent.grantor_subject)))[0]
+    fresh_update = _follow(current, add_operations=["project.cards.manage"])
+    fresh, _ = await preview(operation, current, clock, update=fresh_update)
+    sent = request(current, clock, op="stage_bound", envelope=fresh, update=fresh_update)
+    assert verified(await operation.answer(sent), sent, clock)["code"] == "stage_txn_conflict"
+    successor = dataclasses.replace(current, card_revision=current.card_revision + 1, label="later version")
+    await service.commit(successor, subject_hash=subject_hash_for(agent.grantor_subject),
+                         expected_revision=current.card_revision, now=clock[0])
+    clock[0] = binding["expires_at"] + 1000
+    sent = request(agent, clock, op="stage_bound", envelope=envelope)
+    result = verified(await operation.answer(sent), sent, clock)
+    assert result["kind"] == "outcome" and result["state"] == "published"
+    assert result["members"][0]["current"] is False
+
+
+@pytest.mark.asyncio
+async def test_expiry_during_authoritative_storage_checks_precedes_all_new_durable_admission(tmp_path, monkeypatch):
+    host, service, operation, caller, project, agent, clock = await world(tmp_path, monkeypatch)
+    envelope, binding = await preview(operation, agent, clock)
+    prepared = []
+    async def prepare(*args):
+        prepared.append(args)
+    operation._prepare = prepare
+    async def slow_active():
+        clock[0] = binding["expires_at"]
+        return host.active
+    # This callback is storage's active catalog check, AFTER lock-local builder validation.
+    operation._store._catalog_store.read_active = slow_active
+    before = sorted((p.relative_to(tmp_path), p.read_bytes()) for p in tmp_path.rglob('*') if p.is_file())
+    sent = request(agent, clock, op="stage_bound", envelope=envelope)
+    result = verified(await operation.answer(sent), sent, clock)
+    assert result["code"] == "save_preview_stale"
+    assert not prepared
+    assert sorted((p.relative_to(tmp_path), p.read_bytes()) for p in tmp_path.rglob('*') if p.is_file()) == before

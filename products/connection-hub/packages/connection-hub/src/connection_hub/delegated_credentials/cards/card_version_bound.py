@@ -99,5 +99,6 @@ async def stage_bound(service: Any, *, txn: str, request_digest: str, evidence: 
             service._store, txn=txn, request_digest=request_digest, catalog=catalog, members=members,
             now=now, effects=material["effects"], request_id=request_id, actor=actor,
             prepare=material["prepare"], binding=binding, active_catalog=active_catalog, reads=reads,
-            stage_evidence={"binding_id": evidence["binding_id"], "request_digest": request_digest})
+            stage_evidence={"binding_id": evidence["binding_id"], "request_digest": request_digest},
+            before_admission=material["before_admission"])
         return {"kind": "staged", "members": answer}

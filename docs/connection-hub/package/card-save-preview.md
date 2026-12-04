@@ -96,9 +96,10 @@ sha256(canonical({schema: "card-save-bound-stage.v1",
 ```
 
 An exact staged marker replays its recorded links without replanning or
-checking new-stage freshness. A completed published version retains that
-identity in its existing version record; it returns its historical published
-outcome, including whether the version is still current. A partial staging
+checking new-stage freshness. Completed publication retains a compact terminal
+identity under the transaction key, as well as identity in the immutable
+version record. It returns its historical published outcome, including whether
+the version is still current. A different binding for that transaction conflicts. A partial staging
 or unfinished publication returns `effects_pending` for authoritative
 outcome/rollback recovery. It never silently refreshes evidence.
 
@@ -106,13 +107,16 @@ For a new stage the owner checks the signed evidence, current clock, full
 planner output, exact versions and checksums, active catalog/policy and full
 effect blueprint while holding the signed fences. A newly discovered
 Card dependency refuses instead of expanding an unlocked set. These checks
-precede marker creation and effect preparation. Existing effect-target
+precede marker creation and effect preparation. A final deadline check runs
+immediately before first durable admission, after storage read/catalog/base
+checks have completed. Existing effect-target
 compare-and-set checks still apply during preparation.
 
 Bound rollback retains a terminal marker identity after releasing effects
 and deleting hidden versions. A late retry returns `txn_closed`; expiry
 cannot restart an aborted Save. V1 rollback retains its existing cleanup
-behavior. Bound terminal identities are not TTL-expired by this path.
+behavior. V1 OUTCOME after a bound rollback still returns `unknown_txn` with
+no members, while the internal terminal identity rejects late bound stages. Bound terminal identities are not TTL-expired by this path.
 
 A project host must persist immutable evidence and a possible-dispatch marker
 before `stage_bound`, release SQL locks for network calls, preserve unknown
