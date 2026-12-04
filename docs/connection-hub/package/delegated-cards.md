@@ -1184,7 +1184,7 @@ retryable. The store needs no hard links.
   when never deleted); the runtime names the current epoch with each token
   request and picker write, and a different epoch seeds the slice again from
   the Card defaults. A request without an epoch uses the slice as it is.
-- **Picker** (`agent_capability.conversation`). The conversation picker
+- **Picker** (`agent_capability.conversation`, local only). The conversation picker
   replaces the slice's selection, from the next call; KDCube's capability
   selection is converted within the live Control. A picker write before the
   first turn seeds the slice first. While a Card transaction on the agent is
