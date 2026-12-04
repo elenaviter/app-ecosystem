@@ -31,8 +31,12 @@ from .decide import Checks, Decision, State, decide
 
 ACTION_COMMANDS = {
     "kdcube_start": lambda cfg: ["kdcube", "start", "--workdir", str(cfg.workdir)],
+    "docker_restart": lambda cfg: ["docker", "desktop", "restart"],
 }
-ACTION_TIMEOUTS = {"kdcube_start": 600}
+ACTION_TIMEOUTS = {"kdcube_start": 600, "docker_restart": 300}
+# Actions both coordinators hear about before they run, not only after (W129: a Docker Desktop restart also stops the
+# operator's other local stack).
+ANNOUNCED_ACTIONS = {"docker_restart": "about to restart Docker Desktop"}
 
 
 def _state_from(raw: dict) -> State:
@@ -117,6 +121,11 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
 
     receipt: Optional[dict] = None
     if decision.action:
+        if decision.action in ANNOUNCED_ACTIONS:
+            before = (f"{decision.verdict}: {', '.join(decision.problems)}; {ANNOUNCED_ACTIONS[decision.action]}"
+                      + (" (dry run)" if dry_run else ""))
+            active.write_text(f"{decision.state.incident_id} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {before}\n")
+            notify("dev-main watch", before, runner=runner)
         receipt = perform(decision.action, cfg, dry_run=dry_run, runner=runner)
 
     incident_id = decision.state.incident_id or previous.incident_id
