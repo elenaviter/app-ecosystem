@@ -32,6 +32,10 @@ restart (Docker Desktop itself is the one restart, as above). Those are runtime 
   expected end is stale: the watch alerts (`window_lock_stale`) and still never acts. It also only observes while any `kdcube refresh|start|stop|reload|bundle`,
   `docker compose` or `docker build` process runs on the host. That's an implicit window: another team may be
   mid-refresh.
+- **A pass under a window never counts.** The consecutive-pass counters start again at zero on every window pass, so
+  an action needs its full three passes after the window ends. On 4 Dec Docker hung during the other team's reload,
+  and one pass fell between their two locks while the count stood at 9: a live watch would have restarted Docker in
+  the middle of their own recovery.
 
 ## Records and alerts
 

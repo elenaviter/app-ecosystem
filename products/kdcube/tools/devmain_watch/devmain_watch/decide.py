@@ -125,8 +125,13 @@ def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
     base = replace(s, incident_id=incident_id, incident_opened_at=opened, consecutive=consecutive)
 
     if window_open or c.window_process:
+        # A pass under a window never counts toward an action: the counters start again at zero, so an action needs its
+        # full run of consecutive passes after the window ends. 4 Dec, about 21:56Z: Docker hung during Quickstart's
+        # reload, one pass fell between their two locks with the count at 9, and a live watch would have restarted
+        # Docker in the middle of their own recovery.
         why = "an announced runtime window holds the lock" if window_open else "a kdcube/compose/build process is running"
-        return Decision("window", tuple(problems), tuple(warnings), None, why + "; observing only", base)
+        return Decision("window", tuple(problems), tuple(warnings), None, why + "; observing only",
+                        replace(base, consecutive={}))
     if s.handed_off:
         return Decision("handed_off", tuple(problems), tuple(warnings), None,
                         "stopped after repeated failure; a person has the diagnosis", base)
