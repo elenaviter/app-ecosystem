@@ -36,6 +36,27 @@ import yaml
 from ..contract.errors import DomainError
 from .journal_running import AppendVerdict, JournalRecord, check_append_only, parse_records
 
+_FAST_SAFE_LOADER = getattr(yaml, "CSafeLoader", None)
+
+
+def load_frontmatter_yaml(text: str):
+    """``yaml.safe_load`` through libyaml when it is installed.
+
+    The journal refresh parses every entry's front matter several times and
+    spent most of its time in the pure-Python parser, which in a busy relay
+    shares the GIL with every channel and ran past its time budget. Anything
+    libyaml refuses is parsed again by the pure-Python loader, so what is
+    accepted and what is refused stays as before.
+    """
+
+    if _FAST_SAFE_LOADER is not None:
+        try:
+            return yaml.load(text, Loader=_FAST_SAFE_LOADER)  # noqa: S506 - CSafeLoader is the safe loader
+        except yaml.YAMLError:
+            pass
+    return yaml.safe_load(text)
+
+
 INTEGRATION_REF = "origin/main"
 UPDATE_TRAILER = "Journal-Update"
 WORKER_TRAILER = "Journal-Worker"
@@ -112,7 +133,7 @@ def _entry_ref(text: str) -> str:
     if marker < 0:
         return ""
     try:
-        loaded = yaml.safe_load(text[4:marker]) or {}
+        loaded = load_frontmatter_yaml(text[4:marker]) or {}
     except yaml.YAMLError:
         return ""
     return str(loaded.get("entry_ref") or "") if isinstance(loaded, Mapping) else ""
