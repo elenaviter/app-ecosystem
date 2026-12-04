@@ -9,12 +9,14 @@ closes the join with it (`project.join.complete`); enrollment and `listen` then 
 
 The join id grants nothing by itself, and is never printed or logged here: log lines carry a short hash of it.
 The device code never leaves this process; only the public user code, the Hub's device page and the expiry go to
-the board, and the board builds the direct link itself.
+the board, and the board builds the direct link itself. The report also names the machine and its local login name,
+so the approver recognises their own machine before pressing Approve.
 """
 
 from __future__ import annotations
 
 import asyncio
+import getpass
 import hashlib
 import logging
 import re
@@ -58,6 +60,15 @@ def _log(outcome: str, code: str, join: str, **fields: Any) -> None:
         "Problem Board join outcome=%s code=%s join=%s%s", outcome, code or "-", join, extra)
 
 
+def _os_user() -> str:
+    """The local login name, shown to the approver next to the machine name so they recognise their own machine."""
+
+    try:
+        return getpass.getuser()
+    except Exception:  # noqa: BLE001 - no login name is shown as empty, never invented
+        return ""
+
+
 def _expires_at(expires_in: int) -> str:
     moment = datetime.now(timezone.utc) + timedelta(seconds=max(expires_in, 0))
     return moment.replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -79,6 +90,7 @@ class JoinPresenter:
     join_id: str
     machine_label: str
     report: Report
+    os_user: str = ""
     on_refused: Callable[[DomainError], None] = lambda _error: None
     out: Any = None
     task: asyncio.Task | None = field(default=None, init=False)
@@ -92,6 +104,7 @@ class JoinPresenter:
         payload = {
             "join_id": self.join_id,
             "machine_label": self.machine_label,
+            "os_user": self.os_user,
             "user_code": str(getattr(prompt, "user_code", "") or ""),
             "verification_uri": str(getattr(prompt, "verification_uri", "") or ""),
             "expires_at": _expires_at(int(getattr(prompt, "expires_in", 0) or 0)),
@@ -133,6 +146,7 @@ async def authorize_with_join(
     wait_seconds: float = 600.0,
     authorize: Callable[..., Awaitable[dict[str, Any]]] | None = None,
     out: Any = None,
+    os_user: str | None = None,
 ) -> dict[str, Any]:
     """Run the device flow with its prompt on the board, then close the join with the new Card.
 
@@ -153,7 +167,7 @@ async def authorize_with_join(
             flow.cancel()
 
     presenter = JoinPresenter(join_id=join_value, machine_label=str(machine_label or "").strip(), report=report,
-                              on_refused=stop_flow, out=out)
+                              os_user=_os_user() if os_user is None else str(os_user), on_refused=stop_flow, out=out)
     _log("started", "", join, step="device")
     flow = asyncio.ensure_future(authorize(config_path, profile_name=profile_name, wait_seconds=wait_seconds,
                                            device=True, device_presenter=presenter))

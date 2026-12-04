@@ -239,7 +239,7 @@ own later. The approval survives reboots, so this is once per agent.
 **Add your first agent** on the board and paste its one line on the machine,
 there is no link or code to pass on. The machine shows only "Waiting for
 approval on the board…", and the board shows "<machine> wants to join
-<project>." with **Approve**, which opens the same approval in place. The line
+<project>." with **Approve**, which opens the same approval in place. It names the machine and its login name, so you can recognise your own machine. The line
 carries a join id that is good for one machine, for 30 minutes, for you and
 that project only. It lets the machine ask and nothing more, and it is never
 printed or logged on the machine. If the board refuses the request (the line

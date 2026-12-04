@@ -49,6 +49,7 @@ def _run(board, out=None, **kwargs):
     return asyncio.run(join.authorize_with_join(
         "/nowhere/relay.json", profile_name="p1", join_id=kwargs.pop("join_id", JOIN_ID), machine_label="studio-mac",
         report=board.report, complete=board.complete, authorize=kwargs.pop("authorize", _authorize()),
+        os_user=kwargs.pop("os_user", "builder"),
         out=out or io.StringIO(), **kwargs))
 
 
@@ -58,8 +59,9 @@ def test_the_prompt_goes_to_the_board_and_the_new_card_closes_the_join(caplog):
         result = _run(board, out=out, authorize=_authorize(calls=calls))
     assert calls == [{"profile": "p1", "device": True}]
     [sent] = board.reports
-    assert set(sent) == {"join_id", "machine_label", "user_code", "verification_uri", "expires_at"}
-    assert (sent["join_id"], sent["machine_label"], sent["user_code"]) == (JOIN_ID, "studio-mac", "ABCD-1234")
+    assert set(sent) == {"join_id", "machine_label", "os_user", "user_code", "verification_uri", "expires_at"}
+    assert (sent["join_id"], sent["machine_label"], sent["os_user"], sent["user_code"]) == (
+        JOIN_ID, "studio-mac", "builder", "ABCD-1234")
     assert sent["verification_uri"] == "https://hub.example/device" and sent["expires_at"].endswith("Z")
     assert board.completes == [{"join_id": JOIN_ID}]
     assert result["joined"] is True and result["join"] == join.join_fingerprint(JOIN_ID)
@@ -147,3 +149,10 @@ def test_the_first_card_path_passes_the_presenter_through(monkeypatch, tmp_path)
     asyncio.run(authorization.authorize_worker_profile(tmp_path / "r.json", profile_name="p", device=True,
                                                        device_presenter=presenter))
     assert seen["device_presenter"] is presenter
+
+
+def test_the_os_user_defaults_to_the_local_login_name(monkeypatch):
+    monkeypatch.setattr(join.getpass, "getuser", lambda: "local-login")
+    board = Board()
+    _run(board, os_user=None)
+    assert board.reports[0]["os_user"] == "local-login"
