@@ -139,6 +139,13 @@ answers `{ok: true, unchanged: true}` without forwarding or writing a revision.
 Held operations cannot reset their policies; missing added-operation choices
 answer `invocation_mode_required` before forwarding. Controls, the application
 API resource, and application-owned operations never carry invocation modes.
+A screen Save keeps a Card's properties as stored, with two exceptions: the
+owner's own Card that no Control governs may change its conversation
+applications, and a shared descriptor Control may change its preset (the
+capability defaults and conversation applications an administrator edits),
+within the descriptor's capability ceiling
+(`agent_capability_defaults_outside_ceiling` otherwise). Any other property
+change answers `managed_card_edit_fields_unsupported`.
 
 A changed managed Card travels as ONE signed `managed-card-edit.v1` request.
 PB carries the exact mode map beside the selection in its STAGE update. The
