@@ -6,25 +6,29 @@ incident and alerts. It needs no credential and no third-party package.
 
 ## What it checks
 
-| Check | Problem code | Safe action |
+| Check | Problem code | Safe action (v1) |
 | --- | --- | --- |
 | Docker engine answers; the VM's network is not hung (`virtio_net … TX timeout`, `no route to host`) | `docker_unreachable` | `docker desktop restart`, on the second consecutive pass |
-| The referent stack's app containers are up (chat-proc, chat-ingress, metrics, web-proxy) | `stack_down` | `kdcube start --workdir <referent>` on the images already built |
+| The referent stack's app containers are Up, whatever their health (chat-proc, chat-ingress, metrics, web-proxy) | `stack_down` | `kdcube start --workdir <referent>` on the images already built, on the third consecutive pass |
 | chat-proc and kdcube-secrets are healthy | `service_unhealthy` | none: a person decides |
-| No Redis `Too many connections` in chat-ingress over the last two minutes | `redis_pool_exhausted` | restart chat-ingress, on the second consecutive pass |
-| The board answers `project.plan.index`; the relay is not in backoff | `board_down` | relay kickstart, only when the stack is healthy and the relay sits in backoff |
+| No Redis `Too many connections` in chat-ingress over the last two minutes | `redis_pool_exhausted` | none: alert |
+| The board answers: its public endpoint, asked without credentials, returns the board's own 401 (no worker session needed) | `board_down` | none: alert |
 | Host-vault certificates: critical at 7 days or less | `vault_cert_critical` | none: renewal is a person's step |
 | Host-vault certificates: 8 to 30 days left; free disk below 20 GB | warnings `vault_cert_expiring`, `disk_low` | none, ever |
 
-**Never:** a refresh, a rollback, a prune or any removal, a descriptor change, a Card change. Those are runtime
-windows agreed with the other teams, or the operator's decision.
+A check that could not be made (for example no `curl`) is unknown, never read as down.
+
+**Never:** a refresh, a rollback, a prune or any removal, a descriptor change, a Card change, a relay or container
+restart. Those are runtime windows agreed with the other teams, or the operator's decision.
 
 ## Limits
 
 - At most one action per pass, and none within 15 minutes of the last one.
 - After three actions in one incident it stops and hands the incident to a person (`handed_off`).
-- While `~/.kdcube/devmain-watch/WINDOW` exists (an installer writes it at a runtime window's START and removes it
-  at the ALL CLEAR), it only observes.
+- It only observes while `~/.kdcube/devmain-watch/WINDOW` exists (written by any team's installer at a runtime
+  window's START, removed at its ALL CLEAR), **and** while any `kdcube refresh|start|stop|reload|bundle`,
+  `docker compose` or `docker build` process runs on the host. That's an implicit window: another team may be
+  mid-refresh.
 
 ## Records and alerts
 
@@ -32,11 +36,12 @@ Under `~/.kdcube/devmain-watch/`:
 - `incidents/<id>.json`: every pass of an incident, with its checks, verdict and action receipt (command name, exit
   code, duration). It never holds command output or values.
 - `ACTIVE`: one line while an incident is open. Coordinators check it in their recurring guard turn, and relay it
-  session to session when the board is down. The watch never writes to a session socket.
+  session to session. The watch never writes to a session socket and sends no board mail, because a launchd job has
+  no worker session.
 - `state.json` and `warnings.json`: what the watch remembers between passes.
 
-On an incident, an action or a recovery, it shows a macOS notification and, when the board answers, mails the
-project's coordinator. A warning alerts once when it appears or changes.
+On an incident, an action or a recovery it shows a macOS notification. A warning alerts once when it appears or
+changes. In dry-run mode every alert says "(dry run)".
 
 ## Install
 

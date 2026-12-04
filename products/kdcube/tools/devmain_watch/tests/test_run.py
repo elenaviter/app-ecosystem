@@ -16,6 +16,7 @@ from devmain_watch.decide import Checks  # noqa: E402
 
 HEALTHY = Checks(observed_at=1_796_400_000.0, engine_answers=True, cert_days_left=90, disk_free_gb=30)
 DOWN = replace(HEALTHY, app_containers_running=False, board_answers=False)
+STATE_TWO_PASSES = {"consecutive": {"stack_down": 2, "board_down": 2}, "incident_id": "devmain-1", "incident_opened_at": 1}
 
 
 class Recorder:
@@ -35,8 +36,11 @@ class RunTest(unittest.TestCase):
         self.home = Path(self.tmp.name)
         self.cfg = Config()
 
-    def pass_with(self, checks, *, dry_run=False, runner=None):
+    def pass_with(self, checks, *, dry_run=False, runner=None, primed=False):
         runner = runner or Recorder()
+        if primed:
+            self.home.mkdir(exist_ok=True)
+            (self.home / "state.json").write_text(json.dumps(STATE_TWO_PASSES))
         return run.one_pass(self.cfg, self.home, dry_run=dry_run, gather=lambda cfg: checks, runner=runner), runner
 
     def test_healthy_pass_writes_state_and_no_incident(self):
@@ -47,11 +51,11 @@ class RunTest(unittest.TestCase):
         self.assertEqual(r.calls, [])
 
     def test_stack_down_acts_once_records_and_marks_active(self):
-        d, r = self.pass_with(DOWN)
+        d, r = self.pass_with(DOWN, primed=True)
         self.assertEqual(d.action, "kdcube_start")
         self.assertIn(["kdcube", "start", "--workdir", str(self.cfg.workdir)], r.calls)
         self.assertTrue(any(c[0] == "osascript" for c in r.calls))
-        self.assertFalse(any(c[:3] == ["pb", "worker", "send"] for c in r.calls))  # the board is down
+        self.assertFalse(any(c[:3] == ["pb", "worker", "send"] for c in r.calls))  # no board mail in v1
         active = (self.home / "ACTIVE").read_text()
         self.assertIn("stack_down", active)
         record = json.loads(next((self.home / "incidents").glob("*.json")).read_text())
@@ -59,19 +63,21 @@ class RunTest(unittest.TestCase):
         self.assertEqual(record["passes"][0]["receipt"]["rc"], 0)
         self.assertNotIn("stdout", json.dumps(record))
 
-    def test_recovery_clears_active_and_mails_when_the_board_answers(self):
+    def test_recovery_clears_active_and_notifies(self):
         self.pass_with(DOWN)
         d, r = self.pass_with(replace(HEALTHY, observed_at=HEALTHY.observed_at + 60))
         self.assertEqual((d.verdict, d.reason), ("ok", "recovered"))
         self.assertFalse((self.home / "ACTIVE").exists())
-        self.assertTrue(any(c[:3] == ["pb", "worker", "send"] for c in r.calls))
+        self.assertTrue(any(c[0] == "osascript" for c in r.calls))
+        self.assertFalse(any(c[0] == "pb" for c in r.calls))
 
-    def test_dry_run_runs_no_action(self):
-        d, r = self.pass_with(DOWN, dry_run=True)
+    def test_dry_run_runs_no_action_and_says_so(self):
+        d, r = self.pass_with(DOWN, dry_run=True, primed=True)
         self.assertEqual(d.action, "kdcube_start")
         self.assertFalse(any(c[0] == "kdcube" for c in r.calls))
         record = json.loads(next((self.home / "incidents").glob("*.json")).read_text())
         self.assertTrue(record["passes"][0]["receipt"]["dry_run"])
+        self.assertIn("(dry run)", (self.home / "ACTIVE").read_text())
 
     def test_window_lock_only_observes(self):
         (self.home).mkdir(exist_ok=True)
@@ -91,13 +97,12 @@ class RunTest(unittest.TestCase):
         d, r = self.pass_with(low)
         self.assertEqual((d.verdict, d.action), ("warn", None))
         self.assertTrue(any(c[0] == "osascript" for c in r.calls))
-        self.assertTrue(any(c[:3] == ["pb", "worker", "send"] for c in r.calls))
         _, r2 = self.pass_with(replace(low, observed_at=low.observed_at + 60))
         self.assertEqual(r2.calls, [])          # unchanged warning: no repeat alert
         self.assertFalse(any(c[0] in ("docker", "kdcube") for c in r.calls + r2.calls))
 
     def test_action_commands_are_exactly_the_safe_set(self):
-        self.assertEqual(set(run.ACTION_COMMANDS), {"docker_restart", "kdcube_start", "ingress_restart", "relay_kickstart"})
+        self.assertEqual(set(run.ACTION_COMMANDS), {"docker_restart", "kdcube_start"})
         flat = " ".join(" ".join(f(self.cfg)) for f in run.ACTION_COMMANDS.values())
         for forbidden in ("refresh", "prune", "rm ", "rollback", "--replace-card"):
             self.assertNotIn(forbidden, flat)

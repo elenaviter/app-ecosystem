@@ -6,7 +6,6 @@ Parsers never keep or return log text: they reduce output to booleans, counts an
 from __future__ import annotations
 
 import datetime as dt
-import json
 import re
 import shutil
 import subprocess
@@ -25,7 +24,8 @@ VM_HUNG_PATTERNS = (re.compile(r"virtio_net .*TX timeout"), re.compile(r"no rout
 class Config:
     compose_project: str = "custom-ui-managed-infra"
     workdir: Path = Path.home() / ".kdcube/kdcube-runtime/demo-tenant__demo-project"
-    project_ref: str = "work:project:kdcube-maintenance-mukdwr9g"
+    board_url: str = ("http://localhost:5173/api/integrations/bundles/demo-tenant/demo-project/"
+                      "problem-board@1-0/public/mcp/problem_board")
     vault_server_cert: Path = Path.home() / ".kdcube/host-vault/demo-functional/tls/server.crt"
     vault_client_cert: Path = Path.home() / ".kdcube/host-vault-identities/demo-tenant__demo-project/host-vault-client.crt"
     docker_backend_log: Path = Path.home() / "Library/Containers/com.docker.docker/Data/log/host/com.docker.backend.log"
@@ -56,7 +56,8 @@ def parse_container_states(ps_lines: str, project: str) -> dict[str, str]:
 
 
 def is_up(status: Optional[str]) -> bool:
-    return bool(status) and status.startswith("Up") and "(unhealthy)" not in status
+    """Running, whatever its health: health is judged separately (service_unhealthy goes to a person)."""
+    return bool(status) and status.startswith("Up")
 
 
 def is_healthy(status: Optional[str]) -> bool:
@@ -79,12 +80,19 @@ def parse_not_after(openssl_output: str) -> Optional[dt.datetime]:
     return dt.datetime.strptime(" ".join(m.group(1).split()), "%b %d %H:%M:%S %Y").replace(tzinfo=dt.timezone.utc)
 
 
-def relay_in_backoff(pb_status_brief: str) -> bool:
-    return bool(re.search(r"^connection:.*schedule backoff", pb_status_brief, re.M))
+BOARD_UP_CODES = {200, 401, 405}   # 401 "Bearer access token is required" comes from the board app itself
+WINDOW_PROCESS = re.compile(r"kdcube (refresh|start|stop|reload|bundle)\b|docker[- ]compose|docker build|buildx")
 
 
-def board_answered(pb_index_brief: str) -> bool:
-    return pb_index_brief.lstrip().startswith("OK")
+def board_answer_from_status(code: Optional[int]) -> Optional[bool]:
+    """HTTP status of the board's public endpoint, asked without credentials -> answers / down / unknown."""
+    if code is None:
+        return None
+    return code in BOARD_UP_CODES
+
+
+def window_process_running(ps_lines: str) -> bool:
+    return any(WINDOW_PROCESS.search(line) for line in ps_lines.splitlines() if "devmain_watch" not in line)
 
 
 # ── collectors (read-only commands) ──────────────────────────────────────────
@@ -107,9 +115,11 @@ def gather(cfg: Config, now: Optional[float] = None) -> Checks:
         rc, logs = _run(["docker", "logs", "--since", "2m", f"{cfg.compose_project}-chat-ingress-1"], timeout=15)
         pool = count_pool_exhaustion(logs) > 0
 
-    _, index = _run(["pb", "coordinate", "project.plan.index", "--object-ref", cfg.project_ref,
-                     "--payload-json", json.dumps({"limit": 1}), "--format", "brief"], timeout=30)
-    _, status = _run(["pb", "status", "--format", "brief"], timeout=20)
+    # The board, asked without any credential or worker session (works under launchd).
+    rc, code = _run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "8", cfg.board_url], timeout=12)
+    # curl prints 000 when the connection fails (refused, timeout): that is "down". No curl at all: "unknown".
+    board_code = int(code.strip()) if code.strip().isdigit() else None
+    _, procs = _run(["ps", "-axo", "command="], timeout=10)
 
     days = []
     for cert in (cfg.vault_server_cert, cfg.vault_client_cert):
@@ -130,8 +140,8 @@ def gather(cfg: Config, now: Optional[float] = None) -> Checks:
         app_containers_running=engine and all(is_up(states.get(s)) for s in APP_CONTAINERS),
         chat_proc_healthy=engine and is_healthy(states.get("chat-proc")),
         secrets_healthy=engine and is_healthy(states.get("kdcube-secrets")),
-        board_answers=board_answered(index),
-        relay_in_backoff=relay_in_backoff(status),
+        board_answers=board_answer_from_status(board_code),
+        window_process=window_process_running(procs),
         pool_exhaustion=pool,
         cert_days_left=min(days) if days else None,
         disk_free_gb=free_gb,

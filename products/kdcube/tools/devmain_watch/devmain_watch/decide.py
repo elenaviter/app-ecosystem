@@ -3,20 +3,22 @@
 Pure and deterministic, so every rule is tested without a running KDCube. The runner (``run.py``) gathers the checks,
 calls ``decide`` and performs the action; this module never touches a process, a file or the network.
 
-Safe actions only (the operator's 2026-12-04 directive; project environment, "What runs where"):
+Two safe actions only in v1 (the operator's 2026-12-04 directive; project environment, "What runs where"):
 - ``docker_restart``     the Docker engine or its VM does not answer for two consecutive passes;
-- ``kdcube_start``       the engine answers but the referent stack's app containers are not running;
-- ``ingress_restart``    chat-ingress logs Redis pool exhaustion on two consecutive passes;
-- ``relay_kickstart``    the stack is healthy, the board does not answer and the relay channel sits in backoff.
-Never a refresh, a rollback, a prune, a descriptor or a Card change: those stay runtime windows agreed with Quickstart.
-Nothing runs while an announced runtime window holds the window lock.
+- ``kdcube_start``       the engine answers but the referent stack's app containers have not been running for
+                         three consecutive passes.
+Redis pool exhaustion and a board that does not answer alert only. Never a refresh, a rollback, a prune, a
+descriptor or a Card change: those stay runtime windows agreed with Quickstart. Nothing runs while an announced
+runtime window holds the window lock, or while a kdcube, docker compose or docker build process is running on the
+host (an implicit window: another team may be mid-refresh).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
-ACTIONS = ("docker_restart", "kdcube_start", "ingress_restart", "relay_kickstart")
+ACTIONS = ("docker_restart", "kdcube_start")
+STACK_DOWN_PASSES = 3
 ACTION_COOLDOWN_SECONDS = 15 * 60
 MAX_ATTEMPTS_PER_INCIDENT = 3
 CERT_WARN_DAYS = 30
@@ -30,11 +32,11 @@ class Checks:
     observed_at: float
     engine_answers: bool
     vm_network_hung: bool = False           # backend log: virtio_net TX timeout / no route to host
-    app_containers_running: bool = True     # chat-proc, chat-ingress, metrics, web-proxy up
+    app_containers_running: bool = True     # chat-proc, chat-ingress, metrics, web-proxy Up (whatever their health)
     chat_proc_healthy: bool = True
     secrets_healthy: bool = True
-    board_answers: bool = True
-    relay_in_backoff: bool = False
+    board_answers: Optional[bool] = True    # None: could not be checked (never read as down)
+    window_process: bool = False            # a kdcube / docker compose / docker build process is running
     pool_exhaustion: bool = False           # "Too many connections" in chat-ingress, last 2 minutes
     cert_days_left: Optional[float] = None  # the nearer of the vault server and client certificates
     disk_free_gb: Optional[float] = None
@@ -74,7 +76,7 @@ def problems_of(c: Checks) -> list[str]:
             found.append("service_unhealthy")
         if c.pool_exhaustion:
             found.append("redis_pool_exhausted")
-        if not c.board_answers:
+        if c.board_answers is False:
             found.append("board_down")
     if c.cert_days_left is not None and c.cert_days_left <= CERT_CRIT_DAYS:
         found.append("vault_cert_critical")
@@ -93,14 +95,9 @@ def warnings_of(c: Checks) -> list[str]:
 def _action_for(problem: str, c: Checks, consecutive: dict) -> Optional[str]:
     if problem == "docker_unreachable" and consecutive.get(problem, 0) >= 2:
         return "docker_restart"
-    if problem == "stack_down":
+    if problem == "stack_down" and consecutive.get(problem, 0) >= STACK_DOWN_PASSES:
         return "kdcube_start"
-    if problem == "redis_pool_exhausted" and consecutive.get(problem, 0) >= 2:
-        return "ingress_restart"
-    if (problem == "board_down" and c.relay_in_backoff and c.app_containers_running
-            and c.chat_proc_healthy and c.secrets_healthy):
-        return "relay_kickstart"
-    return None   # service_unhealthy, vault_cert_critical and a board_down without backoff go to a person
+    return None   # service_unhealthy, redis_pool_exhausted, board_down, vault_cert_critical: alert, a person decides
 
 
 def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
@@ -117,9 +114,9 @@ def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
     opened = s.incident_opened_at or c.observed_at
     base = replace(s, incident_id=incident_id, incident_opened_at=opened, consecutive=consecutive)
 
-    if window_open:
-        return Decision("window", tuple(problems), tuple(warnings), None,
-                        "an announced runtime window holds the lock; observing only", base)
+    if window_open or c.window_process:
+        why = "an announced runtime window holds the lock" if window_open else "a kdcube/compose/build process is running"
+        return Decision("window", tuple(problems), tuple(warnings), None, why + "; observing only", base)
     if s.handed_off:
         return Decision("handed_off", tuple(problems), tuple(warnings), None,
                         "stopped after repeated failure; a person has the diagnosis", base)

@@ -53,10 +53,18 @@ class TodaysOutagesTest(unittest.TestCase):
         actions = [d.action for d in decisions if d.action]
         self.assertEqual(actions, ["docker_restart", "kdcube_start"])
 
-    def test_board_down_with_a_healthy_stack_and_relay_backoff_kicks_the_relay(self):
-        """11:53Z: everything healthy, channels in backoff until 12:05Z."""
-        d = decide(replace(HEALTHY, board_answers=False, relay_in_backoff=True), State())
-        self.assertEqual(d.action, "relay_kickstart")
+    def test_stack_down_acts_only_on_the_third_consecutive_pass(self):
+        down = replace(HEALTHY, app_containers_running=False, board_answers=False)
+        self.assertEqual([d.action for d in run([down] * 3)], [None, None, "kdcube_start"])
+
+    def test_board_down_with_a_healthy_stack_only_alerts(self):
+        """11:53Z: everything healthy, the board unreachable: in v1 a person decides (no relay kickstart)."""
+        d = decide(replace(HEALTHY, board_answers=False), State())
+        self.assertEqual((d.problems, d.action), (("board_down",), None))
+
+    def test_a_board_that_could_not_be_checked_is_not_down(self):
+        d = decide(replace(HEALTHY, board_answers=None), State())
+        self.assertEqual((d.verdict, d.problems), ("ok", ()))
 
     def test_expired_vault_certificates_go_to_a_person_not_an_action(self):
         """10:50Z: the certificates had expired. No safe action renews them; a person decides."""
@@ -67,17 +75,24 @@ class TodaysOutagesTest(unittest.TestCase):
 
 
 class LimitsTest(unittest.TestCase):
-    def test_redis_pool_exhaustion_restarts_ingress_only_when_it_persists(self):
+    def test_redis_pool_exhaustion_only_alerts(self):
         bad = replace(HEALTHY, pool_exhaustion=True)
-        first, second = run([bad, bad])
-        self.assertIsNone(first.action)
-        self.assertEqual(second.action, "ingress_restart")
+        decisions = run([bad] * 3)
+        self.assertEqual([d.action for d in decisions], [None, None, None])
+        self.assertEqual(decisions[-1].problems, ("redis_pool_exhausted",))
 
     def test_cooldown_blocks_a_second_action_within_15_minutes(self):
         down = replace(HEALTHY, app_containers_running=False, board_answers=False)
-        decisions = run([down] * 3)
-        self.assertEqual([d.action for d in decisions], ["kdcube_start", None, None])
-        self.assertIn("cooling down", decisions[1].reason)
+        decisions = run([down] * 5)
+        self.assertEqual([d.action for d in decisions], [None, None, "kdcube_start", None, None])
+        self.assertIn("cooling down", decisions[3].reason)
+
+    def test_a_running_kdcube_or_build_process_is_an_implicit_window(self):
+        """Another team may be mid-refresh: observe, never start the stack under it."""
+        down = replace(HEALTHY, app_containers_running=False, board_answers=False, window_process=True)
+        decisions = run([down] * 4)
+        self.assertEqual({d.verdict for d in decisions}, {"window"})
+        self.assertFalse(any(d.action for d in decisions))
 
     def test_stops_after_three_attempts_and_hands_to_a_person(self):
         down = replace(HEALTHY, app_containers_running=False, board_answers=False)
@@ -105,7 +120,7 @@ class LimitsTest(unittest.TestCase):
 
     def test_no_action_name_outside_the_safe_set(self):
         from devmain_watch import decide as module
-        self.assertEqual(module.ACTIONS, ("docker_restart", "kdcube_start", "ingress_restart", "relay_kickstart"))
+        self.assertEqual(module.ACTIONS, ("docker_restart", "kdcube_start"))
         source = Path(module.__file__).read_text()
         for forbidden in ("refresh", "rollback", "prune", "descriptor_apply"):
             self.assertNotIn(f'"{forbidden}"', source)

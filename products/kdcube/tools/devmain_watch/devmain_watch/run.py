@@ -8,7 +8,8 @@ Files under ``--home`` (allow-listed fields only, never log text or values):
 - ``state.json``         what ``decide`` remembers between passes;
 - ``incidents/<id>.json`` one record per incident: checks, verdicts, actions and their receipts, appended per pass;
 - ``ACTIVE``             one line while an incident is open; both coordinators' guard turns check it and relay
-                         session-to-session (the watch never writes to a session socket);
+                         session-to-session (the watch never writes to a session socket, and sends no board mail:
+                         a launchd job has no worker session);
 - ``WINDOW``             written by an installer at a runtime window's START and removed at its ALL CLEAR; while
                          it exists the watch only observes.
 """
@@ -29,11 +30,8 @@ from .decide import Checks, Decision, State, decide
 ACTION_COMMANDS = {
     "docker_restart": lambda cfg: ["docker", "desktop", "restart"],
     "kdcube_start": lambda cfg: ["kdcube", "start", "--workdir", str(cfg.workdir)],
-    "ingress_restart": lambda cfg: ["docker", "restart", f"{cfg.compose_project}-chat-ingress-1"],
-    "relay_kickstart": lambda cfg: ["sh", "-c", "launchctl kickstart -k gui/$(id -u)/$(launchctl list | "
-                                    "awk '/tech.kdcube.problem-board.relay/{print $3; exit}')"],
 }
-ACTION_TIMEOUTS = {"docker_restart": 300, "kdcube_start": 600, "ingress_restart": 120, "relay_kickstart": 60}
+ACTION_TIMEOUTS = {"docker_restart": 300, "kdcube_start": 600}
 
 
 def _state_from(raw: dict) -> State:
@@ -81,18 +79,6 @@ def notify(title: str, text: str, runner: Callable = subprocess.run) -> None:
         pass
 
 
-def board_mail(cfg: checks_mod.Config, subject: str, body: str, runner: Callable = subprocess.run) -> bool:
-    """When the board answers, mail the coordinator; the shared agent relays to Quickstart works."""
-    try:
-        done = runner(["pb", "worker", "send", "--project-ref", cfg.project_ref, "--recipient", "coordinator",
-                       "--kind", "update", "--subject", subject[:200], "--body", body[:4000],
-                       "--idempotency-key", subject[:80], "--format", "brief"],
-                      capture_output=True, text=True, timeout=30)
-        return done.returncode == 0 and done.stdout.lstrip().startswith("OK")
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
              gather: Callable[[checks_mod.Config], Checks] = checks_mod.gather,
              runner: Callable = subprocess.run) -> Decision:
@@ -124,16 +110,13 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
     handed = decision.verdict == "handed_off" and not previous.handed_off
     if opened or handed or receipt:
         line = (f"{decision.verdict}: {', '.join(decision.problems) or 'recovered'}; {decision.reason}"
-                + (f"; action {receipt['action']} rc={receipt['rc']}" if receipt else ""))
+                + (f"; action {receipt['action']} rc={receipt['rc']}" if receipt else "")
+                + (" (dry run)" if dry_run else ""))
         active.write_text(f"{decision.state.incident_id} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {line}\n")
         notify("dev-main watch", line, runner=runner)
-        if observed.board_answers:
-            board_mail(cfg, f"dev-main watch {decision.state.incident_id}: {decision.verdict}", line, runner=runner)
     if closed:
         active.unlink(missing_ok=True)
         notify("dev-main watch", f"recovered: {previous.incident_id}", runner=runner)
-        if observed.board_answers:
-            board_mail(cfg, f"dev-main watch {previous.incident_id}: recovered", "all checks pass", runner=runner)
 
     # Warnings (vault certificate expiring, low disk) never act; they alert once when they appear or change.
     warn_path = home / "warnings.json"
@@ -151,8 +134,6 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
                 details.append(f"host-vault certificate expires in {observed.cert_days_left:.0f} days")
             line = "warning: " + "; ".join(details or current_warnings)
             notify("dev-main watch", line, runner=runner)
-            if observed.board_answers:
-                board_mail(cfg, "dev-main watch warning: " + ", ".join(current_warnings), line, runner=runner)
         save_json(warn_path, current_warnings)
 
     save_json(state_path, dataclasses.asdict(decision.state))

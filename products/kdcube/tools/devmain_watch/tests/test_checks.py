@@ -40,7 +40,11 @@ class ParserTest(unittest.TestCase):
         states = checks.parse_container_states(PS_HEALTHY, PROJECT)
         self.assertTrue(all(checks.is_up(states.get(s)) for s in checks.APP_CONTAINERS))
         self.assertTrue(checks.is_healthy(states["chat-proc"]))
-        self.assertFalse(checks.is_up("Up 5 minutes (unhealthy)"))
+
+    def test_an_unhealthy_container_is_running_but_not_healthy(self):
+        """An unhealthy chat-proc is service_unhealthy (a person), never stack_down (kdcube start)."""
+        self.assertTrue(checks.is_up("Up 5 minutes (unhealthy)"))
+        self.assertFalse(checks.is_healthy("Up 5 minutes (unhealthy)"))
         self.assertFalse(checks.is_healthy("Up 10 seconds (health: starting)"))
 
     def test_vm_network_hang_is_recognised(self):
@@ -57,14 +61,20 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(when, dt.datetime(2027, 3, 4, 11, 10, 17, tzinfo=dt.timezone.utc))
         self.assertIsNone(checks.parse_not_after("unable to load certificate"))
 
-    def test_relay_backoff_and_board_answer(self):
-        status = ("status: session_reconnecting · next step wait_for_reconnect\n"
-                  "connection: reconnecting · error work_relay_channel_connection_failed · attempts 5 · schedule backoff · "
-                  "next attempt 2026-12-04T12:05:55Z\n")
-        self.assertTrue(checks.relay_in_backoff(status))
-        self.assertFalse(checks.relay_in_backoff("status: session_attending · next step none\n"))
-        self.assertTrue(checks.board_answered("OK\noperation: project.plan.index\n"))
-        self.assertFalse(checks.board_answered("ERROR work_coordinate_channel_reconnecting\n"))
+    def test_board_answer_needs_no_session(self):
+        """401 "Bearer access token is required" comes from the board app itself: it answers."""
+        self.assertTrue(checks.board_answer_from_status(401))
+        self.assertTrue(checks.board_answer_from_status(200))
+        for down in (0, 404, 502, 503):     # 0: curl printed 000 (refused or timed out)
+            self.assertFalse(checks.board_answer_from_status(down))
+        self.assertIsNone(checks.board_answer_from_status(None))
+
+    def test_window_processes(self):
+        self.assertTrue(checks.window_process_running("/usr/bin/python3 /x/bin/kdcube refresh --workdir /w --build\n"))
+        self.assertTrue(checks.window_process_running("docker compose -p custom-ui-managed-infra up -d\n"))
+        self.assertTrue(checks.window_process_running("docker buildx build .\n"))
+        self.assertFalse(checks.window_process_running("/usr/bin/python3 -m devmain_watch.run --dry-run\n"))
+        self.assertFalse(checks.window_process_running("kdcube info --workdir /w\n"))
 
 
 class GatherTest(unittest.TestCase):
@@ -76,7 +86,7 @@ class GatherTest(unittest.TestCase):
             c = checks.gather(checks.Config(docker_backend_log=Path("/nonexistent")), now=1_796_400_000.0)
         self.assertFalse(c.engine_answers)
         self.assertFalse(c.app_containers_running)
-        self.assertFalse(c.board_answers)
+        self.assertIsNone(c.board_answers)        # no curl: unknown, never "down"
         self.assertIsNone(c.cert_days_left)
 
 
