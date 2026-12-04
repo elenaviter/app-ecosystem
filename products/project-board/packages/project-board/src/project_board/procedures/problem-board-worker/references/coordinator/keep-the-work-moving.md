@@ -121,6 +121,13 @@ and plans that queue work on a few agents while others sit idle.
 
 ### Time pressure: measure first, then act
 
+**Plan each move by what it carries.** Integrating a change (review, tests,
+reloads, restarts, windows) costs far more than writing a small extra fix. When
+a related fix can be written in a small fraction of the integration time,
+include it in the same move rather than paying for another integration cycle.
+Equally, do not hold a ready move for work that would cost a large share of a
+cycle: ship what is ready and start the next move. Rules 15 to 20 apply this.
+
 **15. Name where the time goes before changing a plan to save it.** Write one
 line: code, tests, review, deploy, waiting. Act on the largest part. When
 tests, review and deployment dominate, ship the whole fix in one cycle; never
