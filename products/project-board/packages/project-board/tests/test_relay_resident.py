@@ -1,6 +1,6 @@
 """W1082 serving design v3: the resident answers Project Core console reads with no agent session.
 
-The board is a fake ``call``; the viewer is the fake MCP server and ``pb_project_core`` the stub package from the
+The board is a fake ``call``; the viewer is the fake MCP server and ``pm_center`` the stub package from the
 core-view tests. github.com is played by a local bare repository through a global ``url.insteadOf`` (a file
 transport), because the resident creates its own clones and no agent clone exists to configure.
 """
