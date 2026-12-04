@@ -1,0 +1,107 @@
+"""The runner: state across passes, incident records, the ACTIVE marker, the window lock, receipts."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from devmain_watch import run  # noqa: E402
+from devmain_watch.checks import Config  # noqa: E402
+from devmain_watch.decide import Checks  # noqa: E402
+
+HEALTHY = Checks(observed_at=1_796_400_000.0, engine_answers=True, cert_days_left=90, disk_free_gb=30)
+DOWN = replace(HEALTHY, app_containers_running=False, board_answers=False)
+
+
+class Recorder:
+    """Stands in for subprocess.run; records argv and answers success."""
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, argv, **kw):
+        self.calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="OK\n", stderr="")
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.cfg = Config()
+
+    def pass_with(self, checks, *, dry_run=False, runner=None):
+        runner = runner or Recorder()
+        return run.one_pass(self.cfg, self.home, dry_run=dry_run, gather=lambda cfg: checks, runner=runner), runner
+
+    def test_healthy_pass_writes_state_and_no_incident(self):
+        d, r = self.pass_with(HEALTHY)
+        self.assertEqual(d.verdict, "ok")
+        self.assertFalse((self.home / "ACTIVE").exists())
+        self.assertFalse((self.home / "incidents").exists())
+        self.assertEqual(r.calls, [])
+
+    def test_stack_down_acts_once_records_and_marks_active(self):
+        d, r = self.pass_with(DOWN)
+        self.assertEqual(d.action, "kdcube_start")
+        self.assertIn(["kdcube", "start", "--workdir", str(self.cfg.workdir)], r.calls)
+        self.assertTrue(any(c[0] == "osascript" for c in r.calls))
+        self.assertFalse(any(c[:3] == ["pb", "worker", "send"] for c in r.calls))  # the board is down
+        active = (self.home / "ACTIVE").read_text()
+        self.assertIn("stack_down", active)
+        record = json.loads(next((self.home / "incidents").glob("*.json")).read_text())
+        self.assertEqual(record["passes"][0]["receipt"]["action"], "kdcube_start")
+        self.assertEqual(record["passes"][0]["receipt"]["rc"], 0)
+        self.assertNotIn("stdout", json.dumps(record))
+
+    def test_recovery_clears_active_and_mails_when_the_board_answers(self):
+        self.pass_with(DOWN)
+        d, r = self.pass_with(replace(HEALTHY, observed_at=HEALTHY.observed_at + 60))
+        self.assertEqual((d.verdict, d.reason), ("ok", "recovered"))
+        self.assertFalse((self.home / "ACTIVE").exists())
+        self.assertTrue(any(c[:3] == ["pb", "worker", "send"] for c in r.calls))
+
+    def test_dry_run_runs_no_action(self):
+        d, r = self.pass_with(DOWN, dry_run=True)
+        self.assertEqual(d.action, "kdcube_start")
+        self.assertFalse(any(c[0] == "kdcube" for c in r.calls))
+        record = json.loads(next((self.home / "incidents").glob("*.json")).read_text())
+        self.assertTrue(record["passes"][0]["receipt"]["dry_run"])
+
+    def test_window_lock_only_observes(self):
+        (self.home).mkdir(exist_ok=True)
+        (self.home / "WINDOW").write_text("window 3 START\n")
+        d, r = self.pass_with(DOWN)
+        self.assertEqual((d.verdict, d.action), ("window", None))
+        self.assertFalse(any(c[0] == "kdcube" for c in r.calls))
+
+    def test_a_corrupt_state_file_starts_fresh(self):
+        self.home.mkdir(exist_ok=True)
+        (self.home / "state.json").write_text("{not json")
+        d, _ = self.pass_with(HEALTHY)
+        self.assertEqual(d.verdict, "ok")
+
+    def test_a_warning_alerts_once_when_it_appears_and_never_acts(self):
+        low = replace(HEALTHY, disk_free_gb=18.9)
+        d, r = self.pass_with(low)
+        self.assertEqual((d.verdict, d.action), ("warn", None))
+        self.assertTrue(any(c[0] == "osascript" for c in r.calls))
+        self.assertTrue(any(c[:3] == ["pb", "worker", "send"] for c in r.calls))
+        _, r2 = self.pass_with(replace(low, observed_at=low.observed_at + 60))
+        self.assertEqual(r2.calls, [])          # unchanged warning: no repeat alert
+        self.assertFalse(any(c[0] in ("docker", "kdcube") for c in r.calls + r2.calls))
+
+    def test_action_commands_are_exactly_the_safe_set(self):
+        self.assertEqual(set(run.ACTION_COMMANDS), {"docker_restart", "kdcube_start", "ingress_restart", "relay_kickstart"})
+        flat = " ".join(" ".join(f(self.cfg)) for f in run.ACTION_COMMANDS.values())
+        for forbidden in ("refresh", "prune", "rm ", "rollback", "--replace-card"):
+            self.assertNotIn(forbidden, flat)
+
+
+if __name__ == "__main__":
+    unittest.main()
