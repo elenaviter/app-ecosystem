@@ -30,7 +30,7 @@ from .io import (
     read_json,
     utc_now,
 )
-from .journal_history import published_chain, running_generations
+from .journal_history import load_frontmatter_yaml, published_chain, running_generations
 from .journal_running import FEATURES_DIRECTORY, check_append_only, parse_records
 from .journal_search import JournalDocument, JournalSearchIndex
 from .project_setup import PROJECT_SETUP_FILE, read_project_setup
@@ -367,7 +367,7 @@ def _frontmatter(text: str) -> tuple[dict[str, Any], str]:
     marker = text.find("\n---\n", 4)
     if marker < 0:
         return {}, text
-    loaded = yaml.safe_load(text[4:marker]) or {}
+    loaded = load_frontmatter_yaml(text[4:marker]) or {}
     if not isinstance(loaded, Mapping):
         return {}, text
     return dict(loaded), text[marker + 5 :]
@@ -383,7 +383,7 @@ def _declares_running(text: str) -> bool:
     if marker < 0 or "running" not in text[4:marker]:
         return False
     try:
-        loaded = yaml.safe_load(text[4:marker])
+        loaded = load_frontmatter_yaml(text[4:marker])
     except yaml.YAMLError:
         return False
     return isinstance(loaded, Mapping) and loaded.get("kind") == "running"
