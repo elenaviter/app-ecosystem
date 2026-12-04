@@ -190,6 +190,7 @@ import {
   unmatchedAccessCardFocusState,
   FOCUS_PARAM_KEYS,
 } from './accessCardFocus';
+import { defaultsSeedRecord, grantedBeyondDefaults } from './hostedAgentDefaults';
 import {
   CONTROL_OPEN_READ_SECONDS,
   CONTROL_OPEN_TIMEOUT_MESSAGE,
@@ -1156,6 +1157,32 @@ function DescriptorPublicationBanner({ publication }: { publication?: DelegatedD
     >
       <strong>{notice.title}</strong>
       <div>{notice.body}</div>
+    </div>
+  );
+}
+
+/** What existing conversations keep beyond the defaults a new conversation starts from. */
+function GrantedBeyondDefaultsNotice({ record }: { record: DelegatedAccessRecord }) {
+  const rows = grantedBeyondDefaults(record);
+  if (!rows.length) return null;
+  return (
+    <div className="notice granted-beyond-defaults-notice" data-testid="granted-beyond-defaults"
+      style={{ marginTop: 10, marginBottom: 10 }}>
+      <strong>Granted to existing conversations, not to new ones</strong>
+      <div>
+        The boxes below are what a new conversation starts with. These stay with the conversations that
+        already chose them; the revoking Save withdraws the unticked ones from every conversation.
+      </div>
+      <details>
+        <summary>{rows.length === 1 ? '1 permission' : `${rows.length} permissions`}</summary>
+        <ul className="catalog-drift-list">
+          {rows.map((row) => (
+            <li key={`granted-${row.resource}-${row.namespace}-${row.operation}`}>
+              {driftLabel({ resource: row.resource, namespace: row.namespace, operation: row.operation })}
+            </li>
+          ))}
+        </ul>
+      </details>
     </div>
   );
 }
@@ -2507,8 +2534,11 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     editBaseCatalog.current = catalogPinAtStart(item);
     setEditRefusedStale(false);
     setEditRemovedOutside(new Set());
+    // A hosted agent's editor shows the defaults a new conversation starts
+    // from; the grants existing conversations keep are listed apart.
+    const seed = defaultsSeedRecord(item);
     const picks: Record<string, boolean> = {};
-    Object.entries(item.resource_grants || {}).forEach(([resource, grants]) => {
+    Object.entries(seed.resource_grants || {}).forEach(([resource, grants]) => {
       grants.forEach((claim) => { picks[`${resource}:${claim}`] = true; });
     });
     setEditingAccessId(item.access_id);
@@ -2518,7 +2548,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       [item.access_id]: 'caller',
     }));
     setEditPicks(picks);
-    setEditResourceOperations(seedEditResourceOperations(item));
+    setEditResourceOperations(seedEditResourceOperations(seed));
     setEditApplicationRolePolicy(seedApplicationOperationRolePolicy(
       item.properties,
       item.resource_grants,
@@ -2539,7 +2569,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     // believing they widen it.
     setEditNamedServiceOperations(
       seedNamedServiceOperations(
-        item,
+        seed,
         offeredNamedServiceOperations(
           resources,
           Object.keys(item.resource_grants || {}),
@@ -5921,6 +5951,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             removed={editingAccessId === record.access_id ? editRemovedOutside : undefined}
             onToggleRemove={editingAccessId === record.access_id ? toggleRemovedOutside : undefined}
           />
+          <GrantedBeyondDefaultsNotice record={record} />
           {bridgeControlUnavailable ? (
             <div className="notice" role="status" data-testid="bridge-control-unavailable">
               This agent&apos;s Control cannot be read right now, so no bridge tool was added for the operations you ticked.

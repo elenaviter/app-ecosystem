@@ -1117,7 +1117,9 @@ restores its starting selection without destroying that identity.
 The owner's Save of a hosted Agent Card in this editor changes its
 **defaults**, the selection new conversations and calls outside a
 conversation start from, and keeps the permissions already **granted**, so a
-conversation that chose a permission keeps it after the owner unticks it.
+conversation that chose a permission keeps it after the owner unticks it. The editor shows the defaults; the permissions existing conversations keep
+beyond them are listed apart, so reopening it never ticks a permission the owner
+turned off.
 **Save and revoke unticked** (`delegated_access_update` with `revoke: true`,
 after a confirmation) writes the submitted selection as the grants as well:
 every unticked permission is withdrawn from every conversation of that agent
