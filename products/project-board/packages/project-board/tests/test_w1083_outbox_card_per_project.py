@@ -142,5 +142,44 @@ def test_an_attachment_is_staged_with_the_card_the_mail_goes_out_with(tmp_path):
 
     adapter.uploader = uploader
     _flush(adapter)
-    assert further.calls == [("attachment.request_upload", "work:worker:self"), ("mail.route", FURTHER)]
+    # W1128: the slot is asked in the mail's own project, so the board holds the further project's Card to it.
+    assert further.calls == [("attachment.request_upload", FURTHER), ("mail.route", FURTHER)]
     assert own.calls == [] and uploads == ["https://upload.example/further"]
+
+
+def _attach_flush(tmp_path, project_ref, **adapter_kwargs):
+    data = tmp_path / "note.txt"
+    data.write_bytes(b"hello")
+    files = [{"path": str(data), "filename": "note.txt", "mime": "text/plain", "size": 5}]
+    field = Field([_row("o1", project_ref, files=files)])
+    adapter = _adapter(field, **adapter_kwargs)
+    adapter._store_executor = None
+
+    async def uploader(url, payload, mime):
+        return None
+
+    adapter.uploader = uploader
+    _flush(adapter)
+    return field
+
+
+def test_a_first_project_attachment_is_asked_in_that_project_with_the_agents_own_card(tmp_path):
+    own = Board("own")
+    _attach_flush(tmp_path, OWN_PROJECT, own=own, project_clients={}, project_profiles={})
+    assert own.calls[0] == ("attachment.request_upload", OWN_PROJECT)
+
+
+def test_a_mail_that_names_no_project_asks_for_the_worker_itself(tmp_path):
+    own = Board("own")
+    _attach_flush(tmp_path, "", own=own, project_clients={}, project_profiles={})
+    assert own.calls[0] == ("attachment.request_upload", "work:worker:self")
+
+
+def test_each_project_of_a_two_project_agent_stages_with_its_own_card_in_its_own_project(tmp_path):
+    own, further = Board("own"), Board("further")
+    for project, board in ((OWN_PROJECT, own), (FURTHER, further)):
+        _attach_flush(tmp_path, project, own=own, project_clients={FURTHER: further},
+                      project_profiles={FURTHER: "further-profile"})
+    assert ("attachment.request_upload", OWN_PROJECT) in own.calls
+    assert ("attachment.request_upload", FURTHER) in further.calls
+    assert ("attachment.request_upload", FURTHER) not in own.calls, "a further project's slot never uses the own Card"
