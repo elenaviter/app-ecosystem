@@ -262,3 +262,65 @@ async def test_a_legacy_per_user_copy_is_never_edited() -> None:
     refused = await service.update_access(ADMIN, access_id=legacy_id, resource_grants={},
                                           expected_card_revision=shared[0].card_revision)
     assert refused == {"ok": False, "error": "agent_descriptor_control_legacy_copy", "status": 409}
+
+
+async def _another_application_changes_the_catalog(service) -> str:
+    """Another application's deployment publishes a new catalog; this descriptor is untouched."""
+    document = await service._catalog_resolver.resolve_active()
+    newer = dataclasses.replace(document, version=f"{document.version}-next")
+
+    class _Newer:
+        async def resolve_active(self):
+            return newer
+
+    service._catalog_resolver = _Newer()
+    return newer.version
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_change_elsewhere_makes_the_control_not_current_for_a_users_sync() -> None:
+    service, persistence = _service(named_services=True)
+    published = await _publish(service, READ, POST)
+    control = persistence.records[published["control_card"]["access_id"]][0]
+    await _another_application_changes_the_catalog(service)
+
+    stale = await service.user_sync_only({"user_id": OWNER}, **_arguments(READ, POST))
+    assert stale == {"ok": False, "error": "agent_descriptor_control_not_current", "retryable": True,
+                     "status": 409, "control_revision": control.card_revision}
+
+
+@pytest.mark.asyncio
+async def test_publishing_the_unchanged_descriptor_repins_the_control_to_the_active_catalog() -> None:
+    service, persistence = _service(named_services=True)
+    published = await _publish(service, READ, POST)
+    control_id = published["control_card"]["access_id"]
+    before = persistence.records[control_id][0]
+    active = await _another_application_changes_the_catalog(service)
+
+    again = await _publish(service, READ, POST)
+    after = persistence.records[control_id][0]
+    assert again["ok"] is True and again["control_changed"] is True
+    assert after.catalog_version == active and after.card_revision == before.card_revision + 1
+    assert _named(after) == _named(before)
+    synced = await service.user_sync_only({"user_id": OWNER}, **_arguments(READ, POST))
+    assert synced["ok"] is True, synced
+
+
+@pytest.mark.asyncio
+async def test_an_administrators_narrowing_survives_the_repin() -> None:
+    service, persistence = _service(named_services=True)
+    published = await _publish(service, READ, POST)
+    control_id = published["control_card"]["access_id"]
+    control = persistence.records[control_id][0]
+    narrowed = await service.update_access(
+        ADMIN, access_id=control_id, holder_subject=HOLDER,
+        resource_grants={NAMED_RESOURCE: ["named_services:use", "slack:read"]}, resource_operations={},
+        named_service_operations={NAMED_RESOURCE: {"slack": [READ]}}, account_scope={},
+        expected_card_revision=control.card_revision, expected_catalog_version=control.catalog_version,
+        composition_mode="and", properties=control.properties)
+    assert narrowed["ok"] is True, narrowed
+    await _another_application_changes_the_catalog(service)
+
+    again = await _publish(service, READ, POST)
+    assert again["ok"] is True and again["control_changed"] is True
+    assert _named(persistence.records[control_id][0]) == {READ}

@@ -1359,10 +1359,20 @@ async def sync_agent_capability_control(
         and existing_descriptor.revision == descriptor_revision
         and existing_descriptor.digest == descriptor_evidence.digest
     )
+    # A Control is pinned to the catalog it was published under. Another
+    # application's deployment can change the active catalog without touching
+    # this descriptor; such a Control is no longer current either, or every
+    # sync of this agent would meet a catalog conflict that no publication of
+    # the unchanged descriptor ever clears.
+    control_is_current = (
+        descriptor_is_current
+        and existing_control is not None
+        and _clean(existing_control.catalog_version) == _clean(catalog_version)
+    )
     if not _publication:
         if existing_control is None:
             return {"ok": False, "error": "agent_descriptor_control_not_published", "retryable": True, "status": 503}
-        if not descriptor_is_current:
+        if not control_is_current:
             return {"ok": False, "error": "agent_descriptor_control_not_current", "retryable": True, "status": 409,
                     "control_revision": existing_control.card_revision}
         # The stored Control is the ceiling (an administrator may have narrowed
@@ -1370,7 +1380,7 @@ async def sync_agent_capability_control(
         resolved = _resolved_from_card(card_authority_from_record(existing_control))
     if (
         existing_control is not None
-        and not descriptor_is_current
+        and not control_is_current
         and dict(existing_control.provenance or {}).get(
             AGENT_DESCRIPTOR_CARD_EDIT_PROVENANCE_KEY
         ) is True
@@ -1466,11 +1476,11 @@ async def sync_agent_capability_control(
                     .to_property()
                 )
             resolved = dataclasses.replace(resolved, properties=narrowed)
-    if descriptor_is_current:
+    if control_is_current:
         control_authority = card_authority_from_record(existing_control)
         control_changed = False
         if _publication:
-            # The same descriptor revision is already published: nothing to write.
+            # The same descriptor revision, under the active catalog, is already published.
             return {"ok": True, "resource": agent_resource, "control_changed": False,
                     "control_card": existing_control.to_public_dict()}
     else:
