@@ -188,6 +188,12 @@ fails it `core_index_stale`, naming up to 10 out-of-date files (paths
 relative to the project root). Neither is retried or reported as a timeout:
 the console shows the refusal until a commit with a fresh index lands.
 
+Any other refusal from the viewer (an `isError` answer, for example
+`viewer_index_unavailable` or `project_unavailable`) is its own answer and is
+published unchanged, with its code added as `_meta.refusal_code` so the
+console and the relay's log (`event=refused code=<code> reason=tool`) name
+the same code. A refusal without a recognisable code is `viewer_refused`.
+
 For a Git package with a local branch and remote-tracking upstream, the
 listing also gives `core_checkout` with `path`, `branch` and `upstream`.
 When the upstream's `project.yaml` names a results home that matches the

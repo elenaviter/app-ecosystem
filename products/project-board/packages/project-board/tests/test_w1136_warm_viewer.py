@@ -204,3 +204,30 @@ def test_a_warm_viewer_ends_with_the_event_loop_that_started_it(tmp_path, packag
     [pid] = _starts(package)
     assert len(_fresh_viewers) == 0 and not _alive(pid)
     assert any("reason=loop_shutdown" in line for line in _viewer_lines(caplog))
+
+
+# --- W1082: a viewer's own refusal names its code to the log and the page ----------------------------------------
+
+@pytest.mark.parametrize("result,code", [
+    ({"isError": True, "structuredContent": {"code": "viewer_index_unavailable"}}, "viewer_index_unavailable"),
+    ({"isError": True, "content": [{"type": "text", "text":
+      "Tool could not produce a valid result: project_unavailable: Project p cannot be served"}]}, "project_unavailable"),
+    ({"isError": True, "structuredContent": {"code": "Not A Code"}, "content": [{"type": "text", "text": "x"}]},
+     "viewer_refused"),
+    ({"isError": True, "content": [{"type": "text", "text": "something else"}]}, "viewer_refused"),
+])
+def test_the_refusal_code_comes_from_the_structure_then_the_text(result, code):
+    assert cv.refusal_code(result) == code
+
+
+def test_a_viewer_refusal_is_published_with_its_code_and_logged(tmp_path, package, core_clone, caplog):
+    caplog.set_level(logging.INFO, logger="project_board.relay.core_view")
+    (package / "mode").write_text("refuse", encoding="utf-8")
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}))
+    [publish] = board.named("project.core.view.publish")
+    answer = publish["payload"]["answer"]
+    assert answer["isError"] is True
+    assert answer["_meta"] == {"project": "fake", "refusal_code": "viewer_index_unavailable"}
+    assert answer["content"][0]["text"].startswith("Tool could not produce a valid result:")  # otherwise unchanged
+    assert any("event=refused code=viewer_index_unavailable" in line and "reason=tool" in line
+               for line in _viewer_lines(caplog))
