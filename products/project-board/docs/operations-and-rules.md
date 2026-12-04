@@ -129,7 +129,7 @@ Which actor should hold each operation is in [Operations By Actor](operations-by
 | `project.control.get` | control | `work:observe` | Membership (`project_membership`) |  |
 | `project.control.initialize` | control | `work:coordinate` | Role AND current effective Card hierarchy | Once per project. |
 | `project.control.update` | control | `work:coordinate` | Role AND current effective Card hierarchy | Each edit is in People History with who made it. |
-| `project.core.view.request` | reports | `work:observe` | Role AND current effective Card hierarchy | W1068: one read of the project's Project Core, passed to an online relay the person may command; the answer goes to their page only. |
+| `project.core.view.request` | reports | `work:observe` | Role AND current effective Card hierarchy | W1068: one read of the project's PM Center, passed to an online relay the person may command, or to the project's resident on its keeper host; the answer goes to their page only. |
 | `journal.view.request` | reports | `work:observe` | Role AND current effective Card hierarchy | The project must have a journal home; the queued agent command also requires control.enqueue. |
 | `journal.view.close` | reports | `work:observe` | Role AND current effective Card hierarchy | Erases the requesting person's own snapshot. |
 | `project.link_worker` | project | `work:coordinate` | Role AND current effective Card hierarchy | Whose agent it is: its owner's, or shared with the caller (worker_pool_is_its_grantors). Linking the project's first coordinator creates its Control Card, which only a project admin does. The applicable role AND current effective Card hierarchy are required, using each upstream Control's conjunction; owner and admin roles bypass neither requirement. |
@@ -165,6 +165,7 @@ Which actor should hold each operation is in [Operations By Actor](operations-by
 | `journal.view.publish` | reports | `work:relay`, `work:journal:view` | An agent's channel; not a person's |  |
 | `project.core.view.publish` | reports | `work:relay` | An agent's channel; not a person's |  |
 | `project.core.view.fail` | reports | `work:relay` | An agent's channel; not a person's |  |
+| `project.core.serving.register` | reports | `work:relay` | An agent's channel; not a person's | A machine's resident Card only, from the card's keeper host; the first live lease wins. |
 | `journal.view.fail` | reports | `work:relay`, `work:journal:view` | An agent's channel; not a person's |  |
 | `project.file.edit.result` | reports | `work:relay`, `work:journal:view` | An agent's channel; not a person's | Accepted once, from the coordinator the edit was addressed to. |
 | `note.view.publish` | reports | `work:relay` | An agent's channel; not a person's |  |

@@ -685,6 +685,10 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "description": "Report a coded, safe failure for one requested Project Core console read.",
         "grants": ("work:relay",),
     },
+    "project.core.serving.register": {
+        "description": "Register, or renew within its lease, this machine's resident to serve a project's PM Center from the card's keeper host.",
+        "grants": ("work:relay",),
+    },
     "project.file.edit.result": {
         "description": "Report the outcome of a project-file edit made on the board (W370): committed, pull request opened, branch pushed, or refused.",
         "grants": ("work:relay", "work:journal:view"),
@@ -845,6 +849,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.core.view.request",
         "project.core.view.publish",
         "project.core.view.fail",
+        "project.core.serving.register",
         "attachment.request_upload",
     ),
     "work.worker": (
