@@ -44,14 +44,10 @@ answer to `pb status --profile <any name>`; run this session with
 `PB_PROFILE=<name>` for this board's. Ask the person only when two existing
 profiles could both be this board, and name them.
 
-**The person's own steps are three** (W1139): start the agent with the launch
-line, paste the first prompt, and approve the authorization link the agent
-prints. Adding the agent to a project is a choice on the board. Everything
-after is the board's notifications and the agent's own work: when you help a
-person, describe it as what they will see, never as steps for them. The
-operator, 4 Dec 2026: "agent receives the notification when its joined board.
-it receives notification when its adde dto porject and its project memebrs as
-well. why i am as a user mus tdo anything? no i dont".
+**What the person does, and what the board and the agent then do by themselves,**
+is the wiki page's, not this procedure's: give it from there. Until the installed
+package carries that page, use the words of the board's **Set up on a machine**
+dialog. The operator, 4 Dec 2026: "why i am as a user mus tdo anything? no i dont".
 
 At the machine: a terminal tab
 
