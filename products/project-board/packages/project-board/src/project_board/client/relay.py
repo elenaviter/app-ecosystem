@@ -1528,6 +1528,17 @@ def _legacy_account_evidence(payload: dict[str, Any]) -> bool:
     return True
 
 
+
+def _refuses_only_this_project(error: BaseException, project_ref: str) -> bool:
+    """W1140: the board's refusal of the Card a call presented for exactly ``project_ref`` (``work_worker_card_not_bound``
+    naming that project), which concerns that project only, never the agent's channel."""
+
+    if not isinstance(error, DomainError) or error.code != "work_worker_card_not_bound":
+        return False
+    details = error.details if isinstance(error.details, Mapping) else {}
+    named = str(details.get("project_ref") or "")
+    return bool(named) and named == project_ref
+
 class ProblemBoardHostRelayAdapter:
     adapter_id = "problem-board"
 
@@ -6612,8 +6623,17 @@ class ProblemBoardHostRelayAdapter:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - review of #1060: a further project's failure is that project's
-                if not further:
+                if not further and not _refuses_only_this_project(exc, project_ref):
                     raise
+                if not further:
+                    # W1140: a project the board binds to its own Card, reached on the agent's own Card (its mapping
+                    # was lost on this machine). Only that project is refused; the others keep attending and the
+                    # turn succeeds, so a parked channel resumes by itself.
+                    logger.warning(
+                        "Problem Board project refused worker=%s project=%s code=work_worker_card_not_bound "
+                        "next=relink_project: the other projects keep working",
+                        self.config.worker_name, project_ref,
+                    )
                 self._note_project_card_missing(project_ref, missing=True,
                                                 cause=str(getattr(exc, "code", "") or type(exc).__name__))
                 continue
