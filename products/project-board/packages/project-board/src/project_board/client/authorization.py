@@ -440,6 +440,20 @@ async def authorize_worker_profile(
             status=409,
             details={"projects": sorted(channel.project_profiles)},
         )
+    if card_link_id and project in channel.project_profiles and project in channel.project_profiles_attended:
+        # W1140 (4 Dec, a shared agent lost its KDCube Card): a link takes its consent under the project's own profile
+        # with replace_card, so a link for a project this channel already holds a Card for would replace the Card the
+        # board binds there, and a later discard of the link would leave the project with none. Refused before any
+        # consent; the owner unlinks the project first, which ends the bound Card through its Card transaction. A
+        # recorded project the board does not show attended (a confirmed link it then cancelled) still takes a fresh
+        # consent.
+        raise DomainError(
+            "work_relay_card_link_project_held",
+            "This agent already holds its own Card for that project here; a card link never replaces it. Unlink the "
+            "agent from the project first, then add it again.",
+            status=409,
+            details={"project_ref": project, "profile": project_profile, "step": "card_link"},
+        )
     # W1083 (review P1): a board-driven link always takes a fresh consent, so a Card left by an earlier link
     # (cancelled, expired or closed, confirmed or not) is never reused without the owner's approval. The board
     # opens a card link only for a project the agent does not attend, so no attached Card is replaced.
@@ -930,6 +944,11 @@ def authorization_observation(error: BaseException) -> dict[str, Any]:
             "repair_relay_credential_access",
             False,
         )
+    elif code == "work_worker_card_not_bound":
+        # W1140: the board binds another Card for one project of this agent. Only that project is affected (its own
+        # Card is missing here, so the agent's own Card went out), never the channel: it stays non-terminal and the
+        # next step names the project (the owner unlinks and adds the agent again there).
+        state, action, terminal = "project_card_not_bound", "relink_project", False
     elif code in PERMANENT_CREDENTIAL_CODES:
         # W461 C4: the relay already treats these as permanent; a revoked or
         # unknown Card, a missing grant or a refused refresh never comes back
@@ -937,7 +956,7 @@ def authorization_observation(error: BaseException) -> dict[str, Any]:
         state, action, terminal = _PERMANENT_STATES.get(code, ("delegated_card_not_active", "authorize")) + (True,)
     else:
         state, action, terminal = "connection_unavailable", "retry", False
-    return {
+    observation = {
         "state": state,
         "error_type": type(error).__name__,
         "error_code": code or type(error).__name__,
@@ -945,6 +964,11 @@ def authorization_observation(error: BaseException) -> dict[str, Any]:
         "action": action,
         "terminal_channel": terminal,
     }
+    details = getattr(error, "details", None)
+    project_ref = str(details.get("project_ref") or "") if isinstance(details, dict) else ""
+    if project_ref:
+        observation["project_ref"] = project_ref  # the refused project, so the next step names it (W1140)
+    return observation
 
 
 RESIDENT_AUTHORIZATION_PROFILE_SCOPE = "work:profile:resident"

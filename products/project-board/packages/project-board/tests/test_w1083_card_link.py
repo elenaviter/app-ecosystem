@@ -572,6 +572,36 @@ async def test_a_board_link_always_takes_a_fresh_consent_for_an_unrecorded_proje
 
 
 @pytest.mark.asyncio
+async def test_a_board_link_never_replaces_the_card_of_a_project_the_agent_attends(monkeypatch, tmp_path):
+    # W1140 (4 Dec): a link for an attended project replaced the Card the board binds there, and the link's discard
+    # then left the project with no Card at all; the agent's heartbeat for it went out on its own Card and was refused.
+    from unittest.mock import AsyncMock
+
+    from project_board.client import authorization, host_config
+    from project_board.contract.errors import DomainError
+    from relay_helpers import make_host
+
+    host, identity, channel = make_host(tmp_path)
+    inner = AsyncMock(return_value={"state": "authorized"})
+    monkeypatch.setattr(authorization, "_authorize_worker_profile", inner)
+    monkeypatch.setattr(authorization, "_confirm_project_card", AsyncMock(return_value={"state": "confirmed"}))
+    host_config.set_worker_project_profile(host.path, identity=identity, project_ref=GAMMA, profile="p-gamma")
+    host_config.observe_worker_project_attendance(host.path, identity=identity, attending=[GAMMA])
+    with pytest.raises(DomainError) as refused:
+        await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, device=True,
+                                                     project_ref=GAMMA, card_link_id="link-3")
+    assert refused.value.code == "work_relay_card_link_project_held" and refused.value.status == 409
+    assert refused.value.details["project_ref"] == GAMMA
+    inner.assert_not_awaited()                                   # no consent was asked, no Card replaced
+    worker = host_config.HostRelayConfig.load(host.path).worker(identity)
+    assert worker.project_profiles == {GAMMA: "p-gamma"}         # the bound Card's record is kept
+    # The agent's own typed authorize for that project keeps working (it never replaces without --replace-card).
+    await authorization.authorize_worker_profile(host.path, profile_name=channel.profile, device=True,
+                                                 project_ref=GAMMA)
+    assert inner.await_args.kwargs["replace_card"] is False
+
+
+@pytest.mark.asyncio
 async def test_card_ready_names_the_card_link_it_answers(monkeypatch, tmp_path):
     from project_board.client import authorization, cli
     from relay_helpers import make_host
@@ -1629,3 +1659,18 @@ def test_a_data_bus_refusal_names_its_step_and_keeps_the_boards_code(tmp_path, f
     step = authorization.CARD_READY_ACTION if failing == "ready" else authorization.CARD_CONFIRM_ACTION
     code = "work_card_link_closed" if failing == "ready" else "work_worker_card_confirm_invalid"
     assert caught.value.code == code and caught.value.details["step"] == step
+
+
+def test_a_card_not_bound_refusal_names_its_project_and_never_parks_the_channel():
+    # W1140: one project's bound Card missing here affects that project only; the next step names it.
+    from project_board.client.authorization import authorization_observation
+    from project_board.contract.errors import DomainError
+
+    refusal = DomainError("work_worker_card_not_bound", "The agent works in this project with the project's own Card.",
+                          status=403, details={"project_ref": GAMMA, "worker_name": "w"})
+    observation = authorization_observation(refusal)
+    assert observation["terminal_channel"] is False
+    assert (observation["state"], observation["action"]) == ("project_card_not_bound", "relink_project")
+    assert observation["project_ref"] == GAMMA
+    # Any other refusal without a project keeps its shape (no project_ref key).
+    assert "project_ref" not in authorization_observation(DomainError("delegated_card_expired", "x", status=401))

@@ -195,6 +195,19 @@ Card works only there, and the agent's own Card works in its first project and
 for calls that name no project. Any other pairing is refused
 (`work_worker_card_not_bound`).
 
+On the agent's machine that refusal concerns the one project it names. The
+relay reports it as `project_card_not_bound` and names the project. The
+refusal is never terminal, so it does not park the agent's channel. The cause is
+that this machine no longer holds the Card the board binds for that project.
+The owner fixes it by unlinking the agent from that project and adding it
+again, which takes a fresh Card.
+
+A card link never replaces a Card the agent already holds for a project it
+attends. The relay refuses such a link before asking for consent
+(`work_relay_card_link_project_held`), so the board's bound Card stays on
+the machine. An earlier link that the board cancelled is different: its
+project is not attended, so a new link still takes a fresh consent.
+
 ## An agent comes back with a new Card
 
 An agent that already attends a project can come back with a **new Card**:
