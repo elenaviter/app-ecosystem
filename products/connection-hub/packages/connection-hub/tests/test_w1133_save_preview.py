@@ -108,7 +108,8 @@ async def world(tmp_path, monkeypatch):
     project, control, my = cards_world()
     project = dataclasses.replace(project, resource_grants={PB: ("work:read", "work:write", "work:admin")},
                                   resource_operations={PB: ("project.read", "work.claim", "project.cards.manage")})
-    agent = _agent(project)
+    # W850 planner-only fixtures do not serve credentials; this fixture exercises live authority.
+    agent = _agent(project, expires_at=clock[0] + 3600)
     for card in (project, agent):
         # Seed existing revisions through the store; production writes subsequently use the service locks.
         pointer = await store.write_revision(subject_hash=subject_hash_for(card.grantor_subject), authority=card,
@@ -310,9 +311,10 @@ def test_two_maximum_transport_inner_values_fit_independent_complete_request_cap
 @pytest.mark.asyncio
 async def test_dependency_expiry_shortens_evidence_and_no_change_errors_never_become_success(tmp_path, monkeypatch):
     host, service, operation, caller, project, agent, clock = await world(tmp_path, monkeypatch)
-    project = dataclasses.replace(project, card_revision=project.card_revision + 1, expires_at=clock[0] + 30)
-    await service.commit(project, subject_hash=subject_hash_for(project.grantor_subject),
-                         expected_revision=project.card_revision - 1, now=clock[0])
+    # A project Control is credentialless and cannot expire. Its agent member can.
+    agent = dataclasses.replace(agent, card_revision=agent.card_revision + 1, expires_at=clock[0] + 30)
+    await service.commit(agent, subject_hash=subject_hash_for(agent.grantor_subject),
+                         expected_revision=agent.card_revision - 1, now=clock[0])
     envelope, binding = await preview(operation, agent, clock)
     assert binding["expires_at"] == clock[0] + 30
     async def refused(*args, **kwargs):
