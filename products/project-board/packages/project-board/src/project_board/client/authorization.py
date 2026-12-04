@@ -4,7 +4,6 @@ import logging
 import sys
 from collections.abc import Mapping
 from dataclasses import replace
-import logging
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
