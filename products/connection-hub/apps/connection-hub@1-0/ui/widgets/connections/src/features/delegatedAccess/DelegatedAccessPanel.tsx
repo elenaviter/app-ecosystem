@@ -1,5 +1,5 @@
 import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { controlNarrowingRows, controlNarrowingSource, outsideRowKey, outsideRowRemovable, removedOutsideControl } from './controlNarrowing';
+import { controlNarrowingRows, controlNarrowingSource, outsideRowKey, outsideRowRemovable, removedOutsideControl, outsideOperationKey, outsideRowOfKey } from './controlNarrowing';
 import { bridgeToAdd, bridgeToRemove } from './bridgeTools';
 import { CONNECTORS_OWNER_ONLY_NOTE, connectorsOwnerOnly, isConnectorResource } from './connectorOwnership';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
@@ -1379,11 +1379,26 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const [editRefusedStale, setEditRefusedStale] = useState(false);
   // The outside-Control choices the owner removes with this Save (outsideRowKey).
   const [editRemovedOutside, setEditRemovedOutside] = useState<ReadonlySet<string>>(() => new Set());
-  const toggleRemovedOutside = (key: string) => setEditRemovedOutside((current) => {
-    const next = new Set(current);
-    if (next.has(key)) next.delete(key); else next.add(key);
-    return next;
-  });
+  // Removing an outside-Control choice unticks its row too, and keeping it ticks
+  // the row again, so the Save never sends as selected what the owner removed.
+  const toggleRemovedOutside = (key: string) => {
+    const removing = !editRemovedOutside.has(key);
+    setEditRemovedOutside((current) => {
+      const next = new Set(current);
+      if (removing) next.add(key); else next.delete(key);
+      return next;
+    });
+    const { resource, namespace, operation } = outsideRowOfKey(key);
+    setEditNamedServiceOperations((current) => {
+      const namespaces = { ...(current[resource] || {}) };
+      const held = new Set(namespaces[namespace] || []);
+      if (removing) held.delete(operation); else held.add(operation);
+      if (held.size) namespaces[namespace] = [...held]; else delete namespaces[namespace];
+      const next = { ...current };
+      if (Object.keys(namespaces).length) next[resource] = namespaces; else delete next[resource];
+      return next;
+    });
+  };
   const [openReadError, setOpenReadError] = useState('');
   // W360: while a project person's or invitation's Control Card is edited,
   // the catalog it is offered leaves out what the service marks
@@ -3224,6 +3239,21 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     grants: string[],
     checked: boolean,
   ) => {
+    // Unticking a held choice the Control no longer allows is its explicit removal.
+    {
+      const editing = items.find((item) => item.access_id === editingAccessId)
+        || (focusedCard?.access_id === editingAccessId ? focusedCard : undefined);
+      const key = editing
+        ? outsideOperationKey(linkedControlCard(editing)?.outside_control, resource, namespace, operation)
+        : null;
+      if (key) {
+        setEditRemovedOutside((current) => {
+          const next = new Set(current);
+          if (checked) next.delete(key); else next.add(key);
+          return next;
+        });
+      }
+    }
     if (checked) {
       const resourceOption = catalogRowFor(resources, resource, editRowFor);
       const namespaceOption = resourceOption?.named_services?.find(

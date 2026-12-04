@@ -51,3 +51,17 @@ export function outsideRowRemovable(row: ControlNarrowingRow): boolean {
 export function outsideRowKey(row: ControlNarrowingRow): string {
   return `${row.resource}\n${row.namespace || ''}\n${row.operation || ''}`;
 }
+
+/** The key of an outside-Control named-service row, when this exact operation is one. */
+export function outsideOperationKey(
+  outside: DelegatedOutsideControl | undefined, resource: string, namespace: string, operation: string,
+): string | null {
+  const held = outside?.named_service_operations?.[resource]?.[namespace] || [];
+  return held.includes(operation) ? outsideRowKey({ resource, namespace, operation }) : null;
+}
+
+/** The row an outside-Control key names. */
+export function outsideRowOfKey(key: string): { resource: string; namespace: string; operation: string } {
+  const [resource, namespace, operation] = key.split('\n');
+  return { resource, namespace, operation };
+}

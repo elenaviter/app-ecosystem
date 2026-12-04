@@ -620,6 +620,32 @@ async def test_an_owner_removes_a_held_choice_outside_the_control_explicitly(tmp
 
 
 @pytest.mark.asyncio
+async def test_an_owners_plain_save_removes_an_outside_choice_from_the_grants_too(tmp_path):
+    """The plain Save keeps what was granted for older conversations, never a choice the owner removed."""
+    from test_descriptor_agent_card_transaction import _current
+    from test_descriptor_agent_consent import READ
+
+    service, store, admin, resident = await _narrowed_world(tmp_path)
+    saved = await _owner_save(service, admin, resident, _keep_grants=True,
+                              removed_outside_control={NAMED_RESOURCE: {"slack": [POST]}})
+    assert saved["ok"], saved
+    after = await _current(store, resident)
+    assert set(after.named_service_operations.operations[NAMED_RESOURCE]["slack"]) == {READ}
+
+
+@pytest.mark.asyncio
+async def test_an_owners_plain_save_without_a_removal_keeps_the_outside_choice(tmp_path):
+    from test_descriptor_agent_card_transaction import _current
+    from test_descriptor_agent_consent import READ
+
+    service, store, admin, resident = await _narrowed_world(tmp_path)
+    saved = await _owner_save(service, admin, resident, _keep_grants=True)
+    assert saved["ok"], saved
+    after = await _current(store, resident)
+    assert set(after.named_service_operations.operations[NAMED_RESOURCE]["slack"]) == {READ, POST}
+
+
+@pytest.mark.asyncio
 async def test_a_save_is_refused_retryably_when_the_control_cannot_be_read(tmp_path, monkeypatch):
     from test_descriptor_agent_card_transaction import _current
     from test_descriptor_agent_consent import READ

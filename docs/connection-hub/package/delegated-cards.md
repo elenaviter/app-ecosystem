@@ -1237,7 +1237,9 @@ narrowing treats a user's Agent Card like a descriptor narrowing does: a saved
 choice the Control no longer allows stays on the Agent Card as provenance,
 grants nothing, and applies again once the Control allows it. The owner
 removes such a choice only explicitly: the editor's **Remove from card** on
-the row sends it in `removed_outside_control`, and the claims only that
+the row, or unticking the row, sends it in `removed_outside_control`; it
+leaves the grants too, even on a plain Save that otherwise keeps what
+older conversations were granted, and the claims only that
 operation needed go with it (when every kept operation on that resource maps
 to its claims in the catalog; if one does not, every held claim the Control
 lacks is kept for that resource, as before). A Save while the Control cannot be read is
