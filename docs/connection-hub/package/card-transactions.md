@@ -15,7 +15,7 @@ hold before it is switched on. Everything here is **off by default**:
 | Read reservations | `cards/transaction_store.py` | `card:<sh>:<id>` = revision and `card-absent:<sh>:<id>` = 1 hold the Cards an initiator's check read, from prepare until the decision. |
 | Catalog reservation | `catalog/reservations.py` | `catalog-active:<sha256(canonical {content_hash, version})>` = 1 holds the active catalog. `ensure_delegated_catalog` refuses `catalog_reserved` (retryable) meanwhile. |
 | Participant endpoint | `card_transaction_participant` (route public) | Another application's coordinator drives `prepare`, `finish`, `read_pending` and `list_prepared`. Every authenticated answer is signed. |
-| Census read | `card_census_read` (route public) | A signed, optimistic read of a project's person Cards, their full Control chains and the active catalog, for the initiator's business check. |
+| Census read | `card_census_read` (route public) | A signed, optimistic read of a project's person Cards, their full Control chains and the active catalog, for the initiator's business check. `card-census-read.v2` may also name up to four stored catalog versions the answered Cards were saved with (W1137). |
 | Invitation census | `card_invitation_census_read` (route public) | A signed read of ONE managed project's invitation Controls, enumerated by the Hub from the project's partition (the caller names only the scope): each Card's exact revision and state (`pending`, `withdrawn`, `redeemed`), sorted, with a `root` digest. A staged invitation Card or an invitation-issuer Card whose identity does not name this project refuses the whole read. Proves the set as of the read; holding it until a decision is the caller's (its read set, its own invite fence, W578's refusal of direct writes). Same peer authentication and `census_scope_prefix` entitlement as the census read (W814). |
 | Lifecycle plan | `card_lifecycle_plan` (route public) | A signed, non-writing plan of one Card lifecycle change (a new project's P, C and My; a person joining; an invitation's redemption): the exact Card candidates the initiator freezes into its transaction. Same peer authentication as the census read; a caller plans only under its descriptor's `plan_scope_prefix`. |
 | Card version save | `card_version` (route public), `cards/participant_card_version.py` | W661: Project Board's STAGE, PUBLISH and ROLLBACK of one Card save. See "Saving a Card version" below. |
@@ -1177,15 +1177,36 @@ obligations, not optional checks.
    Hub's own projection: edge `valid`, `invalid` or `missing`, and chain
    `complete`, `missing`, `in_transaction`, `unavailable` (retry) or
    `invalid` (persistent: that person is not usable).
-7. **Person-owned settings never travel.** The census sends only properties
+7. **A Card's own catalog version (W1137, v2).** `card-census-read.v2` with its
+   `card-census-answer.v2` (the shared helper's `CENSUS_V2` contract) adds
+   `catalog_versions`: a sorted, unique list of at most four version names.
+   The answer's `result.catalogs` maps each name, on its own, to one of:
+   - `{version, content_hash, document}` when a My Card, Control Card or
+     chain Card in the same answer was saved with it;
+   - `{"state": "unnamed"}` when no Card in this answer names it (a Card was
+     re-saved since the caller read it): its document is never returned, the
+     rest of the census still arrives, and the caller asks again with the
+     Card's current version;
+   - `{"state": "same_as_active"}` when it is the active catalog this answer
+     already carries in `result.catalog` (`include_catalog`);
+   - `{"state": "omitted_too_large"}` when its document would push the answer
+     over the 512 KiB bound: documents are kept in request order while they
+     fit, and the caller asks for the rest on their own;
+   - `null` when the Hub no longer stores it.
+   The read reserves and authorizes
+   nothing: names are for display, so a caller can name each Card's operations
+   from the version it was saved with (operator, 4 Dec 2026: "the descriptions
+   of the opertations belong to the version of catalog which was saved along
+   with the card when it was saved last time"). v1 is unchanged byte for byte.
+8. **Person-owned settings never travel.** The census sends only properties
    classified as authorization in `card_property_classes`. A new property
    key must be classified before it can travel.
-8. **Every person is bound under P first** (EMain R2). Create and redemption
+9. **Every person is bound under P first** (EMain R2). Create and redemption
    bind C under P is deployed first; then the repair binds every existing
    person and its per-person report shows each one `bound` or
    `already_bound`; only then is this switched on. Until then a census chain
    ends at an unbound C, which the initiator's anchoring check refuses.
-9. **Managed project Card writes go through the project's transaction.**
+10. **Managed project Card writes go through the project's transaction.**
    While enabled, the Hub's direct managed writers refuse finitely, before
    writing anything, with
    `card_transactions_direct_write_refused`, never retryable: status 409 with a
@@ -1238,7 +1259,7 @@ obligations, not optional checks.
    that leaves nothing outstanding writes `legacy-binding-repair.complete.json` beside the Card store;
    every later load reads only that file and no Card. Any skip, refusal or error leaves it unwritten, so
    the next load retries.
-10. **Removing v1 waits.** The v1 authority path is removed only after the peer's
+11. **Removing v1 waits.** The v1 authority path is removed only after the peer's
    writer switch.
 
 Turning it on, changing secrets or peer ids, and restarting are a coordinated

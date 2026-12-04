@@ -26,6 +26,10 @@ ANSWER_FIELDS = ECHO_FIELDS | {"schema", "direction", "audience", "request_diges
 CENSUS_REQUEST_FIELDS = frozenset({"schema", "request_echo", "scope", "persons", "include_catalog"})
 CENSUS_ECHO_FIELDS = CENSUS_REQUEST_FIELDS - {"schema"}
 CENSUS_ANSWER_FIELDS = CENSUS_ECHO_FIELDS | {"schema", "direction", "audience", "request_digest", "result"}
+# W1137: v2 adds the stored catalog versions the caller's Cards name; v1 stays byte for byte as it was.
+CENSUS_V2_REQUEST_FIELDS = CENSUS_REQUEST_FIELDS | {"catalog_versions"}
+CENSUS_V2_ECHO_FIELDS = CENSUS_V2_REQUEST_FIELDS - {"schema"}
+CENSUS_V2_ANSWER_FIELDS = CENSUS_V2_ECHO_FIELDS | {"schema", "direction", "audience", "request_digest", "result"}
 # W814 (EApp): one managed project's invitation Controls, enumerated by the Hub; the caller names no list.
 INVITATION_CENSUS_REQUEST_FIELDS = frozenset({"schema", "request_echo", "scope"})
 INVITATION_CENSUS_ECHO_FIELDS = INVITATION_CENSUS_REQUEST_FIELDS - {"schema"}
@@ -80,6 +84,7 @@ class AnswerContract(Enum):
 
     PARTICIPANT = "participant"
     CENSUS = "census"
+    CENSUS_V2 = "census_v2"
     PLAN = "plan"
     COLLECTION = "collection"
     CARD_VERSION = "card_version"
@@ -92,6 +97,8 @@ def _fields(contract: AnswerContract) -> tuple[frozenset[str], frozenset[str], f
         return REQUEST_FIELDS, ECHO_FIELDS, ANSWER_FIELDS
     if contract is AnswerContract.CENSUS:
         return CENSUS_REQUEST_FIELDS, CENSUS_ECHO_FIELDS, CENSUS_ANSWER_FIELDS
+    if contract is AnswerContract.CENSUS_V2:
+        return CENSUS_V2_REQUEST_FIELDS, CENSUS_V2_ECHO_FIELDS, CENSUS_V2_ANSWER_FIELDS
     if contract is AnswerContract.PLAN:
         return PLAN_REQUEST_FIELDS, PLAN_ECHO_FIELDS, PLAN_ANSWER_FIELDS
     if contract is AnswerContract.COLLECTION:
