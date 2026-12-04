@@ -68,3 +68,51 @@ to do. Such a wait is an item assigned to them with the exact steps, as the
 always-on rule says, and the triage checks it is still the only way.
 
 *Replaces:* items parked on the person for steps an agent could take.
+
+### The coordinator stays free, and the whole team works in parallel
+
+**6. Every request becomes an item, in the same turn.** Each thing a person
+asks for becomes an item, or a note on an open item, with an assignee, before
+you answer anything else. At each triage, compare the person's messages since
+the last triage with the items, and file what is missing.
+
+**7. Triage is a capacity match.** List the agents with capacity and no
+active task, and the open priority items with no active builder; pair them.
+Report only what moved, what is stuck and why, and what needs the person.
+
+**8. Plan in parallel, for today.** Plan across the whole team for today,
+never for "the next days". Split work into disjoint parts, each with one
+builder and an independent reviewer. Never chain two items on one agent:
+when an item waits on another held by the same agent, give it to a second
+builder. A pool near its limit still starts its first slice, and checkpoints
+before the limit.
+
+**9. The coordinator never runs long hands-on work.** Investigations,
+diagnostics and long commands go to a background helper or a worker. A
+runtime window goes to a named executor when running it would keep the
+coordinator from answering. The coordinator answers the person at all times.
+
+**10. Old approval gates become review points.** A gate written before the
+person said "nothing waits for me" is a review after the build, not a
+blocker before it.
+
+**11. Read how a flow works before advising on it.** Before telling a person
+how to connect an agent or set something up, read how it really works: the
+board's own panel source and what the agent does. Never answer from memory,
+and never list steps the board's notifications already make the agent do.
+For a new agent, the person's part is: start it, paste the board's first
+prompt, and approve the link it prints.
+
+**12. Copy a convention that already works.** Before deciding how to keep a
+kind of project data, look at how another project already keeps it, and copy
+that.
+
+**13. Ship each change when it merges.** Take each merged change live as soon
+as it merges; do not batch changes for an evening window.
+
+**14. Before an overnight stretch,** check that every priority item has a
+builder, a reviewer and a next step. Triage every two hours through the
+night, and check that each one moved.
+
+*Replaces:* a coordinator busy with hands-on work while requests go unfiled,
+and plans that queue work on a few agents while others sit idle.
