@@ -55,3 +55,20 @@ def test_the_brief_status_names_the_refused_project_and_its_one_action():
     assert f"project: {KD} · refused (work_worker_card_not_bound)" in joined
     assert "its owner re-links this agent to it on the board; the other projects keep working" in joined
     assert "next step none" in joined
+
+
+def test_an_authorized_attending_agent_on_a_parked_channel_is_not_asked_to_authorize():
+    """Review of #1101: the W1140 false-expiry shape must never print `pb worker authorize`."""
+
+    from project_board.client import first_run
+
+    session = {"enrolled": True, "authorization": first_run.AUTHORIZED, "channel_state": "pending_authorization",
+               "attended_project_refs": ["work:project:a"], "profile": "problem-board-claude-x", "refusal": {}}
+    step = first_run._next_step(first_run.SESSION_NOT_ATTENDING, config="", relay={}, session=session)  # noqa: SLF001
+    assert step["step"] == "wait_for_recheck" and step["approval"] == "none" and not step["command"]
+    refused = {**session, "refusal": {"credential": True, "reason": "credential refused"}}
+    step = first_run._next_step(first_run.SESSION_NOT_ATTENDING, config="", relay={}, session=refused)  # noqa: SLF001
+    assert step["step"] == "authorize_profile", "a real credential refusal still names the operator's step"
+    unattended = {**session, "attended_project_refs": []}
+    step = first_run._next_step(first_run.SESSION_NOT_ATTENDING, config="", relay={}, session=unattended)  # noqa: SLF001
+    assert step["step"] == "authorize_profile"

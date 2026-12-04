@@ -463,6 +463,12 @@ refuses at once with `work_coordinate_channel_reconnecting`. Why: a worker
 that cannot reach the board should learn that at once, not after a 90-second
 deadline behind "the relay did not claim the operation".
 
+When the channel shows `pending_authorization` but the agent is authorized,
+attends at least one project and has no credential refusal on record,
+`next.step` is `wait_for_recheck` with no command: the relay checks that Card
+again by itself within a minute. Say so in one sentence and wait; never run an
+authorize for it (W1140).
+
 ## `session_attending`
 
 This state means the channel works (`active`) and the worker attends a
