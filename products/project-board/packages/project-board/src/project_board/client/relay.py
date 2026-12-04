@@ -6799,6 +6799,8 @@ TRANSIENT_ERROR_CODES = frozenset(
         "oauth_session_lock_timeout",
         "state_lock_timeout",
         "work_relay_stream_expired",
+        # W1140: the socket's connect-time token expired at the Data Bus (its "delegated Card is expired").
+        "work_relay_card_session_expired",
         "work_mcp_tool_failed",
         "work_relay_transport_unavailable",
         # W558 (host mint, 2026-10-05): the credential store is locked or has
