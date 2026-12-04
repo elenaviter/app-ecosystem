@@ -180,6 +180,35 @@ def test_the_list_is_kept_by_revision_and_the_permission_follows_every_answer(tm
     assert [(row["purpose"], row["path"]) for row in kept] == [("facts", "docs/a.md"), ("", "docs/b.md")]
 
 
+def test_the_store_keeps_every_purpose_the_board_lists_and_context_imports_the_direction(tmp_path, monkeypatch):
+    """The direction purpose was set on the board and came back with none: the local store kept only the three
+    purposes it knew. It keeps any well-formed purpose the board lists now, once each, and context reads it."""
+
+    field = SharedFieldStore(tmp_path / "field")
+    field.create_project(project_id=PROJECT_ID, title="Demo", goal="Demo", owner="control-plane")
+    listed = [
+        {"purpose": "direction", "alias": "applications", "path": "docs/direction.md"},
+        {"purpose": "instructions", "alias": "applications", "path": "docs/instructions.md"},
+        {"purpose": "later-purpose", "alias": "applications", "path": "docs/later.md"},
+        {"purpose": "direction", "alias": "applications", "path": "docs/second-direction.md"},
+        {"purpose": "Not A Purpose!", "alias": "applications", "path": "docs/odd.md"},
+    ]
+    assert field.sync_project_files(PROJECT_ID, files=listed, revision=2) is True
+    kept = [(row["purpose"], row["path"]) for row in field.read_project_files(PROJECT_ID)["files"]]
+    assert kept == [
+        ("direction", "docs/direction.md"),
+        ("instructions", "docs/instructions.md"),
+        ("later-purpose", "docs/later.md"),
+        ("", "docs/second-direction.md"),
+        ("", "docs/odd.md"),
+    ]
+
+    files = [{"purpose": "direction", "alias": "applications", "path": "docs/roadmap.md", "description": ""}]
+    identity, *_ = _setup(tmp_path / "ctx", monkeypatch, files=files, edit_allowed=False)
+    context = _cli(identity, "context", "--project-ref", PROJECT_REF)
+    assert context["project_direction_ref"].endswith("docs/roadmap.md")
+
+
 def test_connect_project_names_every_listed_file_it_does_not_find(tmp_path, monkeypatch):
     identity, field, config, workspace, adapter, board = _setup(tmp_path, monkeypatch, files=FILES)
     result = _cli(identity, "connect-project", "--ssh-dir", str(tmp_path / "ssh"))
