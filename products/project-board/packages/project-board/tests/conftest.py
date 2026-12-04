@@ -92,3 +92,13 @@ def history_now(monkeypatch):
     monkeypatch.setattr(local_store, "datetime", _Pinned)
     monkeypatch.setattr(keyed_history, "datetime", _Pinned)
     return HISTORY_NOW
+
+
+@pytest.fixture(autouse=True)
+def _close_warm_core_viewers():
+    """W1136: no warm Project Core viewer outlives the test that started it."""
+
+    yield
+    from project_board.client import relay_core_view
+
+    relay_core_view.VIEWERS.close_all("test_end")
