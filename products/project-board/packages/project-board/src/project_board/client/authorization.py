@@ -3,8 +3,9 @@ from __future__ import annotations
 import sys
 from collections.abc import Mapping
 from dataclasses import replace
+import logging
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 from ..contract.errors import PERMANENT_CREDENTIAL_CODES, DomainError
 from ..contract.runtime_account import normalize_runtime_account
@@ -19,6 +20,8 @@ from .host_config import (
 )
 from ..contract.worker_identity import WorkerSessionIdentity
 from .runtime_account import read_runtime_account
+
+logger = logging.getLogger("project_board.relay.project_profiles")
 
 
 PROFILE_METADATA_ABSENT = "profile_metadata_absent"
@@ -521,8 +524,79 @@ def _refused(answer: Any, step: str) -> DomainError | None:
     return None
 
 
+def _written_since(created_at: str, since: str) -> bool:
+    """Whether a profile created at ``created_at`` is no older than ``since`` (both ISO UTC); False when unknown."""
+
+    from datetime import datetime
+
+    def parse(value: str) -> datetime | None:
+        try:
+            return datetime.fromisoformat(value.strip().replace("Z", "+00:00")) if value.strip() else None
+        except ValueError:
+            return None
+
+    written, began = parse(created_at), parse(since)
+    if written is None or began is None:
+        return False
+    if written.tzinfo is None or began.tzinfo is None:
+        return False
+    return written >= began
+
+
+def recover_project_profiles(config_path: str | Path, *, identity: WorkerSessionIdentity,
+                             attending: Iterable[str]) -> list[str]:
+    """W1140: re-record a further project's Card mapping that this host lost, when Connection Hub still holds it.
+
+    For each project the board shows this session attending that has no mapping recorded here, the project's own
+    profile name is deterministic (``project_profile_name``). When Connection Hub still holds that profile with a
+    Card (an access id), the mapping is recorded again (logged at WARNING by the recorder) and the session reopens
+    on it, with no person and no new consent. A project whose profile is gone is left alone: its Card is lost and
+    only its owner's re-link restores it. The first project (the base Card) has no project profile, so it is never
+    touched. Returns the projects re-recorded.
+    """
+
+    path = Path(config_path).expanduser().resolve()
+    config = HostRelayConfig.load(path)
+    channel = config.worker(identity)
+    if channel is None:
+        return []
+    wanted = [str(item).strip() for item in attending
+              if str(item).strip() and str(item).strip() not in channel.project_profiles]
+    if not wanted:
+        return []
+    from connection_hub.caller.paths import StatePaths
+    from connection_hub.caller.services import build_caller_services
+
+    paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
+             else StatePaths.default())
+    services = build_caller_services(paths=paths)
+    recovered: list[str] = []
+    for project in wanted:
+        try:
+            name = project_profile_name(identity, config.profile_scope, project)
+        except DomainError:
+            continue
+        if name == channel.profile:
+            continue
+        held = services.profiles.get(name)
+        if held is None or not str(getattr(held, "access_id", "") or ""):
+            continue
+        if held.endpoint.rstrip("/") != config.endpoint.rstrip("/"):
+            continue
+        try:
+            set_worker_project_profile(path, identity=identity, project_ref=project, profile=name)
+        except DomainError as exc:   # the slot limit, or a profile another channel holds: never forced
+            logger.warning("Problem Board project profile not re-recorded worker=%s project=%s profile=%s code=%s",
+                           channel.worker_name, project, name, exc.code)
+            continue
+        logger.warning("Problem Board project profile re-recorded worker=%s project=%s profile=%s "
+                       "reason=hub_profile_present", channel.worker_name, project, name)
+        recovered.append(project)
+    return recovered
+
+
 async def discard_project_card(config_path: str | Path, *, profile_name: str, project_ref: str,
-                               access_id: str = "") -> dict[str, Any]:
+                               access_id: str = "", since: str = "") -> dict[str, Any]:
     """W1083 (review P1): end the Card a board-driven link took for ``project_ref`` when the link ends unattached.
 
     Fenced on the link's own Card:
@@ -530,8 +604,10 @@ async def discard_project_card(config_path: str | Path, *, profile_name: str, pr
       Connection Hub profile still holds exactly that Card is its channel record removed and the profile
       disconnected (which revokes the Card). A replacement link's newer Card, or an attached one, is kept.
     - no ``access_id`` (a link that ended before card_confirm): its consent never reached the channel record, so
-      the profile is disconnected only when the channel records nothing for the project; a recorded profile
-      belongs to another link or to a manual authorization and is kept.
+      the profile is disconnected only when the channel records nothing for the project AND Connection Hub
+      created the profile no earlier than ``since`` (when the link began). A recorded profile, an older one (a
+      Card the agent already held, which a lost mapping made look unrecorded: W1140), or a link record without
+      ``since`` keeps the Card; keeping an unused Card is recoverable, revoking a bound one is not.
     The agent's own profile and every other project's are untouched. Returns what was done.
     """
 
@@ -557,9 +633,18 @@ async def discard_project_card(config_path: str | Path, *, profile_name: str, pr
     if access_id:
         ours = existing is not None and held == str(access_id)
     else:
-        ours = existing is not None and not recorded
+        # W1140: without the link's own access id, only a profile written since the link began can be the link's;
+        # an older one is a Card the agent already held (possibly bound on the board) and is never disconnected.
+        ours = (existing is not None and not recorded
+                and _written_since(str(getattr(existing, "created_at", "") or ""), since))
     forgotten = disconnected = False
+    if existing is not None and not ours:
+        logger.warning("Problem Board project Card kept worker=%s project=%s profile=%s reason=%s",
+                       channel.worker_name, project, project_profile,
+                       "access_id_differs" if access_id else ("recorded" if recorded else "older_than_link"))
     if ours:
+        logger.warning("Problem Board project Card discarded worker=%s project=%s profile=%s reason=card_link_ended",
+                       channel.worker_name, project, project_profile)
         if recorded:
             _updated, removed = remove_worker_project_profile(path, identity=identity, project_ref=project)
             forgotten = bool(removed)

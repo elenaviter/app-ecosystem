@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 import uuid
@@ -17,6 +18,16 @@ from .agent_session import default_profile_name
 from .io import atomic_write_json, component, exclusive_lock, read_json, utc_now
 from .journals import repository_entries, repository_entry
 from .message_timing import MessageTimingConfig
+
+PROFILE_LOG = logging.getLogger("project_board.relay.project_profiles")
+
+
+def log_project_profile_change(worker: str, project: str, profile: str, reason: str) -> None:
+    """W1140: every change to a further project's Card mapping is one WARNING line (worker, project, profile,
+    reason), so a lost mapping is never silent again. Names and refs only, never a credential."""
+
+    PROFILE_LOG.warning("Problem Board project profile %s worker=%s project=%s profile=%s",
+                        reason, worker or "-", project or "-", profile or "-")
 
 
 # W1060: an agent attends at most 3 projects of its owner (operator, 2 Dec): the
@@ -239,6 +250,14 @@ def _idle_reconcile_ceiling(relay: Mapping[str, Any]) -> int:
     return max(active, min(declared, 86_400))
 
 
+# Every key WorkerChannelConfig reads; any other key in a worker row is kept in ``extra`` (W1140).
+_WORKER_KEYS = frozenset({
+    "runtime_kind", "runtime_session_id", "worker_identity", "worker_name", "profile", "alias", "capabilities",
+    "state", "working_directory", "runtime_launch", "claude_profile", "project_profiles", "workspace_layout",
+    "project_profiles_attended", "project_profiles_absent",
+})
+
+
 @dataclass(frozen=True)
 class WorkerChannelConfig:
     runtime_kind: str
@@ -274,6 +293,10 @@ class WorkerChannelConfig:
     # Attended projects one successful attendance read did not show. A second
     # consecutive such read forgets the profile; one partial read never does.
     project_profiles_absent: tuple[str, ...] = ()
+    # W1140: the row's keys this version does not know, written back unchanged. relay.json is shared by every
+    # session on the host, and each write re-serializes every row: a pb of another release must never erase a
+    # field it does not know (an older one dropped every further project's Card mapping this way).
+    extra: Mapping[str, Any] = field(default_factory=dict, compare=False)
 
     def uses_project_folder(self, project_ref: str) -> bool:
         """Whether ``project_ref``'s files live in ``<alias>/<project>/`` rather than ``<alias>/``."""
@@ -342,10 +365,12 @@ class WorkerChannelConfig:
         result = replace(result, project_profiles_absent=_attended_projects(
             value.get("project_profiles_absent"), result.project_profiles_attended,
             field_name="worker.project_profiles_absent"))
-        return result
+        unknown = {str(key): item for key, item in value.items() if str(key) not in _WORKER_KEYS}
+        return replace(result, extra=unknown) if unknown else result
 
     def to_mapping(self) -> dict[str, Any]:
         return {
+            **{key: item for key, item in dict(self.extra).items() if key not in _WORKER_KEYS},
             "runtime_kind": self.runtime_kind,
             "runtime_session_id": self.runtime_session_id,
             "worker_identity": self.worker_identity,
@@ -1424,6 +1449,15 @@ def enroll_worker_channel(
             # A new capture replaces the old; none keeps what the host had.
             runtime_launch=dict(runtime_launch) if runtime_launch else (dict(existing.runtime_launch) if existing else {}),
             claude_profile=_next_claude_profile(claude_profile, existing.claude_profile if existing else {}),
+            # W1140: re-enrolling (pb worker listen, an authorize) records the session again; it never forgets the
+            # Cards this session holds for its further projects, nor their attendance or the workspace layout. A
+            # lost mapping sends that project's calls on the base Card, which the board refuses for a project bound
+            # to its own Card (work_worker_card_not_bound).
+            project_profiles=dict(existing.project_profiles) if existing else {},
+            project_profiles_attended=tuple(existing.project_profiles_attended) if existing else (),
+            project_profiles_absent=tuple(existing.project_profiles_absent) if existing else (),
+            workspace_layout=existing.workspace_layout if existing else "",
+            extra=dict(existing.extra) if existing else {},
         )
         rows = [
             worker.to_mapping()
@@ -1564,7 +1598,10 @@ def set_worker_project_profile(
                 status=409,
                 details={"projects": sorted(existing.project_profiles)},
             )
+        previous = existing.project_profiles.get(project, "")
         updated = replace(existing, project_profiles={**existing.project_profiles, project: profile})
+        log_project_profile_change(existing.worker_name, project, profile,
+                                   "replaced" if previous else "recorded")
         # Validate the whole host config with the new profile before writing it.
         value["workers"] = [
             updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
@@ -1623,6 +1660,9 @@ def observe_worker_project_attendance(
         HostRelayConfig.from_mapping(value, path=path)
         value["updated_at"] = utc_now()
         atomic_write_json(path, value)
+        for project in left:
+            log_project_profile_change(existing.worker_name, project, existing.project_profiles.get(project, ""),
+                                       "forgotten_after_attendance")
         return left
 
 
@@ -1667,6 +1707,7 @@ def remove_worker_project_profile(
         HostRelayConfig.from_mapping(value, path=path)
         value["updated_at"] = utc_now()
         atomic_write_json(path, value)
+        log_project_profile_change(existing.worker_name, project, removed, "removed")
         return updated, removed
 
 
