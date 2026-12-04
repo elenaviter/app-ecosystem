@@ -388,7 +388,11 @@ class ProblemBoardDataBusClient:
                 status = 400
             code = {
                 "federated_token_expired": "work_relay_stream_expired",
-                "delegated_card_expired": "delegated_card_expired",
+                # W1140 / KDCube W115: the Data Bus refuses a publish once the access token the socket connected
+                # with has passed its expiry, and names that ``delegated_card_expired`` although the Card is active.
+                # It is the socket's bearer that expired: reconnect with a fresh token, never park the Card. A Card
+                # that really expired is refused at the token refresh, as a credential refusal.
+                "delegated_card_expired": "work_relay_card_session_expired",
                 "delegated_card_not_active": "delegated_card_not_active",
                 "delegated_resource_not_granted": "delegated_resource_not_granted",
                 "delegated_card_scope_invalid": "delegated_card_scope_invalid",
