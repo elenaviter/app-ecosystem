@@ -215,8 +215,31 @@ export interface DelegatedControlCardAuthority {
   properties?: Record<string, unknown>;
 }
 
+/** What a Card keeps that its Control no longer allows. The choices stay
+ *  on the Card as provenance, grant nothing, and apply again once allowed. */
+export interface DelegatedOutsideControl {
+  by?: 'administrator' | 'descriptor' | string;
+  named_service_operations?: Record<string, Record<string, string[]>>;
+  outer_operations?: Record<string, string[]>;
+  claims?: Record<string, string[]>;
+}
+
+/** The last refused descriptor sync; it changed no Card. */
+export interface DelegatedAgentSyncRefusal {
+  error: string;
+  reason?: string;
+  retryable?: boolean;
+  at?: number;
+  descriptor_revision?: string;
+}
+
 export interface DelegatedControlCardView {
   state: 'not_controlled' | 'active' | 'unavailable' | string;
+  /** False when this viewer may not open the linked Control
+   *  itself (a descriptor Control opens only for a platform administrator). */
+  viewer_may_open?: boolean;
+  outside_control?: DelegatedOutsideControl;
+  agent_sync_refusal?: DelegatedAgentSyncRefusal;
   fail_closed?: boolean;
   reason?: string;
   binding?: DelegatedControlCardBinding;
@@ -320,6 +343,8 @@ export interface DelegatedAccessRecord {
   catalog_version?: string;
   /** Backend-computed comparison with the active catalog. */
   catalog_drift?: DelegatedCatalogDrift;
+  /** The last refused descriptor sync of this agent, if any. */
+  agent_sync_refusal?: DelegatedAgentSyncRefusal;
   /** Invocation limits live beside card authority and are enforced immediately
    *  before the operation is admitted. An absent row means reusable. */
   invocation_policies?: DelegatedInvocationPolicy[];
