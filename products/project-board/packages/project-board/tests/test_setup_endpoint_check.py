@@ -64,7 +64,7 @@ def test_anything_else_is_refused_with_the_expected_shape(post, document, found)
     assert refused.value.code == "work_setup_endpoint_not_board"
     assert found in refused.value.details["found"]
     assert "/problem-board@1-0/public/mcp/problem_board" in str(refused.value)
-    assert "Connect a machine" in str(refused.value)
+    assert "Set up on a machine" in str(refused.value)
 
 
 def test_metadata_on_another_server_is_not_followed() -> None:

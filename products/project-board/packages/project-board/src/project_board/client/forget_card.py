@@ -8,7 +8,7 @@ Card transaction. The access_id is then the person's statement that the Card's
 login is lost, not that it was revoked.
 
 The operator, 7 Nov 2026 ~02:17Z, verbatim: "Point 6. B": a pb host command
-does the whole stale-record step that Connect a machine and add-a-worker-host
+does the whole stale-record step that Set up on a machine and add-a-worker-host
 gave as a one-line Python call. After a password store reset the Card's
 credential is gone, so pb cannot revoke the Card; the person revokes it in
 Connection Hub and gives its access_id. The access_id is the person's

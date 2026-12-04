@@ -547,7 +547,7 @@ The relay service starts again by itself, but the password store is locked. Unti
 3. **Reconnect the relay now:** `systemctl --user restart 'kdcube-problem-board-relay-*.service'`.
 4. **Resume each agent:** open it on the board and press Resume; the dialog gives that agent's line for this host. Run it on the host, then type `resume` in the session.
 
-The board's Connect a machine dialog (Part 1) shows the same steps, and the last resort for a lost store password, with the lines to copy.
+The board's Set up on a machine dialog (Part 1) shows the same steps, and the last resort for a lost store password, with the lines to copy.
 
 **An agent that got a new Card** (after "I forgot the store (vault) password" below) starts without its project grants: after approving it, the operator presses Team, the agent, Fit to role, and the agent then connects by itself; a host on an older pb client may still suggest `authorize` in `pb status`, which is only its wording. **On a board older than the W1013 fix** (merged 6 Nov 2026), a replacement Card does not activate: Connection Hub refuses its Card attach (`card_transactions_direct_write_refused`), which the board reports as `work_project_control_connection_hub_refused`. Fit to role does not clear that, and no operator action does; the board needs the fix. Report it to the coordinator.
 
