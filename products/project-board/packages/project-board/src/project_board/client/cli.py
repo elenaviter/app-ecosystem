@@ -535,6 +535,30 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    resident = host_commands.add_parser(
+        "resident",
+        help="This machine's resident: serves a project's PM Center reads with no agent session.",
+    )
+    resident_commands = resident.add_subparsers(dest="resident_command", required=True)
+    command = resident_commands.add_parser(
+        "authorize",
+        help="Take this machine's resident Card for one project; a project admin approves it on their own device.",
+    )
+    _host_config(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--device", action="store_true")
+    command.add_argument("--no-open", action="store_true")
+    command.add_argument("--callback-port", type=int)
+    command.add_argument("--wait-seconds", type=float, default=600.0)
+    command.add_argument("--replace-card", action="store_true")
+    command = resident_commands.add_parser("list", help="The projects this machine serves and their state.")
+    _host_config(command)
+    command = resident_commands.add_parser(
+        "forget", help="Stop serving one project here (the Card itself is revoked in Connection Hub)."
+    )
+    _host_config(command)
+    command.add_argument("--project-ref", required=True)
+
     relay_fault = host_commands.add_parser(
         "relay-fault",
         help="Exercise one retryable worker-channel failure during a coordinated live test.",
@@ -2749,6 +2773,22 @@ def _host_command(args: Any) -> dict[str, Any]:
                 before - {channel.worker_name for channel in updated.workers}
             )
         return view
+    if args.host_command == "resident":
+        from . import relay_resident
+        from .authorization import authorize_resident_profile
+
+        if args.resident_command == "authorize":
+            return asyncio.run(authorize_resident_profile(
+                path, project_ref=args.project_ref, wait_seconds=args.wait_seconds, no_open=args.no_open,
+                callback_port=args.callback_port, device=args.device, replace_card=args.replace_card))
+        if args.resident_command == "forget":
+            removed = relay_resident.remove_resident(path, project_ref=args.project_ref)
+            return {"project_ref": args.project_ref, "forgotten": removed,
+                    "rule": "The relay stops serving it on its next cycle; revoke the Card in Connection Hub."
+                    if removed else "This machine served no resident for that project; nothing changed."}
+        return {"schema": "problem-board.residents.v1",
+                "residents": [{"project_ref": row.project_ref, "profile": row.profile}
+                              for row in relay_resident.load_residents(path)]}
     if args.host_command == "relay-fault":
         config = HostRelayConfig.load(path)
         selected_worker = str(getattr(args, "worker", "") or "").strip().lower()

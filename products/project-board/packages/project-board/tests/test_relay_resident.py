@@ -1,0 +1,507 @@
+"""W1082 serving design v3: the resident answers Project Core console reads with no agent session.
+
+The board is a fake ``call``; the viewer is the fake MCP server and ``pb_project_core`` the stub package from the
+core-view tests. github.com is played by a local bare repository through a global ``url.insteadOf`` (a file
+transport), because the resident creates its own clones and no agent clone exists to configure.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from project_board.client import relay_core_view as cv
+from project_board.client import relay_resident as rr
+from project_board.contract.errors import DomainError
+from project_board.contract.resident_view import RESIDENT_VIEW_INPUT_EVENT
+
+from test_relay_core_view import _REWRITE_TARGETS, _commit, _git, package  # noqa: F401 - the stub package fixture
+
+PROJECT_ID = "synthetic-resident-0a1b2c3d"
+PROJECT_REF = "work:project:" + PROJECT_ID
+HOST = "host-0123456789ab"
+REQUEST_ID = "cv_" + "0123456789abcdef" * 2
+
+
+@pytest.fixture(autouse=True)
+def _transport(monkeypatch):
+    monkeypatch.setattr(cv, "GIT_ALLOWED_PROTOCOLS", "https:file")
+    monkeypatch.setattr(cv, "TEST_REWRITE_TARGETS", _REWRITE_TARGETS)
+
+
+@pytest.fixture()
+def remotes(tmp_path, monkeypatch):
+    """Two GitHub repositories played by bare repositories: the Core's and one linked repository."""
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    rewrites = []
+    made = {}
+    for name, files in (("core", {"pm/data/project.yaml": "name: qs\nviewer:\n  tests_visible: true\n",
+                                  "pm/data/wiki/start.md": "first\n"}),
+                        ("linked", {"README.md": "linked\n"})):
+        remote = tmp_path / f"{name}.git"
+        _git("init", "-q", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+        seed = tmp_path / f"seed-{name}"
+        _git("clone", "-q", str(remote), str(seed), cwd=tmp_path)
+        _git("checkout", "-q", "-b", "main", cwd=seed)
+        commit = _commit(seed, files, "first")
+        https = f"https://github.com/example/{name}.git"
+        rewrites.append(f'[url "{remote}"]\n\tinsteadOf = {https}\n')
+        _REWRITE_TARGETS.add(str(remote))
+        made[name] = SimpleNamespace(remote=remote, seed=seed, commit=commit)
+    # The resident's own git (relay_core_view._git) reads the global config of this HOME only.
+    (home / ".gitconfig").write_text("".join(rewrites), encoding="utf-8")
+    return made
+
+
+
+@pytest.fixture(autouse=True)
+def _no_github_api(monkeypatch):
+    """The size read never leaves the test: GitHub reports a small repository."""
+
+    monkeypatch.setattr(rr, "github_repository_bytes", lambda _repository, _key: 1024)
+
+
+def _answer(revision=3, *, knowledge=None, repositories=None, token="t1"):
+    return {"ok": True, "result": {
+        "operation": rr.REGISTER_ACTION, "project_ref": PROJECT_REF, "host_id": HOST, "card_revision": revision,
+        "lease_seconds": 90, "renew_after_seconds": 30, "lease_expires_at": "2026-12-04T13:00:00Z",
+        "renew_token": token,
+        "knowledge": knowledge if knowledge is not None else {
+            "location": "repo:core/pm", "release": "", "kind": "git", "alias": "core",
+            "repository": "example/core", "host": "", "path": "pm"},
+        "repositories": repositories if repositories is not None else [
+            {"alias": "core", "repository": "example/core", "url": "https://github.com/example/core.git",
+             "role": "work"},
+            {"alias": "linked", "repository": "example/linked", "url": "https://github.com/example/linked.git",
+             "role": "work"}],
+        "repositories_revision": 1}}
+
+
+class Board:
+    def __init__(self, answers=None) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.answers = list(answers or [_answer()])
+
+    async def __call__(self, action, payload):
+        self.calls.append((action, dict(payload)))
+        if action == rr.REGISTER_ACTION:
+            answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return {"ok": True, "result": {"operation": action, "state": "answered"}}
+
+
+def _server(tmp_path, board, **kwargs):
+    return rr.ResidentServer(project_ref=PROJECT_REF, host_id=HOST, call=board, token_for=lambda repo: None,
+                             state_root=tmp_path / "state", **kwargs)
+
+
+def _push(tool="knowledge_read", inputs=None, *, revision="3", project_ref=PROJECT_REF, request_id=REQUEST_ID):
+    return {"type": "problem_board.worker.event.v1",
+            "data": {"schema": "problem_board.worker.event.v1", "kind": RESIDENT_VIEW_INPUT_EVENT,
+                     "worker_ref": "", "worker_name": "",
+                     "refs": {"request_id": request_id, "project_ref": project_ref, "card_revision": revision},
+                     "payload": {"tool": tool, "input": inputs if inputs is not None else {"path": "start"}}}}
+
+
+# --- configuration ---------------------------------------------------------------------------------------------
+
+def test_residents_file_round_trip(tmp_path):
+    config = tmp_path / "relay.json"
+    config.write_text("{}", encoding="utf-8")
+    assert rr.load_residents(config) == ()
+    rr.set_resident(config, project_ref=PROJECT_REF, profile="problem-board-resident-aaaa")
+    rr.set_resident(config, project_ref=PROJECT_REF, profile="problem-board-resident-bbbb")
+    assert rr.load_residents(config) == (rr.ResidentConfig(PROJECT_REF, "problem-board-resident-bbbb"),)
+    assert rr.remove_resident(config, project_ref=PROJECT_REF) is True
+    assert rr.load_residents(config) == ()
+    with pytest.raises(DomainError) as refused:
+        rr.set_resident(config, project_ref="not-a-project-ref", profile="x")
+    assert refused.value.code == "work_resident_project_invalid"
+
+
+def test_profile_name_is_per_host_target_and_project():
+    one = rr.resident_profile_name(HOST, "scope", PROJECT_REF)
+    assert one.startswith("problem-board-resident-") and one == rr.resident_profile_name(HOST, "scope", PROJECT_REF)
+    assert one != rr.resident_profile_name("host-other", "scope", PROJECT_REF)
+    assert one != rr.resident_profile_name(HOST, "scope", "work:project:other")
+
+
+def test_client_metadata_names_no_worker():
+    config = SimpleNamespace(bundle_id="problem-board@1-0", target_id="t", host_id=HOST, host_label="spark1",
+                             relay_id="relay-" + HOST)
+    metadata = rr.resident_client_metadata(config, PROJECT_REF)
+    assert metadata["kdcube_authorization_profile"] == "resident"
+    assert metadata["kdcube_machine_id"] == HOST and metadata["kdcube_project_ref"] == PROJECT_REF
+    assert not any(key in metadata for key in ("kdcube_worker_id", "kdcube_agent_id", "kdcube_agent_session_id"))
+
+
+# --- the lease --------------------------------------------------------------------------------------------------
+
+def test_register_then_renew_with_the_returned_token(tmp_path):
+    board = Board([_answer(token="t1"), _answer(token="t2")])
+    server = _server(tmp_path, board)
+    first = asyncio.run(server.register())
+    assert first.card_revision == 3 and first.renew_after_seconds == 30
+    asyncio.run(server.register())
+    assert board.calls[0] == (rr.REGISTER_ACTION, {"host_id": HOST})
+    assert board.calls[1] == (rr.REGISTER_ACTION, {"host_id": HOST, "renew_token": "t1"})
+    assert server.lease.renew_token == "t2"
+
+
+def test_a_refusal_clears_the_lease_and_keeps_its_code(tmp_path, caplog):
+    conflict = DomainError("work_core_view_resident_conflict", "Another machine serves it.", status=409,
+                           details={"lease_expires_at": "2026-12-04T13:00:00Z"})
+    board = Board([_answer(), conflict])
+    server = _server(tmp_path, board)
+    asyncio.run(server.register())
+    caplog.set_level(logging.WARNING, logger="project_board.relay.resident")
+    with pytest.raises(DomainError):
+        asyncio.run(server.register())
+    assert server.lease is None and server.last_code == "work_core_view_resident_conflict"
+    assert "code=work_core_view_resident_conflict step=register" in caplog.text
+
+
+def test_run_renews_on_its_own_loop_and_survives_failures(tmp_path):
+    board = Board([_answer(token="t1"), RuntimeError("socket"), _answer(token="t2"), _answer(token="t3")])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 4:
+            raise asyncio.CancelledError
+
+    server = _server(tmp_path, board, sleep=sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    registers = [payload for action, payload in board.calls if action == rr.REGISTER_ACTION]
+    assert len(registers) == 4
+    assert all(30.0 <= wait <= 31.0 for wait in waits)
+    assert server.lease.renew_token == "t3"
+
+
+def test_register_answer_without_token_is_refused(tmp_path):
+    broken = _answer()
+    broken["result"].pop("renew_token")
+    server = _server(tmp_path, Board([broken]))
+    with pytest.raises(DomainError) as refused:
+        asyncio.run(server.register())
+    assert refused.value.code == "work_resident_register_answer_invalid"
+
+
+# --- the push ---------------------------------------------------------------------------------------------------
+
+def test_parse_input_reads_the_board_frame():
+    parsed = rr.parse_input(_push())
+    assert parsed == rr.ResidentInput(project_ref=PROJECT_REF, request_id=REQUEST_ID, tool="knowledge_read",
+                                      input={"path": "start"}, size=parsed.size, card_revision=3)
+    assert rr.parse_input({"data": {"kind": "core.view.input"}}) is None
+    assert rr.parse_input("not a mapping") is None
+
+
+@pytest.mark.parametrize("change, code", [
+    (lambda e: e["data"]["refs"].update(request_id="nope"), "core_view_input_invalid"),
+    (lambda e: e["data"]["payload"].update(input=["x"]), "core_view_input_invalid"),
+    (lambda e: e["data"]["payload"].update(input={"q": "x" * 17000}), "core_view_input_too_large"),
+])
+def test_parse_input_refuses_malformed_pushes(change, code):
+    event = _push()
+    change(event)
+    with pytest.raises(cv.CoreViewError) as refused:
+        rr.parse_input(event)
+    assert refused.value.code == code
+
+
+def test_hook_consumes_only_its_projects_reads(tmp_path):
+    server = _server(tmp_path, Board())
+    started: list[Any] = []
+    server._spawn = lambda coroutine: (started.append(coroutine), coroutine.close())  # type: ignore[method-assign]
+    assert server.on_input({"data": {"kind": "state.changed"}}) is False
+    assert server.on_input(_push(project_ref="work:project:other")) is False
+    assert server.on_input(_push()) is True
+    assert len(started) == 1
+
+
+# --- one read, end to end --------------------------------------------------------------------------------------
+
+def test_a_read_is_answered_from_the_residents_own_clones(tmp_path, remotes, package):
+    board = Board()
+    server = _server(tmp_path, board)
+    asyncio.run(server.register())
+    answered, code = asyncio.run(server.serve(rr.parse_input(_push())))
+    assert (answered, code) == (True, "")
+    action, payload = board.calls[-1]
+    assert action == cv.PUBLISH_ACTION and payload["request_id"] == REQUEST_ID
+    assert payload["source_commit"] == remotes["core"].commit
+    structured = payload["answer"]["structuredContent"]
+    assert structured["wiki"] == "first\n"
+    assert structured["source_pins"]["core"] == {"repository": "core", "commit": remotes["core"].commit,
+                                                 "path": "pm"}
+    assert structured["source_pins"]["linked"]["commit"] == remotes["linked"].commit
+    clones = tmp_path / "state" / PROJECT_ID / "clones"
+    assert structured["repositories"] == {"core": str((clones / "core").resolve()),
+                                          "linked": str((clones / "linked").resolve())}
+    assert structured["tests_visible"] is True
+
+
+def test_a_newer_card_revision_renews_before_reading(tmp_path, remotes, package):
+    board = Board([_answer(revision=3), _answer(revision=4, token="t2")])
+    server = _server(tmp_path, board)
+    asyncio.run(server.register())
+    answered, _ = asyncio.run(server.serve(rr.parse_input(_push(revision="4"))))
+    assert answered
+    actions = [action for action, _ in board.calls]
+    assert actions == [rr.REGISTER_ACTION, rr.REGISTER_ACTION, cv.PUBLISH_ACTION]
+    assert server.lease.card_revision == 4
+
+
+def test_fetch_is_throttled_to_once_a_minute(tmp_path, remotes, package):
+    board = Board()
+    clock = [1000.0]
+    server = _server(tmp_path, board)
+    server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
+    asyncio.run(server.register())
+    asyncio.run(server.serve(rr.parse_input(_push())))
+    newer = _commit(remotes["core"].seed, {"pm/data/wiki/start.md": "second\n"}, "second")
+    asyncio.run(server.serve(rr.parse_input(_push())))
+    assert board.calls[-1][1]["source_commit"] == remotes["core"].commit   # within the minute: no fetch
+    clock[0] += 61
+    asyncio.run(server.serve(rr.parse_input(_push())))
+    assert board.calls[-1][1]["source_commit"] == newer
+
+
+def test_an_unreachable_linked_repository_marks_only_itself(tmp_path, remotes, package, caplog):
+    repositories = _answer()["result"]["repositories"] + [
+        {"alias": "gone", "repository": "example/gone", "url": "https://github.com/example/gone.git",
+         "role": "work"}]
+    board = Board([_answer(repositories=repositories)])
+    server = _server(tmp_path, board)
+    asyncio.run(server.register())
+    caplog.set_level(logging.WARNING, logger="project_board.relay.resident")
+    answered, _ = asyncio.run(server.serve(rr.parse_input(_push())))
+    assert answered
+    assert "gone" not in board.calls[-1][1]["answer"]["structuredContent"]["repositories"]
+    assert "step=linked" in caplog.text and "label=gone" in caplog.text
+
+
+def test_an_oversize_clone_is_refused_and_removed(tmp_path, remotes, package):
+    board = Board()
+    server = _server(tmp_path, board)
+    server._clones = rr.ResidentClones(server.state_root, max_bytes=1)
+    asyncio.run(server.register())
+    answered, code = asyncio.run(server.serve(rr.parse_input(_push())))
+    assert (answered, code) == (False, "core_view_clone_too_large")
+    assert board.calls[-1][0] == cv.FAIL_ACTION and board.calls[-1][1]["code"] == "core_view_clone_too_large"
+    assert not (server.state_root / "clones" / "core").exists()
+
+
+def test_no_knowledge_location_serves_the_built_in_content(tmp_path, package):
+    board = Board([_answer(knowledge={}, repositories=[])])
+    server = _server(tmp_path, board)
+    asyncio.run(server.register())
+    answered, _ = asyncio.run(server.serve(rr.parse_input(_push(tool="viewer_bootstrap", inputs={}))))
+    assert answered
+    assert board.calls[-1][1]["answer"]["structuredContent"]["demo"] is True
+
+
+def test_a_host_folder_outside_the_approved_roots_is_refused(tmp_path, package):
+    folder = tmp_path / "elsewhere" / "pm"
+    (folder / "data").mkdir(parents=True)
+    board = Board([_answer(knowledge={"kind": "host", "location": "host:pm", "host": HOST, "path": str(folder)})])
+    server = _server(tmp_path, board, allowed_roots=(str(tmp_path / "approved"),))
+    asyncio.run(server.register())
+    answered, code = asyncio.run(server.serve(rr.parse_input(_push())))
+    assert (answered, code) == (False, "core_view_location_outside_roots")
+
+
+def test_a_tool_outside_the_read_list_is_refused_without_reading(tmp_path):
+    board = Board()
+    server = _server(tmp_path, board)
+    answered, code = asyncio.run(server.serve(rr.parse_input(_push(tool="knowledge_write"))))
+    assert (answered, code) == (False, "core_view_tool_refused")
+    assert [action for action, _ in board.calls] == [cv.FAIL_ACTION]
+
+
+def test_logs_carry_codes_never_inputs_or_answers(tmp_path, remotes, package, caplog):
+    caplog.set_level(logging.DEBUG)
+    board = Board()
+    server = _server(tmp_path, board)
+    asyncio.run(server.register())
+    asyncio.run(server.serve(rr.parse_input(_push(inputs={"path": "secret-search-text"}))))
+    assert "secret-search-text" not in caplog.text and "first\n" not in caplog.text
+    assert str(tmp_path) not in caplog.text
+
+
+# --- the supervisor's part --------------------------------------------------------------------------------------
+
+def test_runner_serves_with_zero_agent_sessions_and_after_a_restart(tmp_path, remotes, package):
+    """The added v3 proof, in process: a resident with no worker registers, serves a pushed read, and after its
+    Card session drops it registers again and serves the next read."""
+
+    config = tmp_path / "relay.json"
+    config.write_text("{}", encoding="utf-8")
+    rr.set_resident(config, project_ref=PROJECT_REF, profile="problem-board-resident-aaaa")
+    board = Board()
+    hooks: dict[str, Any] = {}
+    sessions = {"opened": 0}
+    drop = asyncio.Event()
+
+    class Client:
+        github_key = None
+
+        def set_event_hook(self, key, hook):
+            if hook is None:
+                hooks.pop(key, None)
+            else:
+                hooks[key] = hook
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        assert channel.profile == "problem-board-resident-aaaa" and channel.worker_name.startswith("resident-")
+        sessions["opened"] += 1
+        task = asyncio.current_task()
+
+        async def watch():
+            await drop.wait()
+            drop.clear()
+            task.cancel()
+
+        watcher = asyncio.ensure_future(watch())
+        try:
+            yield Client()
+        finally:
+            watcher.cancel()
+
+    async def direct(host, channel, action, project_ref, payload):
+        assert project_ref == PROJECT_REF
+        return await board(action, payload)
+
+    async def no_wait(_delay):
+        await asyncio.sleep(0)
+
+    async def scenario():
+        runner = rr.ResidentRunner(connector=connector, direct=direct, sleep=no_wait)
+        host = SimpleNamespace(host_id=HOST, allowed_roots=())
+        runner.reconcile(host, config, tmp_path / "state")
+        for _ in range(200):
+            if hooks:
+                break
+            await asyncio.sleep(0.01)
+        hook = hooks[f"{rr.INPUT_HOOK_PREFIX}{PROJECT_REF}"]
+        assert hook(_push()) is True
+        for _ in range(500):
+            if any(action == cv.PUBLISH_ACTION for action, _ in board.calls):
+                break
+            await asyncio.sleep(0.01)
+        await runner.aclose()
+
+    asyncio.run(scenario())
+    actions = [action for action, _ in board.calls]
+    assert actions[0] == rr.REGISTER_ACTION and cv.PUBLISH_ACTION in actions
+    assert sessions["opened"] >= 1
+
+
+def test_runner_stops_a_resident_removed_from_the_file(tmp_path):
+    config = tmp_path / "relay.json"
+    config.write_text("{}", encoding="utf-8")
+    rr.set_resident(config, project_ref=PROJECT_REF, profile="p")
+    opened = asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        opened.set()
+        await asyncio.Event().wait()
+        yield None
+
+    async def scenario():
+        runner = rr.ResidentRunner(connector=connector, direct=None)  # type: ignore[arg-type]
+        host = SimpleNamespace(host_id=HOST, allowed_roots=())
+        runner.reconcile(host, config, tmp_path / "state")
+        await asyncio.wait_for(opened.wait(), 2)
+        rr.remove_resident(config, project_ref=PROJECT_REF)
+        runner.reconcile(host, config, tmp_path / "state")
+        await asyncio.sleep(0)
+        assert runner._tasks == {}
+        await runner.aclose()
+
+    asyncio.run(scenario())
+
+
+
+def test_an_oversized_repository_is_refused_before_anything_is_fetched(tmp_path, monkeypatch):
+    fetched = []
+
+    async def never(**_kwargs):
+        fetched.append(True)
+        raise AssertionError("fetched")
+
+    monkeypatch.setattr(rr.relay_core_view, "_fetch_newest", never)
+    clones = rr.ResidentClones(tmp_path, measure=lambda _r, _k: rr.CLONE_MAX_BYTES + 1)
+
+    async def token():
+        return "synthetic-key"
+
+    with pytest.raises(rr.relay_core_view.CoreViewError) as refused:
+        asyncio.run(clones.fetch(label="core", repository="owner/big", core_path="", project_id="p", token=token))
+    assert refused.value.code == "core_view_clone_too_large" and fetched == []
+    assert not (tmp_path / "clones" / "core").exists()
+
+
+def test_a_disk_that_cannot_hold_the_repository_is_refused_before_fetching(tmp_path, monkeypatch):
+    async def never(**_kwargs):
+        raise AssertionError("fetched")
+
+    monkeypatch.setattr(rr.relay_core_view, "_fetch_newest", never)
+    clones = rr.ResidentClones(tmp_path, measure=lambda _r, _k: None, free_bytes=lambda _p: 10)
+
+    async def token():
+        return "synthetic-key"
+
+    with pytest.raises(rr.relay_core_view.CoreViewError) as refused:
+        asyncio.run(clones.fetch(label="core", repository="owner/repo", core_path="", project_id="p", token=token))
+    assert refused.value.code == "core_view_disk_low"
+
+
+def test_linked_repositories_fetch_side_by_side_at_most_two_at_a_time(tmp_path, remotes, package):
+    repositories = _answer()["result"]["repositories"] + [
+        {"alias": f"extra{i}", "repository": f"example/extra{i}", "url": f"https://github.com/example/extra{i}.git",
+         "role": "work"} for i in range(4)]
+    board = Board([_answer(repositories=repositories)])
+    server = _server(tmp_path, board)
+    asyncio.run(server.register())
+    real = rr.ResidentClones(server.state_root)
+    running = {"now": 0, "most": 0}
+
+    core_alias = _answer()["result"]["knowledge"]["alias"]
+
+    class Overlap:
+        async def fetch(self, *, label, **kwargs):
+            if label == core_alias:
+                return await real.fetch(label=label, **kwargs)
+            running["now"] += 1
+            running["most"] = max(running["most"], running["now"])
+            for _ in range(20):  # hold the slot until a second fetch is seen, or a bounded wait passes
+                if running["most"] >= rr.LINKED_FETCH_CONCURRENCY:
+                    break
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.01)
+            running["now"] -= 1
+            raise rr.relay_core_view.CoreViewError("core_view_repository_unreachable", "Synthetic.", step="snapshot")
+
+    server._clones = Overlap()
+    answered, _ = asyncio.run(server.serve(rr.parse_input(_push())))
+    assert answered
+    assert running["most"] == rr.LINKED_FETCH_CONCURRENCY
