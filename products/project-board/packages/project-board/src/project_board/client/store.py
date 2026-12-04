@@ -10523,7 +10523,12 @@ class SharedFieldStore:
                 access_changed = True
         # W943 F2-D: a list this host holds is decided before the lock.
         stored = read_json(path, required=False) or {}
-        if stored and int(revision) <= int(stored.get("files_revision") or 0) and "edit_allowed" not in stored:
+        # An older list never replaces a newer one. The same revision is adopted again when what this host kept
+        # differs from what the board lists now: a client that once normalised a row away (the direction purpose,
+        # 4 Dec 2026) repairs its copy on the next answer, without the board moving the revision.
+        if (stored and "edit_allowed" not in stored
+                and (int(revision) < int(stored.get("files_revision") or 0)
+                     or (int(revision) == int(stored.get("files_revision") or 0) and stored.get("files") == rows))):
             return access_changed
         with exclusive_lock(self._project_lock(clean_id)):
             self.read_project(clean_id)
@@ -10531,7 +10536,7 @@ class SharedFieldStore:
             held = int(current.get("files_revision") or 0)
             record = dict(current)
             changed = False
-            if not current or int(revision) > held:
+            if not current or int(revision) > held or (int(revision) == held and current.get("files") != rows):
                 record.update(
                     {
                         "files": rows,
