@@ -579,7 +579,8 @@ class ResidentServer:
                 source = await self.source()
                 commit = source.source_commit
                 step = "viewer"
-                answer = await relay_core_view.answer_read(request, source, paths, state_root=self.state_root)
+                answer = await relay_core_view.answer_read(request, source, paths, state_root=self.state_root,
+                                                          project=self.project_ref)
                 size = relay_core_view.answer_bytes(answer)
                 if source.snapshot_root:
                     await asyncio.to_thread(prune_pins, Path(source.snapshot_root))

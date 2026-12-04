@@ -38,6 +38,8 @@ HERE = Path(__file__).resolve().parent
 MODE = (HERE / "mode").read_text().strip() if (HERE / "mode").exists() else "answer"
 config = json.loads(Path(sys.argv[sys.argv.index("--config") + 1]).read_text())
 (HERE / "started").write_text(str(os.getpid()))
+with open(HERE / "starts", "a") as starts:  # every start, for the warm-viewer tests (W1136)
+    starts.write(str(os.getpid()) + "\n")
 
 def send(message):
     sys.stdout.write(json.dumps(message) + "\n")
@@ -52,6 +54,14 @@ for line in sys.stdin:
     elif method == "tools/call":
         if MODE == "hang":
             time.sleep(60)
+        if MODE in ("stale", "stale_text"):
+            structured = {"code": "core_index_stale", "reason": "stale", "more": 3,
+                          "files": ["data/wiki/project/a.md", "/abs/leak.md", "../up.md", "data/skills/b.md"]}
+            result = {"isError": True, "content": [{"type": "text", "text": "core_index_stale: rebuild and commit"}]}
+            if MODE == "stale":
+                result["structuredContent"] = structured
+            send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+            continue
         root = Path(config["project_root"])
         wiki = root / "data" / "wiki" / "start.md"
         pins = config.get("source_pins")
@@ -206,6 +216,16 @@ def _adapter(client, field, workspace):
 
 
 _REWRITE_TARGETS: set[str] = set()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_viewers(monkeypatch):
+    """W1136: each test gets its own warm-viewer pool, closed at its end."""
+
+    pool = cv.ViewerPool()
+    monkeypatch.setattr(cv, "VIEWERS", pool)
+    yield pool
+    pool.close_all("test_end")
 
 
 @pytest.fixture(autouse=True)
