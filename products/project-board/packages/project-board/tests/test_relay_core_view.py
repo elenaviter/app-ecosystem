@@ -54,6 +54,11 @@ for line in sys.stdin:
     elif method == "tools/call":
         if MODE == "hang":
             time.sleep(60)
+        if MODE == "refuse":
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {"isError": True, "content": [{"type": "text",
+                  "text": "Tool could not produce a valid result: viewer_index_unavailable: the index failed: x.md"}],
+                  "_meta": {"project": "fake"}}})
+            continue
         if MODE in ("stale", "stale_text"):
             structured = {"code": "core_index_stale", "reason": "stale", "more": 3,
                           "files": ["data/wiki/project/a.md", "/abs/leak.md", "../up.md", "data/skills/b.md"]}
