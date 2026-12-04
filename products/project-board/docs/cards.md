@@ -197,7 +197,12 @@ for calls that name no project. Any other pairing is refused
 
 On the agent's machine that refusal concerns the one project it names. The
 relay reports it as `project_card_not_bound` and names the project. The
-refusal is never terminal, so it does not park the agent's channel. The cause is
+refusal is never terminal, so it does not park the agent's channel. This holds
+even when the project's calls ride the agent's own Card, because the machine
+lost that project's Card record. The relay logs the refused project at
+WARNING, skips it for that turn and keeps every other project attending and
+delivering. A channel that was parked earlier resumes by itself on its next
+turn. The cause is
 that this machine no longer holds the Card the board binds for that project.
 The owner fixes it by unlinking the agent from that project and adding it
 again, which takes a fresh Card.
