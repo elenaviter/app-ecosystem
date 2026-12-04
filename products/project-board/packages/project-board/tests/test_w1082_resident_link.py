@@ -71,6 +71,8 @@ class _World:
             return answer
 
         monkeypatch.setattr(authorization, "authorize_resident_profile", fake_authorize)
+        self.woken: list[str] = []
+        supervisor._residents = SimpleNamespace(wake=lambda project_ref: self.woken.append(project_ref) or False)  # noqa: SLF001
         self.supervisor = supervisor
         self.channel = SimpleNamespace(worker_name="w")
 
@@ -109,6 +111,7 @@ async def test_authorize_runs_the_device_flow_and_reports_the_prompt_then_the_ca
     assert world.reports[1]["access_id"] == "aut-res"
     records = world.supervisor._resident_links_for(world.host)._records()  # noqa: SLF001
     assert records["rl-1"]["access_id"] == "aut-res"
+    assert world.woken == [P], "the approval wakes this project's resident out of any back-off"
 
 
 @pytest.mark.asyncio
