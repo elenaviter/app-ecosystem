@@ -113,6 +113,17 @@ missing":
   case: never ask for re-authorization because of one (W457).
 - `credential_expired_or_invalid`: reauthorize the same profile after the user
   confirms; do not create a second worker.
+- `delegated_card_expired` with no matching refusal in the Hub is usually an
+  expired socket session, not an expired Card: the channel's socket keeps the
+  access-token expiry from when it connected and refuses after it. Run the plain
+  `pb worker authorize <profile> --device` first; it opens a new session, and an
+  `already_authorized` answer ("Card … is already connected") ends it. Only
+  when that command opens a device flow does the person approve, as for
+  `pending_authorization`. Never clear it with `--replace-card` on a managed
+  project Card: the replacement revokes the Card's refresh grant, and the Hub
+  refuses to retire a managed Card outside a Card transaction
+  (`card_transactions_direct_write_refused`), which leaves the agent with a Card
+  that neither works nor retires.
 - metadata or authority mismatch: correlate the worker, profile, Card, resource,
   and Client ID before changing anything.
 - relay transport failure: inspect relay diagnostics; do not rotate a valid Card
