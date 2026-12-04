@@ -218,7 +218,7 @@ def test_closing_the_relay_stops_the_coordinate_server_before_sessions_close(tmp
         supervisor._ensure_coordinate_server()
         server = supervisor._coordinate_task
 
-        async def close_session(_name):
+        async def close_session(_name, **_cause):
             order.append("session_closed" if server.done() else "session_closed_while_serving")
 
         supervisor._sessions[channel.worker_name] = _session(channel, _StableClient())
