@@ -7,8 +7,8 @@ for that one read and hands the MCP ``tools/call`` result back unchanged with
 ``project.core.view.publish``, or a code and a safe reason with
 ``project.core.view.fail``. The board stores neither (W1054).
 
-- **Package.** Project Core is the ``pb-project-core`` wheel, installed in the
-  relay's interpreter. ``pb_project_core.paths()`` names the programs and the
+- **Package.** Project Core is the ``pm-center`` wheel (PM Center), installed in the
+  relay's interpreter. ``pm_center.paths()`` names the programs and the
   package folder. Without it every read fails ``core_view_package_missing``.
 - **Where the Core is.** The card's knowledge location, resolved for this agent
   exactly as ``pb worker knowledge-projects`` does (``knowledge_location``). A
@@ -401,16 +401,24 @@ def tool_arguments(request: CoreViewRequest) -> dict[str, Any]:
 CONSOLE_FIXTURE = Path("fixtures") / "console"
 
 
+# The package's one name on this side (the operator, 4 Dec: "pm-center yes"): the distribution ``pm-center`` imported
+# as ``pm_center``, from release 0.2.4, its first publication. There is no fallback to an earlier name.
+PACKAGE_MODULE = "pm_center"
+PACKAGE_DISTRIBUTION = "pm-center"
+PACKAGE_MIN_RELEASE = "0.2.4"
+PACKAGE_INSTALL = f"{PACKAGE_DISTRIBUTION} {PACKAGE_MIN_RELEASE} or later"
+
+
 def package_paths() -> dict[str, str]:
-    """``pb_project_core.paths()``, or ``core_view_package_missing`` naming what to install."""
+    """``pm_center.paths()``, or ``core_view_package_missing`` naming what to install."""
 
     try:
-        module = importlib.import_module("pb_project_core")
+        module = importlib.import_module(PACKAGE_MODULE)
     except ImportError as exc:
         raise CoreViewError(
             "core_view_package_missing",
-            "Project Core (the pb-project-core package) is not installed in this machine's pb; install it into the "
-            "interpreter pb runs from and restart the relay.",
+            f"PM Center (the {PACKAGE_DISTRIBUTION} package) is not installed in this machine's pb; install "
+            f"{PACKAGE_INSTALL} into the interpreter pb runs from and restart the relay.",
             step="package",
         ) from exc
     try:
@@ -419,7 +427,7 @@ def package_paths() -> dict[str, str]:
         detail = str(getattr(exc, "code", "") or type(exc).__name__)[:80]
         raise CoreViewError(
             "core_view_package_incomplete",
-            f"The Project Core install on this machine is incomplete ({detail}); reinstall pb-project-core.",
+            f"The PM Center install on this machine is incomplete ({detail}); reinstall {PACKAGE_DISTRIBUTION}.",
             step="package",
         ) from exc
     if not found.get("project_viewer") or not found.get("package_root"):
@@ -431,7 +439,7 @@ def package_paths() -> dict[str, str]:
         raise CoreViewError(
             "core_view_package_too_old",
             "This machine's Project Core cannot serve the console (it ships no console fixture); install "
-            "pb-project-core 0.2.3 or later into the interpreter pb runs from and restart the relay.",
+            f"{PACKAGE_INSTALL} into the interpreter pb runs from and restart the relay.",
             step="package",
         )
     return dict(found)
@@ -938,7 +946,7 @@ def pins_supported() -> bool:
     """
 
     try:
-        module = importlib.import_module("pb_project_core")
+        module = importlib.import_module(PACKAGE_MODULE)
         return "source_pins" in tuple(getattr(module, "capabilities", lambda: ())())
     except Exception:  # noqa: BLE001 - an unreadable probe is the older route, never a failed read
         return False
@@ -994,7 +1002,7 @@ def builtin_source(package_root: Path) -> CoreSource:
     if shipped is None:
         raise CoreViewError(
             "core_view_package_too_old",
-            "This machine's Project Core ships no readable console fixture; install pb-project-core 0.2.3 or later.",
+            f"This machine's PM Center ships no readable console fixture; install {PACKAGE_INSTALL}.",
             step="package",
         )
     base = {key: value for key, value in shipped.items() if key not in {"package_root", "project_root", "native"}}
