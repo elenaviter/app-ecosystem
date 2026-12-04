@@ -69,7 +69,7 @@ starts a model for you, logs in for you, or copies a login between machines.
    when the install runs from a session started in it; a plain
    `pb procedure install --target claude-code` covers `~/.claude` and the
    session's own folder only, and names each folder it wrote (W969, W975).
-3. Start the agent in that folder, as the board's **Connect a machine** panel
+3. Start the agent in that folder, as the board's **Set up on a machine** dialog
    shows:
 
    ```bash

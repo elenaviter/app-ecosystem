@@ -14,7 +14,9 @@ v6.2). It replaces, for PB's save path, the Hub-to-PB ``plan-authorize`` and
   them into one allow per step for the generic planner (W594). The planner
   builds each new version from its base (``original_revision`` is the
   contract's ``base_version``); piece 1's store then writes it, not yet final,
-  under the Card's lock. The answer is links only: ``{card, version, checksum}``;
+  under the Card's lock. The answer carries version links. Problem Board can
+  request bounded pre-save drift evidence beside those links with
+  ``stage_with_drift``;
 - PUBLISH and ROLLBACK carry the ``txn`` alone: piece 1's marker names the
   members, so nothing is listed and no Card value travels back;
 - Hub effects (section 4a): ``handle_binding`` and the whole Save's net-added
@@ -51,6 +53,8 @@ from .lifecycle_plan_operation import MAX_REQUEST_BYTES, MAX_STEPS, _Refused as 
 from .model import CARD_STATE_ACTIVE, CardAuthority
 from .participant_effects import ParticipantEffectRefused
 from .participant_operation import MAX_SKEW_SECONDS, ParticipantCaller
+from .save_preview import (ANSWER_SCHEMA_V2, REQUEST_FIELDS_V2, REQUEST_SCHEMA_V2,
+                           SavePreview, valid_v2_request)
 
 _LOGGER = logging.getLogger("connection_hub.delegated_cards.participant_card_version")
 
@@ -66,7 +70,9 @@ STAGE_FIELDS = ("request_id", "at", "catalog", "actor_subject", "actor_kind", "d
 # The answer echoes only the call's identity (AnswerContract.CARD_VERSION); request_digest binds the rest.
 ECHO_FIELDS = ("op", "request_echo", "scope", "txn")
 PROOF_FIELDS = frozenset({"service_id", "timestamp", "nonce", "signature"})
-OPS = frozenset({"stage", "publish", "rollback", "outcome", "compensate"})
+STAGE_WITH_DRIFT = "stage_with_drift"
+_STAGE_OPS = frozenset({"stage", STAGE_WITH_DRIFT})
+OPS = _STAGE_OPS | {"publish", "rollback", "outcome", "compensate"}
 MAX_GRANTS = 256
 _TXN = re.compile(r"[a-z0-9-]{32,128}\Z")
 _ECHO = re.compile(r"[0-9a-f]{32,128}\Z")
@@ -75,7 +81,10 @@ _BOUNDED = 256
 
 # The contract's codes (section 3-5). A planner refusal that means "the base is
 # not what PB authorized against" is card_changed; any other is edit_invalid.
-REFUSALS = {"txn_closed": 409, "txn_unknown": 404, "card_changed": 409, "stage_catalog_moved": 409,
+REFUSALS = {"save_preview_unsupported": 409, "save_preview_invalid": 400,
+            "save_preview_stale": 409, "save_preview_overflow": 413,
+            "save_preview_policy_unavailable": 503,
+            "txn_closed": 409, "txn_unknown": 404, "card_changed": 409, "stage_catalog_moved": 409,
             "edit_invalid": 422, "effects_pending": 503, "storage_unavailable": 503,
             "request_scope_invalid": 403, "stage_txn_conflict": 409, "txn_not_staged": 409,
             # v6.3 items 5 and 7 (Ops 19:21Z): a link that is not its version file; a compensation that a
@@ -216,8 +225,10 @@ class CardVersionStore(Protocol):
 
 def card_version_request_digest(request: Mapping[str, Any]) -> str:
     """The shared helper's digest of exactly the unsigned request fields, under the closed CARD_VERSION contract."""
-    return shared_request_digest({name: request[name] for name in REQUEST_FIELDS},
-                                 contract=AnswerContract.CARD_VERSION)
+    v2 = request.get("schema") == REQUEST_SCHEMA_V2
+    fields = REQUEST_FIELDS_V2 if v2 else REQUEST_FIELDS
+    return shared_request_digest({name: request[name] for name in fields},
+                                 contract=AnswerContract.CARD_VERSION_V2 if v2 else AnswerContract.CARD_VERSION)
 
 
 def _bounded(value: Any) -> bool:
@@ -301,7 +312,7 @@ def _valid_request(data: Any) -> bool:
         return False
     if data["op"] != "compensate" and data["compensation_at"] is not None:
         return False
-    if data["op"] == "stage":
+    if data["op"] in _STAGE_OPS:
         return _valid_stage(data) and data["links"] is None
     # PUBLISH names the txn alone (its marker names the members). ROLLBACK also carries STAGE's answer
     # links, so it can find a version whose marker a completed PUBLISH already removed (EMain D2).
@@ -498,7 +509,7 @@ class CardVersionOperation:
         except (TypeError, ValueError):
             data = None
         try:
-            valid = _valid_request(data)
+            valid = valid_v2_request(data) if data and data.get("schema") == REQUEST_SCHEMA_V2 else _valid_request(data)
         except Exception:  # noqa: BLE001 - a non-canonical request is invalid, by name
             valid = False
         if not valid:
@@ -509,11 +520,12 @@ class CardVersionOperation:
             return _unsigned_refusal("card_participant_caller_unknown", 403)
         digest = card_version_request_digest(data)
         proof = ServiceProof(**{name: raw_proof[name] for name in PROOF_FIELDS})
+        schema = data["schema"]
         verdict = verify_admission_request(
-            secret=caller.request_secret, proof=proof, delegated_token=f"{REQUEST_SCHEMA}:{data['request_echo']}",
+            secret=caller.request_secret, proof=proof, delegated_token=f"{schema}:{data['request_echo']}",
             request=AdmissionRequest(resource=caller.hub_resource, operation=OPERATION,
                                      invocation_id=data["request_echo"], request_digest=digest,
-                                     approval_context={"protocol": REQUEST_SCHEMA}),
+                                     approval_context={"protocol": schema}),
             max_clock_skew_seconds=MAX_SKEW_SECONDS, now=int(self._clock()))
         if not verdict.allowed:
             return _unsigned_refusal("card_participant_unauthenticated", 401)
@@ -539,9 +551,13 @@ class CardVersionOperation:
         # The marker records the authenticated caller and scope at STAGE; a replay, PUBLISH or ROLLBACK
         # naming another binding refuses txn_scope_mismatch and touches nothing (Infra finding 2).
         txn, binding = data["txn"], {"scope": data["scope"], "caller": caller.service_id}
-        if data["op"] == "stage":
+        if data["schema"] == REQUEST_SCHEMA_V2:
+            return await SavePreview(self).dispatch(caller, data)
+        if data["op"] in _STAGE_OPS:
+            if data["op"] == STAGE_WITH_DRIFT and caller.audience != "problem-board@1-0":
+                raise CardVersionRefused("request_scope_invalid")
             try:
-                return {"kind": "staged", "members": await self._stage(data, binding)}
+                return await self._stage(data, binding)
             except _AlreadyApplied:
                 # v6.3 item 6: every update already holds; nothing staged, nothing written, no txn marker.
                 return {"kind": "already_applied"}
@@ -569,8 +585,9 @@ class CardVersionOperation:
             raise CardVersionRefused("storage_unavailable")
         return {"kind": "rollback", "state": state}
 
-    async def _stage(self, data: Mapping[str, Any], binding: Mapping[str, str]) -> list[dict[str, Any]]:
+    async def _stage(self, data: Mapping[str, Any], binding: Mapping[str, str]) -> dict[str, Any]:
         txn, digest = data["txn"], stage_digest(data)
+        with_drift = data["op"] == STAGE_WITH_DRIFT
         try:
             authorization = stage_authorization(data, digest)
         except (ProjectAuthorizationError, _StepsRefused):
@@ -579,7 +596,8 @@ class CardVersionOperation:
                                       creations=invitation_seed_evidence(list(data["creations"]))[0],
                                       updates=list(data["updates"]), actor_subject=data["actor_subject"],
                                       actor_kind=data["actor_kind"], request_id=data["request_id"],
-                                      authorization=authorization)
+                                      authorization=authorization,
+                                      **({"include_board_drift": True} if with_drift else {}))
         if not isinstance(planned, Mapping) or planned.get("ok") is not True:
             code = planned.get("error") if isinstance(planned, Mapping) else None
             if code in _CARD_CHANGED:
@@ -628,8 +646,23 @@ class CardVersionOperation:
         links = _links(answer)
         if {(link["card"]["subject_hash"], link["card"]["access_id"]) for link in links} != set(bases):
             raise CardVersionRefused("storage_unavailable")
-        return [{**link, "base_version": bases[(link["card"]["subject_hash"], link["card"]["access_id"])]}
-                for link in links]
+        staged = []
+        evidence = []
+        pre_save_drift = plan.get("board_drift", {}) if with_drift else {}
+        ongoing_cards = {
+            (card["subject_hash"], card["access_id"]) for card in cards
+            if card["action"] in ("update", "attach")
+        } if with_drift else set()
+        for link in links:
+            key = (link["card"]["subject_hash"], link["card"]["access_id"])
+            staged_link = {**link, "base_version": bases[key]}
+            staged.append(staged_link)
+            if bases[key] is not None and key in ongoing_cards and key in pre_save_drift:
+                evidence.append({**staged_link, **pre_save_drift[key]})
+        result = {"kind": "staged", "members": staged}
+        if with_drift:
+            result["drift_evidence"] = evidence
+        return result
 
     async def _effects(self, cards: Sequence[Mapping[str, Any]], *, at: datetime) -> list[dict[str, Any]]:
         """The save's Hub effects: ``handle_binding`` per edited credential-bearing Card, nothing else.
@@ -818,16 +851,20 @@ class CardVersionOperation:
 
     def _signed(self, caller: ParticipantCaller, data: Mapping[str, Any], digest: str,
                 result: Mapping[str, Any]) -> dict[str, Any]:
-        unsigned = {"schema": ANSWER_SCHEMA, "direction": DIRECTION, "audience": caller.audience,
+        v2 = data["schema"] == REQUEST_SCHEMA_V2
+        schema = ANSWER_SCHEMA_V2 if v2 else ANSWER_SCHEMA
+        contract = AnswerContract.CARD_VERSION_V2 if v2 else AnswerContract.CARD_VERSION
+        unsigned = {"schema": schema, "direction": DIRECTION, "audience": caller.audience,
                     "request_digest": digest, **{name: data[name] for name in ECHO_FIELDS},
                     "result": dict(result)}
-        proof = sign_participant_answer(unsigned, schema=ANSWER_SCHEMA, secret=caller.receipt_secret,
+        proof = sign_participant_answer(unsigned, schema=schema, secret=caller.receipt_secret,
                                         signer_id=caller.receipt_signer_id, timestamp=str(int(self._clock())),
-                                        contract=AnswerContract.CARD_VERSION)
+                                        contract=contract)
         return {"ok": result.get("kind") != "refused", "participant_answer": {**unsigned, "receipt_proof": proof}}
 
 
 __all__ = ["ANSWER_SCHEMA", "CardVersionOperation", "CardVersionRefused", "CardVersionStore", "ECHO_FIELDS",
            "GRANTS_NAMED_REFUSAL", "MAX_REFUSED_GRANTS", "MAX_REFUSED_OPERATIONS", "OPERATION",
-           "OPERATIONS_NAMED_REFUSAL", "REFUSALS", "REQUEST_FIELDS", "REQUEST_SCHEMA", "card_version_request_digest",
+           "OPERATIONS_NAMED_REFUSAL", "REFUSALS", "REQUEST_FIELDS", "REQUEST_SCHEMA", "STAGE_WITH_DRIFT",
+           "card_version_request_digest",
            "refused_grant_names", "refused_operations", "stage_authorization", "stage_digest"]

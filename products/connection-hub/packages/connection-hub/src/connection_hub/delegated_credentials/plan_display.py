@@ -106,9 +106,10 @@ def plan_display(
             # W638: an owner's own Card bound under a project's Control (a project agent Card).
             kind = "agent_card"
         if (kind is None and not candidate.issuer_kind and candidate.control_card is None
-                and member.get("action") == "detach" and isinstance(originals[key], Mapping)):
+                and member.get("action") in {"detach", "revoke"} and isinstance(originals[key], Mapping)):
             # W639: the same agent Card becomes unbound in the candidate. Its
             # exact original, checked below, carries the project-Control edge.
+            # W1055: a replaced agent Card leaves P and ends in one revoke member.
             try:
                 original_for_kind = CardAuthority.from_mapping(originals[key])
             except (CardRecordError, TypeError, ValueError) as exc:

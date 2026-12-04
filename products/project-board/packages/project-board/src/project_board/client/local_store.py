@@ -264,6 +264,25 @@ class PartitionedStore:
             handle.write(f"{record_id} {path.parent.name}\n")
         return path
 
+    def ensure_indexed(self, record_id: str, path: Path) -> bool:
+        """Append ``path``'s day-index entry when a write stopped before appending it; True when it was missing.
+
+        A record's file is written before its ``ids`` line, so a stop between the two leaves a record that a lookup
+        by id cannot find. Repairing the line under the store's lock makes it findable again (W1087).
+        """
+
+        line = f"{record_id} {path.parent.name}"
+        ids = path.parent.parent / IDS_FILE
+        with exclusive_lock(self.lock):
+            try:
+                if line in ids.read_text(encoding="utf-8").splitlines():
+                    return False
+            except FileNotFoundError:
+                pass
+            with open(ids, "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+        return True
+
     # -- reads ---------------------------------------------------------------
 
     @contextmanager

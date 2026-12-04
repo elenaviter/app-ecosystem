@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any, Mapping
 
 
@@ -50,10 +51,24 @@ class ProblemBoardWorkerStream:
         *,
         kind: str,
         refs: Mapping[str, Any] | None = None,
+        payload: Mapping[str, Any] | None = None,
     ) -> int:
+        """Push one event to the worker's live sessions (pub/sub: delivered or not, never stored).
+
+        ``payload`` (W1068) carries a small structured value only the live push may hold: the board puts a Project
+        Core console read's input here instead of in the stored control. It is capped and never logged here.
+        """
         principal = str(worker.get("principal_key") or "").strip()
         if not principal:
             return 0
+        body: dict[str, Any] | None = None
+        if payload is not None:
+            if not isinstance(payload, Mapping):
+                raise ValueError("worker stream payload must be an object")
+            body = dict(payload)
+            size = len(json.dumps(body, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8"))
+            if size > WORKER_STREAM_PAYLOAD_MAX_BYTES:
+                raise ValueError("worker stream payload is larger than the live push carries")
         data = {
             "schema": WORKER_STREAM_EVENT,
             "kind": str(kind or "state.changed"),
@@ -65,6 +80,8 @@ class ProblemBoardWorkerStream:
                 if str(key) and value not in (None, "")
             },
         }
+        if body is not None:
+            data["payload"] = body
         return await self.publisher.publish(
             principal=principal,
             event_type=WORKER_STREAM_EVENT,
@@ -72,8 +89,12 @@ class ProblemBoardWorkerStream:
         )
 
 
+# W1068: a Project Core console read's input rides the live push, never a stored row.
+WORKER_STREAM_PAYLOAD_MAX_BYTES = 16_384
+
 __all__ = [
     "ProblemBoardWorkerStream",
+    "WORKER_STREAM_PAYLOAD_MAX_BYTES",
     "WORKER_STREAM_EVENT",
     "WORKER_STREAM_PARTITION_PREFIX",
     "worker_stream_partition",

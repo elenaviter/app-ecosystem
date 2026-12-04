@@ -1,0 +1,75 @@
+"""Install, show or remove the dev-main watch as a per-user launchd agent.
+
+    python install.py            # print what would be installed (nothing changes)
+    python install.py --apply    # write ~/Library/LaunchAgents/tech.kdcube.devmain-watch.plist and load it
+    python install.py --apply --live   # the same, with the watch allowed to act (default: --dry-run passes)
+    python install.py --remove   # unload and delete the agent; state and incident records stay
+
+The agent runs ``python -m devmain_watch.run`` every 60 seconds from this source folder, under the user who
+installs it. It needs no credential: it uses the host's existing ``docker``, ``kdcube``, ``pb`` and ``openssl``.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+LABEL = "tech.kdcube.devmain-watch"
+HERE = Path(__file__).resolve().parent
+
+
+def plist(live: bool, python: str, home: Path) -> dict:
+    args = [python, "-m", "devmain_watch.run", "--home", str(home)]
+    if not live:
+        args.append("--dry-run")
+    path_dirs = [str(Path(p).parent) for p in (shutil.which("docker"), shutil.which("kdcube"),
+                                               shutil.which("pb"), shutil.which("openssl")) if p]
+    return {
+        "Label": LABEL,
+        "ProgramArguments": args,
+        "WorkingDirectory": str(HERE),
+        "StartInterval": 60,
+        "RunAtLoad": True,
+        "EnvironmentVariables": {"PATH": ":".join(dict.fromkeys(path_dirs + ["/usr/bin", "/bin", "/usr/sbin"]))},
+        "StandardOutPath": str(home / "watch.log"),
+        "StandardErrorPath": str(home / "watch.err"),
+    }
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--apply", action="store_true")
+    group.add_argument("--remove", action="store_true")
+    parser.add_argument("--live", action="store_true", help="allow the safe actions (default: dry-run passes)")
+    parser.add_argument("--home", type=Path, default=Path.home() / ".kdcube/devmain-watch")
+    args = parser.parse_args(argv)
+    target = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
+    domain = f"gui/{os.getuid()}"
+
+    if args.remove:
+        subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
+        target.unlink(missing_ok=True)
+        print(f"removed {target}; {args.home} kept")
+        return 0
+
+    content = plist(args.live, sys.executable, args.home)
+    print(f"{'installing' if args.apply else 'would install'} {target}")
+    print(plistlib.dumps(content).decode())
+    if not args.apply:
+        return 0
+    args.home.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
+    target.write_bytes(plistlib.dumps(content))
+    done = subprocess.run(["launchctl", "bootstrap", domain, str(target)], capture_output=True, text=True)
+    print("loaded" if done.returncode == 0 else f"launchctl bootstrap failed rc={done.returncode}")
+    return done.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

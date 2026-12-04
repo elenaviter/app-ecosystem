@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from ..contract.errors import DomainError
@@ -17,6 +18,75 @@ from .agent_session import default_profile_name
 from .io import atomic_write_json, component, exclusive_lock, read_json, utc_now
 from .journals import repository_entries, repository_entry
 from .message_timing import MessageTimingConfig
+
+PROFILE_LOG = logging.getLogger("project_board.relay.project_profiles")
+
+
+def log_project_profile_change(worker: str, project: str, profile: str, reason: str) -> None:
+    """W1140: every change to a further project's Card mapping is one WARNING line (worker, project, profile,
+    reason), so a lost mapping is never silent again. Names and refs only, never a credential."""
+
+    PROFILE_LOG.warning("Problem Board project profile %s worker=%s project=%s profile=%s",
+                        reason, worker or "-", project or "-", profile or "-")
+
+
+# W1060: an agent attends at most 3 projects of its owner (operator, 2 Dec): the
+# first on its base Card, at most two more on Cards of their own.
+MAX_PROJECT_PROFILES = 2
+
+
+WORKSPACE_LAYOUT_PER_PROJECT = "per_project"
+
+
+def _workspace_layout(value: Any) -> str:
+    layout = str(value or "").strip()
+    if layout not in ("", WORKSPACE_LAYOUT_PER_PROJECT):
+        raise DomainError("work_relay_config_invalid", "worker.workspace_layout must be per_project or absent.")
+    return layout
+
+
+def project_workspace_folder(agent_folder: str | Path, project_ref: str) -> str:
+    """``<alias>/<project id>/``: one project's own folder inside the agent's common folder (W1060)."""
+
+    project = str(project_ref or "").strip()
+    project_id = project[len("work:project:"):] if project.startswith("work:project:") else project
+    if not project_id or "/" in project_id or project_id in {".", ".."} or not project_id.isprintable():
+        raise DomainError("field_project_ref_invalid", "A project folder needs a plain project id.")
+    return str(Path(agent_folder) / project_id)
+
+
+def _project_profiles(value: Any, *, base: Any) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise DomainError("work_relay_config_invalid", "worker.project_profiles must be an object.")
+    result: dict[str, str] = {}
+    for raw_project, raw_profile in value.items():
+        project = str(raw_project or "")
+        if not project or project != project.strip() or len(project) > 256 or not project.isprintable():
+            raise DomainError("work_relay_config_invalid", "worker.project_profiles names an invalid project.")
+        result[project] = component(_required(raw_profile, "worker.project_profiles"), field="profile")
+    profiles = list(result.values())
+    if len(profiles) != len(set(profiles)) or str(base or "") in profiles:
+        raise DomainError(
+            "work_relay_config_invalid",
+            "Each project profile is distinct from the base profile and from every other project's.",
+        )
+    if len(result) > MAX_PROJECT_PROFILES:
+        raise DomainError("work_relay_config_invalid", "An agent attends at most 3 projects.")
+    return result
+
+
+def _attended_projects(value: Any, profiles: Mapping[str, str] | Sequence[str], *,
+                       field_name: str = "worker.project_profiles_attended") -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)) or any(str(item) not in profiles for item in value):
+        raise DomainError(
+            "work_relay_config_invalid",
+            f"{field_name} lists only projects that have a profile and were attended.",
+        )
+    return tuple(sorted({str(item) for item in value}))
 
 
 def _message_timing_config(value: Any) -> MessageTimingConfig:
@@ -31,6 +101,8 @@ HOST_CONFIG_POINTER_SCHEMA = "problem-board.host-relay-default.v1"
 HOST_CONFIG_BUNDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$")
 DEFAULT_CONTROL_KINDS = (
     "assign",
+    # W1068: one Project Core console read, served by the relay (relay_core_view).
+    "core.view",
     "journal.catalog",
     "journal.read",
     "mail",
@@ -178,6 +250,14 @@ def _idle_reconcile_ceiling(relay: Mapping[str, Any]) -> int:
     return max(active, min(declared, 86_400))
 
 
+# Every key WorkerChannelConfig reads; any other key in a worker row is kept in ``extra`` (W1140).
+_WORKER_KEYS = frozenset({
+    "runtime_kind", "runtime_session_id", "worker_identity", "worker_name", "profile", "alias", "capabilities",
+    "state", "working_directory", "runtime_launch", "claude_profile", "project_profiles", "workspace_layout",
+    "project_profiles_attended", "project_profiles_absent",
+})
+
+
 @dataclass(frozen=True)
 class WorkerChannelConfig:
     runtime_kind: str
@@ -198,6 +278,36 @@ class WorkerChannelConfig:
     # ({config_dir, email, account_id, executable, bound_by, bound_at}) or
     # why it is not ({state, reason}); see claude_profile.
     claude_profile: Mapping[str, Any] = field(default_factory=dict)
+    # W1060: this session's Card per further project ({project_ref: profile}).
+    # The first project uses ``profile``; each further one has its own Card from
+    # the owner's consent, so its bearer is presented for that project only.
+    project_profiles: Mapping[str, str] = field(default_factory=dict)
+    # W1060 (operator: "<root>/<alias>/ for that common use and <root>/<alias>/<project>/
+    # ... for per project"): "per_project" once this agent's first project moved into its
+    # own folder (pb worker workspace-migrate); further projects always use their folder.
+    workspace_layout: str = ""
+
+    # W1060 R1: the further projects the board has shown this agent attending. A
+    # project that leaves this set (the owner's unlink) has its profile removed.
+    project_profiles_attended: tuple[str, ...] = ()
+    # Attended projects one successful attendance read did not show. A second
+    # consecutive such read forgets the profile; one partial read never does.
+    project_profiles_absent: tuple[str, ...] = ()
+    # W1140: the row's keys this version does not know, written back unchanged. relay.json is shared by every
+    # session on the host, and each write re-serializes every row: a pb of another release must never erase a
+    # field it does not know (an older one dropped every further project's Card mapping this way).
+    extra: Mapping[str, Any] = field(default_factory=dict, compare=False)
+
+    def uses_project_folder(self, project_ref: str) -> bool:
+        """Whether ``project_ref``'s files live in ``<alias>/<project>/`` rather than ``<alias>/``."""
+        return self.workspace_layout == WORKSPACE_LAYOUT_PER_PROJECT or str(project_ref or "") in self.project_profiles
+
+    def all_profiles(self) -> tuple[str, ...]:
+        return (self.profile, *self.project_profiles.values())
+
+    def profile_for(self, project_ref: str) -> str:
+        """The profile whose Card acts in ``project_ref``: its own, else the base."""
+        return self.project_profiles.get(str(project_ref or "").strip(), self.profile)
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "WorkerChannelConfig":
@@ -247,11 +357,20 @@ class WorkerChannelConfig:
             working_directory=working_directory,
             runtime_launch=dict(value.get("runtime_launch") or {}) if isinstance(value.get("runtime_launch"), Mapping) else {},
             claude_profile=dict(value.get("claude_profile") or {}) if isinstance(value.get("claude_profile"), Mapping) else {},
+            project_profiles=_project_profiles(value.get("project_profiles"), base=value.get("profile")),
+            workspace_layout=_workspace_layout(value.get("workspace_layout")),
         )
-        return result
+        result = replace(result, project_profiles_attended=_attended_projects(
+            value.get("project_profiles_attended"), result.project_profiles))
+        result = replace(result, project_profiles_absent=_attended_projects(
+            value.get("project_profiles_absent"), result.project_profiles_attended,
+            field_name="worker.project_profiles_absent"))
+        unknown = {str(key): item for key, item in value.items() if str(key) not in _WORKER_KEYS}
+        return replace(result, extra=unknown) if unknown else result
 
     def to_mapping(self) -> dict[str, Any]:
         return {
+            **{key: item for key, item in dict(self.extra).items() if key not in _WORKER_KEYS},
             "runtime_kind": self.runtime_kind,
             "runtime_session_id": self.runtime_session_id,
             "worker_identity": self.worker_identity,
@@ -267,7 +386,24 @@ class WorkerChannelConfig:
             ),
             **({"runtime_launch": dict(self.runtime_launch)} if self.runtime_launch else {}),
             **({"claude_profile": dict(self.claude_profile)} if self.claude_profile else {}),
+            **({"project_profiles": dict(self.project_profiles)} if self.project_profiles else {}),
+            **({"workspace_layout": self.workspace_layout} if self.workspace_layout else {}),
+            **(
+                {"project_profiles_attended": list(self.project_profiles_attended)}
+                if self.project_profiles_attended
+                else {}
+            ),
+            **(
+                {"project_profiles_absent": list(self.project_profiles_absent)}
+                if self.project_profiles_absent
+                else {}
+            ),
         }
+
+
+# W1086: the machine's transcription switch when its host config does not name one. The operator, 2 Dec:
+# "transcription capability is on by default and can be off".
+TRANSCRIBE_DEFAULT = True
 
 
 @dataclass(frozen=True)
@@ -310,6 +446,9 @@ class HostRelayConfig:
     # would remove. Off until the operator turns it on for the host
     # (``pb host configure --workspace-sweep-auto-apply``).
     workspace_sweep_auto_apply: bool = False
+    # W1086: whether this machine transcribes its person's recordings. The operator: "transcription capability is on
+    # by default and can be off" (``pb host configure --transcribe off``).
+    transcribe: bool = TRANSCRIBE_DEFAULT
     # Paths the sweep never removes, beyond the installed pb client.
     workspace_sweep_protected: tuple[str, ...] = ()
     # W423: where runtime-window database backups live on this host, one
@@ -386,7 +525,7 @@ class HostRelayConfig:
             if isinstance(item, Mapping)
         )
         identities = [worker.worker_identity for worker in workers]
-        profiles = [worker.profile for worker in workers]
+        profiles = [profile for worker in workers for profile in worker.all_profiles()]
         if len(identities) != len(set(identities)) or len(profiles) != len(set(profiles)):
             raise DomainError(
                 "work_relay_config_invalid",
@@ -483,6 +622,10 @@ class HostRelayConfig:
             ),
             allowed_roots=tuple(sorted(str(_absolute(root, "allowed_root")) for root in roots)),
             create_missing_journal_home=bool(journal.get("create_missing_home", False)),
+            transcribe=bool(
+                (value.get("transcription") if isinstance(value.get("transcription"), Mapping) else {})
+                .get("enabled", TRANSCRIBE_DEFAULT)
+            ),
             allowed_control_kinds=tuple(
                 sorted({str(item).strip() for item in kinds if str(item).strip()})
             ),
@@ -880,13 +1023,22 @@ def update_host_config(
     message_timing_until: str | None = None,
     message_timing_off: bool = False,
     remove_disabled_channels: bool = False,
+    transcribe: bool | None = None,
+    expect: Any = None,
 ) -> HostRelayConfig:
-    """Apply one explicit, non-secret host configuration revision."""
+    """Apply one explicit, non-secret host configuration revision.
+
+    ``expect`` (W1091), when given, is called with the current config under the same lock, before anything is
+    written; it raises to refuse the write. A machine settings request uses it to write only while the host is the
+    one addressed and still holds the values the request replaces, so a local edit made meanwhile is never lost.
+    """
 
     path = Path(config_path).expanduser().resolve()
     with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
         value = read_json(path)
         current = HostRelayConfig.from_mapping(value, path=path)
+        if expect is not None:
+            expect(current)
         if remove_disabled_channels:
             # W304 finding 18: detach and retirement only ever disable a
             # channel row, so a host collected every session it ever ran.
@@ -972,6 +1124,10 @@ def update_host_config(
             value["journal_workspace"]["create_missing_home"] = bool(
                 create_missing_journal_home
             )
+        if transcribe is not None:
+            # W1086: the machine's transcription switch; the relay reads it on its next connect and notice.
+            section = value.get("transcription") if isinstance(value.get("transcription"), dict) else {}
+            value["transcription"] = {**section, "enabled": bool(transcribe)}
         if agent_workspace_root is not None:
             if not str(agent_workspace_root).strip():
                 # An empty value clears the setting: the first approved root again.
@@ -1015,6 +1171,9 @@ def update_host_config(
                 value["backups"] = {**dict(value.get("backups") or {}), "root": str(chosen)}
             else:
                 value.pop("backups", None)
+        # W1051: transcription runs from the kdcube-speech programs installed
+        # with pb; the old host transcriber command (W1048) is dropped.
+        value.pop("transcriber", None)
         if message_timing_until is not None or message_timing_off:
             value["relay"]["message_timing"] = {
                 "enabled": not message_timing_off,
@@ -1290,6 +1449,15 @@ def enroll_worker_channel(
             # A new capture replaces the old; none keeps what the host had.
             runtime_launch=dict(runtime_launch) if runtime_launch else (dict(existing.runtime_launch) if existing else {}),
             claude_profile=_next_claude_profile(claude_profile, existing.claude_profile if existing else {}),
+            # W1140: re-enrolling (pb worker listen, an authorize) records the session again; it never forgets the
+            # Cards this session holds for its further projects, nor their attendance or the workspace layout. A
+            # lost mapping sends that project's calls on the base Card, which the board refuses for a project bound
+            # to its own Card (work_worker_card_not_bound).
+            project_profiles=dict(existing.project_profiles) if existing else {},
+            project_profiles_attended=tuple(existing.project_profiles_attended) if existing else (),
+            project_profiles_absent=tuple(existing.project_profiles_absent) if existing else (),
+            workspace_layout=existing.workspace_layout if existing else "",
+            extra=dict(existing.extra) if existing else {},
         )
         rows = [
             worker.to_mapping()
@@ -1377,8 +1545,175 @@ def set_worker_claude_profile(
         return updated
 
 
+def set_worker_workspace_layout(
+    config_path: str | Path, *, identity: WorkerSessionIdentity, layout: str,
+) -> WorkerChannelConfig:
+    """Record this session's workspace layout (W1060): ``per_project`` once its first project moved."""
+
+    path = Path(config_path).expanduser().resolve()
+    with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
+        value = read_json(path)
+        config = HostRelayConfig.from_mapping(value, path=path)
+        existing = config.worker(identity)
+        if existing is None:
+            raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.",
+                              status=404)
+        updated = replace(existing, workspace_layout=_workspace_layout(layout))
+        value["workers"] = [
+            updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
+            for worker in config.workers
+        ]
+        value["updated_at"] = utc_now()
+        atomic_write_json(path, value)
+        return updated
+
+
+def set_worker_project_profile(
+    config_path: str | Path,
+    *,
+    identity: WorkerSessionIdentity,
+    project_ref: str,
+    profile: str,
+) -> WorkerChannelConfig:
+    """Record the profile of this session's own Card for one further project (W1060)."""
+
+    path = Path(config_path).expanduser().resolve()
+    project = str(project_ref or "").strip()
+    with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
+        value = read_json(path)
+        config = HostRelayConfig.from_mapping(value, path=path)
+        existing = config.worker(identity)
+        if existing is None:
+            raise DomainError(
+                "work_relay_worker_not_enrolled",
+                "This session is not enrolled on this host.",
+                status=404,
+            )
+        if existing.project_profiles.get(project) == profile:
+            return existing
+        if project not in existing.project_profiles and len(existing.project_profiles) >= MAX_PROJECT_PROFILES:
+            raise DomainError(
+                "work_relay_project_profile_limit",
+                "An agent attends at most 3 projects: its first on its own Card and two more on Cards of their own.",
+                status=409,
+                details={"projects": sorted(existing.project_profiles)},
+            )
+        previous = existing.project_profiles.get(project, "")
+        updated = replace(existing, project_profiles={**existing.project_profiles, project: profile})
+        log_project_profile_change(existing.worker_name, project, profile,
+                                   "replaced" if previous else "recorded")
+        # Validate the whole host config with the new profile before writing it.
+        value["workers"] = [
+            updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
+            for worker in config.workers
+        ]
+        HostRelayConfig.from_mapping(value, path=path)
+        value["updated_at"] = utc_now()
+        atomic_write_json(path, value)
+        return updated
+
+
+def observe_worker_project_attendance(
+    config_path: str | Path,
+    *,
+    identity: WorkerSessionIdentity,
+    attending: Iterable[str],
+) -> list[str]:
+    """Follow the board's authoritative attendance for this session's further projects (W1060 R1).
+
+    Called only with a successful read. A further project the board shows attending
+    is marked attended. One that was attended and is missing from two consecutive
+    reads (the owner unlinked the agent, which also revokes its Card) has its profile
+    forgotten, freeing the slot without anyone's step; missing from one read only
+    marks it, since a partial read must never cost a Card the owner would have to
+    consent to again. A project confirmed but not yet linked is not attended, so it
+    is kept. Returns the projects whose profile was removed.
+    """
+
+    path = Path(config_path).expanduser().resolve()
+    current = {str(item) for item in attending}
+    with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
+        value = read_json(path)
+        config = HostRelayConfig.from_mapping(value, path=path)
+        existing = config.worker(identity)
+        if existing is None or not existing.project_profiles:
+            return []
+        attended = set(existing.project_profiles_attended)
+        missing = {project for project in attended if project not in current}
+        left = sorted(missing & set(existing.project_profiles_absent))
+        now_attended = {project for project in existing.project_profiles if project in current}
+        new_attended = tuple(sorted((attended - set(left)) | now_attended))
+        new_absent = tuple(sorted(missing - set(left)))
+        if (not left and new_attended == existing.project_profiles_attended
+                and new_absent == existing.project_profiles_absent):
+            return []
+        updated = replace(
+            existing,
+            project_profiles={key: item for key, item in existing.project_profiles.items() if key not in left},
+            project_profiles_attended=new_attended,
+            project_profiles_absent=new_absent,
+        )
+        value["workers"] = [
+            updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
+            for worker in config.workers
+        ]
+        HostRelayConfig.from_mapping(value, path=path)
+        value["updated_at"] = utc_now()
+        atomic_write_json(path, value)
+        for project in left:
+            log_project_profile_change(existing.worker_name, project, existing.project_profiles.get(project, ""),
+                                       "forgotten_after_attendance")
+        return left
+
+
+def remove_worker_project_profile(
+    config_path: str | Path,
+    *,
+    identity: WorkerSessionIdentity,
+    project_ref: str,
+) -> tuple[WorkerChannelConfig, str]:
+    """Forget the profile of a project this agent left; return the channel and the profile removed (W1060 R1).
+
+    The Card itself ends on the board (the owner's unlink revokes it); this
+    frees the channel's slot so the agent can take another further project.
+    Forgetting a project with no profile changes nothing and returns "".
+    """
+
+    path = Path(config_path).expanduser().resolve()
+    project = str(project_ref or "").strip()
+    with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
+        value = read_json(path)
+        config = HostRelayConfig.from_mapping(value, path=path)
+        existing = config.worker(identity)
+        if existing is None:
+            raise DomainError(
+                "work_relay_worker_not_enrolled",
+                "This session is not enrolled on this host.",
+                status=404,
+            )
+        removed = existing.project_profiles.get(project, "")
+        if not removed:
+            return existing, ""
+        updated = replace(
+            existing,
+            project_profiles={key: item for key, item in existing.project_profiles.items() if key != project},
+            project_profiles_attended=tuple(item for item in existing.project_profiles_attended if item != project),
+            project_profiles_absent=tuple(item for item in existing.project_profiles_absent if item != project),
+        )
+        value["workers"] = [
+            updated.to_mapping() if worker.worker_identity == identity.worker_identity else worker.to_mapping()
+            for worker in config.workers
+        ]
+        HostRelayConfig.from_mapping(value, path=path)
+        value["updated_at"] = utc_now()
+        atomic_write_json(path, value)
+        log_project_profile_change(existing.worker_name, project, removed, "removed")
+        return updated, removed
+
+
 __all__ = [
     "DEFAULT_CONTROL_KINDS",
+    "MAX_PROJECT_PROFILES",
     "HOST_CONFIG_POINTER_SCHEMA",
     "HOST_CONFIG_SCHEMA",
     "CONFIG_ENV",
@@ -1398,6 +1733,12 @@ __all__ = [
     "selection_arguments",
     "set_worker_channel_state",
     "set_worker_claude_profile",
+    "observe_worker_project_attendance",
+    "remove_worker_project_profile",
+    "set_worker_project_profile",
+    "set_worker_workspace_layout",
+    "project_workspace_folder",
+    "WORKSPACE_LAYOUT_PER_PROJECT",
     "target_pointer_path",
     "update_host_config",
 ]

@@ -124,6 +124,7 @@ from ..contract.mail_attachments import (
 from .local_wake import notify_worker_watch
 from .mail_history import MailHistoryStore
 from .idempotency_store import IdempotencyStore
+from .journal_receipt_precondition import receipt_precondition_allows
 from .journal_receipt_store import JournalReceiptStore
 from .scope_lease_store import ScopeLeaseStore
 from .projection import build_projection
@@ -307,6 +308,12 @@ def _stub_message(row: Mapping[str, Any], marker: Mapping[str, Any]) -> dict[str
         key: value for key, value in dict(marker).items() if key != "body_head"
     }
     return stub
+
+
+def _project_id_of(project_ref: str) -> str:
+    """The project id of a ``work:project:`` ref, else "" (the direct worker mailbox)."""
+
+    return parse_ref(project_ref).object_id if project_ref.startswith("work:project:") else ""
 
 
 def _delivered_view(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -844,6 +851,14 @@ def _team_wake_record(value: Any, fields: tuple[str, ...]) -> dict[str, Any]:
         except (TypeError, ValueError):
             record.pop("pending")
     return record
+
+
+def _team_other_project_count(value: Any) -> int:
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(count, 10_000))
 
 
 def _team_limit_state(value: Any) -> dict[str, Any]:
@@ -3649,6 +3664,7 @@ class SharedFieldStore:
         worker_name: str,
         *,
         check_interval_seconds: int = 30,
+        session_binding: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         worker = self.read_worker(worker_name)
         clean_name = str(worker.get("worker_name") or "")
@@ -3721,6 +3737,9 @@ class SharedFieldStore:
                 # Kept across listen, or an unlink between two receives is
                 # never told: every session start runs listen (rehearsal gap 7).
                 listener["observed_project_refs"] = list(previous["observed_project_refs"])
+            if session_binding is not None:
+                # This binding stays on the host, outside the listener wire view.
+                row["model_session_binding"] = dict(session_binding)
             row.update(listener=listener, updated_at=now)
             atomic_write_json(path, row)
             return self._session_with_presence(listener)
@@ -4495,7 +4514,9 @@ class SharedFieldStore:
 
         worker = self.read_worker(sender)
         clean = str(worker.get("worker_name") or "")
-        return bool(self._read_mail_idempotency("", clean, idempotency_key))
+        receipt = self._read_mail_idempotency("", clean, idempotency_key)
+        # An unfinished admission (W1067) is not yet sent: sending again finishes it with the same row.
+        return bool(receipt) and receipt.get("admission") != "admitting"
 
     def record_relay_transport_state(
         self,
@@ -6683,13 +6704,20 @@ class SharedFieldStore:
                                 status=403,
                             )
                         continue
-                    if scope != clean_project:
+                    if clean_project and scope != clean_project:
+                        # W1098: a project named that is not where the lease lives is refused; with none named,
+                        # a further project's lease is read where it lives (the message names its project).
                         actual_scope = actual_ref or "the direct worker mailbox"
                         requested_scope = requested_ref or "the direct worker mailbox"
                         retry = (
                             f"Use --project-ref {actual_ref}."
                             if actual_ref
                             else "Omit --project-ref for direct mail."
+                        )
+                        _LOGGER.warning(
+                            "pb mail lease refused worker_name=%s code=field_mail_lease_scope_mismatch "
+                            "message_ref=%s requested_project=%s actual_project=%s",
+                            clean_worker, message_ref, requested_ref, actual_ref or "direct",
                         )
                         raise DomainError(
                             "field_mail_lease_scope_mismatch",
@@ -6705,7 +6733,7 @@ class SharedFieldStore:
                             },
                         )
                     # A stubbed lease reads back as the same stub, never the full body.
-                    return _delivered_view(dict(row))
+                    return {**_delivered_view(dict(row)), "lease_project_ref": actual_ref}
                 for mailbox_state, code, guidance in (
                     (
                         "inbox",
@@ -6787,11 +6815,13 @@ class SharedFieldStore:
             lease_id=lease_id,
             lease_owner=lease_owner,
         )
+        # W1098: with no project named, the files are where the lease lives (the message names its project).
+        scope = clean_project or _project_id_of(str(message.get("lease_project_ref") or ""))
         attachment = attachment_by_ref(message, file_ref=file_ref)
         attachment = verified_attachment(
             attachment,
             attachment_root=(
-                self._mail_root(clean_project, clean_worker) / "attachments"
+                self._mail_root(scope, clean_worker) / "attachments"
             ),
             message_ref=message_ref,
             verify_hash=True,
@@ -6838,6 +6868,8 @@ class SharedFieldStore:
             project_id, worker_name=worker_name, message_ref=message_ref,
             lease_id=lease_id, lease_owner=lease_owner,
         )
+        # W1098: with no project named, the forward goes out in the project the leased message lives in.
+        project_id = project_id or _project_id_of(str(message.get("lease_project_ref") or ""))
         files = []
         for entry in stored_attachment_manifest(message):
             verified = self.read_worker_mail_attachment(
@@ -6857,15 +6889,11 @@ class SharedFieldStore:
             correlation_id=str(message.get("correlation_id") or ""),
             reply_to="", idempotency_key=idempotency_key,
         )
-        # Direct worker mail is always adjudicated by the board, even when
-        # the recipient is absent from this host's directory (W304).
-        direct = str(recipient or "").strip().lower()
-        if not project_id and direct not in {"operator", "owner", *ROLE_RECIPIENTS}:
-            return self.enqueue_remote_mail(**common, attachments=files)
-        resolution = self.resolve_mail_recipient(project_id, recipient)
-        if files or resolution["route"] == "remote":
-            return self.enqueue_remote_mail(**common, attachments=files)
-        return self.send_mail(**common)
+        # Every forward is adjudicated by the board (W1033); a role address
+        # still needs its project, which the local resolution refuses early.
+        if str(recipient or "").strip().lower() in ROLE_RECIPIENTS:
+            self.resolve_mail_recipient(project_id, recipient)
+        return self.enqueue_remote_mail(**common, attachments=files)
 
     def record_worker_mail_settlement(
         self, worker_name: str, *, message_ref: str
@@ -7169,6 +7197,116 @@ class SharedFieldStore:
             agent=clean_sender,
             record_id=self._mail_idempotency_token(clean_sender, key),
         )
+
+    def _receipt_row_state(self, project_id: str, sender: str, receipt: Mapping[str, Any]) -> tuple[dict, str]:
+        """The outbox row a receipt names and the folder it is in ("" when it is in none)."""
+
+        row = dict(receipt.get("row") or {})
+        outbox_id = str(row.get("outbox_id") or receipt.get("outbox_id") or "")
+        project_ref = str(row.get("project_ref") or (make_ref("project", project_id) if project_id else ""))
+        if not outbox_id:
+            return row, ""
+        # The settled record first: a stop inside settlement leaves it beside a stale in-flight copy, and the
+        # durable outcome decides, not the copy. Its exact path is tried before the day index (W1087): the saved row,
+        # or, for a final receipt, the row's creation time, worker and kind (remote mail is always mail.route).
+        shape = row or {"outbox_id": outbox_id, "created_at": str(receipt.get("created_at") or ""),
+                        "worker_name": sender, "project_ref": project_ref, "kind": "mail.route"}
+        found = self._outbox.find_settled(outbox_id, worker_name=sender, project_ref=project_ref, row=shape)
+        if found is None:
+            found = self._outbox.find(outbox_id, worker_name=sender, project_ref=project_ref)
+        return row, (found[1] if found is not None else "")
+
+    def _resolve_remote_receipt(
+        self, project_id: str, sender: str, key: str, receipt: Mapping[str, Any], request_hash: str
+    ) -> dict[str, Any] | None:
+        """What an earlier send under this key means for this one, decided under the outbox lock.
+
+        The relay settles rows under that lock and writes a refused or ignored row before it releases the key, so a
+        stop between those two writes can leave a receipt, unfinished or final, for a row that was refused:
+        - a row refused or ignored: the key is released (as settlement would have) and None makes this send a new
+          delivery, whatever its content; the refused row is never published again;
+        - otherwise different content is a conflict, raised before anything is published or recorded;
+        - otherwise a final receipt is replayed, and an unfinished one is finished: its same row is published again
+          only when it is in no folder (a row the relay leased or sent stays there), then recorded.
+        """
+
+        with exclusive_lock(self._outbox.lock):
+            row, state = self._receipt_row_state(project_id, sender, receipt)
+            if state in {"refused", "ignored"}:
+                self._remove_mail_idempotency(project_id, sender, key)
+                return None
+            if receipt.get("request_hash") != request_hash:
+                raise DomainError(
+                    "field_mail_idempotency_conflict",
+                    "The mail idempotency key was already used for different content.",
+                    status=409,
+                )
+            if receipt.get("admission") != "admitting" or not row:
+                return {k: v for k, v in receipt.items() if k not in {"row", "admission"}}
+            if not state:
+                self._outbox.write_pending(row)
+            return self._complete_remote_admission(
+                project_id, sender, key, row, str(receipt.get("request_hash") or ""),
+                str(receipt.get("message_id") or ""),
+            )
+
+    def _complete_remote_admission(
+        self, project_id: str, sender: str, key: str, row: Mapping[str, Any], request_hash: str, message_id: str
+    ) -> dict[str, Any]:
+        """What every admitted remote mail records once its row is in the outbox, whether first or resumed: the
+        operator-response record of an operator reply, the project event (under a stable id, so a resumed admission
+        does not repeat it), and last the final receipt, which marks the admission complete."""
+
+        mail = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+        recipient = str(mail.get("recipient") or "")
+        message_ref = str(mail.get("source_message_ref") or "")
+        if recipient in {"operator", "owner"} and mail.get("kind") == "reply" and mail.get("reply_to"):
+            # The settlement check reads this record; a resumed operator reply must leave it too.
+            self._write_operator_response(
+                sender,
+                str(mail["reply_to"]),
+                {
+                    "worker_name": sender,
+                    "message_ref": str(mail["reply_to"]),
+                    "correlation_id": str(mail.get("correlation_id") or ""),
+                    "outbox_id": str(row.get("outbox_id") or ""),
+                    "state": "queued",
+                    "created_at": str(row.get("created_at") or ""),
+                },
+            )
+        if project_id:
+            self._record_event_unlocked(
+                project_id,
+                event_id=f"mail-queued-{row.get('outbox_id')}",
+                kind="mail.queued_remote",
+                summary=f"{mail.get('kind')} from {sender} to {recipient} was queued for its host relay.",
+                actor=sender,
+                work_ref=str(mail.get("work_ref") or ""),
+                metadata={"message_ref": message_ref, "recipient": recipient},
+            )
+        result = {
+            "message_id": message_id,
+            "message_ref": message_ref,
+            "outbox_id": str(row.get("outbox_id") or ""),
+            "delivery_route": "remote",
+            "delivery_status": "queued",
+            "content_hash": str(row.get("content_hash") or ""),
+            "request_hash": request_hash,
+            "created_at": str(row.get("created_at") or ""),
+        }
+        self._write_mail_idempotency(project_id, sender, key, result)
+        return result
+
+    def mail_admission(self, project_id: str, *, sender: str, idempotency_key: str) -> dict[str, Any] | None:
+        """The receipt of mail this sender queued under ``idempotency_key``, or None (W1067: send each once)."""
+
+        clean_project = component(project_id, field="project_id") if str(project_id or "").strip() else ""
+        receipt = self._read_mail_idempotency(clean_project, sender, str(idempotency_key))
+        if not receipt or receipt.get("admission") == "admitting":
+            return None  # an unfinished admission: sending again finishes it with the same row
+        if self._receipt_row_state(clean_project, sender, receipt)[1] in {"refused", "ignored"}:
+            return None  # refused: settlement stopped before releasing the key; sending again is a new delivery
+        return {k: v for k, v in receipt.items() if k != "row"}
 
     def _write_mail_idempotency(
         self,
@@ -7834,16 +7972,6 @@ class SharedFieldStore:
             if not clean_project and requested_recipient not in {"operator", "owner"}
             else self.resolve_mail_recipient(clean_project, requested_recipient)
         )
-        if resolution["route"] != "remote" and not attachment_sources:
-            raise DomainError(
-                "field_mail_route_mismatch",
-                "The addressed worker belongs to this host; use the local route.",
-                status=409,
-                details={
-                    "recipient": resolution["worker_name"],
-                    "required_route": "local",
-                },
-            )
         clean_recipient = str(resolution["worker_name"])
         mail = {
             "kind": clean_kind,
@@ -7913,12 +8041,11 @@ class SharedFieldStore:
                 clean_project, clean_sender, key
             )
             if receipt:
-                if receipt.get("request_hash") != request_hash:
-                    raise DomainError(
-                        "field_mail_idempotency_conflict",
-                        "The mail idempotency key was already used for different content.",
-                        status=409,
-                    )
+                # Resolve the earlier send first: a row already refused or ignored releases the key, so this send is
+                # a new delivery; otherwise different content is a conflict; otherwise it is a replay (and an
+                # unfinished admission is finished first).
+                receipt = self._resolve_remote_receipt(clean_project, clean_sender, key, receipt, request_hash)
+            if receipt:
                 return {**receipt, "replayed": True}
             message_id = new_id("mail")
             message_created_at = utc_now()
@@ -7978,51 +8105,22 @@ class SharedFieldStore:
                 "state": "pending",
                 "created_at": message_created_at,
             }
-            self._outbox.write_pending(row)
-            if (
-                clean_recipient in {"operator", "owner"}
-                and mail["kind"] == "reply"
-                and mail["reply_to"]
-            ):
-                self._write_operator_response(
-                    clean_sender,
-                    mail["reply_to"],
-                    {
-                        "worker_name": clean_sender,
-                        "message_ref": mail["reply_to"],
-                        "correlation_id": mail["correlation_id"],
-                        "outbox_id": outbox_id,
-                        "state": "queued",
-                        "created_at": row["created_at"],
-                    },
+            # Admission is two writes, the outbox row and then the receipt. A stop between them let a retry mint
+            # a fresh source ref, which the board deduplicates separately (W1067 review of #1018). So the receipt
+            # is written first as "admitting" and holds the row: a retry republishes this same row, or finds it.
+            # All of it, from the admitting receipt to the final one, is under the outbox lock: a relay settlement
+            # releases a key under this lock, so a late release of an older row can neither run between them nor
+            # remove this delivery's admitting receipt (review of #1020 at 8bcbc6d3).
+            with exclusive_lock(self._outbox.lock):
+                self._write_mail_idempotency(
+                    clean_project, clean_sender, key,
+                    {"admission": "admitting", "message_id": message_id, "message_ref": message_ref,
+                     "outbox_id": outbox_id, "request_hash": request_hash, "created_at": message_created_at,
+                     "row": row},
                 )
-            result = {
-                "message_id": message_id,
-                "message_ref": message_ref,
-                "outbox_id": outbox_id,
-                "delivery_route": "remote",
-                "delivery_status": "queued",
-                "content_hash": row["content_hash"],
-                "request_hash": request_hash,
-                "created_at": message_created_at,
-            }
-            self._write_mail_idempotency(
-                clean_project, clean_sender, key, result
-            )
-            if clean_project:
-                self._record_event_unlocked(
-                    clean_project,
-                    kind="mail.queued_remote",
-                    summary=(
-                        f"{mail['kind']} from {clean_sender} to {clean_recipient} "
-                        "was queued for its host relay."
-                    ),
-                    actor=clean_sender,
-                    work_ref=mail["work_ref"],
-                    metadata={
-                        "message_ref": message_ref,
-                        "recipient": clean_recipient,
-                    },
+                self._outbox.write_pending(row)
+                result = self._complete_remote_admission(
+                    clean_project, clean_sender, key, row, request_hash, message_id
                 )
             advisory = self._body_advisory(str(mail.get("body") or ""))
             return {
@@ -9336,6 +9434,34 @@ class SharedFieldStore:
             ):
                 root = worker_root
                 mail_project = ""
+        if not (root / "leased" / name).exists():
+            # W1098: an agent in several projects settles a message where it lives. Without a project the
+            # attended projects' mailboxes are searched; a project named that is not where the lease lives
+            # is refused, never settled for the named project.
+            try:
+                attended = self.read_worker(clean_worker).get("attended_project_refs") or []
+            except DomainError:
+                attended = []
+            for ref in sorted(str(item) for item in attended if str(item or "").strip()):
+                other = ref[len("work:project:"):] if ref.startswith("work:project:") else ref
+                if not other or other == clean_project:
+                    continue
+                candidate = self._mail_root(other, clean_worker)
+                if not (candidate / "leased" / name).exists():
+                    continue
+                if clean_project:
+                    _LOGGER.warning("mail settle refused worker=%s message=%s code=field_mail_project_mismatch "
+                                   "named=%s lives_in=%s", clean_worker, parsed.object_id, clean_project, other)
+                    raise DomainError(
+                        "field_mail_project_mismatch",
+                        f"This message belongs to work:project:{other}, not work:project:{clean_project}: settle "
+                        "it without --project-ref, or name its own project.",
+                        status=409,
+                        details={"message_ref": message_ref, "project_ref": f"work:project:{clean_project}",
+                                 "message_project_ref": f"work:project:{other}"},
+                    )
+                root, mail_project = candidate, other
+                break
         source = root / "leased" / name
         with exclusive_lock(root / ".mail.lock"):
             # The terminal row is committed before publishing the outbox. Retry
@@ -9464,8 +9590,12 @@ class SharedFieldStore:
         payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
         command_ref = str(payload.get("command_ref") or "")
         if command_ref and outcome != "obsolete":
+            # W1098: the board settlement goes under the project the message lives in (that project's Card),
+            # never the one the settle command named.
+            _LOGGER.info("mail settle control worker=%s message=%s project=%s", clean_worker, parsed.object_id,
+                        mail_project or "-")
             settlement = self.enqueue_control_settlement(
-                clean_project,
+                mail_project,
                 worker_name=clean_worker,
                 command_ref=command_ref,
                 message_ref=str(row.get("message_ref") or ""),
@@ -10145,6 +10275,9 @@ class SharedFieldStore:
                     "host_kind": str(member.get("host_kind") or ""),
                     "pool_status": str(member.get("pool_status") or ""),
                     "presence": str(member.get("presence") or ""),
+                    **({"model_presence": member["model_presence"]} if member.get("model_presence") in (
+                        "online", "absent", "detached", "unknown"
+                    ) else {}),
                     # W26 line 7: a teammate's usage limit as its runtime
                     # last reported it; empty means not reported.
                     "limit_state": _team_limit_state(member.get("limit_state")),
@@ -10153,6 +10286,10 @@ class SharedFieldStore:
                     # their source and observation time for compact reads.
                     "runtime_model": runtime_model,
                     "runtime_account": runtime_account,
+                    # W1070: how many other projects the teammate attends. The board
+                    # sends the same count to every viewer and never names them, so
+                    # it can live in this shared team record.
+                    "other_project_count": _team_other_project_count(member.get("other_project_count")),
                     # W330: the teammate's own line about itself; empty when none.
                     "info_text": str(member.get("info_text") or ""),
                     "info_set_at": str(member.get("info_set_at") or "")[:64],
@@ -10181,7 +10318,8 @@ class SharedFieldStore:
             atomic_write_json(path, record)
             return record
 
-    PROJECT_REPOSITORY_ROLES = frozenset({"work", "journal", "artifact"})
+    # W1067: experiment-results is where the knowledge package commits its experiments.
+    PROJECT_REPOSITORY_ROLES = frozenset({"work", "journal", "artifact", "experiment-results"})
 
     def sync_project_repositories(
         self,
@@ -10194,8 +10332,8 @@ class SharedFieldStore:
         """Store the project's repository list as the board last declared it (W304 finding 39).
 
         The board's project card declares the repositories an agent works in,
-        each `{alias, url, role, branch?, path?}` with role work, journal or
-        artifact, under one revision. The agent sets up its workspace from
+        each `{alias, url, role, branch?, path?}` with role work, journal,
+        artifact or experiment-results, under one revision. The agent sets up its workspace from
         this list. A revision this host already holds is not written again.
 
         W368: the preset also carries the email every agent commits with
@@ -10411,6 +10549,52 @@ class SharedFieldStore:
             atomic_write_json(path, record)
             return True
 
+    def sync_project_knowledge(self, project_id: str, *, knowledge: Any, revision: int) -> bool:
+        """Keep the card's knowledge package section as the board last sent it (W1062, W1063).
+
+        One location (``git:<repo-alias>/<path>`` or ``host:<host-id>:<path>``)
+        and one release, kept by ``knowledge_revision`` like the files list:
+        an older or equal revision never replaces a newer one. The board
+        checks the syntax; pb checks a host id against the project's hosts
+        index when it reads the section (``knowledge_location``).
+        """
+
+        clean_id = component(project_id, field="project_id")
+        path = self._project_dir(clean_id) / "knowledge.json"
+        section = knowledge if isinstance(knowledge, Mapping) else {}
+        stored = read_json(path, required=False) or {}
+        if stored and int(revision) <= int(stored.get("knowledge_revision") or 0):
+            return False
+        with exclusive_lock(self._project_lock(clean_id)):
+            self.read_project(clean_id)
+            current = read_json(path, required=False) or {}
+            if current and int(revision) <= int(current.get("knowledge_revision") or 0):
+                return False
+            atomic_write_json(
+                path,
+                {
+                    "location": str(section.get("location") or "").strip()[:512],
+                    "release": str(section.get("release") or "").strip()[:64],
+                    # W1064: the host where the project's knowledge keeper operates the package.
+                    "keeper_host": str(section.get("keeper_host") or "").strip()[:64],
+                    "knowledge_revision": int(revision),
+                    "updated_at": utc_now(),
+                },
+            )
+            return True
+
+    def read_project_knowledge(self, project_id: str) -> dict[str, Any]:
+        """The kept section; ``known`` is False until a board that sends it answered."""
+
+        record = read_json(self._project_dir(component(project_id, field="project_id")) / "knowledge.json", required=False) or {}
+        return {
+            "known": bool(record),
+            "location": str(record.get("location") or ""),
+            "release": str(record.get("release") or ""),
+            "keeper_host": str(record.get("keeper_host") or ""),
+            "knowledge_revision": int(record.get("knowledge_revision") or 0),
+        }
+
     def _project_files_access_path(self, clean_id: str, worker_name: str) -> Path:
         return (
             self._project_dir(clean_id)
@@ -10602,7 +10786,7 @@ class SharedFieldStore:
     ) -> dict[str, Any] | None:
         """Keep the optional roles the board carries, as the board said (W517).
 
-        Per role: its state, holder, the holder's availability, its revision
+        Per role: its state, holder(s), stored host bindings, availability, revision
         and its pending hand-overs (count, oldest, overdue). A heartbeat
         answered earlier never replaces a role at a later revision.
         """
@@ -10615,6 +10799,7 @@ class SharedFieldStore:
             holder = value.get("holder") if isinstance(value.get("holder"), Mapping) else None
             pending = value.get("pending_handovers")
             pending = pending if isinstance(pending, Mapping) else {}
+            holders = value.get("holders") if isinstance(value.get("holders"), list) else []
             return {
                 "state": str(value.get("state") or ""),
                 "address": str(value.get("address") or ""),
@@ -10634,6 +10819,19 @@ class SharedFieldStore:
                     "oldest_at": str(pending.get("oldest_at") or ""),
                     "overdue": bool(pending.get("overdue")),
                 },
+                **({"holders": [
+                    {
+                        "worker_name": str(member.get("worker_name") or "").lower(),
+                        "worker_alias": str(member.get("worker_alias") or ""),
+                        "host_id": str(member.get("host_id") or ""),
+                        "current_host_id": str(member.get("current_host_id") or ""),
+                        "host_label": str(member.get("host_label") or ""),
+                        "online": bool(member.get("online")),
+                        "unavailable_reason": str(member.get("unavailable_reason") or ""),
+                        **({"eligible": bool(member["eligible"])} if "eligible" in member else {}),
+                    }
+                    for member in holders if isinstance(member, Mapping) and member.get("worker_name")
+                ]} if "holders" in value else {}),
             }
 
         incoming = {
@@ -11407,7 +11605,34 @@ class SharedFieldStore:
         *,
         worker_name: str,
         entry: Mapping[str, Any],
+        mode: str = "index",
+        precondition: Mapping[str, Any] | None = None,
+        target_commit: str = "",
+        operation_id: str = "",
     ) -> dict[str, Any]:
+        """Record, or deliberately advance, the local receipt of one journal entry.
+
+        Without ``mode="update"`` a receipt is immutable, as before: identical
+        content replays it and different content is refused. W1031 adds a
+        compare-and-advance under the same project lock. ``precondition`` is
+        ``{"kind": "absent"}`` (no receipt may exist yet; a fresh host or a wiped
+        cache materializes it) or ``{"kind": "hash", "previous_content_hash": h}``
+        (the receipt must still hold ``h``, and its commit when named), or
+        ``{"kind": "chain", "earlier": [...]}`` (the receipt must be at a version
+        published before the target). An update whose precondition no longer
+        holds is refused ``journal_update_stale``, so an older operation can never
+        overwrite a newer receipt. The local operations list records what this
+        host did and is labelled local; the durable content history is Git's.
+        """
+        clean_mode = str(mode or "index").strip().lower()
+        if clean_mode not in {"index", "update", "materialize"}:
+            raise DomainError("field_journal_mode_invalid", "mode is index, update or materialize.",
+                              details={"mode": clean_mode})
+        clean_precondition = dict(precondition or {})
+        precondition_kind = str(clean_precondition.get("kind") or "")
+        if precondition_kind not in {"", "absent", "hash", "chain"}:
+            raise DomainError("field_journal_precondition_invalid", "precondition is absent or hash.",
+                              details={"kind": precondition_kind})
         clean_project = (
             component(project_id, field="project_id")
             if str(project_id or "").strip()
@@ -11479,6 +11704,16 @@ class SharedFieldStore:
                 required=True,
             ),
             "created_at": str(entry.get("recorded_at") or utc_now()),
+            "commit": str(target_commit or ""),
+        }
+        local_operation = {
+            "operation_id": str(operation_id or ""),
+            "mode": clean_mode,
+            "content_hash": row["content_hash"],
+            "commit": row["commit"],
+            "worker_name": clean_worker,
+            "at": utc_now(),
+            "scope": "local",
         }
         with exclusive_lock(self._project_lock(clean_project)):
             existing = self._journal_receipts().read(
@@ -11486,23 +11721,111 @@ class SharedFieldStore:
                 parsed_entry.object_id,
             )
             if existing:
-                identity = {
+                fixed = {
                     "entry_ref": row["entry_ref"],
                     "project_ref": row["project_ref"],
                     "repository_journal_ref": row["repository_journal_ref"],
-                    "content_hash": row["content_hash"],
                 }
-                if not _contains_identity(existing, identity):
+                identity = {**fixed, "content_hash": row["content_hash"]}
+                existing_commit = str(existing.get("commit") or "")
+                if _contains_identity(existing, identity):
+                    # Same bytes. A replay only when the commit matches too (or the
+                    # caller names none); equal bytes at another commit are another
+                    # version (pb-knowledge, slice 2 R3).
+                    if not row["commit"] or existing_commit == row["commit"]:
+                        return dict(existing)
+                    if existing_commit and not receipt_precondition_allows(existing, clean_precondition):
+                        if clean_mode == "update" or precondition_kind == "chain":
+                            raise DomainError(
+                                "journal_update_stale",
+                                "The receipt is at another version of this entry than this operation expects.",
+                                status=409,
+                                details={
+                                    "entry_ref": row["entry_ref"],
+                                    "recorded_commit": existing_commit,
+                                    "target_commit": row["commit"],
+                                },
+                            )
+                        return dict(existing)  # an old-style caller: unchanged replay
+                    # Advance the commit only (a receipt written before W1031 is
+                    # stamped explicitly; a newer publication of equal bytes moves on).
+                    stamp = dict(existing)
+                    stamp["commit"] = row["commit"]
+                    operation = {**local_operation,
+                                 "mode": clean_mode if existing_commit else "materialize"}
+                    stamp["local_operations"] = [
+                        *list(existing.get("local_operations") or [])[-99:], operation]
+                    self._journal_receipts().write(clean_project, parsed_entry.object_id, stamp)
+                    return stamp
+                previous = str(clean_precondition.get("previous_content_hash") or "")
+                if (
+                    clean_mode != "update"
+                    or not _contains_identity(existing, fixed)
+                ):
                     raise DomainError(
                         "field_journal_receipt_conflict",
-                        "This journal identity already records different content.",
+                        "This journal identity already records different content. "
+                        "For an amended entry, rerun journal-index with --update; for a "
+                        "real replacement, create a new entry_ref that supersedes it.",
                         status=409,
                         details={
                             "entry_ref": row["entry_ref"],
                             "repository_journal_ref": row["repository_journal_ref"],
                         },
                     )
-                return dict(existing)
+                if not receipt_precondition_allows(existing, clean_precondition):
+                    raise DomainError(
+                        "journal_update_stale",
+                        "The receipt changed since this update was prepared.",
+                        status=409,
+                        details={
+                            "entry_ref": row["entry_ref"],
+                            "expected_previous_content_hash": previous,
+                            "recorded_content_hash": str(existing.get("content_hash") or ""),
+                            "target_content_hash": row["content_hash"],
+                        },
+                    )
+                operations = list(existing.get("local_operations") or [])[-99:]
+                row["created_at"] = str(existing.get("created_at") or row["created_at"])
+                row["local_operations"] = [*operations, local_operation]
+                event_suffix = f"{row['entry_ref']}\n{row['content_hash']}\n{row['commit']}"
+                event_id = (
+                    "journal-updated-"
+                    + hashlib.sha256(event_suffix.encode("utf-8")).hexdigest()[:24]
+                )
+                event = self._record_event_unlocked(
+                    clean_project,
+                    event_id=event_id,
+                    kind="journal.updated",
+                    summary=f"{clean_worker} deliberately updated a work journal entry.",
+                    actor=clean_worker,
+                    work_ref=row["work_ref"],
+                    metadata={
+                        "entry_ref": row["entry_ref"],
+                        "content_hash": row["content_hash"],
+                        "previous_content_hash": previous,
+                        "commit": row["commit"],
+                        "repository_journal_ref": row["repository_journal_ref"],
+                    },
+                )
+                row["event_ref"] = str(event.get("event_ref") or "")
+                self._journal_receipts().write(clean_project, parsed_entry.object_id, row)
+                return row
+            if precondition_kind == "hash":
+                raise DomainError(
+                    "journal_update_stale",
+                    "This update expected a receipt that is no longer on this host.",
+                    status=409,
+                    details={
+                        "entry_ref": row["entry_ref"],
+                        "expected_previous_content_hash": str(
+                            clean_precondition.get("previous_content_hash") or ""
+                        ),
+                        "recorded_content_hash": "",
+                        "target_content_hash": row["content_hash"],
+                    },
+                )
+            row["local_operations"] = [local_operation]
             event_id = (
                 "journal-indexed-"
                 + hashlib.sha256(row["entry_ref"].encode("utf-8")).hexdigest()[:24]
@@ -13461,11 +13784,7 @@ class SharedFieldStore:
             "reply_to": str(payload.get("reply_to") or ""),
             "idempotency_key": replay_key,
         }
-        if resolution["route"] == "local":
-            replay = (self.enqueue_remote_mail(**common, attachments=attachments)
-                      if attachments else self.send_mail(**common))
-        else:
-            replay = self.enqueue_remote_mail(**common, attachments=attachments)
+        replay = self.enqueue_remote_mail(**common, attachments=attachments)
 
         with exclusive_lock(root / ".outbox.lock"):
             found = self._outbox.find(clean_id, worker_name=clean_worker)
@@ -13518,6 +13837,8 @@ class SharedFieldStore:
                 lease = row.get("lease") if isinstance(row.get("lease"), Mapping) else {}
                 expires_at = str(lease.get("expires_at") or "")
                 if not expires_at or parse_utc(expires_at) <= now_dt:
+                    if self._drop_settled_copy(path, row):
+                        continue  # W1087: settled already; the copy left by a stop inside settlement goes
                     row.update(state="pending", updated_at=utc_now())
                     row.pop("lease", None)
                     outbox.move_in_flight(path, row, "pending")
@@ -13552,6 +13873,8 @@ class SharedFieldStore:
                 next_attempt_at = str(candidate.get("next_attempt_at") or "")
                 if next_attempt_at and parse_utc(next_attempt_at) > now_dt:
                     continue
+                if self._drop_settled_copy(source, candidate):
+                    continue  # W1087: a row with a settled record is never sent again
                 destination = outbox.in_flight_path(candidate, "leased")
                 destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 try:
@@ -13567,6 +13890,32 @@ class SharedFieldStore:
                 atomic_write_json(destination, row)
                 claimed.append(row)
         return claimed
+
+    def _drop_settled_copy(self, path: Path, row: Mapping[str, Any]) -> bool:
+        """W1087: whether this in-flight row already has a settled record, removing the in-flight copy if so.
+
+        Settlement writes the settled record (``sent``, ``ignored``, ``refused``) before it removes the in-flight
+        copy, so a stop between the two leaves both. Recovering, claiming, releasing or retrying that copy would put
+        an already-settled row back on the wire: a sent row would be sent again, a refused one could release the key
+        of a newer delivery. The settled record is the outcome; the copy is removed instead. A bounded lookup by
+        the row's id; the caller holds the outbox lock.
+        """
+
+        outbox_id = str(row.get("outbox_id") or "")
+        if not outbox_id:
+            return False
+        settled = self._outbox.find_settled(
+            outbox_id, worker_name=str(row.get("worker_name") or ""), project_ref=str(row.get("project_ref") or ""),
+            row=row,
+        )
+        if settled is None:
+            return False
+        try:
+            Path(path).unlink()
+        except FileNotFoundError:
+            pass
+        _LOGGER.info("Problem Board outbox stale in-flight copy removed outbox_id=%s settled=%s", outbox_id, settled[1])
+        return True
 
     def release_outbox_claims(
         self,
@@ -13597,6 +13946,8 @@ class SharedFieldStore:
                 lease = row.get("lease") if isinstance(row.get("lease"), Mapping) else {}
                 if str(lease.get("relay_id") or "") != str(relay_id):
                     continue
+                if self._drop_settled_copy(source, row):
+                    continue  # W1087: settled already; nothing to release back
                 row.update(state="pending", updated_at=utc_now())
                 row.pop("lease", None)
                 self._outbox.move_in_flight(source, row, "pending")
@@ -13634,6 +13985,8 @@ class SharedFieldStore:
                 OUTBOX_RETRY_BASE_SECONDS * (2 ** min(retry_count - 1, 8)),
                 OUTBOX_RETRY_MAX_SECONDS,
             )
+            if self._drop_settled_copy(source, row):
+                return {**row, "state": "settled", "settled_elsewhere": True}  # W1087: never back to pending
             row.update(
                 state="pending",
                 retry_count=retry_count,
@@ -13736,9 +14089,15 @@ class SharedFieldStore:
             if key and worker_name:
                 try:
                     project_id = parse_ref(project_ref).object_id if project_ref else ""
-                    self._remove_mail_idempotency(
-                        project_id, worker_name, key
-                    )
+                    # Only this row's receipt: after a refusal the key may already name a newer delivery, and an old
+                    # row's late settlement must never release that one (review of app-ecosystem#1020).
+                    receipt = self._read_mail_idempotency(project_id, worker_name, key)
+                    named = str((receipt or {}).get("outbox_id") or ((receipt or {}).get("row") or {}).get("outbox_id") or "")
+                    # No receipt: nothing to release. A receipt naming no row (an old one) is this row's.
+                    if receipt and (not named or named == str(row.get("outbox_id") or "")):
+                        self._remove_mail_idempotency(
+                            project_id, worker_name, key
+                        )
                 except DomainError:
                     pass
             return

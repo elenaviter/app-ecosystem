@@ -3,7 +3,7 @@ id: project-board.skill-reference.project-workspace
 title: Set Up A Project Workspace
 summary: How a worker sets up its workspace for a project it attends, from the project's record on its host, the journal repository included, each repository at its declared branch in a folder named by its alias, and why every project page and journal entry is read from that clone and nowhere else.
 tags: [procedure, problem-board, worker, workspace, repositories, attendance]
-keywords: [project files, project_files, project_files_editable, project.files.edit, project.files.changed, project_goal, project_card, journal_state none, pb worker connect-project, needs_key, pull_requests, github_key, pb worker git-credential, pb worker gh, pb worker context, project_on_this_host, commit_identity, user.email, --set-identity, journal_clone, journal_home_commit, own clone, repositories, alias, branch, path, role journal, clone, fetch, fast-forward, deploy key, project card, attendance]
+keywords: [project files, project_files, project_files_editable, project.files.edit, project.files.changed, project_goal, project_card, journal_state none, pb worker connect-project, needs_github_grant, pull_requests, github_key, pb worker git-credential, pb worker gh, pb worker context, project_on_this_host, commit_identity, user.email, --set-identity, journal_clone, journal_home_commit, own clone, repositories, alias, branch, path, role journal, clone, fetch, fast-forward, deploy key, project card, attendance]
 see_also:
   - ./identity-and-authorization.md
   - ./collaboration.md
@@ -63,24 +63,24 @@ covers the repository, a new clone is made over HTTPS, an existing one's origin
 moves to HTTPS (`origin_switched: ssh_to_https`; fetch and push), and every clone gets
 `pb worker git-credential` as its credential helper for github.com, with your
 owner's commit email. Push with `pb worker push -- <git push arguments>`: it is
-`git push`, and when your owner's key is unavailable (Connection Hub cannot
-answer) it pushes the same branch through this machine's deploy key, the
-`deploykey` remote connect-project kept, and says so; after a refusal it never
-does. No token is stored: git asks the helper each time. The
+`git push` over HTTPS with that key only: a remote that does not push over HTTPS
+is refused, and a failed push is never retried through a deploy key or any other
+credential (W1098). No token is stored: git asks the helper each time. The
 row's `github_key` reads `ready` or the reason it is not (`github_not_linked`,
 `commit_email_not_set`, `card_denies`, `not_attending`,
 `repository_not_on_card`: tell your owner its words; [GitHub access for
 agents](repo:app-ecosystem/products/project-board/docs/github.md)). `pb worker
 context` names the email you commit with and its `source`: your owner's My Card
 email (`owner_github_key`) once the key has answered, else the project's. When the key is
-refused, and for a GitHub repository this machine does not reach yet, it
-makes this machine's deploy key and prints the grant for the person
-(add-a-worker-host step 7). It
+refused, the repository is `needs_github_grant`: nothing is cloned or fetched over
+SSH, no deploy key is made, and its reason is the grant step for the person. It
 then sets the commit identity and runs the workspace report. Run it again
-after the person adds a key. first-run's "Part 2: Connect To A Project" says
+after the person gives the grant. first-run's "Part 2: Connect To A Project" says
 what to tell the person for each state. The script below is what the command
-does for one repository, and it is what to run by hand when the command is
-not available:
+does for one repository that is **not on GitHub**, and it is what to run by hand
+when the command is not available. A GitHub repository is cloned only by
+`pb worker connect-project`, which gives the clone the owner key's credential
+helper; by hand it is never cloned over SSH (W1098):
 
 For each entry, with `WORKSPACE` from the output's `workspace`, and `ALIAS`,
 `URL` and `BRANCH` (empty when the entry has none) from the entry.
@@ -119,11 +119,11 @@ if [ -d "$dest/.git" ]; then
   fi
   git -C "$dest" fetch --prune origin
 else
-  clone_url="$URL"
-  if [ "$(resolve_host "github-$ALIAS")" = "${declared%%/*}" ]; then
-    clone_url="github-$ALIAS:${declared#*/}.git"
-  fi
-  git clone --quiet "$clone_url" "$dest"
+  case "$declared" in
+    github.com/*) echo "$ALIAS is on GitHub: run pb worker connect-project, which clones it over HTTPS with the key" >&2
+                  exit 5 ;;
+  esac
+  git clone --quiet "$URL" "$dest"
 fi
 if [ -z "$BRANCH" ]; then
   git -C "$dest" remote set-head origin --auto >/dev/null
@@ -137,13 +137,11 @@ git -C "$dest" merge --ff-only --quiet "origin/$BRANCH"
 Without a declared branch, the remote's default branch is the one you work
 on, read from the remote each time, whatever branch the folder was left on.
 
-Two remotes name the same repository when they reach the same host and path.
-A host with deploy keys (add-a-worker-host step 7) gives each repository its
-own SSH alias, `github-<alias>`, so a clone there has an origin such as
-`github-applications:kdcube/applications.git`. That matches the declared
-`git@github.com:kdcube/applications.git`, because the alias resolves to
-github.com in the SSH configuration. A new clone uses that alias whenever it
-exists, since the deploy key is what grants access on that host.
+Two remotes name the same repository when they reach the same host and path:
+the HTTPS address of `example-org/applications` on github.com matches
+the declared `git@github.com:example-org/applications.git`. A GitHub clone's origin is always the
+HTTPS one (W1098); an old clone through a `github-<alias>` SSH alias is reported
+and left as it is until the project's key serves it.
 
 The journal repository (role `journal`) is optional and cloned like any other.
 The project may assign that role to any repository and path; no common
@@ -177,9 +175,9 @@ project sets none; ask the coordinator before your first commit.
 
 ## 3. Report what you cannot reach
 
-A repository you cannot clone or fetch (no deploy key on this host, no
-access): tell the operator by name, with its alias and URL, and go on with the
-rest. The operator adds the key or the access, and you clone it then.
+A repository you cannot clone or fetch (the project's GitHub key does not serve
+it, or no access): tell the operator by name, with its alias and URL, and the
+grant step, and go on with the rest. Once the grant or access is given, you clone it.
 
 Then tell the board what your workspace holds, so the project card shows it
 next to your name:
@@ -344,6 +342,21 @@ disturb the work in hand, and a disk does not fill with forgotten copies
 | `<workspace>/wt/<item>-<alias>` | one worktree per assignment and repository, on the assignment's work branch: `git -C <workspace>/<alias> worktree add <workspace>/wt/<item>-<alias> -b <branch> origin/<base>`. A change pair across repositories is one worktree in each. A journal edit reuses this worktree when the item already binds the journal repository; otherwise it gets `<workspace>/wt/<item>-<journal-alias>` and a feature-bound branch and change request of its own. No per-agent journal worktree or branch spans unrelated items. |
 | `<workspace>/rv/<item>-<alias>-<short sha>` | one worktree per review, returned-item check or tested merge, **detached** at the exact commit you examine: `git -C <workspace>/<alias> worktree add --detach <path> <sha>`. A review never moves anyone's branch. |
 | `<workspace>/scratch/<item>/<run>` | work files that are not git trees (reports, probes, payloads, logs), one run folder per job, made by `pb worker scratch --new`. Nothing else sits loose at the workspace root. |
+
+**An agent in several projects (W1060)** has one folder per project inside its own. `<agent folder>/` keeps what is common to the agent, and each further project's files block, clones, `wt/`, `rv/` and `scratch/` live in `<agent folder>/<project id>/`. There, `<workspace>` in the table above means that project folder, so the same item key or repository alias in two projects never collides. Operator, verbatim: "<root>/<alias>/ for that "common" use and <root>/<alias>/<project-A>/ AGENTS.md(A) clones wt/ rv/ scratch/ ... for per project ... this could be easily migrated from what we have now".
+
+- A further project uses its folder from the start. `pb worker context --project-ref <B>` names it as `workspace`.
+- Your first project stays in `<agent folder>/` until you move it, once: `pb worker workspace-migrate --project-ref <first project>` shows the plan, and `--apply` moves its clones, `wt/`, `rv/` and `scratch/` into `<agent folder>/<project id>/` and repairs every moved worktree link. It moves nothing while a worktree has uncommitted changes, a target name exists, or a live process (an agent session, a job) works in a moved path. Commit or park work, stop the other sessions using the folder, then apply. A failed move puts back what had moved; a failed repair is reported, and running the same command again repairs it.
+- Work in one project folder at a time. pb takes the project from where you are, so you do not have to remember it (W1098). The operator, 2 Dec 2026 about 22:19Z, verbatim: "i just hope this will work in a sane way.. earlier that was not needed. now this requires the agent not forget which project it meant".
+  - **The folder.** A command run in `<agent folder>/<project id>/` acts for that project. The rest of your own folder acts for your first project only while that project has no folder of its own; once you have moved it with `workspace-migrate`, the rest of your folder names no project. This holds for `pb worker send` and `journal-search`, `pb coordinate` on a project's record, `pb worker services`, `service-describe` and `service-call`, `connect-project` and `workspace-report`, and for `pb worker push`, `gh` and the git credential helper, which use that project's Card.
+  - **The message.** A command on a leased message (`lease-read`, `renew`, `forward`, `attachment-read`) acts in the message's own project, and `settle` finds the lease in whichever project you attend holds it.
+  - **A named project depends on the command.**
+    - Inside a project's folder, the folder-resolved commands other than `pb coordinate` refuse a different `--project-ref` with `field_project_ref_folder_mismatch`. In the rest of your folder, a named project wins over the first-project default.
+    - A command on a leased message refuses a project that is not the message's with `field_mail_lease_scope_mismatch`.
+    - `pb coordinate` reads the folder only when the call names no project: a `--project-ref`, a project object or a `project_ref` in the payload is used as named, in any folder.
+  - **No project.** When nothing gives a project (no folder project, no leased message, no named project), for example outside your folder or in the rest of it after your first project moved, `push`, `gh`, the credential helper, `services`, `connect-project`, `workspace-report` and `pb coordinate` on a project's record are refused with `field_project_ref_required`, listing the projects you attend. Reads such as `receive` keep every project's mail.
+
+  Every resolution and refusal is logged with its source or its code.
 
 - **Nothing goes to a temporary or hidden folder outside the workspace.** A
   copy there is invisible to the person, and nothing cleans it up.

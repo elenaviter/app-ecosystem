@@ -1680,6 +1680,11 @@ async def _finish_published(store: Any, marker: dict[str, Any], run_effect: Any)
         except OSError as exc:
             raise CardStorageError("card_version_marker_cleanup_failed") from exc
     await _release_card_version_bases(store, marker)
+    if marker.get("stage_evidence") is not None:
+        # Bound transaction identity is keyed by txn even after its current Card advances. Keep a
+        # compact terminal marker; effects are already durable and must not be replayed as a new Save.
+        await _write_card_version_marker(store, {**marker, "effects": [], "effect_outcomes": {}})
+        return
     try:
         await store.delete_marker_document(card_version_txn_id(marker["txn"]))
     except OSError as exc:
@@ -1853,7 +1858,8 @@ async def _check_reads(store: Any, read_links: Any) -> None:
 async def card_version_stage(store: Any, *, txn: str, request_digest: str, catalog: Any,
                              members: Any, effects: Any = (), now: datetime, request_id: str = "",
                              actor: Any = None, prepare: Any = None, binding: Any = None,
-                             active_catalog: Any = None, reads: Any = ()) -> list[dict[str, Any]]:
+                             active_catalog: Any = None, reads: Any = (),
+                             stage_evidence: Any = None, before_admission: Any = None) -> list[dict[str, Any]]:
     """STAGE: write each member's next version (not yet final) and the txn marker `staged`.
 
     ``members`` are ``(subject_hash, access_id, base_version, candidate)``: ``base_version`` is the
@@ -1962,6 +1968,12 @@ async def card_version_stage(store: Any, *, txn: str, request_digest: str, catal
               "request_id": request_id, "actor": actor, "binding": binding, "at": now.isoformat(), "catalog": catalog,
               "members": checked, "reads": read_links,
               "effects": [dict(effect) for effect in effects], "effect_outcomes": {}}
+    if stage_evidence is not None:
+        marker["stage_evidence"] = dict(stage_evidence)
+    if before_admission is not None:
+        # Read/catalog/base validation above awaited owner I/O. Expiry is checked at first durable
+        # admission, not merely before those reads. Exact marker replays returned earlier.
+        await before_admission()
     await _write_card_version_marker(store, marker)
     await _reserve_card_version_bases(store, marker)
     if prepare is not None:
@@ -1989,6 +2001,8 @@ async def _write_staged_versions(store: Any, marker: Mapping[str, Any], candidat
                   # v6.3 item 7: the link to the version this one replaced, so a compensation can restore it
                   # by name (no listing). None for a Card created on an absent id.
                   "base": m.get("observed_revision_name")}
+        if marker.get("stage_evidence") is not None:
+            record["stage_evidence"] = marker["stage_evidence"]
         # D2: who and when are fields of the version record ("each card version -> one record").
         pointer = await store.write_revision(subject_hash=m["subject_hash"], authority=candidate, updated_at=now,
                                              record=record, txn=marker["txn"])
@@ -2019,7 +2033,8 @@ async def _release_and_forget(store: Any, marker: Mapping[str, Any], *, release:
     for folder in sorted(folders):  # Spark App F3: the deletions are durable before the marker goes
         _fsync_directory(folder)
     await _release_card_version_bases(store, marker)
-    if KEEP_ROLLBACK_MARKER:
+    if KEEP_ROLLBACK_MARKER or marker.get("stage_evidence") is not None:
+        # A bound Save keeps its terminal identity: expiry never permits a late duplicate stage.
         await _write_card_version_marker(store, {**marker, "state": "rolled_back"})
         return
     try:
@@ -2153,6 +2168,10 @@ async def card_version_outcome(store: Any, *, txn: str, binding: Any = None, lin
     if marker is not None:
         _require_binding(marker, binding)
         state = marker["state"]
+        if state == "rolled_back":
+            # The internal terminal identity survives for bound late-call refusal. V1 OUTCOME keeps
+            # its established no-transaction receipt and never exposes deleted version links.
+            return {"state": "unknown_txn", "members": []}
         if state == "published" and not card_version_effects_complete(marker):
             # W756: PB must never infer Saved from moved pointers alone.
             # The existing signed refusal needs no new wire field or SDK schema.

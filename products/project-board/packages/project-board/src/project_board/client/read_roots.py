@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
+from .github_key import repository_name
 from .io import atomic_write_json, exclusive_lock, parse_utc, read_json
 
 
@@ -137,6 +138,13 @@ def _advance_one(alias: str, read_root: Path, read_ref: str) -> tuple[str, str]:
     remote, branch = split_read_ref(read_ref)
     if not remote or not branch:
         return "failed", f"read_ref {read_ref!r} is not <remote>/<branch>"
+    code, url = git(read_root, "remote", "get-url", remote, timeout=timeout)
+    if code == 0 and repository_name(url.strip()) and not url.strip().startswith("https://"):
+        # W1098 (the operator, 2 Dec 2026: "ohh yes remove that backdoor"; coordinator, reads included): a GitHub
+        # remote on SSH would be read with this machine's deploy key; it is skipped until the key serves it.
+        logger.warning("read root refused step=read_root code=needs_github_grant alias=%s remote=%s", alias, remote)
+        return "failed", (f"needs_github_grant: {remote} is a GitHub remote on SSH; run pb worker connect-project "
+                          "to move it to HTTPS once this project's GitHub key serves it")
     code, output = git(read_root, "fetch", "--quiet", remote, branch, timeout=timeout)
     if code != 0:
         return "failed", f"fetch {remote} {branch} failed: {output}"

@@ -19,15 +19,17 @@ import json
 import re
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Sequence
 
 from ..contract.errors import DomainError
 from ..contract.plan_nodes import parse_plan_node_ref
 from ..contract.refs import REFERENCE_STATE_VERSION_RE, parse_ref
 from .io import atomic_write_text, content_hash
+from .journal_layout import JournalLayout, journal_layout
 from .journals import _frontmatter
 
+PLAN_ROOT = "plan"
 PLAN_DOCUMENT = "plan/index.md"
 PLAN_DATA = "plan/index.json"
 PLAN_NODE_ROOT = "plan/nodes"
@@ -42,6 +44,32 @@ WORK_REF_CONTINUATION = r"A-Za-z0-9_:-"
 SUMMARY_SCHEMA = "problem-board.plan-summary-export.v1"
 FULL_SCHEMA = "problem-board.plan-index.v2"
 CLOSED_STATUSES = frozenset({"done", "cancelled", "canceled"})
+
+
+def _home_layout(journal_home: Path, repository: Path | None = None) -> JournalLayout:
+    """The journal home's layout, decided by its path inside its Git repository.
+
+    A home outside any repository has the classic layout.
+    """
+
+    if repository is None:
+        try:
+            repository = _repository_root(journal_home)
+        except DomainError:
+            return journal_layout(journal_home, "")
+    return journal_layout(journal_home, _repo_relative(repository, journal_home))
+
+
+def _plan_path(layout: JournalLayout, relative: str) -> Path:
+    """A plan export file named by its export path (``plan/...``), in the home's plan folder."""
+
+    return layout.plan / PurePosixPath(relative).relative_to(PLAN_ROOT)
+
+
+def _export_relative(layout: JournalLayout, path: Path) -> str:
+    """The export path (``plan/...``) of a file in the home's plan folder."""
+
+    return (PurePosixPath(PLAN_ROOT) / path.relative_to(layout.plan).as_posix()).as_posix()
 
 
 def _rows(index: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -282,7 +310,8 @@ def read_plan_export(
     """
 
     root = Path(journal_home).expanduser().resolve()
-    data_path = root / PLAN_DATA
+    layout = _home_layout(root)
+    data_path = _plan_path(layout, PLAN_DATA)
     try:
         value = json.loads(data_path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
@@ -418,7 +447,7 @@ def read_plan_export(
         expected_nodes[relative] = render_plan_node(row)
 
     for relative, expected in expected_nodes.items():
-        path = root / relative
+        path = _plan_path(layout, relative)
         try:
             observed = path.read_text(encoding="utf-8")
         except FileNotFoundError as exc:
@@ -440,9 +469,9 @@ def read_plan_export(
                 details={"path": relative},
             )
 
-    node_root = root / PLAN_NODE_ROOT
+    node_root = _plan_path(layout, PLAN_NODE_ROOT)
     observed_nodes = {
-        path.relative_to(root).as_posix()
+        _export_relative(layout, path)
         for path in node_root.rglob("*.md")
     } if node_root.is_dir() else set()
     if observed_nodes != set(expected_nodes):
@@ -455,7 +484,7 @@ def read_plan_export(
             },
         )
 
-    document_path = root / PLAN_DOCUMENT
+    document_path = _plan_path(layout, PLAN_DOCUMENT)
     try:
         document = document_path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
@@ -526,7 +555,7 @@ def _repo_relative(repository: Path, path: Path) -> str:
 
 
 def _tracked_journal_files(repository: Path, journal_home: Path) -> tuple[str, ...]:
-    journal_root = journal_home / "journal"
+    journal_root = _home_layout(journal_home, repository).entries
     if not journal_root.is_dir():
         return ()
     journal_pathspec = _repo_relative(repository, journal_root)
@@ -571,8 +600,8 @@ class PlanSyncResult:
         }
 
 
-def _previous(repository: Path) -> dict[str, Any]:
-    path = repository / PLAN_DATA
+def _previous(layout: JournalLayout) -> dict[str, Any]:
+    path = _plan_path(layout, PLAN_DATA)
     if not path.is_file():
         return {}
     try:
@@ -630,7 +659,8 @@ def plan_drift(repository: Path, index: Mapping[str, Any]) -> dict[str, Any]:
 
     journal_home = Path(repository).expanduser().resolve()
     repository = _repository_root(journal_home)
-    previous = _previous(journal_home)
+    layout = _home_layout(journal_home, repository)
+    previous = _previous(layout)
     current_package = plan_export_package(index)
     added, removed, changes, content_changes = _differences(previous, index)
     current_refs = {
@@ -867,8 +897,9 @@ def sync_plan(
 
     journal_home = Path(repository).expanduser().resolve()
     repository = _repository_root(journal_home)
+    layout = _home_layout(journal_home, repository)
 
-    previous = _previous(journal_home)
+    previous = _previous(layout)
     added, removed, changes, content_changes = _differences(previous, index)
     payload = plan_export_package(index)
     rows = list(payload["items"])
@@ -881,21 +912,21 @@ def sync_plan(
     )
     expected_nodes: set[str] = set()
     written_files = [PLAN_DOCUMENT, PLAN_DATA]
-    atomic_write_text(journal_home / PLAN_DOCUMENT, render_plan_document(index, compact=True))
-    atomic_write_text(journal_home / PLAN_DATA, dump_export_package(payload))
+    atomic_write_text(_plan_path(layout, PLAN_DOCUMENT), render_plan_document(index, compact=True))
+    atomic_write_text(_plan_path(layout, PLAN_DATA), dump_export_package(payload))
     for row in rows:
         relative = node_document_path(row)
         expected_nodes.add(relative)
         written_files.append(relative)
-        atomic_write_text(journal_home / relative, render_plan_node(row))
-    node_root = journal_home / PLAN_NODE_ROOT
+        atomic_write_text(_plan_path(layout, relative), render_plan_node(row))
+    node_root = _plan_path(layout, PLAN_NODE_ROOT)
     if node_root.exists():
         for path in node_root.rglob("*.md"):
-            relative = path.relative_to(journal_home).as_posix()
+            relative = _export_relative(layout, path)
             if relative not in expected_nodes:
                 path.unlink()
 
-    plan_pathspec = _repo_relative(repository, journal_home / "plan")
+    plan_pathspec = _repo_relative(repository, layout.plan)
     _git(repository, "add", "-A", "--", plan_pathspec)
     if rewritten_reference_files:
         _git(repository, "add", "--", *rewritten_reference_files)

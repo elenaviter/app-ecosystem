@@ -341,3 +341,28 @@ def test_a_read_ref_that_could_become_a_git_option_is_refused(tmp_path):
         with pytest.raises(DomainError):
             RepositoryMap.from_mapping({"journals": {"root": str(root), "read_root": str(read_root), "read_ref": read_ref}})
     RepositoryMap.from_mapping({"journals": {"root": str(root), "read_root": str(read_root), "read_ref": "origin/release-1.2"}})
+
+
+def test_w1098_a_github_remote_on_ssh_is_not_fetched_by_housekeeping(tmp_path, monkeypatch, caplog):
+    """W1098 (the operator: "ohh yes remove that backdoor"; reads included): no fetch over SSH with a deploy key."""
+
+    import logging
+
+    from project_board.client import read_roots
+
+    calls: list[tuple] = []
+
+    def fake_git(directory, *args, timeout=0):
+        calls.append(args)
+        if args[:2] == ("remote", "get-url"):
+            return 0, "git@github.com:example-org/applications.git"
+        return 0, ""
+
+    monkeypatch.setattr(read_roots, "git", fake_git)
+    root = tmp_path / "read"
+    root.mkdir()
+    with caplog.at_level(logging.WARNING, logger=read_roots.logger.name):
+        outcome, reason = read_roots._advance_one("applications", root, "origin/main")  # noqa: SLF001
+    assert outcome == "failed" and reason.startswith("needs_github_grant:")
+    assert not any(args and args[0] == "fetch" for args in calls)
+    assert any("step=read_root code=needs_github_grant alias=applications" in r.getMessage() for r in caplog.records)

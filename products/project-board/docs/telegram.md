@@ -81,6 +81,17 @@ the answer to its own question, in its next inbox check, and handles it like
 any other mail. A message typed directly in a channel of a project with no
 coordinator is refused.
 
+A photo or a document rides the reply or message as its attachment, checked
+like a board upload. Other kinds (video, stickers) are refused, with the reason.
+
+A **voice note** or an **audio file** is not handled. The board does not
+transcribe it, and it never reaches an agent. The bot answers plainly, for
+example "Voice notes aren't handled here. Dictate your message as text
+instead." Telegram's own dictation, on phone and desktop, covers voice input.
+Operator, 2026-12-01, verbatim: "i used telegram on desktop and it has that
+option in desktop as well. regarding the voice note. yes, lets say its not
+handled."
+
 ## Reply in the originating channel
 
 An admitted human message carries `operator_origin` through control delivery

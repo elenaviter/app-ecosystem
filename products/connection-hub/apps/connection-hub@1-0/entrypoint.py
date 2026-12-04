@@ -48,7 +48,12 @@ from kdcube_ai_app.apps.chat.sdk.solutions.named_services_providers import (
     dispatch_named_service_api_request,
 )
 from kdcube_ai_app.infra.plugin.bundle_loader import api, bundle_entrypoint, bundle_id, cron, mcp, ui_widget
-from kdcube_ai_app.infra.secrets import ephemeral_secret_store
+from kdcube_ai_app.infra.namespaces import ns_key
+from kdcube_ai_app.infra.redis.one_time_state import (
+    OneTimeStateUnavailable,
+    RedisOneTimeStatePayloadStore,
+    is_custody_failure,
+)
 from connection_hub.delegated_credentials.controls.descriptor_control import is_application_authority_subject
 from connection_hub.delegated_credentials.controls.descriptor_publication import (
     DescriptorControlPublication,
@@ -223,6 +228,8 @@ from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_to_kdcube
     state_digest,
 )
 import connection_hub.delegated_to_kdcube.providers  # noqa: F401
+from connection_hub.delegated_to_kdcube.oauth import OAuthStateStore, sign_state
+from connection_hub.one_time_state import OneTimeStateError
 from connection_hub.delegated_to_kdcube.refresh_lock import RedisRefreshLock
 from connection_hub.delegated_credentials.credential_view import DelegatedCredentialView
 from connection_hub.project_github_key import AgentGitHubTokenIssuer, ProjectGitHubKey
@@ -403,6 +410,8 @@ CSRF_EXEMPT_PUBLIC_POST_ALIASES = frozenset({
     # nonce; the browser session is discarded (``del request``) and never
     # establishes authority (test_w502_peer_endpoints_ignore_the_browser_session).
     "card_census_read",
+    "card_candidate_set_register",
+    "card_candidate_set_read_prepared",
     "card_invitation_census_read",
     "card_lifecycle_plan",
     "card_read_collection_register",
@@ -2238,6 +2247,27 @@ async def _card_participant_callers(entrypoint: Any, persistence: Any) -> Any:
         card_store=getattr(persistence, "card_store", None), card_service=getattr(persistence, "card_service", None))
 
 
+async def _candidate_attestation_secret(entrypoint: Any) -> str:
+    config = _connections_config(entrypoint)
+    options = config.get("card_transactions")
+    if (not card_transactions_enabled(config) or not isinstance(options, Mapping)
+            or options.get("candidate_registration_enabled") is not True):
+        return ""
+    reference = options.get("candidate_registration_attestation_secret_ref")
+    if type(reference) is not str or not reference.strip():
+        return ""
+    if any(reference in (descriptor.request_secret_ref, descriptor.receipt_secret_ref,
+                         descriptor.authority_secret_ref, descriptor.authority_request_secret_ref)
+           for descriptor in participant_caller_descriptors(config).values()):
+        return ""
+    try:
+        secret = await _bundle_secret_value(entrypoint, secret_path=reference,
+                                            trace_scope="candidate-set-attestation", warn_missing=False)
+    except Exception:
+        return ""
+    return secret if type(secret) is str and len(secret.encode("utf-8")) >= 32 else ""
+
+
 async def _project_authorization_service(entrypoint: Any) -> AutomationAccessService:
     """W389: the service the project authorize operations read through, without the request-wide composition.
 
@@ -2330,18 +2360,173 @@ def _delegated_to_kdcube_operations(entrypoint: Any, platform_user_id: str) -> A
     )
 
 
-def _delegated_to_kdcube_oauth_state_store(entrypoint: Any) -> RedisOAuthStateStore:
+def _incident_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def _safe_failure_message(code: str, exc: BaseException) -> str:
+    """The message for an *unexpected* failure: its code and an incident id,
+    never the exception text, which can name internals. The exception is
+    logged with the same incident id so the operator can find it.
+
+    Deliberate rejections are different: a route that catches ``ValueError``
+    (or a record error with a reason code) returns that reason, because the
+    person needs it to correct the request ("require Once or Always").
+    """
+    incident = _incident_id()
+    LOGGER.warning(
+        "[connection-hub] request failed code=%s incident=%s error=%s",
+        code,
+        incident,
+        type(exc).__name__,
+    )
+    return f"The request could not be completed (reason code {code}, incident {incident})."
+
+
+ACCOUNT_CONNECT_STATE_UNAVAILABLE = "account_connect_state_unavailable"
+ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE = "account_connect_attempt_unavailable"
+ACCOUNT_CONNECT_FAILED = "account_connect_failed"
+_ACCOUNT_CONNECT_FAILED_REASON = "The connection could not be completed. Start the connection again."
+_ACCOUNT_CONNECT_STATE_REASON = (
+    "The connection attempt could not be stored or read right now. Start the connection again."
+)
+_ACCOUNT_CONNECT_ATTEMPT_REASON = (
+    "This connection attempt is unknown, expired or already used. Start the connection again."
+)
+
+
+class _AccountConnectStateStore(OAuthStateStore):
+    """Account-connect state with coded, safe outcomes.
+
+    A custody failure (Redis unreachable or erroring, the state secret
+    missing) becomes ``account_connect_state_unavailable``; an attempt that is
+    unknown, expired, already used, fenced by a Redis restart, or written by an
+    older release to the secret provider becomes
+    ``account_connect_attempt_unavailable``. Both carry a short reason for the
+    person and are logged with the code and the error type only.
+    """
+
+    def __init__(self, inner: OAuthStateStore) -> None:
+        self._inner = inner
+
+    @staticmethod
+    def _unavailable(exc: BaseException, *, operation: str) -> OneTimeStateUnavailable:
+        LOGGER.warning(
+            "[connection-hub.delegated_to_kdcube] account-connect state unavailable code=%s operation=%s error=%s",
+            ACCOUNT_CONNECT_STATE_UNAVAILABLE,
+            operation,
+            type(exc).__name__,
+        )
+        return OneTimeStateUnavailable(ACCOUNT_CONNECT_STATE_UNAVAILABLE, reason=_ACCOUNT_CONNECT_STATE_REASON)
+
+    async def put(self, state: str, payload: Mapping[str, Any], *, ttl_seconds: int) -> None:
+        try:
+            await self._inner.put(state, payload, ttl_seconds=ttl_seconds)
+        except Exception as exc:
+            if is_custody_failure(exc, OneTimeStateError):
+                raise self._unavailable(exc, operation="put") from exc
+            raise
+
+    async def pop(self, state: str) -> dict[str, Any] | None:
+        try:
+            payload = await self._inner.pop(state)
+        except Exception as exc:
+            if is_custody_failure(exc, OneTimeStateError):
+                raise self._unavailable(exc, operation="pop") from exc
+            raise
+        if payload is None:
+            LOGGER.info(
+                "[connection-hub.delegated_to_kdcube] account-connect attempt unavailable code=%s state=%s",
+                ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE,
+                state_digest(state) if state else "",
+            )
+            raise OneTimeStateUnavailable(ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE, reason=_ACCOUNT_CONNECT_ATTEMPT_REASON)
+        return payload
+
+
+async def _account_connect_state_secret(entrypoint: Any) -> str:
+    """The account-connect state secret, or the coded outcome when it is missing.
+
+    Signing (start) and verification (callback) both need it; without this
+    check they fail inside the package with an uncoded ``ValueError``.
+    """
+    secret = await _delegated_to_kdcube_oauth_state_secret(entrypoint)
+    if not str(secret or "").strip():
+        LOGGER.warning(
+            "[connection-hub.delegated_to_kdcube] account-connect state secret not configured code=%s",
+            ACCOUNT_CONNECT_STATE_UNAVAILABLE,
+        )
+        raise OneTimeStateUnavailable(ACCOUNT_CONNECT_STATE_UNAVAILABLE, reason=_ACCOUNT_CONNECT_STATE_REASON)
+    return secret
+
+
+def _account_connect_attempt_unavailable(state: str, *, why: str) -> OneTimeStateUnavailable:
+    LOGGER.info(
+        "[connection-hub.delegated_to_kdcube] account-connect attempt unavailable code=%s why=%s state=%s",
+        ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE,
+        why,
+        state_digest(state) if state else "",
+    )
+    return OneTimeStateUnavailable(ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE, reason=_ACCOUNT_CONNECT_ATTEMPT_REASON)
+
+
+def _verified_account_connect_state(state: str, secret: str) -> dict[str, Any]:
+    """The callback state's payload, authenticated first, then checked for expiry.
+
+    Authenticity uses the package's own signer over the decoded payload (its
+    encoding is canonical: sorted keys, compact JSON), so only a state this
+    Hub signed passes. Only then is its ``exp`` read. Unreadable, inauthentic
+    and expired states are all ``account_connect_attempt_unavailable``: the
+    person starts again. The package verifies the state once more when it
+    consumes it; a state crossing its expiry in between is classified by the
+    caller from this verified payload.
+    """
+    raw = str(state or "").strip()
+    try:
+        payload = peek_state_payload(raw)
+        authentic = hmac.compare_digest(sign_state(payload, secret), raw)
+    except Exception:
+        raise _account_connect_attempt_unavailable(raw, why="unreadable") from None
+    if not authentic:
+        raise _account_connect_attempt_unavailable(raw, why="not_authentic")
+    try:
+        expires_at = int(payload.get("exp") or 0)
+    except (TypeError, ValueError):
+        expires_at = 0
+    if expires_at < int(time.time()):
+        raise _account_connect_attempt_unavailable(raw, why="expired")
+    if not str(payload.get("user_id") or "").strip():
+        raise _account_connect_attempt_unavailable(raw, why="no_user")
+    return payload
+
+
+def _delegated_to_kdcube_oauth_state_store(entrypoint: Any) -> OAuthStateStore:
     tenant, project = _runtime_tenant_project(entrypoint)
     settings = get_settings()
     redis = getattr(entrypoint, "redis", None) or get_async_redis_client(settings.REDIS_URL)
-    return RedisOAuthStateStore(
-        redis,
-        prefix=f"kdcube:connection-hub:{tenant}:{project}:delegated-to-kdcube:oauth-state",
-        secret_store=ephemeral_secret_store(
-            namespace="login-attempts",
-            settings=settings,
-            bundle_id=_entrypoint_bundle_id(entrypoint),
-        ),
+    # The pointer keeps its established prefix, so attempts in flight during an
+    # upgrade are still found (and then refused, see _AccountConnectStateStore).
+    pointer_prefix = f"kdcube:connection-hub:{tenant}:{project}:delegated-to-kdcube:oauth-state"
+    # The payload is new and app-owned: tenant-first through the SDK helper.
+    # It stays in Redis with the attempt's TTL, sealed with the account-connect
+    # state secret; never the deployment's secret provider, which has no expiry,
+    # bills per record, and accumulates abandoned attempts.
+    payload_prefix = ns_key(
+        "kdcube:connection-hub:delegated-to-kdcube:oauth-state",
+        tenant=tenant,
+        project=project,
+    )
+    return _AccountConnectStateStore(
+        RedisOAuthStateStore(
+            redis,
+            prefix=pointer_prefix,
+            secret_store=RedisOneTimeStatePayloadStore(
+                redis,
+                prefix=payload_prefix,
+                namespace="account-connect",
+                seal_secret=lambda: _delegated_to_kdcube_oauth_state_secret(entrypoint),
+            ),
+        )
     )
 
 
@@ -3247,7 +3432,14 @@ async def _validate_telegram_init_data_any(
                 "",
             )
         except Exception as exc:
-            last_error = str(exc)
+            # The reason is returned to the caller as its message: a code,
+            # never the exception text.
+            LOGGER.info(
+                "[connection-hub.telegram] init data rejected by authenticator=%s error=%s",
+                auth_id,
+                type(exc).__name__,
+            )
+            last_error = "telegram_init_data_invalid"
     return None, "", "", "", last_error
 
 
@@ -4672,8 +4864,16 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             except Exception as exc:  # noqa: BLE001 - retention retries next tick; recovery's report stands
                 LOGGER.warning("[connection-hub.card-transactions] collection retention failed reason=%s",
                                type(exc).__name__)
+        candidates = None
+        if callable(getattr(card_service, "candidate_set_section", None)):
+            try:
+                from connection_hub.delegated_credentials.cards.candidate_custody import CandidateCustody
+                candidates = await CandidateCustody(store=persistence.card_store, service=card_service).sweep_unadopted()
+            except Exception as exc:
+                LOGGER.warning("[connection-hub.card-transactions] candidate custody sweep failed reason=%s",
+                               type(exc).__name__)
         return {"enabled": True, **report, "stale_catalog_marker_cleared": stale_marker_age is not None,
-                "collections": collections, "resident_originals": resident_originals}
+                "collections": collections, "candidate_sets": candidates, "resident_originals": resident_originals}
 
     # ── named-service over HTTP (serves the whole contract) ──────────────────
 
@@ -5128,6 +5328,60 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             collection_lock=card_service.collection_section)
         return await operation.answer(payload)
 
+    @api(method="POST", alias="card_candidate_set_register", route="public")
+    @request_counters.counted("card_candidate_set_register")
+    async def card_candidate_set_register(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Any:
+        """Seal the exact authenticated lifecycle plan for an admitted peer."""
+        del request
+        return await self._candidate_set_operation(_payload(data, **kwargs), read_prepared=False)
+
+    @api(method="POST", alias="card_candidate_set_read_prepared", route="public")
+    @request_counters.counted("card_candidate_set_read_prepared")
+    async def card_candidate_set_read_prepared(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Any:
+        """Read the already adopted versions for the exact admitted transaction."""
+        del request
+        return await self._candidate_set_operation(_payload(data, **kwargs), read_prepared=True)
+
+    async def _candidate_set_operation(self, payload, *, read_prepared: bool) -> Any:
+        from connection_hub.delegated_credentials.cards.candidate_custody import CandidateCustody
+        from connection_hub.delegated_credentials.cards.candidate_registration import CandidateRegistration
+
+        config = _connections_config(self)
+        options = config.get("card_transactions")
+        if (not card_transactions_enabled(config) or not isinstance(options, Mapping)
+                or (not read_prepared and options.get("candidate_registration_enabled") is not True)):
+            return {"ok": False, "status": 503, "error": {"code": "candidate_custody_registration_disabled"}}
+        unavailable = {"ok": False, "status": 503, "error": {"code": "candidate_custody_unavailable"}}
+        attestation_secret = "" if read_prepared else await _candidate_attestation_secret(self)
+        if not read_prepared and not attestation_secret:
+            return unavailable
+        redis = getattr(self, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+        persistence = await _delegated_card_persistence(self, redis)
+        if persistence is None:
+            return unavailable
+        card_service = getattr(persistence, "card_service", None)
+        if not callable(getattr(card_service, "candidate_set_section", None)):
+            return unavailable
+        try:
+            built = await _card_participant_callers(self, persistence)
+        except Exception as exc:
+            LOGGER.warning("[connection-hub.card-transactions] candidate registration unavailable reason=%s",
+                           type(exc).__name__)
+            return unavailable
+        tenant, project = _runtime_tenant_project(self)
+        operation = CandidateRegistration(
+            callers=built.callers, custody=CandidateCustody(store=persistence.card_store, service=card_service),
+            nonces=redis, nonce_prefix=f"connection-hub:{tenant}:{project}:card-candidates:nonce:",
+            tenant=tenant, app=f"{project}/connection-hub@1-0", attestation_secret=attestation_secret,
+        )
+        if read_prepared:
+            return await operation.read_prepared(payload)
+        return await operation.answer(payload)
+
     @api(method="POST", alias="card_lifecycle_plan", route="public")
     @request_counters.counted("card_lifecycle_plan")
     async def card_lifecycle_plan(
@@ -5161,7 +5415,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         operation = CardLifecyclePlanOperation(
             callers=built.callers, authorization=None, planner=plan_card_lifecycle,
             host=await _automation_access_service(self, None), nonces=redis, clock=time.time,
-            nonce_prefix=f"connection-hub:{tenant}:{project}:card-plan:nonce:")
+            nonce_prefix=f"connection-hub:{tenant}:{project}:card-plan:nonce:",
+            candidate_attestation_secret=await _candidate_attestation_secret(self))
         # Operator, 10 Oct: the PLAN hop of a Card save is traced by the plan's own request id
         # (the project logged its pairing with the save); a refusal names the Hub's fixed code.
         from connection_hub.card_save_trace import answer_outcome, hop, trace_scope
@@ -5190,7 +5445,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         Same peer authentication and scope entitlement as card_lifecycle_plan.
         PB authorized the save by role before STAGE; the Hub calls nothing
         back. The Card store (piece 1) writes each version once under the
-        Card's lock; the answer is links only.
+        Card's lock. An opted-in STAGE can also carry Board drift evidence.
         """
         del request
         payload = _payload(data, **kwargs)
@@ -8527,11 +8782,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 user_id=platform_user_id,
                 callback_url=_delegated_to_kdcube_oauth_callback_url(self, request),
                 state_store=_delegated_to_kdcube_oauth_state_store(self),
-                state_secret=await _delegated_to_kdcube_oauth_state_secret(self),
+                state_secret=await _account_connect_state_secret(self),
             )
+        except OneTimeStateUnavailable as exc:
+            return {"ok": False, "error": exc.code, "message": exc.reason}
         except Exception as exc:
-            LOGGER.warning("[connection-hub.delegated_to_kdcube] start OAuth failed: %s", exc, exc_info=True)
-            return {"ok": False, "error": "invalid_delegated_to_kdcube_oauth_request", "message": str(exc)}
+            return {"ok": False, "error": "invalid_delegated_to_kdcube_oauth_request", "message": _safe_failure_message("invalid_delegated_to_kdcube_oauth_request", exc)}
 
     @api(method="GET", alias="delegated_to_kdcube_oauth_callback", route="public")
     async def delegated_to_kdcube_oauth_callback(
@@ -8569,11 +8825,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 title="Connection failed",
                 body="The OAuth callback is missing code or state.",
             )
+        verified: dict[str, Any] = {}
         try:
-            preview = peek_state_payload(state)
-            platform_user_id = str(preview.get("user_id") or "").strip()
-            if not platform_user_id:
-                raise ValueError("OAuth state is missing user_id")
+            state_secret = await _account_connect_state_secret(self)
+            verified = _verified_account_connect_state(state, state_secret)
+            preview = verified
+            platform_user_id = str(verified.get("user_id") or "").strip()
             LOGGER.info(
                 "[connection-hub.delegated_to_kdcube] OAuth callback state preview user=%s provider=%s connector=%s claims=%s state=%s",
                 platform_user_id,
@@ -8596,7 +8853,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 state=state,
                 callback_url=_delegated_to_kdcube_oauth_callback_url(self, request),
                 state_store=_delegated_to_kdcube_oauth_state_store(self),
-                state_secret=await _delegated_to_kdcube_oauth_state_secret(self),
+                state_secret=state_secret,
                 client_secret_resolver=_client_secret_resolver,
             )
             account = result.get("account") or {}
@@ -8624,11 +8881,34 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     "provider_id": str(account.get("provider_id") or ""),
                 },
             )
-        except Exception as exc:
-            LOGGER.warning("[connection-hub.delegated_to_kdcube] OAuth callback failed", exc_info=True)
+        except OneTimeStateUnavailable as exc:
             return _delegated_to_kdcube_html_done(
                 title="Connection failed",
-                body=str(exc),
+                body=f"{exc.reason} Reason code: {exc.code}.",
+                link=_request_origin(request),
+            )
+        except Exception as exc:
+            # A verified state that expired while the exchange ran is the same
+            # outcome as an expired one: the person starts again.
+            if verified and int(verified.get("exp") or 0) < int(time.time()):
+                unavailable = _account_connect_attempt_unavailable(state, why="expired_during_exchange")
+                return _delegated_to_kdcube_html_done(
+                    title="Connection failed",
+                    body=f"{unavailable.reason} Reason code: {unavailable.code}.",
+                    link=_request_origin(request),
+                )
+            # Never render or log exception text or a traceback here: it can
+            # name internals (a storage mismatch, a provider client error).
+            incident = _incident_id()
+            LOGGER.warning(
+                "[connection-hub.delegated_to_kdcube] OAuth callback failed code=%s incident=%s error=%s",
+                ACCOUNT_CONNECT_FAILED,
+                incident,
+                type(exc).__name__,
+            )
+            return _delegated_to_kdcube_html_done(
+                title="Connection failed",
+                body=f"{_ACCOUNT_CONNECT_FAILED_REASON} Reason code: {ACCOUNT_CONNECT_FAILED} (incident {incident}).",
                 link=_request_origin(request),
             )
 

@@ -263,13 +263,21 @@ sessions on the same machine stay ordinary repository agents.
   assignments, and an alias, which is display text only.
 - **Card.** The agent acts through its own Connection Hub Card, granted by its
   owner in the browser. Every operation it calls is checked against that
-  Card, and against the project Control Card while it attends a project.
+  Card, and against the project Control Card while it attends a project. An
+  agent in further projects of its owner holds one more Card per project, each
+  approved by the owner for that project ([Cards](cards.md), "An agent in
+  several projects of its owner").
 - **Relay.** One relay per machine carries mail and heartbeats between the
   board and the sessions on that machine. A Claude Code session keeps one
   background watch that tells it when mail is waiting; a Codex session is woken
   by its relay between turns. Notification, receiving and settling a message
   are separate steps. The flows are drawn in
   [Topology and flows](topology-and-flows.md).
+- **Online session.** The Board counts a model session as online while the
+  host has fresh evidence for that exact native session. Cards show its
+  session status, relay connectivity and inbox checks separately. Shared
+  runtimes without thread-specific evidence and older clients show an unknown
+  session status. See [model session evidence](delivery.md#model-session-evidence).
 
 A worker can be **detached** (the session stops participating), **suspended**
 (reversible), or **retired** (its board identity is closed for good, its
@@ -286,10 +294,12 @@ These are three independent states. None implies another.
 | Attendance | The agent is on a project's team: it gets the project's context, and teammates can address it. | Linking and unlinking the agent |
 | Assignment | The agent owns one work item under an ownership version. | The coordinator, or a person whose Card allows it |
 
-An idle agent that attends no project can still be messaged. The board offers
-Link only for an idle agent; an agent attending another project is unlinked
-there first. Unlinking ends only the attendance: the agent's conversation,
-history, and attribution stay.
+An idle agent that attends no project can still be messaged. An agent can
+attend up to three projects of its owner: the first on its own Card, each
+further one after its owner approves a new Card for that project, and only the
+owner links it there. A coordinator attends only the project it coordinates.
+Unlinking ends only that project's attendance (and a further project's Card):
+the agent's conversation, history, attribution and its other projects stay.
 
 ## Work items, statuses and ownership
 
@@ -407,14 +417,49 @@ agent and back. See [The coordinator role](coordinator.md).
 
 ## Optional project roles
 
-A project may also declare an optional role the board carries beside the
-coordinator. The one role today is the knowledge keeper, which receives
-hand-overs about finished work for the project's knowledge. Its states are
-none, declared but unassigned, held by one agent, and held but unavailable;
+A project may declare optional roles beside the coordinator: a project-wide
+**knowledge keeper**, which receives hand-overs for the project's knowledge,
+and **Lab**, with one experiment agent per logical host. Their states are
+none, declared but unassigned, held, and held but unavailable;
 `pb worker context` and Team show them next to the coordinator. Only a
 person who is an owner or admin, with `project.role.manage` on their Card,
-declares the role or names its holder, under the role's revision. No preset
-ticks that operation. The role grants no permission.
+declares the role or names its holder, under the role's revision. The admin
+preset includes that operation; each request still checks current Card
+authority. Holding the role authorizes its holder for the role's
+own operations only, the keeper's hand-over read and decide, with no Card or
+Control Card operation and no Fit to role (W1111); the holder's own Card must
+still be live, and moving the role away ends them at once. Every other action
+still needs the holder's ordinary Card authority.
+
+Lab's holders define, run and record experiments on their assigned hosts.
+Team → Roles adds or removes one holder at a time through the existing
+person-only `project.role.holders.update` action. The service derives the host
+from the selected attending, active agent's stored logical `host_id`; the
+request supplies no host override. An empty or malformed host is refused.
+The Board does not read repository host inventories: portable host locations
+are checked by clients that hold the project's host declarations.
+
+Each Lab assignment stores that host id. Database uniqueness enforces one
+assignment per project, role and host, in addition to the role's revision
+fence. The revision, member change and event commit together. A concurrent
+host, attendance or pool-status change before the member write refuses and
+rolls the whole change back. Undeclaring the role ends all its assignments
+in the same transaction; declaring it again starts unassigned.
+
+Offline, departed, retired and host-changed holders remain visible with their
+assigned host and reason. They still occupy that host until a person removes
+them. A host change never moves an assignment or silently frees the old
+slot; remove it and assign again. The role view exposes `host_id`,
+`current_host_id`, `eligible`, `online` and `unavailable_reason` for each
+holder. Presence is a display fact, separate from current eligibility.
+
+Lab has no unqualified mail address: address the chosen agent by stable worker
+name. It has no Board-owned operations today; experiments remain operations
+of the project's experiment tooling. The role grants no host access, remote
+execution or broader Card authority. If a Board operation is later assigned
+to the role, the existing role-operation gate must also match its current
+membership and stored host binding; its mutation must fence that assignment
+again at commit. Worker practice is in [the Lab role procedure](../packages/project-board/src/project_board/procedures/problem-board-worker/references/lab-role.md).
 
 `project.role.declare` and `project.role.assign` no longer exist; they were
 aliases of `project.role.manage` (W588). A client that still sends either is
@@ -423,12 +468,24 @@ both, or holds `project.role.manage` already, moves to `project.role.manage`
 alone. A Card that holds just one of them is flagged for its owner rather than
 moved, because `project.role.manage` would grant more than it held.
 
-A mail to `knowledge-keeper` about an item is a hand-over. The board keeps it
+A mail to `knowledge-keeper` about an item is a hand-over; a reply to the
+role's address (kind `reply` or `answer`, or one that names the message it
+replies to) is delivered to the holder but records no hand-over, and an
+answer to the keeper goes to its stable name. The board keeps a hand-over
 pending until the agent holding the role decides it with
 `project.role.handover.decide`: incorporated, with the published result;
 declined; or needing evidence. Settling the mail does not decide it. The
 role's view shows how many hand-overs are pending, the oldest, and whether it
 is overdue.
+
+In the current holder's authorized view, `project.role.get` shows each pending
+row's full `source_message_ref` and `handover_ref`. Copy the latter into
+`project.role.handover.read` to see the Board's original subject, body and
+attachment descriptors, including after the sender retires. The read checks
+the holder and live project Card authority again before returning content.
+It leaves the hand-over pending. The read can report an unverified original
+or an unavailable archive without treating that as evidence of deletion.
+See [the archive and evidence details](storage-and-retention.md#original-role-hand-overs).
 
 ## Mail and the operator
 
@@ -499,6 +556,16 @@ any other folder. Only committed content is shown, never uncommitted edits,
 and a folder that is unmapped, missing or not a git repository is named as
 such on the view.
 
+**Project files in the knowledge package.** A project with a `git:` knowledge
+package can move its project files into the package's project area
+(`pb worker knowledge-migrate`, [Knowledge](knowledge.md#project-files-from-the-knowledge-package)).
+Once the card lists no files and such a package is set, the card's Project
+files section names the package and its project area in place of the editor,
+and every agent's block comes from the package. While the card still lists
+files beside a `git:` package, the card says so: the card's copy is the one
+edited until the move merges and the card lets go of its files. A project with
+a `host:` package keeps its files on the card.
+
 How this differs from a journal: project files are the current truth (what
 applies now), and every project has them. A journal is history (what happened
 and why), and it stays optional.
@@ -514,6 +581,46 @@ Example: a private monthly project.
 The agent reads `AGENTS.md` before anything else and opens `monthly-routine.md`
 when it starts a month's pass. A second agent added later knows all of this
 from its first minute.
+
+### The knowledge package section
+
+Beside Project files, the project card has a **Knowledge package** section with three settings:
+
+- **Location:** where the project's knowledge package lives. It is either
+  `git:<repo-alias>/<path>` (a folder in one of the project's repositories) or
+  `host:<host-id>:<path>` (a folder on one of the project's machines, its path
+  absolute or under the machine user's home, `~/...`). The default in a
+  repository is `projects/<project slug>`, for example
+  `git:work/projects/tax-return` for a project with the slug `tax-return`.
+- **Release:** the package release the project uses, its `bundle.ref`, for
+  example `0.2.0`. A rebuilt package (`0.2.0.post1`) is the same release.
+- **Keeper's host:** the machine where the project's knowledge keeper operates
+  the package, by its host id. For a `host:` location it is that location's
+  machine, since the folder can only be worked on there: the board refuses any
+  other host (`work_project_knowledge_keeper_host_invalid`) and, left empty,
+  pb reads the location's host. For a `git:` location it is any of the
+  project's machines, or empty.
+
+The operator, verbatim (2 Dec 2026): "however that still can be simply location
+on some host! which belong to a user. if they do not want it to be nowhere in the
+git".
+
+A project admin sets the section on the board, under **Knowledge package**, or an
+agent does it with `pb coordinate project.knowledge.set`, under the section's own
+revision. The board keeps these three values only, never the
+package's content. It checks their form:
+- a `git:` alias must be one of the project's repositories;
+- a host id, in the location or as the keeper's host, must be a lowercase slug;
+- for a `host:` location the keeper's host is that host, or empty.
+
+**Host locations:**
+- **Known hosts only:** a host id must be one the project knows, an entry of its
+  `hosts/hosts.yaml`. The board cannot read that file, because it lives in a
+  repository, so the agent checks it before setting the section and at every
+  context read.
+- **No git history:** a host folder has none, so its owner keeps the backup.
+- **Offline host:** the knowledge is unavailable while that machine is off. No
+  copy exists anywhere else.
 
 ## The project journal, and where knowledge goes
 

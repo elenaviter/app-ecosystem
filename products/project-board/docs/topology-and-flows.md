@@ -193,7 +193,8 @@ user or supervisor
   -> broker records pending control
   -> PB emits a reference-only wake event (control_ref) to that worker-card partition
   -> addressed relay claims that control: control.pull with control_ref, through the live Data Bus
-     (W875; a scope is pulled whole only once per connection, at cold start or reconnect)
+     (W875; a scope is pulled whole once per connection, at cold start or reconnect, and again at least every
+     180 s as a safety net, W1116)
   -> Data Bus ingress acknowledges package acceptance
   -> PB handler checks card, selected grants, partition, operation, and project
   -> broker leases exact control to exact relay/worker/project

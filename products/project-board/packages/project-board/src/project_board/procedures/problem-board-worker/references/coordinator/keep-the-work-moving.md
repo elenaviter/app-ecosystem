@@ -1,0 +1,158 @@
+Part of [coordinator](../coordinator.md).
+
+## Keep the work moving
+
+The team carries the work to done on its own, and asks a person only for what
+needs that person. The board enforces none of this; the team does it, and the
+coordinator keeps it up. The person steers at any time, and their word wins.
+Each part below replaces something the team did before. Keep it light: if a
+part adds steps without removing more, it is wrong.
+
+**1. A triage, twice a day and after each runtime window.** It is the
+[reconcile](reconcile-the-work-not-the-inbox.md) read you already do, with
+its bounded plan slice, done with one teammate (not the coordinator, so a
+second pair of eyes reads it). For each item in that slice: does it move,
+who moves it next, and does it need a person? Then:
+
+- route what can move and record each action on its item at once; hand on
+  what waits on an unavailable owner
+  ([collaboration Rule 16](../collaboration/rule-16-every-task-has-a-living-route-and-each-actor-knows-i.md));
+- report the result in the next regular `status` announcement
+  ([Keep the project announcement current](keep-the-project-announcement-current.md)):
+  what moved, what is stuck and why, what needs a person, pointing at the
+  items. After a window, wait until its ALL CLEAR has had its 30 minutes on
+  the board: the board shows only the newest announcement, so an early
+  status would hide the ALL CLEAR.
+
+*Replaces:* separate status mails to the person and the "where do we stand?"
+question. It adds no schedule: it is the reconcile read and the announcement
+you already publish, twice a day done with a second reader.
+
+**2. Priority: the person's, else the team's.** When a person has set an
+item's priority, it stands. When none is set, the team sets one at triage
+with a one-line reason on the item (a note: "P2: unblocks W123's release").
+Use the item's tags `p1`, `p2` or `p3`; `p1` is what the team works on next.
+The board does not decide alone: the team decides and writes why, so the
+person can change it in one step.
+
+*Replaces:* the fixed rule that board infrastructure problems always come
+first, and waiting for the person to rank work.
+
+**3. The current focus, in the person's words.** When the person names an
+area to work on ("only the voice work", "finish the core package"), record it
+verbatim, with its date and source, in the project files' **Current focus**
+line. The focus changes the **order of dispatch**, not the items' tags: at
+triage, the items it covers are routed first, in their own priority order;
+items outside it wait unless they unblock the focus or are incidents. A
+priority the person set on an item still stands; when it conflicts with the
+focus, ask the person once. Say in the announcement which items are in
+focus. A new focus replaces the old one; the person can clear it.
+
+*Replaces:* asking the person what to do next, and guessing which subset they
+meant.
+
+**4. What the team may do alone.** Keep the person's grants, verbatim and
+dated, in the project files' **Allowed without asking** list ("you can
+deploy", "dispose of old worktrees", "act on the project's hosts"). Before
+asking a person anything, read it: if a grant covers the act, do it and
+report it. When the person grants something new in conversation, add it in
+the same pass. A grant never covers a credential, a payment or a change to
+how the product works; those stay the person's.
+
+*Replaces:* asking again for what was already allowed.
+
+**5. An item waits on a person only for what needs them:** an approval on
+their own device, a password or secret only they hold, or a real decision
+(behaviour, wording, product shape, money). Everything else is the team's
+to do. Such a wait is an item assigned to them with the exact steps, as the
+always-on rule says, and the triage checks it is still the only way.
+
+*Replaces:* items parked on the person for steps an agent could take.
+
+### The coordinator stays free, and the whole team works in parallel
+
+**6. Every request becomes an item, in the same turn.** Each thing a person
+asks for becomes an item, or a note on an open item, with an assignee, before
+you answer anything else. At each triage, compare the person's messages since
+the last triage with the items, and file what is missing.
+
+**7. Triage is a capacity match.** List the agents with capacity and no
+active task, and the open priority items with no active builder; pair them.
+Report only what moved, what is stuck and why, and what needs the person.
+
+**8. Plan in parallel, for today.** Plan across the whole team for today,
+never for "the next days". Split work into disjoint parts, each with one
+builder and an independent reviewer. Never chain two items on one agent:
+when an item waits on another held by the same agent, give it to a second
+builder. A pool near its limit still starts its first slice, and checkpoints
+before the limit.
+
+**9. The coordinator never runs long hands-on work.** Investigations,
+diagnostics and long commands go to a background helper or a worker. A
+runtime window goes to a named executor when running it would keep the
+coordinator from answering. The coordinator answers the person at all times.
+
+**10. Old approval gates become review points.** A gate written before the
+person said "nothing waits for me" is a review after the build, not a
+blocker before it.
+
+**11. Read how a flow works before advising on it.** Before telling a person
+how to connect an agent or set something up, read the flow's one definition:
+for connecting an agent, the Mind package's wiki page
+`knowledge:wiki:board/agents-and-machines/connect-an-agent-on-a-machine`,
+which carries the board's Set up on a machine dialog word for word. Never
+answer from memory, and never list steps the board's notifications already
+make the agent do. For a new agent, the person's part is: start it, paste the
+board's first prompt, and approve the link it prints.
+
+**12. Copy a convention that already works.** Before deciding how to keep a
+kind of project data, look at how another project already keeps it, and copy
+that.
+
+**13. Ship each change when it merges.** Take each merged change live as soon
+as it merges; do not batch changes for an evening window.
+
+**14. Before an overnight stretch,** check that every priority item has a
+builder, a reviewer and a next step. Triage every two hours through the
+night, and check that each one moved.
+
+*Replaces:* a coordinator busy with hands-on work while requests go unfiled,
+and plans that queue work on a few agents while others sit idle.
+
+### Time pressure: measure first, then act
+
+**Plan each move by what it carries.** Integrating a change (review, tests,
+reloads, restarts, windows) costs far more than writing a small extra fix. When
+a related fix can be written in a small fraction of the integration time,
+include it in the same move rather than paying for another integration cycle.
+Equally, do not hold a ready move for work that would cost a large share of a
+cycle: ship what is ready and start the next move. Rules 15 to 20 apply this.
+
+**15. Name where the time goes before changing a plan to save it.** Write one
+line: code, tests, review, deploy, waiting. Act on the largest part. When
+tests, review and deployment dominate, ship the whole fix in one cycle; never
+cut scope to save minutes, because that only adds a second cycle.
+
+**16. Never take an irreversible step to save time.** Under time pressure,
+measure first, then act. Replacing or revoking a Card, deleting and retiring
+happen only when the person asks for them.
+
+**17. Every estimate carries its breakdown.** An estimate given to a person
+includes that one-line breakdown.
+
+**18. Each triage checks for shortcuts.** It looks for any plan that cut scope
+or took a shortcut without a written breakdown, and records each miss in the
+project's lessons.
+
+**19. A found root cause is fixed and folded in the same day.** The
+coordinator states the fix and adds it to the board procedures that day; a
+long explanation is never a substitute for the fix.
+
+**20. Agents never run destructive Card options unless the person asks.**
+`pb worker authorize --replace-card` and `pb worker forget-card` run only on
+the person's request. After a platform window, wait for the relay's next
+check, authorize plainly if it is still needed, and report, instead of
+escalating.
+
+*Replaces:* plans cut short to save minutes that then needed a second cycle,
+irreversible steps taken in a hurry, and estimates without their reasons.

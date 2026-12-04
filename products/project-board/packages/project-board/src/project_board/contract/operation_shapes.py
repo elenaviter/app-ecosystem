@@ -132,7 +132,7 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                    'must be present with the journal role.',
                                     'object_ref': 'work:project:<project_id>',
                                     'payload': {   'repositories': '[{alias, url, role: '
-                                                                   'work|journal|artifact, '
+                                                                   'work|journal|artifact|experiment-results, '
                                                                    'branch?, path?}]',
                                                    'expected_revision': 'integer; 0 writes the '
                                                                         'first preset'}},
@@ -159,6 +159,70 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                      'description?}]',
                                             'expected_revision': "integer; the file list's current "
                                                                  'revision (files_revision)'}},
+    'project.worker.card_ready': {   'description': "Report an agent's new Card for a further project "
+                                                    '(W1070), called with that Card\'s own bearer after the owner '
+                                                    'approved it. The board records it unconfirmed and answers a '
+                                                    'one-time confirm_nonce for project.worker.card_confirm.',
+                                     'object_ref': 'work:project:<project_id>',
+                                     'payload': {   'runtime_kind': "the agent's runtime: codex or claude-code",
+                                                    'runtime_session_id': "the agent's native session id",
+                                                    'link_id': 'optional: the card link the board sent, when this '
+                                                               'Card answers a board-driven Add to project (W1083)'}},
+    'project.worker.card_confirm': {   'description': "Confirm a further project's consent Card (W1070) with "
+                                                      "the agent's own Card's bearer and the nonce card_ready "
+                                                      'answered; the owner can then link the project.',
+                                       'object_ref': 'work:project:<project_id>',
+                                       'payload': {   'confirm_nonce': 'the one-time nonce card_ready answered'}},
+    'project.worker.card_link.request': {   'description': "Start a board-driven card link (W1083): the agent's "
+                                                           'owner asks it to take a Card for this project, with '
+                                                           'the role to link it as. Only the owner, at least a '
+                                                           'member here; the existing link rules apply.',
+                                            'object_ref': 'work:project:<project_id>',
+                                            'payload': {   'agent': "the agent's stable worker name",
+                                                           'role': 'the role to link it as'}},
+    'project.worker.card_link.get': {   'description': 'Read one card link (W1083), the public device prompt '
+                                                       'included. The owner only.',
+                                        'object_ref': 'work:project:<project_id>',
+                                        'payload': {   'link_id': 'the card link'}},
+    'project.worker.card_link.cancel': {   'description': 'Cancel an open card link (W1083); the agent forgets '
+                                                          'the pending Card. The owner only.',
+                                           'object_ref': 'work:project:<project_id>',
+                                           'payload': {   'link_id': 'the card link'}},
+    'project.worker.card_link.report': {   'description': "Report a card link the owner started from the board "
+                                                          "(W1083), with the agent's own Card: the public device "
+                                                          'prompt (prompted), or that the authorization was refused '
+                                                          'or expired. Never the device code.',
+                                           'object_ref': 'work:project:<project_id>',
+                                           'payload': {   'link_id': 'the card link the board sent',
+                                                          'state': 'prompted|refused|expired',
+                                                          'verification_uri': 'https URL (prompted)',
+                                                          'verification_uri_complete': 'https URL (prompted, optional)',
+                                                          'user_code': 'the code the owner enters (prompted)',
+                                                          'expires_at': 'UTC instant the code expires (prompted)',
+                                                          'code': 'the refusal code (refused)'}},
+    'project.knowledge.set': {   'description': "Set the project's Knowledge package section (W1062): "
+                                                "where its knowledge package lives and the release it "
+                                                'pins. The board checks the form only; pb checks a host '
+                                                "id against the project's hosts/hosts.yaml.",
+                                 'object_ref': 'work:project:<project_id>',
+                                 'payload': {   'knowledge': '{location: git:<repo-alias>/<path> | '
+                                                             'host:<host-id>:<path> | "", release: '
+                                                             '<bundle.ref, e.g. 0.2.0> | "", '
+                                                             'keeper_host: <host id; for a host: '
+                                                             'location, that host> | ""}',
+                                                'expected_revision': "integer; the section's current "
+                                                                     'revision (knowledge_revision)',
+                                                'idempotency_key': 'optional; the same key with the '
+                                                                   'same values replays'}},
+    'project.settings.update': {
+        'description': "Set voice input and the project's hot retention window.",
+        'object_ref': 'work:project:<project_id>',
+        'payload': {
+            'settings': '{voice_input_enabled: boolean, retention_days: integer 1..36500 or null for the board default}',
+            'expected_revision': 'integer; the current settings revision',
+            'idempotency_key': 'string; the same key with the same revision and values replays',
+        },
+    },
     'project.files.edit': {   'description': "Check that this agent may edit the project's files "
                                              'in its repositories. It is refused without the Card '
                                              'operation; the edit itself is a commit in the '
@@ -450,9 +514,32 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
     'project.role.manage': {   'description': "Declare or undeclare an optional project role, or name or clear its holder, under the role's revision; a person only.",
                    'object_ref': 'work:project:<project_id>',
                    'payload': {'role': 'knowledge-keeper', 'expected_revision': 'the role revision you read', 'declared': 'true or false: declare or undeclare (use this or worker_name)', 'worker_name': 'the stable name of an attending agent, or empty to clear (use this or declared)'}},
+    'project.role.handover.read': {
+        'description': "Read a pending role hand-over's original subject, body, source ref and attachments. The current authorized role holder can request a download link for one exact original attachment.",
+        'object_ref': 'work:project:<project_id>',
+        'payload': {
+            'handover_ref': "the full hand-over ref from project.role.get",
+            'file_ref': "optional: exact file_ref from the original envelope",
+        },
+    },
     'project.role.handover.decide': {   'description': 'The agent holding an optional role records a hand-over as incorporated (with result_ref), declined or needs_evidence (with reason).',
                    'object_ref': 'work:project:<project_id>',
                    'payload': {'handover_ref': "the hand-over's ref from project.role.get", 'decision': 'incorporated, declined or needs_evidence', 'reason': 'why (declined or needs_evidence)', 'result_ref': 'the published result (incorporated)', 'expected_revision': 'the hand-over revision you read'}},
+    'project.machines.list': {   'description': "The caller's own machines (W1091), from their agents' relays: name, kind, last seen, agents, capabilities and settings {host_label, transcribe}, with any pending settings request and its last receipt. A machine whose relay also serves another person's agents is listed with settings_editable false.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {}},
+    'project.machine.settings.set': {   'description': "Ask one of the caller's machines (W1091) to change its name and/or its transcribe switch. Only a person who owns every agent on that machine's relay may (work_machine_settings_shared_host otherwise). The board sends the request to that machine's relay, which applies it to its host config and reports it.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {'host_id': "the machine's host id from project.machines.list", 'host_label': 'the new name, 1-64 printable characters (optional)', 'transcribe': 'true or false (optional); at least one of the two'}},
+    'project.machine.settings.report': {   'description': "A machine's relay reports (W1091) a settings request's outcome and the settings it now holds, with an agent's own Card on that machine. Never a path, credential or other host detail.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {'request_id': 'the request the board sent', 'host_id': "this machine's host id", 'state': 'applied|refused', 'code': 'the refusal code (refused)', 'host_label': 'the name it now holds', 'transcribe': 'the transcribe switch it now holds (true/false)'}},
+    'transcriber.job.claim': {   'description': "A transcriber agent takes the transcription job the board offered to its machine. Answers {state: applied, dispatch: {schema: pb.transcriber.dispatch.v1, dispatch_id, lease_id, lease_expires_at, lease_seconds_remaining, job_id, filename, content_type, language, context, recording_url}} or {state: unchanged, dispatch: null}. recording_url is a short-lived download: never print or log it.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {}},
+    'transcriber.job.result': {   'description': "The transcriber holding the dispatch's lease returns its speech.job-outcome.v1; the board hands it to the service that asked, never to an agent. An expired or foreign lease is refused (work_transcriber_dispatch_mismatch): drop the result, do not retry.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {'dispatch_id': 'the dispatch_id transcriber.job.claim returned', 'lease_id': 'the lease_id transcriber.job.claim returned', 'outcome': 'speech.job-outcome.v1 {schema, job_id, state transcribed|failed, transcript {text, language?, duration?} | error}'}},
     'project.coordinator.get': {   'description': 'Read who holds the coordinator role now, the '
                                                   'home coordinator, and whether the home '
                                                   'coordinator is available.',
@@ -610,10 +697,20 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                                                                                             'explanation'}}}}},
     'project.control.update': {   'description': "Update the project's version-control choice or "
                                                  'AND/OR access rule on its current Connection Hub '
-                                                 'Card revision. Manage concrete access in '
-                                                 'Connection Hub.',
+                                                 'Card revision, or (person-only) add catalog '
+                                                 'operations to its selection. Manage concrete '
+                                                 'access in Connection Hub.',
                                   'object_ref': 'work:project:<project_id>',
                                   'payload': {   'expected_revision': 'integer',
+                                                 'add_operations': 'list of catalog operation names to add to '
+                                                                   "the project's Control Card, add-only; only "
+                                                                   'the signed-in owner or a project admin may '
+                                                                   'send it, and a worker Card is refused '
+                                                                   '(use this or changes)',
+                                                 'control_id': "the project's Control Card id, with add_operations",
+                                                 'catalog_version': 'the catalog version the Control was shown '
+                                                                    'at, with add_operations',
+                                                 'idempotency_key': 'stable retry key, with add_operations',
                                                  'changes': {   'composition_mode': 'and|or',
                                                                 'properties': {   'coordination': {   'version_control': {   'model': 'shared-main|isolated-branch',
                                                                                                                              'reason': 'operator '
@@ -676,6 +773,36 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                    'pr_url': 'https pull request or compare link',
                                                    'reason': 'string',
                                                    'reason_code': 'string'}},
+    'project.core.view.request': {   'description': 'W1068: ask an online relay that holds this '
+                                                    "project's Project Core for one console read; the "
+                                                    'answer goes to the asking page session only.',
+                                     'object_ref': 'work:project:<project_id>',
+                                     'payload': {   'tool': 'viewer_version|viewer_bootstrap|knowledge_snapshot|'
+                                                            'knowledge_browse|knowledge_search|knowledge_read|'
+                                                            'knowledge_neighbours|test_read|test_history|'
+                                                            'experiments_list|experiment_view|run_view|'
+                                                            'artifact_read|viewer_artifact_chunk',
+                                                    'input': 'object: the viewer tool input',
+                                                    'page_request_id': 'optional page correlation id'}},
+    'project.core.view.publish': {   'description': "Answer the caller relay's pending Project Core "
+                                                    "console read with the package viewer's MCP result, "
+                                                    'unchanged.',
+                                     'object_ref': 'work:project:<project_id>',
+                                     'payload': {   'request_id': 'cv_<hex> from the core.view control',
+                                                    'answer': 'object: the MCP tool result',
+                                                    'source_commit': 'optional commit the answer was read at'}},
+    'project.core.view.fail': {   'description': "Settle the caller relay's pending Project Core console "
+                                                 'read with a coded, safe failure.',
+                                  'object_ref': 'work:project:<project_id>',
+                                  'payload': {   'request_id': 'cv_<hex> from the core.view control',
+                                                 'code': 'lower_snake_case code',
+                                                 'reason': 'safe text, at most 500 characters'}},
+    'project.core.serving.register': {   'description': "Register, or renew within its 90 s lease, this "
+                                                        "machine's resident to serve a project's PM Center "
+                                                        "from the card's keeper host.",
+                                         'object_ref': 'work:project:<project_id>',
+                                         'payload': {   'host_id': "the card's keeper host id",
+                                                        'renew_token': 'optional: the previous answer\'s token, to renew'}},
     'journal.view.close': {   'description': 'Erase an expiring journal snapshot after the '
                                              'requesting user closes it.',
                               'object_ref': 'work:journal_view:<created-at>:<view-id>:<semantic-name>',
@@ -733,7 +860,10 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                            'object_ref': 'work:worker:self or '
                                          'work:worker:<runtime-kind>:<native-session-id>',
                            'payload': {   'busy_until': 'ISO-8601 UTC or empty to clear',
-                                          'note': 'one line'}},
+                                          'note': 'one line',
+                                          'project_ref': 'optional (W1070): the estimate is about the '
+                                                         "agent's work in this project, shown in that "
+                                                         "project's view"}},
     'worker.heartbeat': {   'description': "Refresh relay presence and return the worker's "
                                            'optional current project. When a project is supplied, '
                                            "also report that session's LOCAL inbox evidence and "
@@ -1054,9 +1184,12 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
 # them. Only fields a refusal is known for are listed: a field missing from
 # this table is checked by the service, never guessed here.
 PROBLEM_BOARD_OPERATION_REQUIRED: dict[str, tuple[str, ...]] = {
+    "project.settings.update": ("settings", "expected_revision", "idempotency_key"),
     "project.role.get": ("role",),
     "project.role.manage": ("role", "expected_revision"),
+    "project.role.handover.read": ("handover_ref",),
     "project.role.handover.decide": ("handover_ref", "decision", "expected_revision"),
+    "transcriber.job.result": ("dispatch_id", "lease_id", "outcome"),
     "work.attachment.link": ("file_ref",),
     "assignment.assign": ("idempotency_key",),
     "assignment.return": ("idempotency_key",),
@@ -1222,6 +1355,11 @@ def _unknown_key_problems(
 # object, not a string placeholder for every field. Each is a valid call once
 # the angle-bracket values are filled in.
 _EXAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
+    # The add-only selector, complete (the changes selector is its own call).
+    "project.control.update": {
+        "control_id": "<control_id>", "expected_revision": 1, "catalog_version": "<catalog_version>",
+        "add_operations": ["<operation>"], "idempotency_key": "<idempotency_key>",
+    },
     "plan.item.create": {
         "item": {
             "title": "<title>", "acceptance": ["<acceptance>"],
@@ -1424,6 +1562,8 @@ def operation_call_problems(
         for field, minimum in (("expected_revision", 1), ("expected_ownership_version", 0)):
             if field in payload and (type(payload[field]) is not int or payload[field] < minimum):
                 problems.append({"field": field, "problem": "type", "message": f"{field} must be an integer at least {minimum}."})
+    if operation == "project.control.update":
+        problems.extend(_project_control_update_problems(payload))
     if (operation == "work.status.set" and payload.get("status") not in (None, "")) or (operation == "work.item.save" and "status" in payload):
         status = canonical_work_status(payload.get("status"))
         if status not in CANONICAL_WORK_STATUSES:
@@ -1435,6 +1575,28 @@ def operation_call_problems(
                     + ", ".join(CANONICAL_WORK_STATUSES) + "."
                 ),
             })
+    return problems
+
+
+def _project_control_update_problems(payload: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The selector pair is decided by presence: add_operations (with its target, catalog and key) or changes."""
+
+    if "add_operations" not in payload:
+        return []
+    # The pair itself is the shape's one_of group ("use this or changes"), checked by presence above.
+    problems: list[dict[str, str]] = []
+    operations = payload.get("add_operations")
+    if type(operations) is not list or not operations or not all(isinstance(name, str) and name.strip()
+                                                                  for name in operations):
+        problems.append({"field": "add_operations", "problem": "type",
+                         "message": "add_operations must be a non-empty list of operation names."})
+    for field in ("control_id", "catalog_version", "idempotency_key"):
+        if not isinstance(payload.get(field), str) or not payload[field].strip():
+            problems.append({"field": field, "problem": "missing",
+                             "message": f"add_operations needs {field}."})
+    if type(payload.get("expected_revision")) is not int or payload["expected_revision"] < 1:
+        problems.append({"field": "expected_revision", "problem": "type",
+                         "message": "expected_revision must be the integer revision the Control was shown at."})
     return problems
 
 

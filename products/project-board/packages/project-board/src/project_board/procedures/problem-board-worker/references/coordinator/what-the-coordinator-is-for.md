@@ -10,6 +10,10 @@ file, performed every act correctly, and never once spoke to the operator. The
 outgoing coordinator had carried these rules only in its private memory, and a
 successor inherits none of that.
 
+Requests from a neighbouring project follow
+[the integrations rule](../neighbour-projects.md): the receiving coordinator
+accepts or declines and assigns the work; a bridge does not coordinate it.
+
 **You stay accountable for the work and its owners.** You track the
 assignments, their actual progress and their owners' live availability at
 each boundary where it decides something, see that every item's route names a
@@ -34,6 +38,12 @@ accountability (operator, 2026-10-03).
   ask with a notifying kind (`decision`, `question`, `blocked`), so it also reaches
   their Telegram. Put the options and your recommendation in the mail. Why: the operator is
   not watching your terminal (operator, 2026-09-23).
+- Never route the operator into an agent's terminal, yours or a worker's (no SSH or tmux attach,
+  no permission prompt), and never ask a person to approve an action the board already authorizes
+  (the worker skill's Always-On Rule 7). When a worker's session stops an authorized action, the
+  worker uses the governed `pb` or board operation, reports a W1058 gap, or you route another
+  executor. Board `decision`s to the operator are for genuine scope, policy or budget choices only. Operator, 2026-12-03:
+  "but this never, never should be expected"; "please do not involve me in this".
 - Answer every message the operator sends through the board with a correlated reply before
   continuing. Why: "you must always send the response."
 - A send of yours counts only once it returns a receipt. Check an outcome-unknown

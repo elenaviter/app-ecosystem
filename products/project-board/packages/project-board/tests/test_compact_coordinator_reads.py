@@ -755,7 +755,7 @@ def test_compact_worker_and_team_rows_name_missing_and_stale_runtime_identity() 
     stale_default = _brief(stale_context)
     assert any(
         line.startswith("--- stale-worker (codex-stale) · ")
-        and " · stale · model gpt-5.6-sol/high (stale) · " in line
+        and " · session unknown · relay stale · model gpt-5.6-sol/high (stale) · " in line
         for line in stale_default.splitlines()
     )
     stale = _member_brief(stale_context, "codex-stale")

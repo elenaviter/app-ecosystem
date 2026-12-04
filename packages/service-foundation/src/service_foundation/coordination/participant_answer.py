@@ -49,6 +49,7 @@ CARD_VERSION_REQUEST_FIELDS = frozenset({
     "schema", "op", "request_echo", "scope", "txn", "request_id", "at", "catalog", "actor_subject",
     "actor_kind", "delegable_grants", "project_control", "creations", "updates", "links", "compensation_at",
 })
+CARD_VERSION_V2_REQUEST_FIELDS = CARD_VERSION_REQUEST_FIELDS | {"impact_resource", "preview_binding"}
 CARD_VERSION_ECHO_FIELDS = frozenset({"op", "request_echo", "scope", "txn"})
 CARD_VERSION_ANSWER_FIELDS = CARD_VERSION_ECHO_FIELDS | {"schema", "direction", "audience", "request_digest", "result"}
 PROOF_FIELDS = frozenset({"service_id", "timestamp", "signature"})
@@ -82,6 +83,7 @@ class AnswerContract(Enum):
     PLAN = "plan"
     COLLECTION = "collection"
     CARD_VERSION = "card_version"
+    CARD_VERSION_V2 = "card_version_v2"
     INVITATION_CENSUS = "invitation_census"
 
 
@@ -96,6 +98,8 @@ def _fields(contract: AnswerContract) -> tuple[frozenset[str], frozenset[str], f
         return COLLECTION_REQUEST_FIELDS, COLLECTION_ECHO_FIELDS, COLLECTION_ANSWER_FIELDS
     if contract is AnswerContract.CARD_VERSION:
         return CARD_VERSION_REQUEST_FIELDS, CARD_VERSION_ECHO_FIELDS, CARD_VERSION_ANSWER_FIELDS
+    if contract is AnswerContract.CARD_VERSION_V2:
+        return CARD_VERSION_V2_REQUEST_FIELDS, CARD_VERSION_ECHO_FIELDS, CARD_VERSION_ANSWER_FIELDS
     if contract is AnswerContract.INVITATION_CENSUS:
         return (INVITATION_CENSUS_REQUEST_FIELDS, INVITATION_CENSUS_ECHO_FIELDS,
                 INVITATION_CENSUS_ANSWER_FIELDS)

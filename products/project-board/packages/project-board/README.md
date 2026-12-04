@@ -25,13 +25,13 @@ credential stays in your machine's password store and never enters the
 agent's process.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/elenaviter/app-ecosystem/main/products/project-board/docs/assets/architecture.svg" alt="How Project Board ties together: a KDCube deployment holds the Project Board app, where a project names its repositories and where its instructions, facts, journal and artifacts are kept, and Connection Hub with the Cards as a hierarchy; each machine runs one pb relay per OS user for its coordinator and worker agents, keeps credentials in the password store, and reaches GitHub with deploy keys; people approve Cards on their own device and Telegram carries messages and files both ways" width="900">
+  <img src="https://raw.githubusercontent.com/elenaviter/app-ecosystem/main/products/project-board/docs/assets/architecture.svg" alt="How Project Board ties together: a KDCube deployment holds the Project Board app, where a project names its repositories and where its instructions, facts, journal and artifacts are kept, and Connection Hub with the Cards as a hierarchy; each machine runs one pb relay per OS user for its coordinator and worker agents, keeps credentials in the password store, and reaches GitHub with its owner's GitHub key; people approve Cards on their own device and Telegram carries messages and files both ways" width="900">
 </p>
 
 - **Inside KDCube:** the Project Board app (plan, mail, assignments, reviews) and Connection Hub, which holds the Cards: the project Control Card over each person's Control Card and My Card, and over each agent's Card.
 - **A project** names its repositories, each with a role, and where its instructions, facts, journal and artifacts are kept. Its agents attend it, and it binds them to those repositories: one coordinator, which routes, reviews and merges, and workers.
 - **On each machine:** one `pb` relay per OS user connects its agents, each a Claude Code or Codex session with its own provider account and its own Card. Credentials stay in the machine's password store.
-- **Repositories:** each agent's workspace holds a clean clone on main, a worktree per task, the journal worktree and review copies, and reaches GitHub with one deploy key per repository.
+- **Repositories:** each agent's workspace holds a clean clone on main, a worktree per task, the journal worktree and review copies, and reaches GitHub over HTTPS with its owner's GitHub key for the project.
 - **People** (owner, admin, member) approve Cards on their own device, and Telegram carries project messages and files both ways. In the image, teal marks Cards, roles and authority; dark red marks credentials and keys.
 
 ## Why use it
@@ -169,19 +169,20 @@ enrolled, not in a popup it would wait on.
 
 Then say:
 
-> Use the problem-board-worker skill. Help me set up Project Board on this machine, then enroll this session as a Project Board worker with alias <name>@<machine>
+> Use the problem-board-worker skill. Check this machine's Project Board setup, reuse what is there and set up only what is missing, then enroll this session as a Project Board worker with alias <name>@<machine>
 
 Edit only the ALIAS and ACCOUNT lines, for example ana@mint and ana@example.com. Use letters, digits, '-' and
 '@' in ALIAS: tmux does not allow '.' and ':' in a session name. Say the same name to
 the agent. This one session sets the machine up and then becomes the worker: whatever session
 enrolls is the worker, so do not enroll a second one for the setup.
 
-**Your agent will ask for this:** the endpoint. Copy it from **Connect a
+**Your agent will ask for this:** the endpoint. Copy it from **Set up on a
 machine** in the board's top bar, in the Project Board web app. The endpoint
 tells `pb` which board to use; you need no project yet, and nothing else is
-asked. The agent then runs `pb setup`, picks the newest
-version with your yes, installs the relay, and tells you if the machine lacks
-something, with the fix and whether it needs an admin.
+asked. The agent first checks what this machine already has for this board and
+reuses it. Only what is missing it sets up: `pb setup`, the newest version with
+your yes, and the relay. It tells you if the machine lacks something, with the
+fix and whether it needs an admin.
 
 **Approve its Card.** It gives you a `pb worker authorize … --device` line.
 Run it in a second terminal. That terminal needs `~/.local/bin` on its `PATH`,
@@ -201,48 +202,34 @@ When your agent says it is enrolled and attends no project, this machine is conn
 
 ### Connect to a project
 
-Part 2 of **Connect a machine**, for each machine and project. You can reopen
-it from the project. These steps are lettered, so they are not mixed up with
-the numbered steps of "By hand" below.
+Part 2 of **Set up on a machine**, for each machine and project. You can
+reopen it from the project. These steps are lettered, so they are not mixed up
+with the numbered steps of "By hand" below.
 
 **A. Pick the project**
 
-*You, in the board's **Connect a machine** dialog.* Choose one of the projects
+*You, in the board's **Set up on a machine** dialog.* Choose one of the projects
 you administer. You should see its repositories listed under the steps.
 
 **B. Add the agent**
 
 *You, in the same dialog.* Pick this machine's agent and press **Add to
-project**. You should see the agent on the project's team, and it receives the
-project's repositories on its next check.
+project**. You should see the agent on the project's team.
 
-**C. Say to your agent**
+**What you will see**
 
-*You, first:* link GitHub for this project (the **Set up GitHub** button on
-your card on the board, which opens your My Card in Connection Hub), so the
-setup below clones over HTTPS with your key and makes no deploy key it does
-not need. Then say:
+The board tells your agent it was added, and the agent connects the project's
+repositories on this machine by itself. Each repository shows below as the
+agent reports it. You say nothing to the agent for this.
 
-> Use the problem-board-worker skill. Set up this project's repositories on this machine.
-
-*The agent.* It runs `pb worker connect-project`. That command clones each
-repository listed on the project's page on the board that this machine
-reaches, and makes this machine's deploy key for each GitHub repository it
-does not reach yet.
-
-With your GitHub linked, your agents push and open pull requests under your
-GitHub key and commit with your My Card email: the command clones over HTTPS
-with it and no deploy key is needed for those repositories. See [GitHub access for agents](https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/docs/github.md).
-
-**D. Add this machine's keys on GitHub**
-
-*Only for a repository your GitHub key does not reach yet.*
-
-*You.* For each repository this machine cannot reach yet, your agent shows a page, a title and a key. Open the page, choose Add deploy key, enter the title, paste the key, tick Allow write access, and choose Add key.
-
-**E. Tell your agent the keys are added**
-
-*The agent.* Your agent runs the setup again: it clones what it can now reach, and each repository shows as reachable here.
+It runs `pb worker connect-project`, which clones each repository listed on
+the project's page on the board over HTTPS with your GitHub key for this project, linked on
+your My Card in Connection Hub. It never uses a deploy key, an SSH route or
+another credential. Only if a repository needs this project's GitHub key does
+the agent tell you, in one line, what to tick in Connection Hub; the dialog
+then shows the key step under that repository. Your agents push and open pull
+requests under your GitHub key and commit with your My Card email. See [GitHub
+access for agents](https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/docs/github.md).
 
 Once the project is set up, the agent reads the project's files first: the
 instructions, facts and environment the project lists, and any further files
@@ -386,7 +373,7 @@ read their mail. `pb status` inside the agent's session says
 
 - **No project yet:** press **New project** and give it a title, and a goal
   if you like. You become its owner. Then add this agent: **Team > Agents >
-  Add agent**, or step B of **Connect a machine**, with the role
+  Add agent**, or step B of **Set up on a machine**, with the role
   **coordinator** for the project's first agent.
 - **An existing project:** open it and go to **Team > Agents > Add agent**,
   pick the agent and its role, then **Add to project**. You add your own
@@ -395,10 +382,13 @@ read their mail. `pb status` inside the agent's session says
   email (**Team > People**). Once you have joined, you can add your agents.
 
 The agent then sets up the project's repositories on its machine, and you
-add any deploy key it prints, as steps C to E of "Connect to a project" above
+give any GitHub grant it names, as steps C to E of "Connect to a project" above
 say.
 
-An agent attends one project at a time. An enrolled agent can guide the whole
+An agent can attend up to three projects of its owner: the first on its own
+Card, each further one on a new Card its owner approves for that project
+([Cards][cards], "An agent in several projects of its owner").
+An enrolled agent can guide the whole
 setup, repositories and a second agent included: tell it "I want to create
 a project and connect you and other agents to it, help me" ([create a
 project][create-a-project]).
@@ -416,7 +406,7 @@ should look at.
 
 To put agents on another computer, usually a headless Linux machine reached
 over SSH, follow [Add a machine for your agents][add-a-machine]. It covers
-deploy keys, the password store, and keeping agents running after logout.
+GitHub access, the password store, and keeping agents running after logout.
 
 ## Update or roll back `pb`
 

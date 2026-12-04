@@ -393,6 +393,14 @@ class DelegatedCardService:
         except CardMutationLockTimeout as exc:
             raise CardConflict("card_mutation_lock_timeout") from exc
 
+    async def stage_bound_card_version(self, **kwargs: Any) -> dict[str, Any]:
+        """Opt-in v2: exact durable replay or fresh planning under all signed version fences."""
+        from .card_version_bound import stage_bound
+        try:
+            return await stage_bound(self, **kwargs)
+        except CardMutationLockTimeout as exc:
+            raise CardConflict("card_mutation_lock_timeout") from exc
+
     async def _card_version_members(self, txn: str) -> list[tuple[str, str]]:
         from .transaction_store import read_card_version_marker
 
@@ -597,6 +605,20 @@ class DelegatedCardService:
     def collection_section(self, collection_id: str):
         """The same collection lock for the registration operation (it seals under it)."""
         return self._collection_section(collection_id)
+
+    @asynccontextmanager
+    async def candidate_set_section(self, set_id: str):
+        """Serialize registration, adoption and cleanup before member sections."""
+        from ..durable_io import drain_writes_before_release
+        from .candidate_custody import candidate_set_lock_path
+
+        async with self._mutation_lock(
+            lock_path=candidate_set_lock_path(self._store, set_id),
+            resource_id=f"card-candidate-set:{set_id}", operation="card-candidate-set",
+            wait_seconds=CARD_LOCK_WAIT_SECONDS,
+        ):
+            async with drain_writes_before_release():
+                yield
 
     @asynccontextmanager
     async def _optional_collection_section(self, collection_id: str):

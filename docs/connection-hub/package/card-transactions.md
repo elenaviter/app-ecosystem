@@ -301,6 +301,10 @@ real filesystem policy/coordinator failure-cut checks exist. Productive
 PB/database and browser qualification is still required; these local checks
 do not assert release readiness.
 
+The opt-in [read-only Save impact preview](card-save-preview.md) adds a separate
+v2 contract for agent Saves and role follow. The v1 protocol below stays
+compatible.
+
 `card_version` serves Project Board's save. PB calls the Hub, and the Hub calls
 nothing back during the save. It has the same peer authentication and
 `plan_scope_prefix` entitlement as `card_lifecycle_plan`. The request schema is
@@ -501,6 +505,28 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
   where some updates are no-ops
   and others are not is staged as usual, without the no-op Cards. Any other
   STAGE that changes nothing is refused (`edit_invalid`).
+- **`op: stage_with_drift`.** An authenticated Problem Board participant
+  can opt in once its client supports this result. The request uses the
+  same fields and storage digest as `stage`. The ordinary `stage` request
+  and member links keep their existing shapes.
+  - The signed staged result adds `drift_evidence`, a list beside
+    `members`. Each evidence row repeats the exact staged member link
+    and adds `resource`, `accepted_catalog_version`,
+    `accepted_resource_revision` and `drift_added`. The catalog version is
+    the original Card's saved version. The resource revision is the Card's
+    accepted descriptor revision or null. Use the catalog version for
+    catalog history. Operation names compare the verified saved catalog's
+    complete Board resource with the plan's catalog, which the signed
+    request pins by version and hash. Operations already known to the Card
+    stay out of the delta. The evidence carries no Card body, grants or
+    account data.
+  - A member without reliable saved-catalog evidence has no row. A row
+    with an empty `drift_added` list records a comparison with no new
+    operations. Only updates and attachments of continuing Cards qualify.
+    Creations, stable-ID recreations, revocations, unrelated resources and
+    refused or already-applied saves produce no evidence. Persist this
+    receipt before issuing PUBLISH.
+    The evidence is an input to the caller's policy decision.
 - **`op: publish` and `op: rollback`.** PUBLISH carries `txn` alone, because the
   store's transaction marker names its members. ROLLBACK also carries `links`,
   the `{card, version, checksum}` links from STAGE's answer (PB keeps them),
@@ -658,6 +684,63 @@ The planner matches the envelope's complete step list before reading the
 catalog and builds each candidate under only its own step's grants, platform
 flag and P locator. The caller binds the signed proposal to its transaction.
 A successful plan is input to prepare, not permission to commit.
+
+**Moving an agent to a new Card (W1055).** When an agent moves from its Card
+Y to a new Card X, the project host sends one plan with two updates:
+`attach_agent` X under the project Control P, and `revoke_replaced_agent` Y
+(the common agent fields, `original_revision: 0` to plan against Y's current
+revision, authorized as `project.agent_card.revoke_replaced`). Y's member is
+one `revoke` candidate that both clears Y's Control binding and ends it. The
+planner accepts it only when Y is an agent or automation Card bound under this
+project's P and the same plan attaches a different Card of the same owner
+under that P; otherwise it refuses `agent_plan_replacement_invalid` (or the
+agent step's usual target and Control refusals). A Y that has already ended
+is checked as this agent's Card and then planned as nothing: a retry of the
+committed move (X already bound under P, Y ended) answers
+`card_plan_already_applied`. Y's credentials end with its Card: the refresh
+grant and the bearer guard both read the live Card, and a revoked Card serves
+neither.
+
+**An agent's further projects (W1060).** An agent that attends several
+projects of its owner keeps its own Card for its first project, linked and
+unlinked with `attach_agent` and `detach_agent` as above. Each further project
+gets a new Card, which the owner approves on their own device (the usual
+device authorization). That Card exists for one project only, which it records
+in `scope_ref`:
+
+- **Linking.** `attach_scoped_agent` (`project.agent_card.attach_scoped`, with
+  `parent` P) binds the new Card under P and stamps P's project as its
+  `scope_ref`, in one `attach` candidate.
+  - The planner accepts it only when the plan's actor is the Card's owner
+    (else `agent_plan_scoped_actor_not_owner`).
+  - The Card must be new: unbound, unscoped and never touched by a project
+    agent step, whose audit its provenance would carry (else
+    `agent_plan_scoped_card_not_new`).
+- **Leaving.** `revoke_scoped_agent` (`project.agent_card.revoke_scoped`) clears
+  the binding of a Card scoped to this project and ends it, in one `revoke`
+  candidate (`agent_plan_scoped_card_scope_mismatch` for any other Card). A
+  repeat of a committed unlink answers `card_plan_already_applied`. The Card's
+  credentials end at once, not at token expiry: the refresh grant and the
+  bearer guard both resolve the caller's live Card, and a revoked Card serves
+  neither, as for W1055's Y.
+- **Never by the other steps.** `attach_agent`, `detach_agent` and
+  `revoke_replaced_agent` refuse a scoped Card
+  (`agent_plan_scoped_card_step_invalid`): it is linked and ended only by its
+  own steps, never merely unlinked or replaced.
+- **The record and the gate.** `scope_ref` is opaque to the Hub and written
+  only when set, so every unscoped record is unchanged.
+  - A scoped Card is an agent or automation Card bound only under the
+    application Control its scope names (checked on every record).
+  - The caller-writer gate lets only an `attach` stamp it, once, and only on a
+    Card that was unbound and never linked by a project
+    (`caller_writer_scope_ref_card_not_new`).
+  - No write may change or clear it (`caller_writer_scope_ref_changed`).
+- **When the owner leaves.** A `remove_person` plan must also end, in the same
+  decision, every live agent Card the person owns that is scoped to this
+  project. The Hub reads the person's current Cards itself and refuses a plan
+  that leaves one out (`card_plan_remove_person_agents_incomplete`). Their
+  first project's own Card is unlinked by the host's `detach_agent` and stays
+  live. A Card scoped to another project is untouched.
 
 ## Editing a managed Card from the Hub
 
@@ -1074,6 +1157,31 @@ connections:
 A caller whose descriptor is malformed, or whose secret is missing or shorter
 than 32 bytes, is left out. Its requests are then refused as an unknown caller.
 
+## Sealing write candidates for a compact authority response
+
+The peer-only `card_candidate_set_register` operation accepts the exact
+Hub-signed result of the lifecycle planner, its Hub-only attestation, and the
+admitted peer's signed registration. Registration binds the project incarnation, business request,
+deadline and the digest of the signed plan. It returns the set ID, count and
+root under an authenticated reply. The planner still returns a proposal
+without writing Card versions. Sealing writes hidden versions only.
+
+A compact decision's `participant_candidate_sets` field names the sealed set.
+The authority response uses `card-transaction-authority.v3` and signs that
+reference together with the exact frozen intent and participant projection.
+The Hub verifies the response, set, Card versions and effects before the
+existing PREPARE path adopts the same files. Existing inline decisions use
+the v2 reader and signature frame. FINISH uses the authenticated decision and
+durable receipts. See [candidate set custody](card-version-store.md#candidate-set-custody).
+
+Registration requires `connections.card_transactions.candidate_registration_enabled`
+and the Hub-only `candidate_registration_attestation_secret_ref` in the same
+config object. The deployment's key stays in the Hub's secret provider.
+It is separate from the keys shared with callers. The planner stays usable
+when registration is disabled, which is the default.
+Production intent writers continue to write the existing inline form while
+both readers are deployed.
+
 ## Activation conditions
 
 Before `enabled: true`, every one of these must be true. They are qualification
@@ -1174,3 +1282,12 @@ obligations, not optional checks.
 
 Turning it on, changing secrets or peer ids, and restarting are a coordinated
 runtime window, approved by the operator.
+## Prepared candidate read
+
+Project Board can read the immutable adopted Card versions before its SQL
+COMMIT. The signed peer request identifies the exact project incarnation,
+business request, set reference, transaction ID, and intent digest. The Hub
+checks the adopted manifest and version hashes before sending its signed
+answer. The read remains available for in-flight compact decisions if
+registration is disabled. FINISH uses its terminal receipts and can retire
+the file manifest.

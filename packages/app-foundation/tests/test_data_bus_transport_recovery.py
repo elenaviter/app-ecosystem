@@ -35,6 +35,35 @@ from app_foundation.data_bus import (
 )
 from app_foundation.data_bus import client as client_module
 
+# python-engineio 4.15 drops its aiohttp session after closing it (``_reset`` sets ``self.http = None``),
+# where 4.14 kept the closed object. The client already counts a missing session as released; these tests check
+# the session that existed, remembered here before engineio can drop it, so they hold on both versions.
+_SESSIONS: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
+
+
+@pytest.fixture(autouse=True)
+def _remember_engineio_sessions(monkeypatch):
+    from engineio import async_client as engineio_client
+
+    original = engineio_client.AsyncClient._reset
+
+    async def remembering_reset(self, *args, **kwargs):
+        if getattr(self, "http", None) is not None:
+            _SESSIONS[self] = self.http
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(engineio_client.AsyncClient, "_reset", remembering_reset)
+
+
+def _session(eio: Any) -> Any:
+    """The transport's aiohttp session: the live one, else the one engineio dropped after closing it."""
+
+    http = getattr(eio, "http", None)
+    if http is not None:
+        _SESSIONS[eio] = http
+        return http
+    return _SESSIONS.get(eio)
+
 
 def _claim(expires_at: int = 2_000_000_000) -> DataBusClaim:
     return DataBusClaim(
@@ -382,9 +411,10 @@ def _released(socket: Any) -> bool:
         task is None or task.done()
         for task in (eio.read_loop_task, eio.write_loop_task)
     )
+    http = _session(eio)
     return bool(
-        eio.http is not None
-        and eio.http.closed
+        http is not None
+        and http.closed
         and loops_done
         and eio.state != "connected"
         and socket.connected is False
@@ -486,7 +516,7 @@ async def test_close_during_the_abort_step_still_releases_the_old_transport(monk
 
         assert _released(old), "HTTP closed, loops done, Engine.IO and Socket.IO disconnected"
         assert old in client._released_transports
-        assert newest.eio.http.closed, "close() still shut the newest socket down"
+        assert _session(newest.eio).closed, "close() still shut the newest socket down"
         await _until(lambda: bus.sids[0] in bus.ended)
 
 
@@ -522,11 +552,11 @@ async def test_close_during_the_http_close_step_finishes_that_release(monkeypatc
         closing = asyncio.create_task(client.close())
         await asyncio.sleep(0.05)
         assert not closing.done(), "close() waits for the release in progress"
-        assert not old.eio.http.closed
+        assert not _session(old.eio).closed
         release_http.set()
         await asyncio.wait_for(closing, 3.0)
 
-        assert old.eio.http.closed
+        assert _session(old.eio).closed
         assert old in client._released_transports
 
 
@@ -557,13 +587,13 @@ async def test_a_release_that_left_the_session_open_is_not_released_and_close_re
             await _request(client, "message-1")
         await _until(lambda: attempts and client._release_tasks[old].done())
 
-        assert not old.eio.http.closed
+        assert not _session(old.eio).closed
         assert old not in client._released_transports, "a failed release is not a release"
 
         await asyncio.wait_for(client.close(), 3.0)
 
         assert len(attempts) == 2
-        assert old.eio.http.closed
+        assert _session(old.eio).closed
         assert old in client._released_transports
 
 

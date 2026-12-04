@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import argparse
 import asyncio
 import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -13,8 +15,8 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from importlib import metadata
-from pathlib import Path
-from typing import Any, Callable, Mapping
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
 
 from ..contract.errors import DomainError, permanent_credential_refusal
@@ -29,6 +31,7 @@ from ..contract.reference_artifacts import (
 from ..contract.refs import normalize_reference_mapping, parse_ref
 from .agent_session import resolve_agent_session
 from .authorization import (
+    CARD_CONFIRM_ACTION,
     PROFILE_METADATA_ABSENT,
     authorization_command,
     authorize_worker_profile,
@@ -59,6 +62,7 @@ from .journals import (
     parse_source_repositories,
     worker_journal_root,
 )
+from .journal_history import journal_entry_history
 from .journal_operations import JournalIndexWorkflow
 from .plan_authority import require_plan_item
 from .prose_arguments import (
@@ -120,8 +124,9 @@ from .github_key import (
     parse_credential_request,
 )
 from .project_connect import Connector, Machine, connect_repositories, next_step
-from .runtime_launch import capture as capture_runtime_launch
+from .runtime_launch import capture as capture_runtime_launch, capture_session_binding
 from .project_files import changed_files, files_context, files_fingerprint, missing_files
+from .knowledge_location import knowledge_context, parse_location, require_known_host
 from .workspace_report import build_workspace_report, commit_identity, report_signature
 from .limit_state import (
     limit_state_from_claude_statusline,
@@ -483,6 +488,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
     )
     command.add_argument(
+        "--transcribe",
+        choices=("on", "off"),
+        default=None,
+        help=(
+            "Whether this machine transcribes its person's voice recordings (on by default). While on, the relay "
+            "downloads the speech model (large-v3-turbo, about 1.6 GB) once, in the background, on its first "
+            "connect, then publishes the transcriber capability. Switch it off first on a machine short of disk."
+        ),
+    )
+    command.add_argument(
         "--workspace-sweep-auto-apply",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -520,6 +535,30 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    resident = host_commands.add_parser(
+        "resident",
+        help="This machine's resident: serves a project's PM Center reads with no agent session.",
+    )
+    resident_commands = resident.add_subparsers(dest="resident_command", required=True)
+    command = resident_commands.add_parser(
+        "authorize",
+        help="Take this machine's resident Card for one project; a project admin approves it on their own device.",
+    )
+    _host_config(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--device", action="store_true")
+    command.add_argument("--no-open", action="store_true")
+    command.add_argument("--callback-port", type=int)
+    command.add_argument("--wait-seconds", type=float, default=600.0)
+    command.add_argument("--replace-card", action="store_true")
+    command = resident_commands.add_parser("list", help="The projects this machine serves and their state.")
+    _host_config(command)
+    command = resident_commands.add_parser(
+        "forget", help="Stop serving one project here (the Card itself is revoked in Connection Hub)."
+    )
+    _host_config(command)
+    command.add_argument("--project-ref", required=True)
+
     relay_fault = host_commands.add_parser(
         "relay-fault",
         help="Exercise one retryable worker-channel failure during a coordinated live test.",
@@ -530,6 +569,15 @@ def build_parser() -> argparse.ArgumentParser:
     command = relay_fault_commands.add_parser(
         "inject",
         help="Arm one expiring, one-shot failure for an active worker channel.",
+        description=(
+            "Arm one expiring, one-shot failure for an active worker channel. The default "
+            "mode, channel-open, fires the next time the relay polls the worker's channel, "
+            "before that poll can dispatch work, and it can drop a session that was already "
+            "open: it proves channel failure and recovery, never a reply lost after the board "
+            "committed a change. The lose-reply mode does that instead: the next keyed "
+            "mutation reaches the board, its reply is discarded, and the relay must settle it "
+            "by the board's receipt."
+        ),
     )
     _host_config(command)
     command.add_argument("--worker", required=True)
@@ -542,6 +590,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--ttl-seconds",
         type=int,
         default=DEFAULT_RELAY_FAULT_TTL_SECONDS,
+    )
+    command.add_argument(
+        "--mode",
+        choices=("channel-open", "lose-reply"),
+        default="channel-open",
+        help=(
+            "channel-open (default): fail the channel's next poll, before anything is sent. "
+            "lose-reply: let the next keyed mutation reach the board, then discard its reply "
+            "and every late copy, so the relay must settle it by operation.receipt.get "
+            "(needs --code data_bus_outcome_unknown)."
+        ),
     )
     command.add_argument(
         "--confirm-live-interruption",
@@ -612,6 +671,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_COORDINATE_TIMEOUT_SECONDS,
         help="Maximum time to wait for the worker relay response (1..600 seconds).",
+    )
+    coordinate.add_argument(
+        "--project-ref",
+        dest="card_project_ref",
+        default="",
+        help=(
+            "The project the call is for, when the object is one of its records: "
+            "the call then carries that project's own Card if this agent has one."
+        ),
     )
     _agent_identity(coordinate)
     _host_config(coordinate)
@@ -755,7 +823,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--from",
         dest="source",
         default="",
-        help="Journal home containing plan/index.json; defaults to this project's bound journal home.",
+        help="Journal home whose plan export (plan/index.json; data/plan/<tree path> for a PM Center journals node) is read; defaults to this project's bound journal home.",
     )
     command.add_argument(
         "--rebind-project",
@@ -914,12 +982,30 @@ def build_parser() -> argparse.ArgumentParser:
             "replacement Card."
         ),
     )
+    command.add_argument(
+        "--project-ref",
+        default="",
+        help=(
+            "Authorize this session's own Card for a further project: the "
+            "owner consents to a new Card that acts in that project only. The first "
+            "project uses the agent's own Card."
+        ),
+    )
+    command.add_argument(
+        "--forget",
+        action="store_true",
+        help=(
+            "With --project-ref: forget the profile of a project this agent left, "
+            "so it can take another. No consent is asked; the Card itself ends on the board."
+        ),
+    )
 
     command = worker_commands.add_parser(
         "forget-card",
         help=(
-            "Forget a revoked Card's local record after a password store reset. "
-            "Without --access-id it only reads and names the access_id to revoke in Connection Hub."
+            "Forget a lost Card's local record after a password store reset: revoked in Connection Hub, "
+            "or, for an agent that attends a project, ended by the project when the agent moves to its new Card. "
+            "Without --access-id it only reads and names the access_id."
         ),
     )
     _host_config(command)
@@ -1065,23 +1151,62 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--lease-id", required=True)
     command.add_argument("--file-ref", required=True)
 
+    # W1067 (b): an experiment's requests to ops agents as board mail, and their replies written back.
+    command = worker_commands.add_parser(
+        "experiment-relay",
+        help=(
+            "Mail an experiment run's open PROVISION, EXTEND and RELEASE requests to their ops agents, or, with "
+            "--message-ref and --lease-id, write one leased READY/FAILED/EXTENDED/RELEASED/KEPT reply back to the run."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True, help="The project whose team the ops agents attend.")
+    command.add_argument("--root", required=True, help="The experiment run's artifact root (experiment --root).")
+    command.add_argument("--message-ref", default="", help="A leased reply from an ops agent to write back.")
+    command.add_argument("--lease-id", default="", help="That reply's lease id.")
+
+    command = worker_commands.add_parser(
+        "experiment-reply",
+        help=(
+            "As an experiment host's ops agent, answer one leased PROVISION, EXTEND or RELEASE request with a "
+            "checked reply: kind, receipt or reason, and no secrets."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True, help="The project the request came in.")
+    command.add_argument("--message-ref", required=True, help="The leased request.")
+    command.add_argument("--lease-id", required=True, help="Its lease id.")
+    command.add_argument(
+        "--reply-file", required=True,
+        help="A JSON object: {kind: ready, receipt}, {kind: failed|kept, reason} or {kind: extended|released}.",
+    )
+
     # W918: the services this worker's Card allows, through Connection Hub.
+    service_project_help = (
+        "The project whose Card the call carries; a multi-project agent outside that project's folder "
+        "must name it."
+    )
     command = worker_commands.add_parser(
         "services", help="List the services this worker's Card allows now."
     )
     _host_config(command)
     _agent_identity(command)
+    command.add_argument("--project-ref", default="", help=service_project_help)
     command = worker_commands.add_parser(
         "service-describe", help="Describe one service: its arguments and schema."
     )
     _host_config(command)
     _agent_identity(command)
+    command.add_argument("--project-ref", default="", help=service_project_help)
     command.add_argument("name")
     command = worker_commands.add_parser(
         "service-call", help="Call one service the Card allows; consent is the owner's."
     )
     _host_config(command)
     _agent_identity(command)
+    command.add_argument("--project-ref", default="", help=service_project_help)
     command.add_argument("name")
     command.add_argument("--args-file", default="", help="JSON object of arguments.")
     command.add_argument("--args-json", default="", help="JSON object of arguments.")
@@ -1211,6 +1336,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     command.add_argument("--note", default="", help="One line naming the work, required with a time.")
     command.add_argument("--clear", action="store_true", help="Clear the estimate: the work is done.")
+    command.add_argument(
+        "--project-ref",
+        default="",
+        help="State the estimate for one project this agent attends; without it, the agent-level estimate.",
+    )
 
     command = worker_commands.add_parser(
         "info",
@@ -1326,8 +1456,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--owner-key-only",
         action="store_true",
         help=(
-            "Also check before pushing that the named remote pushes over HTTPS, which only the "
-            "owner's key answers; a remote on SSH or a local path is refused. A release uses it."
+            "Kept for old scripts; every push now checks this: the named remote pushes over HTTPS "
+            "with the owner's key only, never SSH or a deploy key."
         ),
     )
     command.add_argument("git_args", nargs=argparse.REMAINDER, help="git push's own arguments, after --.")
@@ -1518,6 +1648,49 @@ def build_parser() -> argparse.ArgumentParser:
     _agent_identity(command)
 
     command = worker_commands.add_parser(
+        "knowledge-projects",
+        help=(
+            "List the projects this agent attends with their knowledge package's state on this machine: "
+            "which ones a viewer here can serve (state present), and where."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+
+    command = worker_commands.add_parser(
+        "workspace-migrate",
+        help=(
+            "Move this agent's first project into its own folder, <alias>/<project>/ "
+            "(clones, wt/, rv/, scratch/; worktree links repaired). Shows the plan "
+            "unless --apply; moves nothing while a worktree has uncommitted changes."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--apply", action="store_true", help="Move now, as the plan shows.")
+
+    command = worker_commands.add_parser(
+        "knowledge-migrate",
+        help=(
+            "Move the project card's files into its knowledge package's project area. Shows the plan "
+            "unless --apply; --apply commits on a new branch of the package's repository and prints the push and "
+            "pull-request commands, never touching the card; --retire-card-files, after that merged, empties the "
+            "card's files so agents read the package. A host: location is not migrated."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--apply", action="store_true", help="Write and commit the planned pages on a new branch.")
+    command.add_argument("--branch", default="", help="The branch --apply creates (default knowledge-migrate/<project>-<date>).")
+    command.add_argument("--retire-card-files", action="store_true",
+                         help="After the change request merged: check every page is on --merged-ref, then empty the card's files.")
+    command.add_argument("--merged-ref", default="origin/HEAD",
+                         help="The repository's merged branch, fetched: --apply starts there, --retire-card-files "
+                              "looks for the pages there.")
+
+    command = worker_commands.add_parser(
         "context",
         help=(
             "The project's team across hosts (--routing: roles and one row per teammate; "
@@ -1544,6 +1717,18 @@ def build_parser() -> argparse.ArgumentParser:
             "the workspace, journal and project-file coordinates a start or resume reads."
         ),
     )
+
+    command = worker_commands.add_parser(
+        "diagnose",
+        help=(
+            "What happened to a teammate and the one thing to do: the board's own diagnosis of it in this "
+            "project (one sentence, at most one action), the same one its card shows."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("member", help="The teammate, by stable worker name or alias.")
+    command.add_argument("--project-ref", required=True)
 
     command = worker_commands.add_parser(
         "send", help="Send mail as this session-bound worker."
@@ -1772,7 +1957,28 @@ def build_parser() -> argparse.ArgumentParser:
     _host_config(command)
     _agent_identity(command)
     command.add_argument("--project-ref", required=True)
-    command.add_argument("--repository-journal-ref", required=True)
+    command.add_argument(
+        "--repository-journal-ref",
+        default="",
+        help="repo:<alias>/<path to the entry>, for example repo:applications/<journal home>/journal/<file>.md.",
+    )
+    command.add_argument(
+        "--update",
+        action="store_true",
+        help="Deliberately index an amended entry under the same entry_ref; "
+        "without it a changed entry is refused as before.",
+    )
+
+    command = worker_commands.add_parser(
+        "journal-history",
+        help="Page the published content versions of one journal entry, read from Git.",
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--repository-journal-ref", default="")
+    command.add_argument("--cursor", default="", help="The next_cursor of the previous page.")
+    command.add_argument("--limit", type=int, default=100)
 
     command = worker_commands.add_parser(
         "journal-index-resume",
@@ -2043,7 +2249,8 @@ def build_parser() -> argparse.ArgumentParser:
     _project(command)
     _worker(command)
     _journal_workspace(command)
-    command.add_argument("--repository-journal-ref", required=True)
+    command.add_argument("--repository-journal-ref", default="")
+    command.add_argument("--update", action="store_true")
 
     command = sub.add_parser(
         "journal-index-resume",
@@ -2412,6 +2619,7 @@ def _host_view(config: HostRelayConfig) -> dict[str, Any]:
             "protected_paths": list(config.workspace_sweep_protected),
         },
         "backups": {"root": config.backup_root},
+        "transcription": {"enabled": config.transcribe},
         "workers": [worker.to_mapping() for worker in config.workers],
     }
 
@@ -2569,6 +2777,7 @@ def _host_command(args: Any) -> dict[str, Any]:
             message_timing_until=getattr(args, "message_timing_until", None),
             message_timing_off=bool(getattr(args, "message_timing_off", False)),
             remove_disabled_channels=bool(getattr(args, "remove_disabled_channels", False)),
+            transcribe=(None if getattr(args, "transcribe", None) is None else args.transcribe == "on"),
         )
         view = _host_view(updated)
         if getattr(args, "remove_disabled_channels", False):
@@ -2576,6 +2785,22 @@ def _host_command(args: Any) -> dict[str, Any]:
                 before - {channel.worker_name for channel in updated.workers}
             )
         return view
+    if args.host_command == "resident":
+        from . import relay_resident
+        from .authorization import authorize_resident_profile
+
+        if args.resident_command == "authorize":
+            return asyncio.run(authorize_resident_profile(
+                path, project_ref=args.project_ref, wait_seconds=args.wait_seconds, no_open=args.no_open,
+                callback_port=args.callback_port, device=args.device, replace_card=args.replace_card))
+        if args.resident_command == "forget":
+            removed = relay_resident.remove_resident(path, project_ref=args.project_ref)
+            return {"project_ref": args.project_ref, "forgotten": removed,
+                    "rule": "The relay stops serving it on its next cycle; revoke the Card in Connection Hub."
+                    if removed else "This machine served no resident for that project; nothing changed."}
+        return {"schema": "problem-board.residents.v1",
+                "residents": [{"project_ref": row.project_ref, "profile": row.profile}
+                              for row in relay_resident.load_residents(path)]}
     if args.host_command == "relay-fault":
         config = HostRelayConfig.load(path)
         selected_worker = str(getattr(args, "worker", "") or "").strip().lower()
@@ -2629,6 +2854,7 @@ def _host_command(args: Any) -> dict[str, Any]:
                 worker_name=selected_worker,
                 code=args.code,
                 ttl_seconds=args.ttl_seconds,
+                mode=str(getattr(args, "mode", "channel-open")).replace("-", "_"),
             ),
             "inspect": [
                 ["pb", "host", "inspect"],
@@ -2646,8 +2872,13 @@ async def _coordinate_direct(
     action: str,
     object_ref: str,
     payload: Mapping[str, Any],
+    transport_request_id: str = "",
 ) -> dict[str, Any]:
-    """Use the original in-process path where native credentials are readable."""
+    """Use the original in-process path where native credentials are readable.
+
+    With ``transport_request_id`` the call keeps one Data Bus identity across attempts, so a resend after an
+    unknown outcome replays the board's stored answer instead of acting again (W1083 review).
+    """
 
     from connection_hub.caller.paths import StatePaths
     from connection_hub.caller.profile_connection import connect_profile_tools
@@ -2671,6 +2902,12 @@ async def _coordinate_direct(
         endpoint = str(getattr(profile, "endpoint", "") or "")
         governed_endpoint_identity(endpoint)
         client = ProblemBoardMcpClient(remote)
+        # The MCP client has no transport identity (only the Data Bus client does): W1083 live, 2 Dec, every card link
+        # report raised AttributeError here before any tool call. Use it only where the client offers it.
+        with_identity = getattr(client, "action_with_transport_identity", None)
+        if transport_request_id and callable(with_identity):
+            return await with_identity(
+                object_ref=object_ref, action=action, payload=payload, transport_request_id=transport_request_id)
         return await client.action(
             object_ref=object_ref,
             action=action,
@@ -2994,7 +3231,121 @@ def _coordinate_command(args: Any) -> dict[str, Any]:
     refuse_unreadable_board_text(
         action, payload, argument="--payload-file" if getattr(args, "payload_file", "") else "--payload-json",
     )
-    object_ref = str(args.object_ref or "")
+    if action == "project.knowledge.set":
+        _knowledge_set_preflight(args, str(args.object_ref or ""), payload)
+    return _coordinate_invoke(args, action=action, object_ref=str(args.object_ref or ""), payload=payload)
+
+
+def _knowledge_set_preflight(args: Any, object_ref: str, payload: Mapping[str, Any]) -> None:
+    """Refuse a knowledge location pb can already tell is wrong, before the board is called (W1062, W1063).
+
+    The board checks the form only: it cannot read the project's hosts index,
+    which lives in the project's files. So a ``host:`` id is checked here
+    against ``hosts/hosts.yaml`` in this agent's clone, and nothing is sent
+    when it is not listed.
+    """
+
+    # The board takes the section nested: {"knowledge": {"location", "release"}, "expected_revision", ...}.
+    section = payload.get("knowledge") if isinstance(payload.get("knowledge"), Mapping) else {}
+    location = str(section.get("location") or "").strip()
+    keeper_host = str(section.get("keeper_host") or "").strip()
+    parsed_location = parse_location(location) if location else None
+    # Host ids pb can check against the project's hosts index: the location's host, and the keeper's (W1064).
+    host_ids = [h for h in ((parsed_location.host_id if parsed_location and parsed_location.kind == "host" else ""),
+                            keeper_host) if h]
+    if not host_ids:
+        return
+    parsed = parse_ref(object_ref)
+    if parsed.kind != "project":
+        return  # require_coordinate_shape names the wrong object
+    identity = _identity(args)
+    config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
+    channel = config.worker(identity)
+    field = SharedFieldStore(config.field_root)
+    workspace, _, _ = agent_workspace(
+        config,
+        recorded=str(getattr(channel, "working_directory", "") or ""),
+        alias=str(getattr(channel, "worker_alias", "") or ""),
+        worker_name=str(getattr(channel, "worker_name", "") or ""),
+    )
+    # W1060: the hosts index is read from the project's own clone, in its own folder when it has one.
+    workspace = _project_folder(workspace, channel, object_ref)
+    files = field.read_project_files(parsed.object_id) if field._project_path(parsed.object_id).exists() else {}
+    for host_id in dict.fromkeys(host_ids):
+        require_known_host(workspace, {"files": files.get("files") or [],
+                                       "knowledge": field.read_project_knowledge(parsed.object_id)}, host_id)
+
+
+def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dict[str, Any]:
+    """W1066 part 2: plan, apply or retire the move of the card's files into the knowledge package."""
+
+    import datetime as _datetime
+
+    from .knowledge_location import hosts_index_path
+    from .knowledge_migration import (
+        PACKAGE_HOSTS_INDEX, apply_migration, merged_targets_missing, plan_migration, plan_report, slug,
+    )
+
+    channel = config.worker(identity)
+    if channel is None:
+        raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.", status=404)
+    project_ref = str(args.project_ref)
+    parsed = parse_ref(project_ref)
+    if parsed.kind != "project":
+        raise DomainError("work_project_ref_invalid", "Expected a work:project reference.", status=400)
+    common, _source, _note = agent_workspace(
+        config, recorded=channel.working_directory, alias=channel.worker_alias, worker_name=channel.worker_name)
+    workspace = _project_folder(common, channel, project_ref)
+    files = field.read_project_files(parsed.object_id, worker_name=str(channel.worker_name or ""))
+    knowledge = field.read_project_knowledge(parsed.object_id)
+    if not files.get("known") or not knowledge.get("known"):
+        raise DomainError("work_relay_knowledge_migration_unknown",
+                          "This host has not received the project's files and knowledge section yet; "
+                          "run pb worker receive or wait for the next heartbeat.", status=409)
+    plan = plan_migration(workspace, files, knowledge)
+    if getattr(args, "retire_card_files", False):
+        # After the merge the pages exist and the tree may hold the merge: only those two refusals are expected.
+        blocking = [r for r in plan.refusals if r["reason"] not in {"target_exists", "package_tree_dirty"}]
+        if blocking:
+            raise DomainError("work_relay_knowledge_migration_refused", "The card's files do not map whole.",
+                              status=409, details={"refusals": blocking})
+        missing = merged_targets_missing(plan, str(args.merged_ref or "origin/HEAD"))
+        if missing:
+            raise DomainError("work_relay_knowledge_migration_not_merged",
+                              f"These pages are not on {args.merged_ref} yet; merge the change request and fetch.",
+                              status=409, details={"missing": missing})
+        moves_index = any(t.path == PACKAGE_HOSTS_INDEX for t in plan.targets)
+        if moves_index and hosts_index_path(workspace, {"files": [], "knowledge": knowledge}) is None:
+            # Amendment 1, F2: the hosts index must resolve through the package before the card lets go of it.
+            raise DomainError("work_relay_knowledge_migration_hosts_index",
+                              "The package's hosts index is not readable in this clone; pull the merged branch.",
+                              status=409)
+        result = _coordinate_invoke(args, action="project.set_files", object_ref=project_ref,
+                                    payload={"files": [], "expected_revision": int(files.get("files_revision") or 0)})
+        return {"retired": True, "previous_files": files.get("files") or [], "board": result}
+    report = plan_report(plan)
+    if not getattr(args, "apply", False):
+        return {"applied": False, **report}
+    today = _datetime.datetime.now(_datetime.timezone.utc).date().isoformat()
+    branch = str(args.branch or f"knowledge-migrate/{slug(parsed.object_id)}-{today}")
+    result = apply_migration(plan, branch=branch, today=today, base=str(args.merged_ref or "origin/HEAD"))
+    alias = str(knowledge.get("location") or "")[4:].split("/", 1)[0]
+    return {
+        "applied": True, **report, **result,
+        "next": [
+            f"cd {plan.clone} && pb worker push --owner-key-only -- origin {branch}",
+            f"pb worker gh -- pr create --head {branch} --title 'Move the project card files into the knowledge "
+            f"package (W1066)' --body-file <the manifest above, as the PR body>",
+            f"after it merges and is fetched: pb worker knowledge-migrate --project-ref {project_ref} "
+            "--retire-card-files",
+        ],
+        "repository_alias": alias,
+    }
+
+
+def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """The relay call behind ``pb coordinate``, for commands that build their own payload (W1048)."""
+
     # The catalog shows a misplaced or missing field before any relay is used.
     require_coordinate_shape(action, object_ref, payload)
     identity = _identity(args)
@@ -3009,11 +3360,16 @@ def _coordinate_command(args: Any) -> dict[str, Any]:
             details={"worker_name": identity.worker_name},
         )
     _raise_if_channel_not_usable(path, channel)
+    # W1060 R4: the project a record-kind call is for, so it carries that project's Card.
+    card_project_ref = str(getattr(args, "card_project_ref", "") or "").strip()
+    card_project_ref = _coordinate_folder_project(config, identity, action, object_ref, payload, card_project_ref)
     if str(getattr(args, "route", "relay") or "relay") == "direct":
+        named = card_project_ref or (object_ref if object_ref.startswith("work:project:") else "")
         return asyncio.run(
             _coordinate_direct(
                 config=config,
-                channel=channel,
+                channel=channel if action == CARD_CONFIRM_ACTION else replace(
+                    channel, profile=channel.profile_for(named)),
                 action=action,
                 object_ref=object_ref,
                 payload=payload,
@@ -3101,6 +3457,7 @@ def _coordinate_command(args: Any) -> dict[str, Any]:
             payload=payload,
             timeout_seconds=timeout_seconds,
             request_id=request_id,
+            card_project_ref=card_project_ref,
         )
     except BaseException:
         if recovery is not None:
@@ -3939,6 +4296,27 @@ def _write_private_result(path: Path, text: str, *, replace: bool) -> None:
         raise
 
 
+def _agent_services_project(args: Any, config: Any, identity: Any, channel: Any, action: str) -> str:
+    """The project whose Card a service call carries (W1098 audit), or "" for the agent's own Card.
+
+    A multi-project agent's call carries the Card of the project it names with ``--project-ref``, else of the
+    project whose folder it runs in. Outside its folder, naming none, it is refused with
+    ``field_project_ref_required`` and the attended projects, as ``pb coordinate`` is: it would otherwise go out
+    with the first project's Card. A single-project agent keeps its own Card. Every outcome is logged.
+    """
+
+    log = logging.getLogger(__name__)
+    if not getattr(channel, "project_profiles", None):
+        explicit = str(getattr(args, "project_ref", "") or "").strip()
+        log.info("pb project resolved worker_name=%s source=%s project=%s action=%s", identity.worker_name,
+                 "flag" if explicit else "own_card", explicit or "own", action)
+        return explicit
+    project = _resolve_project_ref(args, config, SharedFieldStore(config.field_root), identity, required=True)
+    log.info("pb project resolved worker_name=%s source=service project=%s action=%s",
+             identity.worker_name, project, action)
+    return project
+
+
 def _worker_agent_services(args: Any) -> dict[str, Any]:
     """W918: list, describe or call a service this worker's Card allows.
 
@@ -3977,6 +4355,7 @@ def _worker_agent_services(args: Any) -> dict[str, Any]:
     _raise_if_channel_reconnecting(path, channel.worker_name)
     queue = CoordinateQueue(config.field_root)
     request_id = new_id("agent-services")
+    card_project_ref = _agent_services_project(args, config, identity, channel, action)
     queue.submit(
         worker_name=channel.worker_name,
         worker_identity=channel.worker_identity,
@@ -3987,6 +4366,7 @@ def _worker_agent_services(args: Any) -> dict[str, Any]:
         payload=payload,
         timeout_seconds=DEFAULT_COORDINATE_TIMEOUT_SECONDS,
         request_id=request_id,
+        **({"card_project_ref": card_project_ref} if card_project_ref else {}),
     )
     response = _await_coordinate_response(
         queue, path, worker_name=channel.worker_name, request_id=request_id,
@@ -4501,6 +4881,512 @@ def _worker_note_read(args: Any) -> dict[str, Any]:
 
 _ATTACHMENT_LIST_DEFAULT = 20
 _ATTACHMENT_LIST_MAXIMUM = 100
+
+
+EXPERIMENT_PROGRAM_TIMEOUT_SECONDS = 120
+
+
+def _experiment_program(root: str, by: str) -> Callable[[Sequence[str]], Any]:
+    """Run the installed Project Core ``experiment`` program (pb-knowledge-base) on one run's artifact root (W1067 b).
+
+    Its output is untrusted for diagnostics: a failure is reported by command and exit status only, never by what
+    the program printed.
+    """
+
+    from .knowledge_install import resolve
+
+    install = resolve()
+
+    def run(arguments: Sequence[str]) -> Any:
+        command = str(arguments[0]) if arguments else ""
+        try:
+            completed = subprocess.run(
+                [install.experiment, "--root", root, "--package-root", install.package_root, "--by", by, *arguments],
+                capture_output=True, text=True, timeout=EXPERIMENT_PROGRAM_TIMEOUT_SECONDS, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            # The exception's text carries the argument vector, which can hold a reply's free-text reason.
+            raise DomainError(
+                "work_relay_experiment_program_timeout",
+                f"experiment {command} did not finish within {EXPERIMENT_PROGRAM_TIMEOUT_SECONDS} seconds.",
+                status=504, details={"command": command, "timeout_seconds": EXPERIMENT_PROGRAM_TIMEOUT_SECONDS},
+            ) from None
+        except OSError as error:
+            raise DomainError(
+                "work_relay_experiment_program_failed", f"experiment {command} could not be started.", status=502,
+                details={"command": command, "error": type(error).__name__},
+            ) from None
+        if completed.returncode != 0:
+            raise DomainError(
+                "work_relay_experiment_program_failed",
+                f"experiment {command} exited with status {completed.returncode}; run it in a terminal to see why.",
+                status=502,
+                details={"command": command, "exit_status": completed.returncode},
+            )
+        try:
+            return json.loads(completed.stdout or "{}")
+        except json.JSONDecodeError:
+            raise DomainError(
+                "work_relay_experiment_program_output", f"experiment {command} printed no JSON.", status=502,
+                details={"command": command},
+            ) from None
+
+    return run
+
+
+def _leased_json_attachment(
+    field: SharedFieldStore, project_id: str, identity: Any, message: Mapping[str, Any], message_ref: str,
+    lease_id: str, *, what: str,
+) -> Any:
+    from .mail_attachments import stored_attachment_manifest
+
+    files = [a for a in stored_attachment_manifest(message) if str(a.get("filename") or "").endswith(".json")]
+    if len(files) != 1:
+        raise DomainError(
+            "work_relay_experiment_reply_invalid" if what == "reply" else "work_relay_experiment_request_invalid",
+            f"An experiment {what} mail attaches exactly one JSON file.", status=422,
+            details={"json_attachments": len(files)},
+        )
+    read = field.read_worker_mail_attachment(
+        project_id, worker_name=identity.worker_name, message_ref=message_ref, lease_id=lease_id,
+        lease_owner=identity.runtime_session_id, file_ref=str(files[0].get("file_ref") or ""),
+    )
+    try:
+        return json.loads(Path(read["attachment"]["local_path"]).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise DomainError(
+            "work_relay_experiment_reply_invalid" if what == "reply" else "work_relay_experiment_request_invalid",
+            f"The attached {what} is not JSON.", status=422,
+        ) from None
+
+
+def _application_payload(message: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The sender's own payload of a delivered mail: ``materialize_control`` keeps it under ``payload.payload``."""
+
+    envelope = message.get("payload") if isinstance(message.get("payload"), Mapping) else {}
+    inner = envelope.get("payload")
+    return inner if isinstance(inner, Mapping) else {}
+
+
+def _source_ref(message: Mapping[str, Any]) -> str:
+    payload = message.get("payload") if isinstance(message.get("payload"), Mapping) else {}
+    route = message.get("admitted_mail_route") if isinstance(message.get("admitted_mail_route"), Mapping) else {}
+    return str(payload.get("source_message_ref") or route.get("source_message_ref") or "")
+
+
+EXPERIMENT_RELAY_LOG_FILENAME = "experiment-relay.log"
+_EXPERIMENT_LOGGERS = (__name__, "project_board.client.experiment_relay")
+
+
+_SAFE_MESSAGE_REF = re.compile(r"^work:mail:[A-Za-z0-9][A-Za-z0-9:._-]{0,250}$")
+
+
+def _safe_message_ref(value: Any) -> str:
+    """A message ref fit for a log line: itself when it has the board's shape, else a fixed placeholder."""
+
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return text if _SAFE_MESSAGE_REF.match(text) else "(invalid)"
+
+
+def _experiment_reason(error: DomainError) -> str:
+    """The fixed sentence logged for a refusal: the experiment module's own fixed message, else a generic one."""
+
+    if str(error.code or "").startswith("work_relay_experiment_"):
+        return str(error)
+    return "The command was refused; nothing was written."
+
+
+def _worker_experiment_relay(
+    args: Any, *, path: Any, channel: Any, field: SharedFieldStore, identity: Any, project_id: str,
+    program: Callable[[Sequence[str]], Any] | None = None,
+) -> dict[str, Any]:
+    """W1067 (b): the send pass, or the write-back of one leased reply. See ``experiment_relay``.
+
+    Every decision is logged by the command itself, to ``logs/experiment-relay.log`` beside the host config (bounded
+    and rotated like the relay's own log, which only the relay process writes), whatever the caller configured. A
+    refusal that leaves the command is logged here with its code, step and safe ids unless its path logged it.
+    """
+
+    from . import relay_logging
+
+    handler = None
+    loggers = [logging.getLogger(name) for name in _EXPERIMENT_LOGGERS]
+    levels = [logger.level for logger in loggers]
+    if path:
+        handler = relay_logging.rotating_relay_handler(
+            relay_logging.relay_log_path(path).with_name(EXPERIMENT_RELAY_LOG_FILENAME))
+        for logger in loggers:
+            logger.addHandler(handler)
+            if logger.getEffectiveLevel() > logging.INFO:
+                logger.setLevel(logging.INFO)
+    message_ref = str(getattr(args, "message_ref", "") or "").strip()
+    try:
+        return _experiment_relay_command(args, path=path, channel=channel, field=field, identity=identity,
+                                         project_id=project_id, program=program)
+    except DomainError as refused:
+        if not getattr(refused, "experiment_logged", False):
+            logging.getLogger(__name__).info(
+                'experiment %s refused code=%s step=%s project=%s worker=%s message=%s reason="%s"',
+                "write-back" if message_ref else "send pass", refused.code,
+                "experiment.write_back" if message_ref else "experiment.send", project_id,
+                identity.worker_name, _safe_message_ref(message_ref), _experiment_reason(refused))
+        raise
+    finally:
+        if handler is not None:
+            for logger, level in zip(loggers, levels):
+                logger.removeHandler(handler)
+                logger.setLevel(level)
+            handler.close()
+
+
+def _experiment_relay_command(
+    args: Any, *, path: Any, channel: Any, field: SharedFieldStore, identity: Any, project_id: str,
+    program: Callable[[Sequence[str]], Any] | None = None,
+) -> dict[str, Any]:
+
+    import hashlib
+    import tempfile
+
+    from . import experiment_relay as relay
+
+    if not project_id:
+        raise DomainError("work_relay_experiment_project_required", "experiment-relay needs --project-ref.")
+    root = str(Path(args.root).expanduser().resolve())
+    program = program or _experiment_program(root, identity.worker_name)
+    me = identity.worker_name
+
+    def admission(request: Mapping[str, Any]) -> dict[str, Any]:
+        return field.mail_admission(project_id, sender=me, idempotency_key=relay.idempotency_key(request)) or {}
+
+    message_ref = str(args.message_ref or "").strip()
+    if not message_ref:
+        # The channel is checked once for the pass: a channel or host failure stops the pass, while a refusal of
+        # one request (its recipient, its admission) is reported for that request and the pass goes on.
+        if channel is not None:
+            _raise_if_channel_not_usable(path, channel, sending=True, idempotency_key="experiment-relay")
+            _raise_if_send_channel_reconnecting(path, me, idempotency_key="experiment-relay")
+        sends = _ExperimentSends(field, project_id, me)
+
+        def send(request, subject, body, key, attachment):
+            recipient = str(field.resolve_mail_recipient(project_id, str(request["to"]))["worker_name"])
+            with tempfile.TemporaryDirectory(prefix="pb-exp-") as folder:
+                file = Path(folder) / f"{request['kind']}-{request['correlation']}.json"
+                file.write_text(attachment, encoding="utf-8")
+                queued = field.enqueue_remote_mail(
+                    project_id, sender=me, recipient=recipient, kind="request",
+                    subject=subject, body=body, payload={}, correlation_id=str(request["correlation"]),
+                    idempotency_key=key, attachments=[{"path": str(file)}],
+                )
+            sends.record(key, str(queued.get("outbox_id") or ""))
+            return queued
+
+        admitted = lambda key: field.mail_admission(project_id, sender=me, idempotency_key=key) is not None  # noqa: E731
+        return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "send",
+                **relay.send_pass(program, send, admitted=admitted, held=sends.held,
+                                  context={"project": project_id, "worker": me})}
+    if not str(args.lease_id or "").strip():
+        raise DomainError("work_relay_experiment_lease_required", "--message-ref needs its --lease-id.")
+    message = field.read_worker_mail_lease(
+        project_id, worker_name=me, message_ref=message_ref, lease_id=args.lease_id,
+        lease_owner=identity.runtime_session_id,
+    )
+    envelope = {"kind": message.get("kind"), "sender": message.get("sender"),
+                "correlation_id": message.get("correlation_id"),
+                "request_ref": _application_payload(message).get(relay.REQUEST_REF_FIELD)}
+    # The envelope binds the reply to the request this agent sent before its attachment is read.
+    request = relay.bind_reply(program, envelope, sent_ref=lambda r: str(admission(r).get("message_ref") or ""))
+    log = logging.getLogger(__name__)
+
+    def decided(outcome: str, code: str, correlation: str, reason: str, *, step: str = "experiment.write_back") -> None:
+        # Every write-back decision logs its code, step, safe ids and the fixed reason the answer shows; never
+        # receipt fields, reply text or the package's output.
+        log.info('experiment write-back %s code=%s step=%s project=%s worker=%s message=%s correlation=%s reason="%s"',
+                 outcome, code, step, project_id, me, _safe_message_ref(message_ref), correlation, reason)
+
+    if request is None:
+        code = "work_relay_experiment_reply_without_open_request"
+        reason = "no open request with this correlation: the run holds its reply already"
+        decided("skipped", code, relay.safe_correlation(envelope.get("correlation_id")), reason)
+        return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
+                "message_ref": message_ref, "state": "skipped", "code": code,
+                "reason": reason,
+                "instruction": "Settle this lease; nothing was written."}
+    reply = _leased_json_attachment(field, project_id, identity, message, message_ref, args.lease_id, what="reply")
+    with tempfile.TemporaryDirectory(prefix="pb-exp-") as folder:
+        def write_receipt(receipt):
+            file = Path(folder) / "receipt.json"
+            file.write_text(json.dumps(receipt), encoding="utf-8")
+            return str(file)
+
+        try:
+            result = relay.apply_reply(program, request, reply, write_receipt=write_receipt)
+        except DomainError as refused:
+            if refused.code.startswith("work_relay_experiment_program_"):
+                # The package failed, timed out or could not start: no proof it refused the reply, nor that it did
+                # not store it. Reconcile before saying anything: written if the request is no longer open;
+                # otherwise the failure stands, the ops agent is not told to correct anything, and this lease stays
+                # for a later try.
+                # The request leaving the open list is not proof: another valid reply may have won. Only the
+                # package's stored reply decides: this reply (written), another one (already answered), or none
+                # readable (the original error stands).
+                stored = _stored_ops_reply(root, request)
+                if stored is None:
+                    decided("left for a later try", refused.code, str(request["correlation"]),
+                            _experiment_reason(refused), step="experiment.write_back.reconcile")
+                    refused.experiment_logged = True
+                    raise refused from None
+                clean = relay.checked_reply(request, reply)
+                same = stored.get("kind") == clean["kind"] and all(
+                    stored.get(name) == clean[name] for name in ("receipt", "reason") if name in clean)
+                code = ("work_relay_experiment_reply_reconciled_written" if same
+                        else "work_relay_experiment_reply_already_answered")
+                reason = ("The package stored this reply before it failed." if same else
+                          "The package holds another reply for this request.")
+                decided("reconciled", code, str(request["correlation"]), reason,
+                        step="experiment.write_back.reconcile")
+                return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
+                        "message_ref": message_ref, "state": "written" if same else "already_answered",
+                        "code": code, "reason": reason,
+                        "reconciled": True, "correlation": str(request["correlation"]),
+                        "request_kind": str(request["kind"]),
+                        **({} if same else {"stored_kind": str(stored.get("kind") or "")}),
+                        "instruction": ("Settle this lease now; the run holds this reply." if same else
+                                        "Settle this lease; the run holds another reply for this request.")}
+            # The bound ops agent is told why (a fixed code, and sanitized paths for a secret), once per reply mail.
+            # The request stays open, so a corrected reply (a new send, by its content) can still be written.
+            fields = list((refused.details or {}).get("fields") or []) if refused.code == relay.SECRET_CODE else []
+            what = (
+                "these fields carry or name a secret: " + ", ".join(fields)
+                + ". A receipt names references only (the host, the instance id, URLs, the path of a secret file "
+                "you keep, secret names)"
+                if fields else f"it was refused with {refused.code}"
+            )
+            told = field.enqueue_remote_mail(
+                project_id, sender=me, recipient=str(request["to"]).lower(), kind="reply",
+                subject=f"Refused: {relay.reply_subject(request, 'reply')}",
+                body=(
+                    f"Your reply was not written to the run: {what}. Send a corrected reply with "
+                    "pb worker experiment-reply; the request is still open."
+                ),
+                payload={}, correlation_id=str(request["correlation"]), reply_to=message_ref,
+                idempotency_key="exp-refused-" + hashlib.sha256(message_ref.encode("utf-8")).hexdigest()[:32],
+            )
+            decided("refused, sender told", refused.code, str(request["correlation"]), _experiment_reason(refused))
+            told_error = DomainError(
+                refused.code, str(refused), status=422,
+                details={**(refused.details or {}), "told": str(told.get("message_ref") or "")},
+            )
+            told_error.experiment_logged = True
+            raise told_error from None
+    code, reason = "work_relay_experiment_reply_written", "The run holds this reply."
+    decided("written", code, str(request["correlation"]), reason)
+    return {"schema": "problem-board.worker.experiment-relay.v1", "pass": "write-back",
+            "message_ref": message_ref, **result, "code": code, "reason": reason,
+            "instruction": "Settle this lease now; the run holds the reply."}
+
+
+def _stored_ops_reply(root: str, request: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The reply the package stored for this request, validated as the package itself would, or None.
+
+    Read only to reconcile an uncertain package write. Only the exact scoped record counts: the runner keeps a
+    request's reply at ``asks/<its experiment, the plan scope>/provision/<correlation>.reply.json``
+    (runner/opsagent.go, ``StoreRelay.Reply``). Every path part must be a real folder or file (no symlink), the file
+    regular and at most 1 MiB, the record of schema ``project-mgmt.provision-reply/v1`` with this exact correlation,
+    and a kind and body valid for this request. Anything else is no proof (None), so the original error stands.
+    """
+
+    import stat as stat_module
+
+    from . import experiment_relay as relay
+
+    scope = str(request.get("experiment") or "")
+    correlation = str(request.get("correlation") or "")
+    if not relay._SAFE_ID.match(scope) or not relay._SAFE_ID.match(correlation):
+        return None
+    limit = 1024 * 1024
+    # Opened part by part, each relative to the folder opened before it and never through a link, so the file
+    # checked is the file read; the read itself is capped on that same handle.
+    folders: list[int] = []
+    try:
+        folders.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
+        for part in ("asks", scope, "provision"):
+            folders.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folders[-1]))
+        # Non-blocking, so a named pipe in its place cannot hold the open before the regular-file check; for a
+        # regular file the flag changes nothing about the read.
+        handle = os.open(f"{correlation}.reply.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=folders[-1])
+        try:
+            if not stat_module.S_ISREG(os.fstat(handle).st_mode):
+                return None
+            data = b""
+            while len(data) <= limit:
+                chunk = os.read(handle, limit + 1 - len(data))
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(handle)
+    except OSError:
+        return None
+    finally:
+        for folder in reversed(folders):
+            os.close(folder)
+    if len(data) > limit:
+        return None
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(value, dict) or value.get("schema") != relay.REPLY_SCHEMA:
+        return None
+    if str(value.get("correlation") or "") != correlation:
+        return None
+    try:
+        return relay.checked_reply(request, value)  # the kind and its body, as this request allows them
+    except DomainError:
+        return None
+
+
+class _ExperimentSends:
+    """W1067 (b): which experiment requests this agent mailed, and which the board refused, per project.
+
+    A refusal releases the key, so the next pass would mail the same request again at once and, refused every time,
+    it would take the pass's budget forever. A request whose last mail the board refused is held back with a
+    growing wait (15 min, doubling, at most 6 h). Kept beside the field's other local state.
+    """
+
+    FIRST_WAIT_SECONDS = 15 * 60
+    MAX_WAIT_SECONDS = 6 * 3600
+
+    def __init__(self, field: SharedFieldStore, project_id: str, sender: str) -> None:
+        from .io import component
+
+        self.field, self.project_id, self.sender = field, project_id, sender
+        # Scoped like admission: per project and per sender (several agents share a host's field, and two running
+        # the same plan make the same correlations). Every update is a locked read and write of this one file.
+        self.path = (Path(field.control) / "experiment-relay" / component(project_id, field="project_id")
+                     / f"{component(sender, field='sender').lower()}.json")
+        self.lock = self.path.with_suffix(".lock")
+
+    def _load(self) -> dict[str, Any]:
+        try:
+            value = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _save(self, value: Mapping[str, Any]) -> None:
+        from .io import atomic_write_json
+
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write_json(self.path, dict(value))
+
+    def record(self, key: str, outbox_id: str) -> None:
+        from .io import exclusive_lock
+
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with exclusive_lock(self.lock):
+            state = self._load()
+            entry = dict(state.get(key) or {})
+            entry.update(outbox_id=outbox_id, sent_at=utc_now())
+            state[key] = entry
+            self._save(state)
+
+    def held(self, key: str) -> str:
+        from .io import exclusive_lock
+
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with exclusive_lock(self.lock):
+            return self._held(key)
+
+    def _held(self, key: str) -> str:
+        from ..contract.refs import make_ref
+        from .io import parse_utc
+
+        state = self._load()
+        entry = dict(state.get(key) or {})
+        outbox_id = str(entry.get("outbox_id") or "")
+        if not outbox_id:
+            return ""
+        if entry.get("refused_outbox_id") != outbox_id:
+            settled = self.field._outbox.find_settled(
+                outbox_id, worker_name=self.sender, project_ref=make_ref("project", self.project_id))
+            if settled is None or settled[1] not in {"refused", "ignored"}:
+                return ""
+            entry.update(refused_outbox_id=outbox_id, refusals=int(entry.get("refusals") or 0) + 1,
+                         refused_at=utc_now())
+            state[key] = entry
+            self._save(state)
+        wait = min(self.FIRST_WAIT_SECONDS * 2 ** (int(entry.get("refusals") or 1) - 1), self.MAX_WAIT_SECONDS)
+        if (datetime.now(timezone.utc) - parse_utc(str(entry.get("refused_at") or utc_now()))).total_seconds() < wait:
+            return "work_relay_experiment_request_refused_by_board"
+        return ""
+
+
+def _worker_experiment_reply(
+    args: Any, *, path: Any, channel: Any, field: SharedFieldStore, identity: Any, project_id: str,
+) -> dict[str, Any]:
+    """W1067 (b), the ops agent's side: answer one leased experiment request, checked before it is queued."""
+
+    import tempfile
+
+    from . import experiment_relay as relay
+
+    if not project_id:
+        raise DomainError("work_relay_experiment_project_required", "experiment-reply needs --project-ref.")
+    me = identity.worker_name
+    message_ref = str(args.message_ref or "").strip()
+    message = field.read_worker_mail_lease(
+        project_id, worker_name=me, message_ref=message_ref, lease_id=args.lease_id,
+        lease_owner=identity.runtime_session_id,
+    )
+    if str(message.get("kind") or "") != "request":
+        raise DomainError("work_relay_experiment_request_invalid", "Only a request mail is answered this way.",
+                          status=409, details={"field": "kind"})
+    request = _leased_json_attachment(field, project_id, identity, message, message_ref, args.lease_id,
+                                      what="request")
+    bad = relay.request_problem(request) if isinstance(request, Mapping) else "schema"
+    if bad:
+        raise DomainError("work_relay_experiment_request_invalid", "The attached request is malformed.",
+                          status=422, details={"field": bad})
+    if str(request["to"]).strip().lower() != me.lower():
+        raise DomainError("work_relay_experiment_request_invalid", "The request is addressed to another ops agent.",
+                          status=409, details={"field": "to"})
+    if str(message.get("correlation_id") or "") != str(request["correlation"]):
+        raise DomainError("work_relay_experiment_request_invalid",
+                          "The mail's correlation differs from its request's.", status=409,
+                          details={"field": "correlation"})
+    source_ref = _source_ref(message)
+    if not source_ref:
+        raise DomainError("work_relay_experiment_request_invalid", "The request mail names no source ref.",
+                          status=409, details={"field": "source_message_ref"})
+    try:
+        reply = json.loads(Path(args.reply_file).expanduser().read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise DomainError("work_relay_experiment_reply_invalid", "--reply-file is not a JSON file.",
+                          status=422) from None
+    clean = relay.checked_reply(request, reply)  # secrets and bad receipts are refused here, before queueing
+    key = relay.reply_key(request, source_ref, clean)
+    if channel is not None:
+        _raise_if_channel_not_usable(path, channel, sending=True, idempotency_key=key)
+        _raise_if_send_channel_reconnecting(path, me, idempotency_key=key)
+    with tempfile.TemporaryDirectory(prefix="pb-exp-") as folder:
+        file = Path(folder) / f"{clean['kind']}-{request['correlation']}.json"
+        file.write_text(json.dumps(clean, indent=2, sort_keys=True), encoding="utf-8")
+        queued = field.enqueue_remote_mail(
+            project_id, sender=me, recipient=str(message.get("sender") or ""), kind="reply",
+            subject=relay.reply_subject(request, clean["kind"]),
+            body=f"{clean['kind'].upper()} for {relay.reply_subject(request, clean['kind']).split(' ', 1)[1]}; "
+                 "the checked reply is attached.",
+            payload={relay.REQUEST_REF_FIELD: source_ref}, correlation_id=str(request["correlation"]),
+            reply_to=message_ref, idempotency_key=key, attachments=[{"path": str(file)}],
+        )
+    return {"schema": "problem-board.worker.experiment-reply.v1", "correlation": str(request["correlation"]),
+            "kind": clean["kind"], "message_ref": str(queued.get("message_ref") or ""),
+            "instruction": "Settle the request's lease once its instance is provisioned, extended or released."}
+
 
 
 def _worker_item_attachment_list(args: Any) -> dict[str, Any]:
@@ -5232,7 +6118,8 @@ def _plan_command(args: Any) -> dict[str, Any]:
 def _project_workspace(args: Any, config: Any, field: Any, identity: Any) -> tuple[str, Any, dict[str, Any], str, str, str]:
     """(project ref, parsed ref, repository record, workspace, agent alias, commit email) of an attended project."""
 
-    project_ref = str(args.project_ref or "").strip() or _attended_project_ref(field, identity.worker_name)
+    # W1098 audit: connect-project and workspace-report take the folder's project when none is named.
+    project_ref = _resolve_project_ref(args, config, field, identity, required=True)
     parsed = parse_ref(project_ref)
     if parsed.kind != "project":
         raise DomainError("field_project_ref_invalid", "Expected a work:project reference.")
@@ -5256,6 +6143,7 @@ def _project_workspace(args: Any, config: Any, field: Any, identity: Any) -> tup
             "The host approves no work root, so this agent has no workspace: ask the operator to add one "
             "(`pb host configure --add-allow-root <path>`).",
         )
+    workspace = _project_folder(workspace, recorded, project_ref)
     # W368: the project's commit identity, the agent's alias and the project's email.
     # W371: the owner's My Card email when their GitHub key has answered; the
     # project's email stays the deploy-key fallback.
@@ -5473,9 +6361,9 @@ class _GitHubKeySession:
             )
         field = SharedFieldStore(self.config.field_root)
         self.field = field
-        self.project_ref = str(getattr(args, "project_ref", "") or "").strip() or _attended_project_ref(
-            field, self.identity.worker_name
-        )
+        # W1098: the clone's folder names the project (git runs the helper in the clone), else --project-ref,
+        # else the one attended project.
+        self.project_ref = _resolve_project_ref(args, self.config, field, self.identity, required=True)
         record = field.read_project_repositories(parse_ref(self.project_ref).object_id)
         self.on_card = card_repositories(record.get("repositories") or [])
 
@@ -5494,7 +6382,8 @@ class _GitHubKeySession:
         )
         services = build_caller_services(paths=paths)
         bearer = await resolve_profile_bearer(
-            profile_name=self.channel.profile,
+            # W1098: the key is asked for with the Card of the project it is for.
+            profile_name=self.channel.profile_for(self.project_ref),
             profiles=services.profiles,
             credentials=services.credentials,
             oauth_sessions=services.oauth_profile_sessions,
@@ -5761,22 +6650,38 @@ def _push_selections(remote: str, push_args: list[str], git_out: Callable[..., s
 PUSH_KEY_ANSWER_SECONDS = 600
 
 
+def _push_log_project(args: Any) -> str:
+    """The project a push goes with, for its log lines: resolved from the host's local state, else the flag."""
+
+    explicit = str(getattr(args, "project_ref", "") or "")
+    try:
+        identity = _identity(args)
+        config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
+        field = SharedFieldStore(config.field_root)
+        # Review of #1056: the same fallback as the push itself (required=True), the one attended project, read
+        # directly so the log path adds no resolution-refused line of its own.
+        return (_resolve_project_ref(args, config, field, identity, required=False)
+                or _attended_project_ref(field, str(getattr(identity, "worker_name", "") or "")))
+    except Exception:  # noqa: BLE001 - logging only; the push decides with its own resolution
+        return explicit
+
+
 def _push_command(args: Any) -> int:
     """`git push` with the owner's key or not at all (W371, W416).
 
     The project's route rule (operator, recorded in the project's route
     rules): "Do not use a deploy key, provider account or another owner's
     credentials when the platform-owner GitHub route is unavailable." So a
-    failed push is returned as it is and never retried through the
-    `deploykey` remote connect-project keeps. When the key's last answer for
-    the repository, within the last ten minutes, was a failure, the push
-    names it: unavailable (Connection Hub unreachable, a 5xx, a timeout) or
-    refused (not_attending, card_denies, github_not_linked...).
+    failed push is returned as it is and never retried another way. When the
+    key's last answer for the repository, within the last ten minutes, was a
+    failure, the push names it: unavailable (Connection Hub unreachable, a
+    5xx, a timeout) or refused (not_attending, card_denies, github_not_linked...).
 
-    `--owner-key-only` (W454) also decides before anything is written: the
-    first positional argument must name a remote whose every push URL is
-    HTTPS, which only the owner key's credential helper answers (an SSH URL
-    would push with whatever key the machine has).
+    W1098: every push decides before anything is written, as `--owner-key-only`
+    (W454, now a no-op) did: the named remote (default origin) must push over
+    HTTPS only, which only the owner key's credential helper answers, and git's
+    own repository options (`--repo`) are refused. Each refusal names its code
+    to the person and logs it with the step.
     """
 
     push_args = list(args.git_args or [])
@@ -5790,46 +6695,49 @@ def _push_command(args: Any) -> int:
             return ""
         return found.stdout.strip() if found.returncode == 0 else ""
 
-    if getattr(args, "owner_key_only", False):
-        named = next((arg for arg in push_args if not arg.startswith("-")), "")
-        if not named or named not in set(git_out("remote").split()):
-            print("pb GitHub key: --owner-key-only needs the remote named first, for example "
-                  "`pb worker push --owner-key-only -- origin <branch>`; nothing was pushed", file=sys.stderr)
-            return 2
-        urls = git_out("remote", "get-url", "--push", "--all", named).split()
-        if not urls or not all(url.startswith("https://") for url in urls):
-            print(f"pb GitHub key: --owner-key-only pushes over HTTPS only; {named} pushes to "
-                  f"{', '.join(urls) or 'nothing'}; nothing was pushed", file=sys.stderr)
-            return 2
-        refused = _card_push_refusal(args, named, urls[0], push_args, git_out)
-        if refused:
-            print(f"pb GitHub key: {refused}; nothing was pushed", file=sys.stderr)
-            return 2
-        owned = subprocess.call(["git", "push", *push_args])
-        if owned != 0:
-            print("pb GitHub key: --owner-key-only: the push failed and is not retried through the deploy key",
-                  file=sys.stderr)
-        return owned
+    # W1098 (the operator, 2 Dec 2026 ~23:07Z, on the deploy-key fallback: "ohh yes remove that backdoor"):
+    # every push goes over HTTPS with the owner's key, as --owner-key-only did. The flag stays as a no-op for old
+    # scripts; no push ever goes over SSH or through the machine's deploy key.
+    log = logging.getLogger(__name__)
+    # Review of #1047: every push log line names the worker and the project the push goes with, resolved
+    # locally as the credential helper resolves it (the clone's folder, else --project-ref, else the one attended
+    # project); no network call, and a failed resolution never changes the push's own outcome.
+    try:
+        worker = _identity(args).worker_name
+    except Exception:  # noqa: BLE001 - an unresolved session is logged as "-"
+        worker = ""
+    who = f"worker={worker or '-'} project={_push_log_project(args) or '-'}"
 
-    # W762: a Card-managed clone (stamped, or answered by pb's own helper) never
-    # pushes unchecked, with or without --owner-key-only.
-    helpers = git_out("config", "--get-all", "credential.https://github.com.helper")
-    if git_out("config", "--get", STAMP_ACCOUNT_KEY) or "!pb worker git-credential" in helpers:
-        remotes_now = set(git_out("remote").split())
-        named = next((arg for arg in push_args if not arg.startswith("-") and arg in remotes_now), "origin")
-        urls = git_out("remote", "get-url", "--push", "--all", named).split()
-        if not urls or not all(url.startswith("https://") for url in urls):
-            print(f"pb GitHub key: this clone acts as the Card's account and pushes over HTTPS only; {named} "
-                  f"pushes to {', '.join(urls) or 'nothing'}; nothing was pushed", file=sys.stderr)
-            return 2
-        refused = _card_push_refusal(args, named, urls[0], [named, *[a for a in push_args if a != named]], git_out)
-        if refused:
-            print(f"pb GitHub key: {refused}; nothing was pushed", file=sys.stderr)
-            return 2
+    def refuse(code: str, text: str, **ids: str) -> int:
+        detail = " ".join(f"{key}={value}" for key, value in ids.items() if value)
+        log.warning("pb push refused step=push code=%s %s %s", code, who, detail)
+        print(f"pb GitHub key: {text}; nothing was pushed ({code})", file=sys.stderr)
+        return 2
 
+    if any(arg == "--repo" or arg.startswith("--repo=") for arg in push_args):
+        # Review of #1047: git push --repo=<url> bypasses the named-remote check.
+        return refuse("work_push_repo_option", "name a remote, not --repo")
+    remotes_now = set(git_out("remote").split())
+    named = next((arg for arg in push_args if not arg.startswith("-")), "")
+    if named and named not in remotes_now:
+        return refuse("work_push_remote_unknown",
+                      "a push needs the remote named first, for example `pb worker push -- origin <branch>`")
+    target = named or "origin"
+    urls = git_out("remote", "get-url", "--push", "--all", target).split()
+    if not urls or not all(url.startswith("https://") for url in urls):
+        return refuse("work_push_not_https",
+                      f"pb pushes over HTTPS only, with the owner's key; {target} pushes to "
+                      f"{', '.join(urls) or 'nothing'}. Run `pb worker connect-project` to move the clone to HTTPS",
+                      remote=target)
+    refused = _card_push_refusal(args, target, urls[0], push_args if named else [target, *push_args], git_out)
+    if refused:
+        card_code = refused.rsplit("(", 1)[-1].rstrip(")") if refused.endswith(")") else ""
+        return refuse("work_push_card_refused", refused, remote=target, card_code=card_code)
     first = subprocess.call(["git", "push", *push_args])
     if first == 0:
+        log.info("pb push done %s remote=%s", who, target)
         return 0
+    log.warning("pb push failed step=push code=work_push_failed %s remote=%s exit=%s", who, target, first)
 
     remotes = set(git_out("remote").split())
     target = next((arg for arg in push_args if not arg.startswith("-") and arg in remotes), "origin")
@@ -5935,14 +6843,34 @@ def _connect_project_command(args: Any, config: Any, field: Any, identity: Any) 
     }
 
 
-def _agent_workspace_for(config: Any, identity: Any) -> str:
+def _project_folder(workspace: str, channel: Any, project_ref: str) -> str:
+    """Where ``project_ref``'s clones, files block, wt/, rv/ and scratch/ live for this agent (W1060).
+
+    Every further project, and the first once migrated, has ``<alias>/<project>/``;
+    otherwise the agent's own folder. Every command that acts for a project resolves
+    its folder here, so connect-project, context, the files signals, the journal
+    and the sweep agree.
+    """
+
+    uses_project_folder = getattr(channel, "uses_project_folder", None)
+    if not (workspace and project_ref and callable(uses_project_folder) and uses_project_folder(project_ref)):
+        return workspace
+    from .host_config import project_workspace_folder
+
+    folder = project_workspace_folder(workspace, project_ref)
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _agent_workspace_for(config: Any, identity: Any, project_ref: str = "") -> str:
     recorded = config.worker(identity)
-    return agent_workspace(
+    workspace = agent_workspace(
         config,
         recorded=str(getattr(recorded, "working_directory", "") or ""),
         alias=str(getattr(recorded, "worker_alias", "") or ""),
         worker_name=identity.worker_name,
     )[0]
+    return _project_folder(workspace, recorded, project_ref)
 
 
 def _record_project_files_seen(config: Any, field: Any, identity: Any, project_ref: str) -> None:
@@ -5957,7 +6885,7 @@ def _record_project_files_seen(config: Any, field: Any, identity: Any, project_r
         identity.worker_name,
         project_id,
         files_revision=int(record.get("files_revision") or 0),
-        files=files_fingerprint(_agent_workspace_for(config, identity), record),
+        files=files_fingerprint(_agent_workspace_for(config, identity, project_ref), record),
     )
 
 
@@ -6000,7 +6928,8 @@ def _with_project_files_signals(received: dict[str, Any], config: Any, field: An
                 }
             )
         seen = field.read_project_files_seen(identity.worker_name, project_id)
-        changes = changed_files(seen, record, files_fingerprint(workspace, record))
+        project_workspace = _project_folder(workspace, config.worker(identity), project_ref)
+        changes = changed_files(seen, record, files_fingerprint(project_workspace, record))
         if changes:
             signals.append(
                 {
@@ -6092,14 +7021,17 @@ def _busy_until_payload(args: Any) -> dict[str, Any]:
             "work_worker_estimate_arguments",
             "Give the UTC time you expect to finish by, with --note, or --clear.",
         )
+    # W1060: an estimate may name one attended project; the relay then sends it with that
+    # project's own Card, which the board requires for a further project.
+    project = {"project_ref": str(args.project_ref).strip()} if str(getattr(args, "project_ref", "") or "").strip() else {}
     if args.clear:
-        return {"busy_until": ""}
+        return {"busy_until": "", **project}
     if not str(args.note or "").strip():
         raise DomainError(
             "work_worker_estimate_note_required",
             "An estimate names the work in one line: pass --note.",
         )
-    return {"busy_until": args.until, "note": _prose_from(args.note, None)}
+    return {"busy_until": args.until, "note": _prose_from(args.note, None), **project}
 
 
 def _worker_command(args: Any) -> dict[str, Any]:
@@ -6115,6 +7047,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 device=args.device,
                 replace_card=args.replace_card,
                 coordinator=args.coordinator,
+                project_ref=getattr(args, "project_ref", "") or "",
+                forget=bool(getattr(args, "forget", False)),
             )
         )
     if args.worker_command == "forget-card":
@@ -6277,6 +7211,9 @@ def _worker_command(args: Any) -> dict[str, Any]:
             field,
             worker_name=identity.worker_name,
             check_interval_seconds=args.check_interval,
+            session_binding=capture_session_binding(
+                identity.runtime_kind, identity.runtime_session_id
+            ),
         )
         result = {
             "config": str(path),
@@ -6403,6 +7340,10 @@ def _worker_command(args: Any) -> dict[str, Any]:
             work_ref=args.work_ref,
             backlog=args.backlog,
         )
+        # W1116: a further project whose own Card the relay cannot connect gets no mail; receive says so.
+        unavailable = list((channel_status(path, identity.worker_name) or {}).get("project_cards_unavailable") or [])
+        if unavailable:
+            received = {**received, "project_cards_unavailable": unavailable}
         return _with_project_files_signals(received, config, field, identity)
     if args.worker_command == "backlog-mark":
         if args.clear:
@@ -6623,6 +7564,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
             "last_success_at": str(status.get("last_success_at") or ""),
             "last_outcome": str(status.get("last_outcome") or ""),
             "last_code": str(status.get("last_code") or ""),
+            "project_cards_unavailable": list(status.get("project_cards_unavailable") or []),
             "recorded_at": str(status.get("recorded_at") or ""),
             "backoff": (
                 {
@@ -6648,9 +7590,53 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "active_leases": active_leases,
             },
         }
+    if args.worker_command == "knowledge-projects":
+        log = logging.getLogger(f"{__package__}.experiment_settings")
+        if not log.hasHandlers():
+            log.addHandler(logging.StreamHandler())
+            log.setLevel(logging.INFO)
+        return _knowledge_projects(config, field, identity)
+    if args.worker_command == "workspace-migrate":
+        from .host_config import WORKSPACE_LAYOUT_PER_PROJECT, set_worker_workspace_layout
+        from .workspace_migration import apply_migration, migration_plan
+
+        channel = config.worker(identity)
+        if channel is None:
+            raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.",
+                              status=404)
+        common, _source, _note = agent_workspace(
+            config, recorded=channel.working_directory, alias=channel.worker_alias,
+            worker_name=channel.worker_name)
+        project_ref = str(args.project_ref)
+        aliases = [str(entry.get("alias") or "") for entry in
+                   field.read_project_repositories(parse_ref(project_ref).object_id)["repositories"]]
+        if not getattr(args, "apply", False):
+            return {"applied": False, **migration_plan(common, project_ref, aliases)}
+        result = apply_migration(
+            common, project_ref, aliases,
+            record_layout=lambda: set_worker_workspace_layout(
+                config.path, identity=identity, layout=WORKSPACE_LAYOUT_PER_PROJECT),
+        )
+        return {**result, "workspace_layout": WORKSPACE_LAYOUT_PER_PROJECT}
+    if args.worker_command == "knowledge-migrate":
+        return _knowledge_migrate(args, config, field, identity)
+    if args.worker_command == "diagnose":
+        # W1140: the board's diagnosis from the team rows its heartbeat answer carries (team.json), plus what only
+        # this machine knows about a teammate running here (a locked password store).
+        from .diagnose import diagnose_member
+        from .prerequisites import _keyring_state
+
+        parsed_project = parse_ref(str(args.project_ref))
+        if parsed_project.kind != "project":
+            raise DomainError("field_project_ref_invalid", "Expected a work:project reference.")
+        team = (field.read_project_team(parsed_project.object_id)
+                if field._project_path(parsed_project.object_id).exists() else [])
+        return diagnose_member(team, str(args.member), project_ref=str(args.project_ref),
+                               local_workers=[worker.worker_name for worker in config.workers],
+                               keyring_state=_keyring_state)
     if args.worker_command == "context":
         context = _worker_project_context(
-            config, field, str(args.project_ref), channel=config.worker(identity)
+            config, field, str(args.project_ref), channel=config.worker(identity), args=args
         )
         # W370: reading the context is reading the project files; receive
         # names what changes after this.
@@ -6677,7 +7663,13 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "work are not yours. Ask your owner or the coordinator before acting on it."
             )
         return context
-    project_ref = str(getattr(args, "project_ref", "") or "").strip()
+    # W1098: a multi-project agent's send takes its project from the folder it runs in when it names none.
+    # Reads such as receive keep every project's mail: only commands that act for one project resolve by folder.
+    project_ref = (
+        _resolve_project_ref(args, config, field, identity, required=False)
+        if args.worker_command in FOLDER_PROJECT_COMMANDS
+        else str(getattr(args, "project_ref", "") or "").strip()
+    )
     parsed_project = parse_ref(project_ref) if project_ref else None
     if parsed_project is not None and parsed_project.kind != "project":
         raise DomainError(
@@ -6719,6 +7711,12 @@ def _worker_command(args: Any) -> dict[str, Any]:
             lease_id=args.lease_id,
             lease_owner=identity.runtime_session_id,
         )
+        if not project_id:
+            # W1098: with no project named, the lease is read where it lives; its files, the returned project and
+            # the follow-up commands are that project's (the direct mailbox when it lives there).
+            project_ref = str(message.get("lease_project_ref") or "")
+            project_id = parse_ref(project_ref).object_id if project_ref.startswith("work:project:") else ""
+            _log_message_project(identity, project_ref, args.worker_command)
         projected_message = worker_message_with_attachments(
             message,
             project_ref=project_ref,
@@ -6739,9 +7737,17 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "outcomes": ["acknowledged", "refused", "obsolete"],
             },
         }
+    if args.worker_command == "experiment-reply":
+        return _worker_experiment_reply(
+            args, path=path, channel=channel, field=field, identity=identity, project_id=project_id
+        )
+    if args.worker_command == "experiment-relay":
+        return _worker_experiment_relay(
+            args, path=path, channel=channel, field=field, identity=identity, project_id=project_id
+        )
     if args.worker_command == "attachment-read":
         return field.read_worker_mail_attachment(
-            project_id,
+            _leased_message_project(field, identity, args, project_id),
             worker_name=identity.worker_name,
             message_ref=args.message_ref,
             lease_id=args.lease_id,
@@ -6764,7 +7770,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
         return _worker_item_attachment_read(args)
     if args.worker_command == "renew":
         return field.renew_mail_lease(
-            project_id,
+            _leased_message_project(field, identity, args, project_id),
             worker_name=identity.worker_name,
             message_ref=args.message_ref,
             lease_id=args.lease_id,
@@ -6780,6 +7786,11 @@ def _worker_command(args: Any) -> dict[str, Any]:
             message_ref=args.message_ref, lease_id=args.lease_id,
             lease_owner=identity.runtime_session_id,
         )
+        # W1098: the forward goes out in the forwarded message's own project, named or not.
+        if not project_id:
+            lived = str(original.get("lease_project_ref") or "")
+            project_id = parse_ref(lived).object_id if lived.startswith("work:project:") else ""
+            _log_message_project(identity, lived, args.worker_command)
         require_plan_item(
             field, project_id=project_id, worker_name=identity.worker_name,
             work_ref=str(original.get("work_ref") or ""),
@@ -6830,9 +7841,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
         else:
             resolution = field.resolve_mail_recipient(project_id, args.recipient)
         recipient = str(resolution["worker_name"])
-        route = str(resolution["route"])
-        if getattr(args, "attach", None):
-            route = "remote"  # Bytes use the governed board lane on every host.
+        route = "remote"  # Managed worker mail uses the Board on every host.
         if args.route != "auto" and args.route != route:
             raise DomainError(
                 "field_mail_route_mismatch",
@@ -6888,38 +7897,20 @@ def _worker_command(args: Any) -> dict[str, Any]:
             coordinator = _fresh_return_coordinator(args, field)
             return_context = reconciliation.request_context(project_ref, correlation_id, recipient, coordinator)
             payload["return_reconciliation"] = return_context
-        if route == "local":
-            result = field.send_mail(
-                project_id,
-                sender=identity.worker_name,
-                recipient=recipient,
-                kind=args.kind,
-                subject=args.subject,
-                body=body,
-                payload=payload,
-                work_ref=args.work_ref,
-                correlation_id=correlation_id,
-                reply_to=reply_to,
-                idempotency_key=args.idempotency_key,
-            )
-        else:
-            _raise_if_send_channel_reconnecting(
-                path, identity.worker_name, idempotency_key=args.idempotency_key
-            )
-            result = field.enqueue_remote_mail(
-                project_id,
-                sender=identity.worker_name,
-                recipient=recipient,
-                kind=args.kind,
-                subject=args.subject,
-                body=body,
-                payload=payload,
-                work_ref=args.work_ref,
-                correlation_id=correlation_id,
-                reply_to=reply_to,
-                idempotency_key=args.idempotency_key,
-                attachments=attachments,
-            )
+        result = field.enqueue_remote_mail(
+            project_id,
+            sender=identity.worker_name,
+            recipient=recipient,
+            kind=args.kind,
+            subject=args.subject,
+            body=body,
+            payload=payload,
+            work_ref=args.work_ref,
+            correlation_id=correlation_id,
+            reply_to=reply_to,
+            idempotency_key=args.idempotency_key,
+            attachments=attachments,
+        )
         if return_context is not None:
             reconciliation.record_request(project_ref, return_context, result)
         return result
@@ -7046,6 +8037,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
                         "payload_file": None,
                         "route": "relay",
                         "timeout_seconds": DEFAULT_COORDINATE_TIMEOUT_SECONDS,
+                        # A report is a record of this project: it goes with this project's Card (W1060).
+                        "card_project_ref": f"work:project:{project_id}",
                     }
                 )
             )
@@ -7138,10 +8131,26 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "field_project_ref_required",
                 "Indexing a project journal entry requires a project ref.",
             )
+        _require_repository_journal_ref(workspace, args)
         return workflow.start(
             project_id=project_id,
             worker_name=identity.worker_name,
             repository_journal_ref=args.repository_journal_ref,
+            update=bool(getattr(args, "update", False)),
+        )
+    if args.worker_command == "journal-history":
+        if parsed_project is None:
+            raise DomainError(
+                "field_project_ref_required",
+                "Journal history requires a project ref.",
+            )
+        workspace = _worker_journals(config, args)
+        _require_repository_journal_ref(workspace, args)
+        return journal_entry_history(
+            workspace,
+            repository_journal_ref=args.repository_journal_ref,
+            cursor=args.cursor,
+            limit=args.limit,
         )
     if args.worker_command == "journal-index-resume":
         return workflow.resume(
@@ -7165,6 +8174,28 @@ def _worker_command(args: Any) -> dict[str, Any]:
             repository_journal_ref=args.repository_journal_ref,
         )
     raise ValueError(f"unsupported worker command: {args.worker_command}")
+
+
+def _require_repository_journal_ref(workspace: Any, args: Any) -> None:
+    """W1031 line 6: a missing --repository-journal-ref explains its form, with the bound directory."""
+
+    if str(getattr(args, "repository_journal_ref", "") or "").strip():
+        return
+    example = "repo:<alias>/<path to the entry>"
+    try:
+        context = workspace.context(str(getattr(args, "project_ref", "") or ""))
+        directory = str(dict(context.get("journal_authoring") or {}).get("directory_ref") or "")
+        if directory:
+            example = f"{directory}/<entry file>.md"
+    except (DomainError, OSError, AttributeError, TypeError):
+        pass
+    raise DomainError(
+        "journal_repository_ref_required",
+        "--repository-journal-ref is required: repo:<alias>/<path to the entry>, "
+        f"for example {example}.",
+        status=400,
+        details={"form": "repo:<alias>/<path to the entry>", "example": example},
+    )
 
 
 def _end_replaced_watch(signum: int, frame: Any) -> None:
@@ -7211,6 +8242,49 @@ def _whoami_channel(args: Any, identity: WorkerSessionIdentity) -> dict[str, Any
     }
 
 
+def _knowledge_projects(config: Any, field: SharedFieldStore, identity: Any) -> dict[str, Any]:
+    """Each attended project's knowledge package as this agent sees it here (W1065).
+
+    The same fields ``pb worker context`` reports, per project: a project whose
+    state is ``present`` has its package on this machine at ``knowledge_local_path``,
+    so one viewer here can serve it; the others say why not. Read only.
+    """
+
+    from .experiment_settings import core_view_sources
+
+    channel = config.worker(identity)
+    if channel is None:
+        raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.", status=404)
+    common, _source, _note = agent_workspace(
+        config, recorded=str(getattr(channel, "working_directory", "") or ""),
+        alias=str(getattr(channel, "worker_alias", "") or ""), worker_name=str(getattr(channel, "worker_name", "") or ""),
+    )
+    try:
+        worker = field.read_worker(identity.worker_name)
+    except DomainError:
+        worker = {}
+    rows: list[dict[str, Any]] = []
+    for project_ref in sorted({str(r) for r in worker.get("attended_project_refs") or [] if str(r or "").strip()}):
+        project_id = parse_ref(project_ref).object_id
+        on_host = field._project_path(project_id).exists()
+        knowledge = field.read_project_knowledge(project_id) if on_host else {"known": False}
+        row: dict[str, Any] = {"project_ref": project_ref,
+                               "title": str((field.read_project(project_id) if on_host else {}).get("title") or "")}
+        if not knowledge.get("known"):
+            row["knowledge_state"] = "unknown"  # a board that predates the section, or no record here yet
+        else:
+            files = field.read_project_files(project_id)
+            workspace = _project_folder(common, channel, project_ref)
+            row.update(knowledge_context(workspace, {"files": files.get("files") or [], "knowledge": knowledge},
+                                         str(getattr(channel, "worker_alias", "") or "")))
+            if row["knowledge_state"] == "present" and row["knowledge_kind"] == "git":
+                repos = field.read_project_repositories(project_id)
+                row.update(core_view_sources(workspace, row, repos["repositories"], worker_name=identity.worker_name))
+        rows.append(row)
+    servable = [row["project_ref"] for row in rows if row.get("knowledge_state") == "present"]
+    return {"projects": rows, "servable": servable}
+
+
 def _attended_project_ref(field: SharedFieldStore, worker_name: str) -> str:
     """The one project this worker attends, for a command that names none (W305).
 
@@ -7235,6 +8309,168 @@ def _attended_project_ref(field: SharedFieldStore, worker_name: str) -> str:
         else "This worker attends no project, so it has no project journal: name one with --project-ref.",
         details={"attended_project_refs": attended},
     )
+
+
+# W1098: the worker commands that act for one project and take it from the folder when none is named. The GitHub
+# key session (push, gh, the git credential helper) resolves the same way.
+FOLDER_PROJECT_COMMANDS = frozenset({"send", "journal-search"})   # W1098 audit gap 3: the journal of the folder's project
+
+
+def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd: str | Path | None = None) -> str:
+    return _folder_project(config, identity, field, cwd)[0]
+
+
+def _folder_project(config: Any, identity: Any, field: SharedFieldStore,
+                    cwd: str | Path | None = None) -> tuple[str, bool]:
+    """The project of the folder a multi-project agent runs a command in (W1098), else "".
+
+    W1060 gives each further project ``<agent>/<project id>/`` (and the first project too once migrated). A
+    command run inside one of those folders is for that project; one run elsewhere in the agent's own folder is
+    for its first project (the one without a project profile). Only an agent with further-project profiles is
+    resolved by folder: a single-project agent's commands keep their meaning. The operator, 2 Dec 2026 22:19Z:
+    "i just hope this will work in a sane way.. earlier that was not needed. now this requires the agent not
+    forget which project it meant".
+    """
+
+    channel = config.worker(identity) if identity is not None else None
+    further = dict(getattr(channel, "project_profiles", None) or {})
+    if channel is None or not further:
+        return "", False
+    from .host_config import project_workspace_folder
+
+    root = Path(agent_workspace(
+        config,
+        recorded=str(getattr(channel, "working_directory", "") or ""),
+        alias=str(getattr(channel, "worker_alias", "") or ""),
+        worker_name=identity.worker_name,
+    )[0]).resolve()
+    here = Path(cwd if cwd is not None else os.getcwd()).resolve()
+    if here != root and root not in here.parents:
+        return "", False
+    try:
+        worker = field.read_worker(identity.worker_name)
+    except DomainError:
+        worker = {}
+    attended = {str(ref) for ref in worker.get("attended_project_refs") or [] if str(ref or "").strip()}
+    for ref in sorted(attended | set(further)):
+        if not channel.uses_project_folder(ref):
+            continue
+        try:
+            folder = Path(project_workspace_folder(root, ref)).resolve()
+        except DomainError:
+            continue
+        if here == folder or folder in here.parents:
+            return ref, True
+    # The rest of the agent's folder is the first project's by default only: it names no project, so an explicit
+    # --project-ref there wins (review of #1042: a default, not a lock).
+    first = sorted(ref for ref in attended if ref not in further and not channel.uses_project_folder(ref))
+    return (first[0] if len(first) == 1 else ""), False
+
+
+def _coordinate_folder_project(config: Any, identity: Any, action: str, object_ref: str, payload: Any,
+                               named: str) -> str:
+    """The project a multi-project agent's ``pb coordinate`` call is for when it names none (W1098 audit, gap 2).
+
+    A call that names a project (``--project-ref``, a project object, or ``payload.project_ref``) keeps it. Else
+    the folder it runs in names the project, so a call on a record (an item, a control, a report) carries that
+    project's Card. Outside the agent's folder such a call is refused with the attended projects: it would go
+    with the agent's first Card. A single-project agent, ``card_confirm`` and calls on the worker itself are
+    unchanged.
+    """
+
+    from_payload = str(payload.get("project_ref") or "").strip() if isinstance(payload, Mapping) else ""
+    if named or object_ref.startswith("work:project:") or from_payload or action == CARD_CONFIRM_ACTION:
+        return named
+    channel = config.worker(identity)
+    if channel is None or not getattr(channel, "project_profiles", None):
+        return named
+    field = SharedFieldStore(config.field_root)
+    folder = _folder_project_ref(config, identity, field)
+    log = logging.getLogger(__name__)
+    if folder:
+        log.info("pb project resolved worker_name=%s source=folder project=%s action=%s",
+                 identity.worker_name, folder, action)
+        return folder
+    if object_ref.startswith("work:") and not object_ref.startswith("work:worker:"):
+        try:
+            attended = sorted(str(ref) for ref in field.read_worker(identity.worker_name).get("attended_project_refs")
+                              or [] if str(ref or "").strip())
+        except DomainError:
+            attended = []
+        log.warning("pb project resolution refused worker_name=%s code=field_project_ref_required step=coordinate "
+                    "action=%s", identity.worker_name, action)
+        raise DomainError(
+            "field_project_ref_required",
+            "This agent works in several projects and this call names a record of one of them: run it in that "
+            "project's folder, or add --project-ref.",
+            details={"attended_project_refs": attended, "action": action},
+        )
+    return named
+
+
+def _leased_message_project(field: SharedFieldStore, identity: Any, args: Any, project_id: str) -> str:
+    """The project of the leased message a command acts on (W1098 audit): the one named, else where it lives.
+
+    renew and attachment-read act on one leased message, which names its own project; a multi-project agent need
+    not repeat it. The lease is always read, named or not, so a named project that is not the message's is refused
+    with ``field_mail_lease_scope_mismatch`` and its real project, never misread as an ended lease.
+    """
+
+    lease = field.read_worker_mail_lease(
+        project_id, worker_name=identity.worker_name, message_ref=args.message_ref, lease_id=args.lease_id,
+        lease_owner=identity.runtime_session_id,
+    )
+    if project_id:
+        return project_id
+    ref = str(lease.get("lease_project_ref") or "")
+    _log_message_project(identity, ref, args.worker_command)
+    return parse_ref(ref).object_id if ref.startswith("work:project:") else ""
+
+
+def _log_message_project(identity: Any, project_ref: str, command: str) -> None:
+    """Log where a command on a leased message acts when none was named: its project, or the direct mailbox."""
+
+    logging.getLogger(__name__).info("pb project resolved worker_name=%s source=message project=%s command=%s",
+                                     identity.worker_name, project_ref or "direct", command)
+
+
+def _resolve_project_ref(args: Any, config: Any, field: SharedFieldStore, identity: Any, *, required: bool,
+                         cwd: str | Path | None = None) -> str:
+    """The project a command acts for (W1098): ``--project-ref``, else the folder it runs in, else the one attended.
+
+    An explicit project that disagrees with the folder is refused: the agent is in one project's clone and named
+    another. Every resolution and refusal is logged with its code (operator, 2 Dec 2026: "all muyst be always
+    logged"); never a path outside the agent's own folder names.
+    """
+
+    log = logging.getLogger(__name__)
+    explicit = str(getattr(args, "project_ref", "") or "").strip()
+    worker_name = str(getattr(identity, "worker_name", "") or "")
+    folder, named = _folder_project(config, identity, field, cwd) if identity is not None else ("", False)
+    if explicit and named and explicit != folder:
+        log.warning("pb project resolution refused worker_name=%s code=field_project_ref_folder_mismatch "
+                    "flag=%s folder_project=%s", worker_name, explicit, folder)
+        raise DomainError(
+            "field_project_ref_folder_mismatch",
+            f"This folder belongs to {folder}, but the command names {explicit}. Run it in {explicit}'s folder, "
+            "or name the folder's project.",
+            details={"project_ref": explicit, "folder_project_ref": folder},
+        )
+    if explicit:
+        log.info("pb project resolved worker_name=%s source=flag project=%s", worker_name, explicit)
+        return explicit
+    if folder:
+        log.info("pb project resolved worker_name=%s source=folder project=%s", worker_name, folder)
+        return folder
+    if not required:
+        return ""
+    try:
+        single = _attended_project_ref(field, worker_name)
+    except DomainError as exc:
+        log.warning("pb project resolution refused worker_name=%s code=%s step=attended", worker_name, exc.code)
+        raise
+    log.info("pb project resolved worker_name=%s source=single project=%s", worker_name, single)
+    return single
 
 
 def _own_board_record(field: SharedFieldStore, channel: Any) -> dict[str, Any]:
@@ -7278,6 +8514,14 @@ def _worker_journals(config: HostRelayConfig, args: Any) -> JournalWorkspace:
         alias=str(getattr(channel, "worker_alias", "") or ""),
         worker_name=identity.worker_name,
     )
+    # W1060: the journal clone of the project named, or of the one attended, in its folder.
+    project_ref = str(getattr(args, "project_ref", "") or "").strip()
+    if not project_ref and getattr(channel, "workspace_layout", ""):
+        try:
+            project_ref = _attended_project_ref(SharedFieldStore(config.field_root), identity.worker_name)
+        except DomainError:
+            project_ref = ""
+    workspace = _project_folder(workspace, channel, project_ref)
     return _journals_in(config, worker_name=identity.worker_name, workspace=workspace)
 
 
@@ -7311,8 +8555,12 @@ def _worker_project_context(
     project_ref: str,
     *,
     channel: Any = None,
+    args: Any = None,
 ) -> dict[str, Any]:
     """Where this worker's project stands on this host: its team first, then its journal (W304 finding 39).
+
+    ``args`` (the command's) gives the owner's GitHub key session that reads the project's Core (W1082 track B);
+    without it a Core location shows ``core_view_context_unresolved``.
 
     A just-linked agent could not see its coordinator or teammates: the
     command returned only the journal, and failed when the journal was not
@@ -7341,6 +8589,10 @@ def _worker_project_context(
         alias=str(getattr(channel, "worker_alias", "") or ""),
         worker_name=str(getattr(channel, "worker_name", "") or ""),
     )
+    # W1060: a project in its own folder (every further project, and the first once
+    # migrated) keeps its clones, files block, wt/, rv/ and scratch/ in <alias>/<project>/.
+    common_workspace = workspace
+    workspace = _project_folder(workspace, channel, project_ref)
     # W343: the journal and the project's pages are read from this worker's
     # own clone of the journal repository, never from a host checkout.
     journal_branch = next(
@@ -7392,8 +8644,40 @@ def _worker_project_context(
         else {"known": False}
     )
     files_fields: dict[str, Any] = files_context(workspace, files) if files.get("known") else {}
+    # W1063: the card's knowledge package section (W1062), as this agent sees it. Present only once
+    # the board has sent the section, so an older board reads as unknown, not as unset.
+    knowledge = field.read_project_knowledge(parsed.object_id) if on_host else {"known": False}
+    if knowledge.get("known"):
+        files_fields.update(
+            knowledge_context(
+                workspace,
+                {"files": files.get("files") or [], "knowledge": knowledge},
+                str(getattr(channel, "worker_alias", "") or ""),
+            )
+        )
+        files_fields["knowledge_revision"] = knowledge["knowledge_revision"]
+        # W1067: the package's experiment settings, checked against the card's results role and the hosts index.
+        from .experiment_settings import experiments_check
+
+        try:
+            team = field.read_project_team(parsed.object_id)
+        except Exception:
+            team = []
+        files_fields.update(experiments_check(
+            workspace, knowledge=knowledge, files=files.get("files") or [],
+            repositories=field.read_project_repositories(parsed.object_id).get("repositories") or [], team=team))
+        # Review of #1065: these describe this host's checkout (where its experiments run), not the Core's view at
+        # the default branch commit; the output says so.
+        files_fields["experiments_settings_source"] = "checkout"
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
-    rules = _project_files_block(workspace, channel, parsed.object_id, files) if on_host else {}
+    rules = (_project_files_block(
+        workspace, channel, parsed.object_id, files, knowledge=knowledge, knowledge_fields=files_fields,
+        core_context=(_core_context_resolver(args, workspace, parsed.object_id, knowledge,
+                                             repositories.get("repositories") or [], field=field)
+                      if args is not None else None),
+        governs=_card_governs(field, parsed.object_id, str(getattr(channel, "worker_name", "") or ""), files,
+                              knowledge, repositories.get("repositories") or []),
+    ) if on_host else {})
     if files.get("known"):
         card_fields: dict[str, Any] = {"project_card": "known", "project_goal": files["goal"]}
     else:
@@ -7412,6 +8696,7 @@ def _worker_project_context(
         "project_on_this_host": on_host,
         **card_fields,
         "workspace": workspace,
+        **({"common_workspace": common_workspace} if common_workspace != workspace else {}),
         "workspace_source": workspace_source,
         **({"workspace_instructions": rules} if rules else {}),
         **(
@@ -7546,15 +8831,287 @@ def _procedure_targets(args: Any) -> tuple[list[str], str]:
     return [kind for kind in PROCEDURE_TARGETS if kind in kinds], "host_channels"
 
 
-def _project_files_block(workspace: str, channel: Any, project_id: str, files: Mapping[str, Any]) -> dict[str, Any]:
+# W1066: why a project's package cannot be read here, by W1063 state, for the one line the block then holds.
+_PACKAGE_ABSENT_REASONS = {
+    "missing": "the folder is not in this agent's clone; pull the repository.",
+    "not_cloned": "this agent has no clone of its repository; clone it into this workspace.",
+    "elsewhere": "it is a folder on another host, read only there.",
+    "host_unmatched": "this agent is in no host's agents list in hosts/hosts.yaml.",
+    "host_unknown": "its host is not in the project's hosts index.",
+    "hosts_index_missing": "the project's hosts index is not readable here.",
+    "invalid": "the stored location does not parse in this pb; update pb.",
+}
+
+
+def _card_governs(field: Any, project_id: str, worker_name: str, files: Mapping[str, Any],
+                  knowledge: Mapping[str, Any], repositories: Iterable[Mapping[str, Any]]) -> Callable[[], bool]:
+    """Review of #1065: whether the card still says what this context read began from (its files list and
+    revision, its knowledge location, its repositories), re-read at the final publish decision."""
+
+    def key(files_now: Mapping[str, Any], knowledge_now: Mapping[str, Any], rows: Iterable[Mapping[str, Any]]) -> tuple:
+        return (int(files_now.get("files_revision") or 0),
+                json.dumps(list(files_now.get("files") or []), sort_keys=True, default=str),
+                str(knowledge_now.get("location") or "").strip(),
+                tuple(sorted((str(row.get("alias") or ""), str(row.get("url") or "")) for row in rows)))
+
+    start = key(files, knowledge, repositories)
+
+    def governs() -> bool:
+        try:
+            now = key(field.read_project_files(project_id, worker_name=worker_name),
+                      field.read_project_knowledge(project_id),
+                      field.read_project_repositories(project_id).get("repositories") or [])
+        except Exception:  # noqa: BLE001 - an unreadable card is not a confirmation
+            return False
+        return now == start
+
+    return governs
+
+
+def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge: Mapping[str, Any],
+                           repositories: Iterable[Mapping[str, Any]],
+                           field: Any = None) -> Callable[[], Any] | None:
+    """W1082 track B: how ``pb worker context`` reads the Core's context view, or None for a non-git location.
+
+    The console's resolver (``relay_core_view.context_snapshot``: the HTTPS origin the card lists, its default
+    branch's newest commit), with the owner's GitHub key from this command's own key session, the issuer
+    ``pb worker push`` and ``gh`` use. The view is kept in the workspace, under ``.pb/context/<project>/``.
+    """
+
+    from .project_area import git_package_root
+    from .project_connect import github_repository
+    from .relay_core_view import CoreViewError, context_snapshot
+
+    located = git_package_root(workspace, knowledge)
+    if located is None:
+        return None
+    local = located[1]
+    alias, core_path = local.parts[0], str(PurePosixPath(*local.parts[1:]))
+    listed = next((str(row.get("url") or "") for row in repositories if str(row.get("alias") or "") == alias), "")
+    repository = github_repository(listed)
+    location = str(knowledge.get("location") or "").strip()
+
+    def still_applies() -> bool:
+        """Review of #1065: the card's location and repository are still the ones this view was read for."""
+
+        if field is None:
+            return True
+        try:
+            now = str((field.read_project_knowledge(project_id) or {}).get("location") or "").strip()
+            rows = field.read_project_repositories(project_id).get("repositories") or []
+        except Exception:  # noqa: BLE001 - an unreadable card is not a confirmation
+            return False
+        url = next((str(row.get("url") or "") for row in rows if str(row.get("alias") or "") == alias), "")
+        return now == location and url == listed
+
+    async def token() -> str:
+        try:
+            issued = await asyncio.to_thread(lambda: _GitHubKeySession(args).token(repository))
+        except Exception as exc:  # noqa: BLE001 - the refusal is named by its code, never the token
+            code, _availability = classify_failure(exc)
+            raise CoreViewError(
+                "core_view_github_key_refused",
+                f"The owner's GitHub key did not answer for the Core's repository ({code}); run "
+                "pb worker context again when it does.", step="key") from exc
+        return str(getattr(issued, "token", "") or "")
+
+    def resolve() -> Any:
+        return asyncio.run(context_snapshot(
+            clone=Path(workspace) / alias, core_path=core_path, state_root=Path(workspace) / ".pb",
+            project_id=project_id, token=token if repository else None, expected_repository=repository,
+            still_applies=still_applies))
+
+    return resolve
+
+
+def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: str, files: Mapping[str, Any],
+                knowledge: Mapping[str, Any], knowledge_fields: Mapping[str, Any], location: str,
+                core_context: Callable[[], Any] | None,
+                governs: Callable[[], bool] | None = None) -> dict[str, Any]:
+    """W1082 track B: the block (and skill links) of a project whose files are in a ``git:`` Core.
+
+    The Core is read at its default branch's newest commit, never from this clone's working tree. Every failure,
+    a Git refusal or a local write, is written into the block with its code and logged, and pb's skill links go
+    with it; nothing falls back. The caller has checked the workspace guards and holds the publish lock.
+    """
+
+    from dataclasses import replace as _replace
+
+    from .core_skills import SkillLinks, core_skills, ensure_skill_links, remove_skill_links, render_skills
+    from .project_area import read_area_at
+    from .relay_core_view import CoreViewError, protect_context, publish_context
+    from .workspace_instructions import (
+        ensure_project_files_block, render_package_absent_body, render_package_body,
+        render_package_uninitialized_body,
+    )
+
+    log = logging.getLogger(__name__)
+    superseded = {"state": "superseded", "written": [], "code": "core_context_superseded", "source": "package"}
+    state_name = str(knowledge_fields.get("knowledge_state") or "missing")
+    code, step, skills_linked, view = "", "context", False, None
+    if state_name == "unset":
+        # No Core configured: no block, as with no files at all.
+        body = ""
+    elif state_name in ("present", "missing"):
+        # "missing": this clone predates the Core folder; the verified remote resolves it (review of #1065).
+        try:
+            if core_context is None:
+                raise CoreViewError("core_view_context_unresolved",
+                                    "This pb cannot resolve the Core's commit here.", step="context")
+            view = core_context()
+        except CoreViewError as exc:
+            code, step = exc.code, exc.step
+            body = render_package_absent_body(location=location, state="snapshot", code=code, reason=exc.reason)
+        except OSError as exc:
+            # Review of #1065: a local write of the view fails as visibly as a Git refusal.
+            code, step = "core_view_snapshot_failed", "publish"
+            body = render_package_absent_body(
+                location=location, state="snapshot", code=code,
+                reason=f"this machine could not write the Core's context view ({type(exc).__name__}).")
+        if governs is not None and not governs():
+            # Review of #1065: the card changed while the Core was read (files listed again, another location
+            # or repository); the newer state stands, and this read changes nothing.
+            log.warning("pb worker context step=publish code=core_context_superseded project=%s location=%s",
+                        project_id, location)
+            return superseded
+        if view is not None:
+            # Review of #1065: protect the view before anything in the workspace refers to it, so a later prune
+            # can never remove a view these instructions or links exposed; if that fails, nothing is exposed.
+            try:
+                protect_context(view)
+            except OSError as exc:
+                code, step, view = "core_view_snapshot_failed", "publish", None
+                body = render_package_absent_body(
+                    location=location, state="snapshot", code=code,
+                    reason=f"this machine could not keep the Core's context view ({type(exc).__name__}).")
+        if view is not None:
+            local_root = PurePosixPath(os.path.relpath(view.data_root, workspace))
+            area = read_area_at(view.data_root, local_root)
+            if area is not None:
+                # B3/B4: skills get their own section, each with its owner, linked where this runtime discovers
+                # skills; they leave the further-files list.
+                skills = core_skills(view.data_root, Path(workspace))
+                try:
+                    links = ensure_skill_links(workspace, runtime_kind, skills)
+                    skills_linked = True
+                except OSError as exc:
+                    links = SkillLinks(skills=skills, refused=[(skill.name, "skill_links_failed") for skill in skills])
+                    log.warning("pb worker context step=skills code=skill_links_failed project=%s location=%s "
+                                "error=%s", project_id, location, type(exc).__name__)
+                area = _replace(area, further=tuple(item for item in area.further
+                                                    if item.path.parts[:1] != ("skills",)))
+                body = "\n".join([render_package_body(area, runtime_kind, location=location,
+                                                       commit=view.commit, branch=view.branch),
+                                  *render_skills(links)])
+            else:
+                # A's contract (adopting-the-package.md, section 4): a configured Core without instructions is a
+                # visible coded failure whatever the card's files revision, so the agents never silently work
+                # without them; only an unset Core writes no block (the operator's "and in case of new project
+                # even NONE", 2026-10-13, for a project with nothing configured).
+                code = "core_instructions_missing" if view.data_root.is_dir() else "core_not_initialized"
+                body = render_package_uninitialized_body(location=location, code=code)
+    else:
+        code = "core_unreadable"
+        body = render_package_absent_body(
+            location=location, state=state_name, code=code,
+            reason=_PACKAGE_ABSENT_REASONS.get(state_name, "it is not readable from this host."))
+    if not skills_linked:
+        # No Core view was read (or its links failed): no pb skill link may outlive it.
+        try:
+            remove_skill_links(workspace)
+        except OSError as exc:
+            log.warning("pb worker context step=skills code=skill_links_not_removed project=%s location=%s "
+                        "error=%s", project_id, location, type(exc).__name__)
+    if code:
+        log.warning("pb worker context step=%s code=%s project=%s state=%s location=%s",
+                    step, code, project_id, state_name, location)
+    try:
+        state = ensure_project_files_block(
+            workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
+            files_revision=int(files.get("files_revision") or 0), files=[], body=body,
+            knowledge_revision=int(knowledge.get("knowledge_revision") or 0),
+        )
+    except OSError as exc:
+        # Review of #1065: the instructions could not be updated; say so, and leave no pb skill link behind.
+        log.warning("pb worker context step=block code=core_block_not_written project=%s location=%s error=%s",
+                    project_id, location, type(exc).__name__)
+        try:
+            remove_skill_links(workspace)
+        except OSError:
+            pass
+        return {"state": "not_written", "reason": type(exc).__name__, "code": "core_block_not_written",
+                "source": "package"}
+    result = {key: state[key] for key in ("state", "written") if key in state} | {"source": "package"}
+    if view is not None:
+        # Review of #1065: only now that the instructions and links refer to this view does it become current, so
+        # a failed or interrupted publication never ages a view the workspace still refers to.
+        try:
+            publish_context(view)
+        except OSError as exc:
+            code = code or "core_view_publish_failed"
+            log.warning("pb worker context step=publish code=core_view_publish_failed project=%s location=%s "
+                        "error=%s", project_id, location, type(exc).__name__)
+    return result | ({"code": code} if code else {})
+
+
+def _publish_lock_failed(workspace: str, *, alias: str, runtime_kind: str, project_id: str,
+                         files: Mapping[str, Any], location: str, error: OSError, core_branch: bool) -> dict[str, Any]:
+    """Review of #1065: the workspace publish lock cannot be taken; retire what pb can, and say what remains.
+
+    Nothing new is published without the lock. pb's Core skill links go and the block becomes a coded failure,
+    so no stale Core instructions stay active; whatever of that could not be done is reported by name.
+    """
+
+    from .core_skills import remove_skill_links
+    from .workspace_instructions import ensure_project_files_block, render_package_absent_body
+
+    code = "core_context_lock_failed"
+    logging.getLogger(__name__).warning(
+        "pb worker context step=lock code=%s project=%s location=%s error=%s",
+        code, project_id, location, type(error).__name__)
+    not_retired: list[str] = []
+    try:
+        remove_skill_links(workspace)
+    except OSError:
+        not_retired.append("skill_links")
+    body = render_package_absent_body(
+        location=location or "the project's files", state="lock", code=code,
+        reason=f"this workspace's publish lock could not be taken ({type(error).__name__}); run pb worker context "
+               "again once the workspace folder can be locked.")
+    try:
+        state = ensure_project_files_block(
+            workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
+            files_revision=int(files.get("files_revision") or 0), files=[], body=body)
+    except OSError:
+        state = {"state": "not_written", "written": []}
+        not_retired.append("instructions_block")
+    result = {"state": state.get("state", "not_written"), "written": state.get("written", []), "code": code,
+              "reason": type(error).__name__}
+    if not_retired:
+        result["not_retired"] = not_retired
+    return result | ({"source": "package"} if core_branch else {})
+
+
+def _project_files_block(workspace: str, channel: Any, project_id: str, files: Mapping[str, Any], *,
+                         knowledge: Mapping[str, Any] | None = None,
+                         knowledge_fields: Mapping[str, Any] | None = None,
+                         core_context: Callable[[], Any] | None = None,
+                         governs: Callable[[], bool] | None = None) -> dict[str, Any]:
     """W802: write, refresh or remove the workspace's project-files block; never fails the calling command.
 
     Operator, 2026-10-13: "CLAUDE.md / AGENTS.md made from project file (which we have multiple of them).",
     "and in case of new project even NONE", "the folders must be aliases".
+
+    W1066 (design note and amendment 1): while the card lists project files, they make the block, so a project
+    with no package is unchanged. Once the card lists none and a knowledge location is set, the block comes from
+    the package's project area; when this agent cannot read it, the block says so in one line. There is no
+    fallback to the card: a migrated card has nothing left to fall back to.
     """
 
+    from .core_skills import remove_skill_links
     from .project_files import listed_file
-    from .workspace_instructions import ensure_project_files_block, remove_legacy_rules
+    from . import relay_core_view
+    from .workspace_instructions import ensure_project_files_block, remove_legacy_rules, workspace_refusal
 
     runtime_kind = str(getattr(channel, "runtime_kind", "") or "")
     alias = str(getattr(channel, "worker_alias", "") or "")
@@ -7567,11 +9124,39 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                 return {}
             state = remove_legacy_rules(workspace)
             return {"state": state["state"], "written": state["written"]} if state["written"] else {}
-        rows = [listed_file(workspace, row) for row in files.get("files") or [] if isinstance(row, Mapping)]
-        state = ensure_project_files_block(
-            workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
-            files_revision=int(files.get("files_revision") or 0), files=rows,
-        )
+        listed = [row for row in files.get("files") or [] if isinstance(row, Mapping)]
+        location = str((knowledge or {}).get("location") or "").strip() if (knowledge or {}).get("known") else ""
+        # Only a git: package is read here; a host: location keeps the card's behaviour (amendment 1, F1).
+        core_branch = not listed and location.startswith("git:")
+        # Review of #1065: the workspace guards come before pb changes anything in it, skill links included.
+        refusal = workspace_refusal(workspace, alias)
+        if refusal:
+            return {"state": refusal, "written": []} | ({"source": "package"} if core_branch else {})
+        # Both branches publish under one workspace lock (review of #1065): a Core read never overwrites card files
+        # written after it began, nor the reverse; each re-checks the card at its final decision.
+        try:
+            lock = relay_core_view.directory_lock(Path(workspace))
+            lock.__enter__()
+        except OSError as exc:
+            return _publish_lock_failed(workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
+                                        files=files, location=location, error=exc, core_branch=core_branch)
+        try:
+            if core_branch:
+                return _core_block(
+                    workspace, runtime_kind=runtime_kind, alias=alias, project_id=project_id, files=files,
+                    knowledge=knowledge or {}, knowledge_fields=knowledge_fields or {}, location=location,
+                    core_context=core_context, governs=governs)
+            if governs is not None and not governs():
+                return {"state": "superseded", "written": [], "code": "core_context_superseded"}
+            # The card's files, or no Core read: pb's links to Core skills go (W1082 B3).
+            remove_skill_links(workspace)
+            rows = [listed_file(workspace, row) for row in listed]
+            state = ensure_project_files_block(
+                workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
+                files_revision=int(files.get("files_revision") or 0), files=rows,
+            )
+        finally:
+            lock.__exit__(None, None, None)
     except OSError as exc:
         return {"state": "not_written", "reason": type(exc).__name__}
     return {key: state[key] for key in ("state", "written") if key in state}
@@ -8037,6 +9622,11 @@ async def _relay(args: Any) -> Any:
                     # channel on (W461 C4 fix 1).
                     refusal_classifier=permanent_credential_refusal,
                 )
+                # W1068: console inputs are consumed from this socket's first event on, before any adapter of
+                # this Card registers its hook (review of #1051).
+                from .relay_core_view import guard_input_events
+
+                guard_input_events(bus)
                 try:
                     await bus.connect()
                 except BaseException:
@@ -8252,7 +9842,7 @@ def _limit_state_command(args: argparse.Namespace, *, stdin: Any = None) -> int:
         payload = json.loads(raw) if raw.strip() else {}
     except (OSError, ValueError) as exc:
         print(f"limit state not recorded: payload unreadable ({exc})", file=sys.stderr)
-        print("limit unknown")
+        print("usage unknown")
         return 0
     observed_at = utc_now()
     if args.source == "stop-failure":
@@ -8340,7 +9930,7 @@ def _require_claude_profile_for_new_session() -> None:
     raise DomainError(
         "work_claude_profile_required",
         "A Claude agent runs in its own account folder. Quit this session and start it with "
-        f'env CLAUDE_CONFIG_DIR="{expected}" claude (the start line on the board\'s Connect a machine panel); '
+        f'env CLAUDE_CONFIG_DIR="{expected}" claude (the start line on the board\'s Set up on a machine dialog); '
         "the first start in a new folder asks for that account's login once.",
         status=409,
         details={"reason": preview.get("reason", ""), "expected_config_dir": preview.get("expected_config_dir", "")},
@@ -8539,6 +10129,24 @@ def _sweep_host(args: argparse.Namespace) -> tuple[Path | None, Any]:
     return (Path(directory) if directory else None), config
 
 
+def _sweep_project_folders(workspace: Path, config: Any, field: Any, identity: Any) -> list[Path]:
+    """The agent's project folders the sweep also inspects (W1060): each further project's, and the
+    first project's once migrated."""
+
+    worker_of = getattr(config, "worker", None)
+    channel = worker_of(identity) if callable(worker_of) else None
+    if channel is None:
+        return []  # no channel names a project folder; the agent's own folder is still swept
+    refs = set(getattr(channel, "project_profiles", {}) or {})
+    try:
+        worker = field.read_worker(identity.worker_name)
+    except DomainError:
+        worker = {}
+    refs |= {str(ref) for ref in worker.get("attended_project_refs") or [] if str(ref or "").strip()}
+    folders = {_project_folder(str(workspace), channel, ref) for ref in sorted(refs)}
+    return sorted(Path(folder) for folder in folders if folder and Path(folder) != Path(workspace))
+
+
 def _sweep_own_folder(config: Any, args: argparse.Namespace) -> str:
     """This agent's own folder under the agent workspace root, or empty.
 
@@ -8644,6 +10252,7 @@ def _workspace_sweep(field: Any, identity: Any, args: argparse.Namespace, *, app
     consumers = _sweep_item_consumers(field, identity, args)
     trees = workspace_sweep.inspect_workspace(
         workspace, registrations, protected=protected, measure=not only_ended, pins=pins,
+        project_folders=_sweep_project_folders(workspace, config, field, identity),
         generated=generated, consumers=consumers, only_ended=only_ended,
     )
     # W547: the published counts come from the whole inventory, before an

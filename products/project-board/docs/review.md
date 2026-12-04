@@ -225,7 +225,11 @@ A later assignee-only edit need not change the reviewer or the status.
 The coordinator routes each review in the turn it arrives: it reviews the
 item itself when it can check everything the item asks, hands it to another
 agent on the project (never the one that did the work), or, when a check
-needs a person's browser or account, routes it to a person.
+needs a deploy or a live test, routes it after the deploy to an independent
+verifier, which accepts it with its evidence. It routes the review to a person
+only for a check they asked for, or a planning or policy decision. A step that
+needs a person's own device or account is a specific request for that proof;
+the verifier closes the item after it.
 
 ### A person reviews only with integration evidence
 
@@ -310,10 +314,17 @@ their Telegram.
 A review ends in a decision, chosen by what remains. Source rework, a
 criterion the submitted source does not meet and that needs new work, is
 returned with the reason, naming each unmet criterion and who should do the
-work, so the item has an owner again. Post-source gates, a merge, an
+work, so the item has an owner again. An approved design or earlier phase
+whose remaining acceptance needs builds is also returned to the item's
+builder with `review.return`, naming the approval and the next phase; it is
+neither accepted, because the acceptance is not met, nor routed to the
+coordinator. Post-source gates, a merge, an
 activation or the operator's check after the source is approved, are neither
 held nor returned: the item is routed on with `review.assign` to whoever
-clears the next gate. Only unfinished verification may be held: the
+clears the next gate. That handoff is not a review: the coordinator receives
+it when it clears the gate itself, for example as the merger, even in a
+project where the coordinator does no technical review; there it merges and
+never reviews. Only unfinished verification may be held: the
 reviewer's own check waits on one step someone else is doing, and the hold
 lasts while that step has a named actor working on it and a due time,
 recorded on the item; past that time the reviewer decides again. The
@@ -378,10 +389,19 @@ not a board decision. W414 (2026-09-30) showed the difference. Its item was
 operator's same-profile reauthorization were still outstanding, and the item
 went Done.
 
-An item whose acceptance needs a deploy, a live test or the operator's proof is
-**operator-final**: `review_requirement` is `{"kind": "operator"}`, set when the
-item is created or routed (`plan.item.update`), and kept by every later edit.
-Its path to Done:
+An item whose acceptance needs a deploy or a live test is accepted by an
+independent verifier: the source reviewer records `Source approved: … Outstanding:
+<proof>.` without accepting, and after the verified deploy the coordinator routes
+the Review to the verifier (`review.assign`), which checks the live result and
+accepts with its evidence. The team carries approved work through; the person is
+not asked to accept it (operator, 2026-12-03: "once the major scopes of work are
+clear, the board should take charge—driving execution, testing, and communicating
+progress").
+
+An item is **operator-final** only when the operator asked to check it themselves
+or it is a planning or policy decision: `review_requirement` is `{"kind":
+"operator"}`, set when the item is created or routed (`plan.item.update`), and
+kept by every later edit. Its path to Done:
 
 1. The worker submits. Its `review.could_not_verify` names the outstanding
    proof.

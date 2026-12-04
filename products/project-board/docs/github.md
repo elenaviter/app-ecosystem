@@ -196,8 +196,11 @@ On each machine, `pb worker connect-project` sets up the agent's clones:
 - it stamps the clone with the Card's GitHub account and the project
   (`pb.githubAccount`, `pb.projectRef`), from the key's fresh answer.
 
-A machine where the owner has no GitHub key yet still works over SSH with its
-deploy keys, as before ([add a machine](add-a-machine.md)).
+There is no other route (W1098; the operator, 2 Dec 2026, on the deploy-key
+fallback: "ohh yes remove that backdoor"). Without the key a repository is
+`needs_github_grant`: nothing is cloned, fetched or pushed over SSH or with a
+machine's deploy key, and the agent shows the grant step. Old deploy keys are
+only removed ([add a machine](add-a-machine.md), "Remove old deploy keys").
 
 ## Every push, pull and pull request
 
@@ -258,11 +261,11 @@ does steps 3 to 6 for the repository the command names (its `-R/--repo`, else
 the clone's origin), then runs gh with `GH_TOKEN` in that one process's
 environment. gh needs no login of its own. `gh api` takes no `-R/--repo`, so
 for `api` that flag only selects the repository's key and gh does not receive
-it. A clone's origin may be github.com over HTTPS or SSH, or the
-`github-<alias>` SSH host alias a machine's deploy key uses
-([add a machine](add-a-machine.md)). Any other host names no GitHub
-repository, and the key is still issued only for a repository on the project
-card.
+it. A clone's origin may be github.com over HTTPS or SSH (an old clone not yet
+moved), or an old `github-<alias>` SSH alias; the key is asked for the
+repository it names, and pushes go over HTTPS only. Any other host names no
+GitHub repository, and the key is still issued only for a repository on the
+project card.
 
 ## The Card's account, forced on pb's side (W762)
 

@@ -84,6 +84,87 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    # W1070: a further project's consent Card reports itself (its own bearer);
+    # the owner's link then binds it under that project's Control Card.
+    "project.worker.card_ready": {
+        "description": (
+            "An agent's new Card, approved by its owner for a further project, "
+            "reports itself with the agent's session; the owner's link then binds it."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    # W1083: the owner starts, reads and cancels a board-driven card link from the page;
+    # only the owner, at least a member of the project (the existing link rules apply).
+    "project.worker.card_link.request": {
+        "description": (
+            "Ask an agent the caller owns to take a Card for this project, with the role "
+            "to link it as; the agent's relay starts the device authorization."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "project.worker.card_link.get": {
+        "description": "Read one card link, its public device prompt included (the owner only).",
+        "grants": ("work:observe",),
+    },
+    "project.worker.card_link.cancel": {
+        "description": "Cancel an open card link; the agent forgets the pending Card (the owner only).",
+        "grants": ("work:coordinate",),
+    },
+    # W1083: the agent's relay reports a board-driven card link's device prompt
+    # (public fields only) or its end, with the agent's own Card.
+    "project.worker.card_link.report": {
+        "description": (
+            "The agent's relay reports a card link the owner started from the board: "
+            "the public device prompt, or that it was refused or expired."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    # W1091 (slice 3): a person's machines and their settings (name, transcribe), set from the board as a
+    # request to that machine's own relay, which applies it to its host config and reports a receipt.
+    "project.machines.list": {
+        "description": (
+            "The caller's own machines, from their agents' relays: name, kind, last seen, agents, "
+            "capabilities and settings, with any pending settings request and its last receipt."
+        ),
+        "grants": ("work:observe",),
+    },
+    "project.machine.settings.set": {
+        "description": (
+            "Ask one of the caller's machines to change its name or its transcribe switch. Only a person "
+            "who owns every agent on that machine's relay may; the machine's relay applies it."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "project.machine.settings.report": {
+        "description": (
+            "A machine's relay reports a settings request's outcome (applied or refused) and the "
+            "settings it now holds."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "project.worker.card_confirm": {
+        "description": (
+            "The agent's own Card confirms a further project's consent Card with "
+            "the one-time nonce card_ready answered."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    # W1062: the card's Knowledge package section, where the project's knowledge
+    # package lives, the release it pins and (W1064) its keeper's host; the board
+    # keeps those values, never the package's content.
+    "project.knowledge.set": {
+        "description": (
+            "Set the project's Knowledge package section: its location "
+            "(git:<repo-alias>/<path> or host:<host-id>:<path>), the package "
+            "release it pins and the host where its knowledge keeper works, "
+            "compare-and-set."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "project.settings.update": {
+        "description": "Set voice input and the archive retention window for one project under its current revision.",
+        "grants": ("work:coordinate",),
+    },
     "project.files.edit": {
         "description": (
             "May edit the project's files in its repositories. A read-only "
@@ -250,12 +331,12 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:admin",),
     },
-    # Optional project roles the board carries (W517): only knowledge-keeper.
-    # The role grants no permission; changing it is a person's decision.
+    # Optional project roles: one knowledge keeper, or Lab holders bound to distinct logical hosts.
+    # Assignments authorize only a role's own operations; changing its holders is a person's decision.
     "project.role.get": {
         "description": (
-            "Read an optional project role, such as the knowledge keeper: its "
-            "state, its holder and whether the holder is available, and its "
+            "Read an optional project role: its state and revision, the knowledge keeper's "
+            "holder or Lab's per-host holders with stored/current host and eligibility, and "
             "pending hand-overs 20 at a time (handovers_after pages on, "
             "handover_work_ref reads one item's)."
         ),
@@ -268,10 +349,34 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:admin",),
     },
+    "project.role.handover.read": {
+        "description": (
+            "Read the original envelope of one pending role hand-over. "
+            "The currently authorized role holder only."
+        ),
+        "grants": ("work:observe",),
+    },
     "project.role.handover.decide": {
         "description": (
             "The agent holding an optional role records a hand-over as "
             "incorporated, declined or needing evidence."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    # Transcription on a person's own machine (W1051): the board offers one
+    # job to one machine's relay, which claims it and returns the outcome;
+    # the board hands it to the transcription service. Agent-only.
+    "transcriber.job.claim": {
+        "description": (
+            "A transcriber agent takes the transcription job the board offered "
+            "to its machine, under a lease, with a short-lived download link."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "transcriber.job.result": {
+        "description": (
+            "The transcriber holding a dispatch's lease returns its "
+            "speech.job-outcome.v1 (transcribed or failed)."
         ),
         "grants": ("work:coordinate",),
     },
@@ -396,6 +501,12 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
     },
     "journal.view.close": {
         "description": "Close and erase an expiring project-journal view.",
+        "grants": ("work:observe",),
+    },
+    # W1068: the Project Core console. One read of the project's Project Core, passed by the board to an online
+    # relay that serves it; the answer goes to the asking page only and is never stored.
+    "project.core.view.request": {
+        "description": "Ask an online relay that holds the project's Project Core for one console read.",
         "grants": ("work:observe",),
     },
     "project.link_worker": {
@@ -566,6 +677,18 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "description": "Report a bounded failure for a requested journal view.",
         "grants": ("work:relay", "work:journal:view"),
     },
+    "project.core.view.publish": {
+        "description": "Return the package viewer's answer to one requested Project Core console read, unchanged.",
+        "grants": ("work:relay",),
+    },
+    "project.core.view.fail": {
+        "description": "Report a coded, safe failure for one requested Project Core console read.",
+        "grants": ("work:relay",),
+    },
+    "project.core.serving.register": {
+        "description": "Register, or renew within its lease, this machine's resident to serve a project's PM Center from the card's keeper host.",
+        "grants": ("work:relay",),
+    },
     "project.file.edit.result": {
         "description": "Report the outcome of a project-file edit made on the board (W370): committed, pull request opened, branch pushed, or refused.",
         "grants": ("work:relay", "work:journal:view"),
@@ -613,6 +736,7 @@ READ_OPERATIONS = frozenset(
         "plan.notes.list",
         "project.control.get",
         "project.coordinator.get",
+        "project.worker.card_link.get",
         "project.plan.embedding_status",
         "project.plan.history",
         "project.plan.index",
@@ -620,6 +744,7 @@ READ_OPERATIONS = frozenset(
         "project.plan.resolve",
         "project.plan.search",
         "project.role.get",
+        "project.role.handover.read",
         "workspace.shared_write.list",
     }
 )
@@ -647,6 +772,17 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.set_repositories",
         "project.set_commit_identity",
         "project.set_files",
+        "project.worker.card_ready",
+        "project.worker.card_confirm",
+        "project.worker.card_link.request",
+        "project.worker.card_link.get",
+        "project.worker.card_link.cancel",
+        "project.worker.card_link.report",
+        "project.machines.list",
+        "project.machine.settings.set",
+        "project.machine.settings.report",
+        "project.knowledge.set",
+        "project.settings.update",
         "project.files.edit",
         "project.github.use",
         "project.plan.index",
@@ -670,7 +806,10 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.people.card.update",
         "project.role.get",
         "project.role.manage",
+        "project.role.handover.read",
         "project.role.handover.decide",
+        "transcriber.job.claim",
+        "transcriber.job.result",
         "project.coordinator.get",
         "project.coordinator.hand_over",
         "project.coordinator.return",
@@ -707,6 +846,10 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "plan.index.embed",
         "event.publish",
         "journal.view.request",
+        "project.core.view.request",
+        "project.core.view.publish",
+        "project.core.view.fail",
+        "project.core.serving.register",
         "attachment.request_upload",
     ),
     "work.worker": (

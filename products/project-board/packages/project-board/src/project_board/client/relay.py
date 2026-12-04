@@ -11,12 +11,12 @@ import shutil
 import threading
 import time
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Event
-from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Protocol, Sequence
 
 try:
     from service_foundation.host_relay import HostRelayRetryableError
@@ -42,6 +42,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
+from . import card_link, host_settings, relay_core_view, relay_resident, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .worktree_files import (
     MAX_OBSERVED_PATHS as MAX_OBSERVED_PATHS_DEFAULT,
@@ -51,7 +52,7 @@ from .worktree_files import (
 )
 from ..contract.errors import PERMANENT_CREDENTIAL_CODES, DomainError
 from ..contract.heartbeat_reply import (
-    SESSION_TIME_FIELDS, SESSION_TIMES_FEATURE, STORE_READS_CHANGED_FEATURE, reply_features,
+    MODEL_SESSION_TIMES_FEATURE, SESSION_TIME_FIELDS, SESSION_TIMES_FEATURE, STORE_READS_CHANGED_FEATURE, reply_features,
 )
 from ..contract.operation_identity import transport_request_hash
 from ..contract.operation_outcomes import require_successful_operation_envelope
@@ -77,21 +78,25 @@ from ..contract.plan_host import NOTE_VIEW_KIND, PLAN_HOST_CONTROL_KINDS
 from .host_config import (
     DEFAULT_ALLOWED_PEER_WORKERS,
     DEFAULT_MAILBOX_RECONCILE_INTERVAL_SECONDS,
+    TRANSCRIBE_DEFAULT,
     HostRelayConfig,
     WorkerChannelConfig,
     agent_workspace,
     mailbox_reconcile_interval,
+    observe_worker_project_attendance,
     profile_name_of,
     set_worker_channel_state,
 )
 from .authorization import PROFILE_METADATA_ABSENT, authorization_observation
 from .runtime_account import read_host_login, read_runtime_account
+from .runtime_launch import observe_session
 from .claude_profile import SessionAccount, read_session_account, resume_profile
 from .coordinate_queue import COORDINATE_LEASE_LOST, CoordinateQueue
 from .credential_refusal import credential_refused
 from .relay_pacing import HANDSHAKE_TIMEOUT_REASON, PACING_FILENAME, RelayPacing, connection_hub_failure_code
 from .relay_logging import relay_log_owner
 from .relay_trace import DiagnosticWriter, RelayActivityTrace, record_outbox_send
+from .wake_trace import record as record_wake, WakeTrace
 from .relay_admission import is_namespace_handshake_timeout, is_runtime_unavailable
 from .session_delivery import (
     WAKE_EVENT_KINDS,
@@ -99,7 +104,14 @@ from .session_delivery import (
     reconcile_agent_session_queue,
 )
 from .resume_command import build_session_resume_command, resume_details
-from .relay_faults import consume_relay_fault, pending_relay_faults
+from .relay_faults import (
+    LOSE_REPLY_CODE,
+    LOSE_REPLY_MODE,
+    consume_relay_fault,
+    consume_relay_fault_after,
+    pending_relay_faults,
+    relay_fault_may_be_armed,
+)
 from .off_loop import ChannelExecutors, run_off_loop
 from .local_work_scanner import LocalWorkScanner
 from .relay_failures import (
@@ -130,6 +142,8 @@ FILE_VIEW_KIND = "project.file.read"
 FILE_VIEW_MAX_BYTES = 256 * 1024
 DEFAULT_CONTROL_KINDS = (
     "assign",
+    # W1068: one Project Core console read (relay_core_view).
+    "core.view",
     "journal.catalog",
     "journal.read",
     "materialize",
@@ -374,6 +388,16 @@ def _heartbeat_session_projection(value: Mapping[str, Any]) -> dict[str, Any]:
     return projected
 
 
+def _with_model_observation(
+    sessions: Sequence[Mapping[str, Any]], observation: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    return [
+        {**row, **observation}
+        if observation and row.get("session_id") == observation["session_id"] else dict(row)
+        for row in sessions
+    ]
+
+
 # Upload answers that are the platform's decision about the file itself (too
 # large, a type or construct it refuses): the same bytes meet the same
 # decision, so asking again only repeats the refusal (W475). Every other
@@ -435,6 +459,12 @@ def _upload_refusal(status: int, body: bytes) -> tuple[str, list[str]]:
 async def _http_upload(url: str, data: bytes, mime: str) -> None:
     import aiohttp
 
+    # The signed slot already carries the filename. Keep the file body out of
+    # KDCube's operation-envelope parser so the upload handler gets the bytes.
+    media_type = mime.partition(";")[0].strip().lower()
+    if "application/json" in media_type or media_type.endswith("+json") or media_type == "multipart/form-data":
+        mime = "application/octet-stream"
+
     async with aiohttp.ClientSession() as session:
         async with session.post(url, data=data, headers={"Content-Type": mime}) as response:
             if response.status < 300:
@@ -495,6 +525,100 @@ RECEIPT_READ_OPERATION = "operation.receipt.get"
 
 class ReceiptPending(DomainError):
     """The board admitted the request and has not settled it yet (W574)."""
+
+
+def _complete_or_drop_reply(
+    queue: Any,
+    request: Mapping[str, Any],
+    result: Mapping[str, Any],
+    config_path: Path,
+    worker_name: str,
+) -> dict[str, Any]:
+    """One store-thread step: drop the answer on an armed lose_reply fault, else complete (W574).
+
+    The request is deferred as an unknown outcome first, under the fault
+    lock and through ``defer_after_unknown``, which checks this exact lease
+    under the queue's lock; only then is the fault record removed. So a
+    replaced lease or a failed queue write leaves the fault armed, and the
+    answer is completed here instead (a lost lease raises as for any
+    completion). Once the deferral is durable the answer is never completed,
+    even if removing the fault fails: the next drain settles the request by
+    its receipt.
+    """
+
+    deferred = False
+    used: dict[str, Any] = {}
+    undetermined: list[BaseException] = []
+
+    def defer_first(record: Mapping[str, Any]) -> None:
+        nonlocal deferred
+        fault_id = str(record.get("fault_id") or "")
+        try:
+            queue.defer_after_unknown(
+                request,
+                error=DomainError(
+                    LOSE_REPLY_CODE,
+                    "A host operator injected one lost reply after the board answered, for live acceptance.",
+                    status=504,
+                    details={
+                        "fault_id": fault_id,
+                        "worker_name": worker_name,
+                        "source": "host_operator_live_acceptance",
+                    },
+                ),
+            )
+        except Exception as exc:
+            # A failure after the unknown outcome became durable is not a
+            # failed deferral: the request is already in receipt recovery, so
+            # the fault stays spent (W574 review). Only confirmed absence of
+            # that outcome under this fault's id re-arms the fault; evidence
+            # that cannot be read keeps it spent and the answer is completed.
+            try:
+                recorded = queue.recorded_unknown(request)
+            except Exception:  # noqa: BLE001 - unreadable is not absent
+                logger.warning(
+                    "Problem Board relay could not read whether a deferral was recorded "
+                    "worker=%s request_id=%s fault_id=%s; the fault stays spent and the "
+                    "board's answer is completed",
+                    worker_name,
+                    str(request.get("request_id") or ""),
+                    fault_id,
+                    exc_info=True,
+                )
+                undetermined.append(exc)
+                return
+            if not recorded or recorded.get("fault_id") != fault_id:
+                raise
+            logger.warning(
+                "Problem Board relay deferral recorded, then a later step failed "
+                "worker=%s request_id=%s fault_id=%s; the fault stays spent",
+                worker_name,
+                str(request.get("request_id") or ""),
+                fault_id,
+                exc_info=True,
+            )
+        deferred = True
+        used.update(record)
+
+    fault: dict[str, Any] | None = None
+    check_error = ""
+    try:
+        fault = consume_relay_fault_after(
+            config_path, worker_name=worker_name, mode=LOSE_REPLY_MODE, before=defer_first,
+        )
+    except DomainError as exc:
+        if exc.code == COORDINATE_LEASE_LOST:
+            raise
+        check_error = exc.code
+    except Exception as exc:  # noqa: BLE001 - the board's answer is kept
+        check_error = type(exc).__name__
+    if deferred:
+        # The fault that decided it, even when retiring its record failed.
+        return {"dropped": True, "fault": fault or dict(used), "check_error": check_error}
+    if undetermined and not check_error:
+        check_error = type(undetermined[0]).__name__
+    queue.complete(request, result=dict(result))
+    return {"dropped": False, "fault": None, "check_error": check_error}
 
 
 async def _settle_unknown_by_receipt(
@@ -848,6 +972,9 @@ class RelayConfig:
     # W913: the KDCube profile (pb setup target id) that selects this relay's
     # host config, empty when no name selects it; the resume line carries it.
     kdcube_profile: str = ""
+    # W1060: "per_project" once this agent's first project moved into its own folder; a project's clones are then
+    # under <workspace>/<project id>/ (W1068: where the relay finds a project's Core, as knowledge-projects does).
+    workspace_layout: str = ""
     # W943 F2-A: with an unchanged recipient view, how often mailbox
     # reconciliation still runs (relay.json mailbox_reconcile_interval_seconds).
     mailbox_reconcile_interval_seconds: int = DEFAULT_MAILBOX_RECONCILE_INTERVAL_SECONDS
@@ -1034,7 +1161,9 @@ class RelayConfig:
             runtime_kind=channel.runtime_kind,
             runtime_session_id=channel.runtime_session_id,
             working_directory=channel.working_directory,
-            capabilities=channel.capabilities,
+            # W1051: the "transcriber" capability comes from the machine's
+            # transcriber at publish time (extra_capabilities), never from config.
+            capabilities=tuple(channel.capabilities),
             host_id=host.host_id,
             host_label=host.host_label,
             host_kind=host.host_kind,
@@ -1065,6 +1194,7 @@ class RelayConfig:
             runtime_launch=dict(getattr(channel, "runtime_launch", {}) or {}),
             claude_profile=dict(getattr(channel, "claude_profile", {}) or {}),
             kdcube_profile=_host_profile_name(host),
+            workspace_layout=str(getattr(channel, "workspace_layout", "") or ""),
         )
 
     @classmethod
@@ -1398,6 +1528,17 @@ def _legacy_account_evidence(payload: dict[str, Any]) -> bool:
     return True
 
 
+
+def _refuses_only_this_project(error: BaseException, project_ref: str) -> bool:
+    """W1140: the board's refusal of the Card a call presented for exactly ``project_ref`` (``work_worker_card_not_bound``
+    naming that project), which concerns that project only, never the agent's channel."""
+
+    if not isinstance(error, DomainError) or error.code != "work_worker_card_not_bound":
+        return False
+    details = error.details if isinstance(error.details, Mapping) else {}
+    named = str(details.get("project_ref") or "")
+    return bool(named) and named == project_ref
+
 class ProblemBoardHostRelayAdapter:
     adapter_id = "problem-board"
 
@@ -1426,10 +1567,46 @@ class ProblemBoardHostRelayAdapter:
         store_executor: Executor | None = None,
         team_snapshots: TeamSnapshots | None = None,
         reply_snapshots: ReplySnapshots | None = None,
+        project_clients: Mapping[str, ControlClient] | None = None,
+        own_client: ControlClient | None = None,
+        project_profiles: Mapping[str, str] | None = None,
+        own_profile: str = "",
+        project_attendance: Callable[[Sequence[str]], list[str]] | None = None,
+        transcription_notice: Callable[[str, str], tuple[bool, str, str]] | None = None,
+        card_link_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
+        core_view_direct: Callable[[str, str, Mapping[str, Any]], Awaitable[Any]] | None = None,
+        host_settings_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
+        extra_capabilities: Callable[[], Iterable[str]] | None = None,
+        project_states: Callable[[], Mapping[str, Mapping[str, str]]] | None = None,
     ) -> None:
         self.config = config
         self.field = field
         self.client = client
+        # W1060: the client of each further project's own Card; the agent's own Card serves the rest.
+        self.project_clients: dict[str, ControlClient] = dict(project_clients or {})
+        # W1083 (two-project agent, 2 Dec 22:04Z): every outbox row goes out with the Card of the row's own
+        # project, whichever adapter claimed it: a further project's own client, else the agent's own Card.
+        # A child adapter's ``client`` is its project's; ``own_client`` stays the agent's own Card.
+        self.own_client = own_client or client
+        self.project_profiles: dict[str, str] = dict(project_profiles or {})
+        self.own_profile = str(own_profile or "")
+        # W1060 R1: told the board's authoritative attendance, so a left project's profile is forgotten.
+        self._project_attendance = project_attendance
+        # W1051: the machine's transcriber, owned by the supervisor. A
+        # transcription_job_available notice goes to it and is settled here,
+        # never written to the inbox; its readiness is published among this
+        # worker's capabilities.
+        self._transcription_notice = transcription_notice
+        # W1083: a card link the owner started from the board; the supervisor runs it on this machine.
+        self._card_link_notice = card_link_notice
+        # W1068 (the board's custody decision B): a console read's answer leaves by the Card's direct HTTPS MCP
+        # call (no Data Bus stream); the supervisor binds it to each project's own Card.
+        self.core_view_direct = core_view_direct
+        # W1091: a machine settings request from the board; the supervisor applies it to this host's config.
+        self._host_settings_notice = host_settings_notice
+        # W1140: this agent's further projects' Card states, which the supervisor keeps; each heartbeat carries them.
+        self._project_states = project_states
+        self._extra_capabilities = extra_capabilities
         # Children share one process-memory pair owner across attendance cycles.
         self._team_snapshots = team_snapshots if team_snapshots is not None else TeamSnapshots()
         self._reply_snapshots = reply_snapshots if reply_snapshots is not None else ReplySnapshots()
@@ -1447,6 +1624,9 @@ class ProblemBoardHostRelayAdapter:
             set_event_hook("problem-board.controls:direct", self._on_direct_push_event)
         elif callable(set_event_hook) and config.project_id:
             set_event_hook(f"problem-board.controls:{config.project_id}", self._on_push_event)
+            # W1068: a Project Core console read's input arrives on the live channel only, never in its control.
+            set_event_hook(f"{relay_core_view.INPUT_HOOK_PREFIX}work:project:{config.project_id}",
+                           self._on_core_view_input)
         # Files cross the network by signed HTTP links, never inside a
         # control: outbound through an upload slot the control plane mints,
         # inbound by fetching the operator's signed download link. Both are
@@ -1605,6 +1785,25 @@ class ProblemBoardHostRelayAdapter:
             payload["runtime_account"] = account
         if self._runtime_account_error_state.get("legacy_evidence"):
             _legacy_account_evidence(payload)
+
+    def _add_project_states(self, payload: dict[str, Any]) -> None:
+        """W1140: each further project's Card state ``{state, code, since}`` for the board's one diagnosis.
+
+        Only an agent with further projects sends it. A board that predates it ignores the key (the heartbeat's
+        payload is read field by field), so it needs no negotiation.
+        """
+
+        reader = getattr(self, "_project_states", None)
+        if reader is None:
+            return
+        try:
+            states = reader()
+        except Exception as exc:  # noqa: BLE001 - advisory; the heartbeat goes without it
+            logger.warning("Problem Board project states not read worker=%s code=work_relay_project_states_unread "
+                           "error=%s", self.config.worker_name, type(exc).__name__)
+            return
+        if states:
+            payload["project_states"] = {str(ref): dict(entry) for ref, entry in states.items()}
 
     def rebind_claude_profile(self, binding: Mapping[str, Any]) -> bool:
         """Take a binding the operator changed on this host; True when it changed (W763).
@@ -1816,9 +2015,28 @@ class ProblemBoardHostRelayAdapter:
             return None
         try:
             self.field.sync_worker_attendances(self.config.worker_name, board_refs)
-            return self.field.materialize_control(item)
+            return self._materialize_control_traced(item)
         except DomainError:
             return None
+
+    def _materialize_control_traced(self, item: Mapping[str, Any]) -> dict[str, Any]:
+        """Observe a completed store call on its existing executor, not an inferred arrival."""
+        started = time.monotonic()
+        receipt = self.field.materialize_control(item)
+        payload = item.get("payload") or {}
+        mail = payload.get("mail") if isinstance(payload, Mapping) else None
+        record_wake(
+            getattr(self, "_trace", None),
+            "mail_replayed" if receipt.get("replayed") else "mail_materialized",
+            str(item.get("recipient") or ""),
+            reason="replayed_store_returned" if receipt.get("replayed") else "local_store_returned",
+            control_ref=item.get("ref") or item.get("command_ref"),
+            message_ref=receipt.get("message_ref"),
+            source_message_ref=mail.get("source_message_ref") if isinstance(mail, Mapping) else None,
+            remote_created_at=item.get("created_at"), delivery_status=receipt.get("delivery_status"),
+            seconds=time.monotonic() - started,
+        )
+        return receipt
 
     async def _read_attendance_for_deferred_control(self) -> str:
         """Read attendance immediately after a cached not-linked result.
@@ -1984,6 +2202,36 @@ class ProblemBoardHostRelayAdapter:
     def _record_project_heartbeat(self, project_ref: str) -> None:
         self._heartbeat_sent_at[project_ref] = self._monotonic()
 
+    def _model_session_report(
+        self, project_ref: str, sessions: Sequence[Mapping[str, Any]], cadence_of: Callable[[], int],
+    ) -> dict[str, Any] | None:
+        """Sample only when sending a heartbeat. Keep process identity on the host.
+
+        ``cadence_of`` is read only once a sample is taken, so a heartbeat without
+        this session's native binding needs no cadence."""
+
+        native_id = getattr(self.config, "runtime_session_id", "")
+        if not native_id or not any(row.get("session_id") == native_id for row in sessions):
+            return None
+        worker = self.field.read_worker(self.config.worker_name)
+        binding = worker.get("model_session_binding")
+        listener = worker.get("listener")
+        if not isinstance(binding, Mapping) or binding.get("session_id") != native_id:
+            return None
+        if not isinstance(listener, Mapping):
+            return None
+        cadence = cadence_of()
+        last_sent = self._heartbeat_sent_at.get(project_ref)
+        late = max(0, math.ceil(self._monotonic() - last_sent - cadence)) if last_sent is not None else 0
+        sample = {
+            "bound_at": binding.get("bound_at"),
+            "observed_at": utc_now(),
+            "state": "detached" if listener.get("state") == "detached" else observe_session(binding),
+            "cadence_seconds": cadence,
+            "jitter_seconds": min(cadence, max(5, late)),
+        }
+        return {"session_id": native_id, "model_session": sample}
+
     def request_attendance_refresh(
         self,
         *,
@@ -2088,8 +2336,10 @@ class ProblemBoardHostRelayAdapter:
         # W370: a project-file view is a read-only view of a file the board
         # lists, like a journal view, so a host that allows journal views
         # allows it without editing its stored policy.
+        # W1068: a Project Core console read is read-only too, and is allowed the same way.
         allowed = kind in self.config.allowed_control_kinds or (
-            kind == FILE_VIEW_KIND and "journal.read" in self.config.allowed_control_kinds
+            kind in {FILE_VIEW_KIND, relay_core_view.CORE_VIEW_KIND}
+            and "journal.read" in self.config.allowed_control_kinds
         )
         if kind != "reply" and not allowed:
             return "receiver_policy_control_kind_denied"
@@ -2502,6 +2752,12 @@ class ProblemBoardHostRelayAdapter:
             capabilities.add("journal-view")
         # W370: this relay serves views of the project's listed files.
         capabilities.add("file-view")
+        if self._extra_capabilities is not None:
+            capabilities.update(str(item) for item in self._extra_capabilities() if str(item))
+        # W1068: this relay serves the Project Core console when the package is installed here and one attended
+        # project's Core is on this machine.
+        if await asyncio.to_thread(self._serves_core_view):
+            capabilities.add(relay_core_view.CORE_VIEW_CAPABILITY)
         published_capabilities = sorted(capabilities)
         # The advertised interval sizes the board's relay window (three
         # intervals), so an idling worker publishes the interval it will
@@ -2632,6 +2888,29 @@ class ProblemBoardHostRelayAdapter:
             return
         self._claim_pushed(str(refs.get("control_ref") or ""))
 
+    def _on_core_view_input(self, event: Mapping[str, Any]) -> bool:
+        """W1068: hold a pushed console input for this project's read; codes and sizes are logged, never the input.
+
+        True for every console-input push, held or refused: the Data Bus client then keeps no copy of it in its
+        generic event queue (review of #1051), so the only copy is the expiring one in ``INPUT_STORE``.
+        """
+
+        if not relay_core_view.is_input_event(event):
+            return False
+        try:
+            parsed = relay_core_view.input_event(event)
+        except Exception as exc:  # noqa: BLE001 - review of #1051: consumed whatever the parse raised
+            relay_core_view.LOGGER.warning("Problem Board core view input outcome=refused code=%s project=%s",
+                                           getattr(exc, "code", "") or "core_view_input_invalid",
+                                           f"work:project:{self.config.project_id}")
+            return True
+        if parsed is None:
+            return False
+        project_ref, request_id, tool, value, size = parsed
+        if project_ref == f"work:project:{self.config.project_id}":
+            relay_core_view.INPUT_STORE.put(project_ref, request_id, tool, value, size)
+        return True
+
     def _on_direct_push_event(self, event: Mapping[str, Any]) -> None:
         """W875: a pushed direct control (no project_ref: discards, attendance notices) is claimed in the direct scope."""
 
@@ -2690,11 +2969,37 @@ class ProblemBoardHostRelayAdapter:
         generation = getattr(self.client, "connection_generation", None)
         if type(generation) is not int or generation < 1:
             return True, None
-        return self._caught_up_generations().get(scope) != generation, generation
+        if self._caught_up_generations().get(scope) != generation:
+            return True, generation
+        # W1116: a wake the board sent to another session, or one a socket lost without reconnecting, is found by
+        # the next periodic pull, never after hours of silence.
+        pulled = self._scope_pulled_at().get(scope)
+        return pulled is None or self._monotonic() - pulled >= SCOPE_REPULL_SECONDS, generation
 
-    def _record_caught_up(self, scope: str, generation: int | None) -> None:
+    def _record_caught_up(self, scope: str, generation: int | None,
+                          controls: Mapping[str, Any] | None = None) -> None:
+        reason = "connection"
         if generation is not None:
-            self._caught_up_generations()[scope] = generation
+            caught = self._caught_up_generations()
+            reason = "periodic" if caught.get(scope) == generation else "connection"
+            caught[scope] = generation
+            self._scope_pulled_at()[scope] = self._monotonic()
+        logger.info(
+            "Problem Board relay scope pulled worker_name=%s project=%s reason=%s controls_materialized=%s",
+            self.config.worker_name, scope or "direct", reason,
+            (controls or {}).get("controls_materialized", 0),
+        )
+
+    def _scope_pulled_at(self) -> dict[str, float]:
+        # On the client, like the caught-up generations: project adapters are rebuilt every discovery turn.
+        pulled = getattr(self.client, "_problem_board_pulled_at", None)
+        if pulled is None:
+            pulled = {}
+            try:
+                setattr(self.client, "_problem_board_pulled_at", pulled)
+            except AttributeError:
+                pulled = self.__dict__.setdefault("_problem_board_pulled_at", {})
+        return pulled
 
     def _caught_up_generations(self) -> dict[str, int]:
         # On the client, like the pull locks: project adapters are rebuilt every discovery turn.
@@ -2758,6 +3063,8 @@ class ProblemBoardHostRelayAdapter:
                 continue
             command_ref = str(item.get("ref") or item.get("command_ref") or "")
             kind = str(item.get("kind") or "")
+            record_wake(getattr(self, "_trace", None), "control_received", str(item.get("recipient") or ""),
+                        control_ref=command_ref, remote_created_at=item.get("created_at"))
             if not isinstance(item.get("payload"), Mapping):
                 await self._refuse_malformed_control(
                     command_ref=command_ref,
@@ -2895,6 +3202,91 @@ class ProblemBoardHostRelayAdapter:
                 )
                 counts["controls_refused"] += 1
                 continue
+            # W1083: a card link the owner started from the board is run here, never written to the inbox.
+            try:
+                link = card_link.notice(item)
+                link_refusal = ""
+            except DomainError as exc:
+                link, link_refusal = None, exc.code
+            link_handler = getattr(self, "_card_link_notice", None)
+            if link is not None or link_refusal:
+                if link is not None and link_handler is not None:
+                    handled, summary, link_refusal = link_handler(self.config.worker_name, link)
+                else:
+                    handled, summary = False, "card link refused"
+                    link_refusal = link_refusal or "work_relay_card_link_unavailable"
+                settle_link: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if handled:
+                    settle_link["result_ref"] = ""
+                else:
+                    settle_link["result"] = {"card_link": {"refused": link_refusal}}
+                await self._settle_leased_control(
+                    command_ref,
+                    action="control.acknowledge" if handled else "control.refuse",
+                    kind=kind,
+                    payload=settle_link,
+                )
+                continue
+            # W1091: a machine settings request from the board is applied by this machine's relay, never written to
+            # the inbox.
+            try:
+                settings_request = host_settings.notice(item)
+                settings_refusal = ""
+            except DomainError as exc:
+                settings_request, settings_refusal = None, exc.code
+            if settings_request is not None or settings_refusal:
+                settings_handler = getattr(self, "_host_settings_notice", None)
+                if settings_request is not None and settings_handler is not None:
+                    handled, summary, settings_refusal = settings_handler(self.config.worker_name, settings_request)
+                else:
+                    handled, summary = False, "machine settings refused"
+                    settings_refusal = settings_refusal or "work_relay_host_settings_unavailable"
+                settle_settings: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if handled:
+                    settle_settings["result_ref"] = ""
+                else:
+                    settle_settings["result"] = {"host_settings": {"refused": settings_refusal}}
+                await self._settle_leased_control(
+                    command_ref,
+                    action="control.acknowledge" if handled else "control.refuse",
+                    kind=kind,
+                    payload=settle_settings,
+                )
+                continue
+            transcription_project = (
+                relay_transcriber.notice_project(item, f"work:project:{self.config.project_id}")
+                if self._transcription_notice is not None
+                else ""
+            )
+            if transcription_project:
+                # W1051: the machine's transcriber takes it; no inbox file, no wake.
+                # Acknowledged: a claim follows. Refused: this machine cannot
+                # transcribe now, and the board ends the dispatch at once.
+                handled, summary, reason = self._transcription_notice(self.config.worker_name, transcription_project)
+                settle: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if handled:
+                    settle["result_ref"] = ""
+                else:
+                    settle["result"] = {"transcriber": {"declined": reason}}
+                await self._settle_leased_control(
+                    command_ref,
+                    action="control.acknowledge" if handled else "control.refuse",
+                    kind=kind,
+                    payload=settle,
+                )
+                continue
             if kind == FILE_EDIT_KIND:
                 edit_ref, summary = await self._serve_file_edit(item)
                 await self._settle_leased_control(
@@ -2908,6 +3300,26 @@ class ProblemBoardHostRelayAdapter:
                         "result_ref": edit_ref,
                     },
                 )
+                continue
+            if kind == relay_core_view.CORE_VIEW_KIND:
+                answered, summary, code = await self._serve_core_view(item)
+                settle_core: dict[str, Any] = {
+                    "lease_id": lease_id,
+                    "lease_owner": self.config.relay_id,
+                    "result_summary": summary,
+                }
+                if answered:
+                    settle_core["result_ref"] = ""
+                else:
+                    settle_core["result"] = {"core_view": {"refused": code}}
+                await self._settle_leased_control(
+                    command_ref,
+                    action="control.acknowledge" if answered else "control.refuse",
+                    kind=kind,
+                    payload=settle_core,
+                )
+                if not answered:
+                    counts["controls_refused"] += 1
                 continue
             if kind in {"journal.catalog", "journal.read", FILE_VIEW_KIND}:
                 try:
@@ -3000,7 +3412,7 @@ class ProblemBoardHostRelayAdapter:
             try:
                 await self._fetch_attachments(item)
                 receipt = await run_off_loop(
-                    self.field.materialize_control, item, executor=self._store_thread()
+                    self._materialize_control_traced, item, executor=self._store_thread()
                 )
                 self._attendance_cache.get("not_linked_deferrals", {}).pop(command_ref, None)
             except DomainError as exc:
@@ -3105,8 +3517,17 @@ class ProblemBoardHostRelayAdapter:
             counts["controls_materialized"] += 1
         return counts
 
-    async def _upload_attachments(self, files: Sequence[Mapping[str, Any]]) -> list[str]:
-        """Each outbound file goes into a slot the control plane mints; the mail names the staged refs."""
+    async def _upload_attachments(self, files: Sequence[Mapping[str, Any]], client: Any = None,
+                                  project_ref: str = "") -> list[str]:
+        """Each outbound file goes into a slot the control plane mints; the mail names the staged refs.
+
+        ``client`` is the Card the mail itself goes out with (W1083): a slot staged under one Card is used by
+        the send under the same Card. ``project_ref`` is the mail's project (W1128): the slot is asked in that
+        project, the operation's declared object, so the board holds a further project's Card to it; a mail that
+        names no project asks for the worker itself.
+        """
+        client = client or self.client
+        slot_object = project_ref if str(project_ref or "").startswith(PROJECT_REF_PREFIX) else "work:worker:self"
         refs: list[str] = []
         for item in files:
             path = Path(str(item.get("path") or ""))
@@ -3128,8 +3549,8 @@ class ProblemBoardHostRelayAdapter:
             # off the shared socket loop and drains it on cancellation.
             data = await run_off_loop(read_snapshot, executor=self._store_executor)
             slot = _object_result(
-                await self.client.action(
-                    object_ref="work:worker:self",
+                await client.action(
+                    object_ref=slot_object,
                     action="attachment.request_upload",
                     payload={"filename": filename},
                 )
@@ -3217,6 +3638,223 @@ class ProblemBoardHostRelayAdapter:
         if local_paths and isinstance(item, dict):
             item["attachment_local_paths"] = local_paths
             item["attachment_local_files"] = local_files
+
+    # --- W1068: Project Core console reads ------------------------------------------------------------------------
+
+    def _core_view_per_project(self, project_ref: str) -> bool:
+        """Whether ``project_ref``'s clones are in ``<workspace>/<project id>/`` (``uses_project_folder``, W1060)."""
+
+        from .host_config import WORKSPACE_LAYOUT_PER_PROJECT
+
+        return (
+            str(getattr(self.config, "workspace_layout", "") or "") == WORKSPACE_LAYOUT_PER_PROJECT
+            or str(project_ref or "") in getattr(self, "project_profiles", {})
+        )
+
+    def _serves_core_view(self) -> bool:
+        """The ``core-view`` capability: Project Core installed here and one attended project's Core readable here."""
+
+        if not relay_core_view.package_available():
+            return False
+        return relay_core_view.serves_some_core(
+            self.field, self.config.worker_name, workspace=str(getattr(self.config, "workspace", "") or ""),
+            alias=self.config.worker_alias, per_project=self._core_view_per_project,
+        )
+
+    def _core_view_state_root(self) -> Path:
+        """Snapshots and per-read configurations, beside the host's field, outside agent workspaces."""
+
+        return Path(self.field.root).parent / "core-view"
+
+    async def _core_view_input(self, control: Mapping[str, Any]) -> Any:
+        """This request's input, taken once from the live-channel store, or None when the tool takes none.
+
+        W1068, the board's custody decision B: the control carries only ``{request_id, tool, input_bytes}``; the
+        input itself was pushed just before it (``_on_core_view_input``). A late push is waited for briefly; a
+        missing, expired or mismatched one fails ``core_view_input_unavailable``.
+        """
+
+        payload = control.get("payload") if isinstance(control.get("payload"), Mapping) else {}
+        project_ref = str(control.get("project_ref") or f"work:project:{self.config.project_id}")
+        request_id = str(payload.get("request_id") or "")
+        tool = str(payload.get("tool") or "")[:64]
+        if tool in relay_core_view.EMPTY_TOOLS or not int(payload.get("input_bytes") or 0):
+            relay_core_view.INPUT_STORE.drop(project_ref, request_id)
+            return None
+        return await relay_core_view.INPUT_STORE.take(project_ref, request_id, tool)
+
+    async def _core_view_send(self, project_ref: str, action: str, payload: Mapping[str, Any]) -> None:
+        """W1068: the only way a console read's answer or failure leaves this relay: the direct HTTPS MCP call.
+
+        The Data Bus ingress keeps a command in a retained Redis stream, so it is never used here; without a direct
+        route nothing is sent and the read's own timeout tells the page (codex-app's custody review).
+        """
+
+        direct = getattr(self, "core_view_direct", None)
+        if direct is None:
+            relay_core_view.LOGGER.warning(
+                "Problem Board core view outcome=refused code=core_view_direct_unavailable step=answer project=%s "
+                "request=%s", project_ref, str(payload.get("request_id") or ""))
+            raise DomainError("core_view_direct_unavailable",
+                              "This machine has no direct route to the board for console answers.", status=503)
+        await direct(project_ref, action, payload)
+
+    async def _core_view_answer(self, project_ref: str, request_id: str, answer: Mapping[str, Any],
+                                source_commit: str) -> None:
+        """Hand the viewer's MCP result back, unchanged (the one place an answer leaves this relay)."""
+
+        await self._core_view_send(project_ref, relay_core_view.PUBLISH_ACTION,
+                                   {"request_id": request_id, "answer": dict(answer), "source_commit": source_commit})
+
+    async def _core_view_fail(self, project_ref: str, request_id: str, code: str, reason: str) -> None:
+        """Hand a failure back: a lower-case code and a safe reason (the one place a failure leaves this relay)."""
+
+        await self._core_view_send(project_ref, relay_core_view.FAIL_ACTION,
+                                   {"request_id": request_id, "code": code,
+                                    "reason": reason[: relay_core_view.REASON_MAX]})
+
+    async def _core_view_source(self, project_ref: str) -> "relay_core_view.CoreSource":
+        """What the viewer reads for this project: its Core at the default branch's newest commit, or built-ins."""
+
+        project_id = self.config.project_id
+        location = await asyncio.to_thread(
+            relay_core_view.core_location, self.field, project_id,
+            workspace=str(getattr(self.config, "workspace", "") or ""), alias=self.config.worker_alias,
+            per_project=self._core_view_per_project(project_ref),
+        )
+        state = str(location.get("knowledge_state") or "")
+        if state in {"unset", "unknown"}:
+            # The operator: "Show the package's built-in content until a project's own Core is adopted".
+            return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]))
+        if state != "present":
+            raise relay_core_view.CoreViewError(
+                "core_view_core_unavailable",
+                f"This machine cannot read the project's Project Core (its location here is {state}); run "
+                "pb worker knowledge-projects on this machine to see why.",
+                step="location",
+            )
+        local = Path(str(location.get("knowledge_local_path") or ""))
+        if location.get("knowledge_kind") != "git":
+            # A host: folder has no commit; it is read in place.
+            return relay_core_view.CoreSource(
+                project_root=local, source_commit="", builtin=False,
+                config_base=await asyncio.to_thread(relay_core_view.project_config, local),
+            )
+        alias = str(location.get("knowledge_alias") or "")
+        clone = local
+        for _ in PurePosixPath(str(location.get("knowledge_path") or "")).parts:
+            clone = clone.parent
+        # Review of #1051: one read of the card's repositories gives both the repository the fetch is bound to and
+        # the one the GitHub key is issued for, so the two can never differ.
+        listed = await asyncio.to_thread(
+            lambda: next((str(row.get("url") or "") for row in
+                          (self.field.read_project_repositories(project_id).get("repositories") or [])
+                          if str(row.get("alias") or "") == alias), ""))
+        repository = github_repository(listed)
+        if relay_core_view.pins_supported():
+            # Project Core 0.2.2: the viewer reads the fetched commit itself; the relay extracts nothing.
+            return await relay_core_view.git_pin(
+                clone=clone, core_path=str(location.get("knowledge_path") or ""),
+                state_root=self._core_view_state_root(), project_id=project_id, label=alias,
+                token=self._core_view_token(project_ref, repository), expected_repository=repository,
+            )
+        root, commit = await relay_core_view.git_snapshot(
+            clone=clone, core_path=str(location.get("knowledge_path") or ""),
+            state_root=self._core_view_state_root(), project_id=project_id,
+            token=self._core_view_token(project_ref, repository), expected_repository=repository,
+        )
+        return relay_core_view.CoreSource(
+            project_root=root, source_commit=commit, builtin=False,
+            config_base=await asyncio.to_thread(relay_core_view.project_config, root),
+        )
+
+    def _core_view_token(self, project_ref: str, repository: str) -> Callable[[], Awaitable[str]] | None:
+        """The Card's GitHub key for ``repository`` (W416), or None for a repository that is not on GitHub."""
+
+        issuer = getattr(self.client, "github_key", None)
+        if not repository or issuer is None:
+            return None
+
+        async def token() -> str:
+            try:
+                issued = await issuer(project_ref, repository)
+            except Exception as exc:  # noqa: BLE001 - the refusal is named, never the token
+                raise relay_core_view.CoreViewError(
+                    "core_view_github_key_refused",
+                    "Connection Hub gave this machine no GitHub key for the Core's repository: "
+                    f"{getattr(exc, 'code', '') or type(exc).__name__}.",
+                    step="snapshot",
+                ) from exc
+            return str(getattr(issued, "token", "") or "")
+
+        return token
+
+    async def _serve_core_view(self, control: Mapping[str, Any]) -> tuple[bool, str, str]:
+        """Answer one console read: (answered, summary, code). Every outcome is logged once and told to the board."""
+
+        started = time.monotonic()
+        payload = control.get("payload") if isinstance(control.get("payload"), Mapping) else {}
+        project_ref = f"work:project:{self.config.project_id}"
+        request_id = str(payload.get("request_id") or "")
+        tool = str(payload.get("tool") or "")[:64]
+        commit = ""
+        step = "request"
+        try:
+            if str(control.get("project_ref") or "") != project_ref:
+                raise relay_core_view.CoreViewError(
+                    "core_view_project_mismatch", "The console read names another project than this channel's.",
+                    step="request")
+            request = relay_core_view.parse_request(payload)
+            step = "input"
+            request = relay_core_view.with_input(request, await self._core_view_input(control))
+            step = "package"
+            paths = relay_core_view.package_paths()
+            step = "location"
+            source = await self._core_view_source(project_ref)
+            commit = source.source_commit
+            step = "viewer"
+            answer = await relay_core_view.answer_read(request, source, paths, state_root=self._core_view_state_root())
+            size = relay_core_view.answer_bytes(answer)
+            step = "publish"
+            await self._core_view_answer(project_ref, request.request_id, answer, commit)
+        except relay_core_view.CoreViewError as exc:
+            return await self._core_view_failed(project_ref, request_id, tool, exc.code, exc.reason, exc.step,
+                                                commit, started)
+        except DomainError as exc:
+            if step != "publish":
+                # A local refusal (a project folder, a store read): told to the board like any other failure.
+                return await self._core_view_failed(
+                    project_ref, request_id, tool, exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "")
+                    else "core_view_relay_error", "This machine could not prepare the read.", step, commit, started)
+            # The board refused the publish (expired, already answered, too large): logged, nothing more to tell it.
+            relay_core_view.log_outcome("refused", exc.code, step, project=project_ref, tool=tool, request=request_id,
+                                        commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000))
+            return False, f"Project Core view refused by the board: {exc.code}", exc.code
+        except Exception as exc:  # noqa: BLE001 - every outcome is told and logged, never a silent branch
+            # Review of #1051: fixed safe metadata only, never a traceback (it can carry input or answer text).
+            logger.warning("Problem Board core view unexpected failure code=core_view_relay_error step=%s request=%s "
+                           "error_type=%s", step, request_id, type(exc).__name__)
+            return await self._core_view_failed(
+                project_ref, request_id, tool, "core_view_relay_error",
+                f"This machine's relay failed while answering ({type(exc).__name__}).", step, commit, started)
+        relay_core_view.log_outcome("answered", "", "publish", project=project_ref, tool=tool, request=request_id,
+                                    commit=commit, answer_size=size,
+                                    elapsed_ms=int((time.monotonic() - started) * 1000))
+        return True, "Project Core view answered.", ""
+
+    async def _core_view_failed(self, project_ref: str, request_id: str, tool: str, code: str, reason: str,
+                                step: str, commit: str, started: float) -> tuple[bool, str, str]:
+        told = "told"
+        if request_id:
+            try:
+                await self._core_view_fail(project_ref, request_id, code, reason)
+            except DomainError as exc:
+                told = f"not_told:{exc.code}"
+        else:
+            told = "not_told:no_request_id"
+        relay_core_view.log_outcome(f"failed:{told}", code, step, project=project_ref, tool=tool, request=request_id,
+                                    commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000))
+        return False, f"Project Core view failed: {code}", code
 
     async def _serve_journal_view(self, control: Mapping[str, Any]) -> str:
         if self.journal_workspace is None:
@@ -3467,19 +4105,23 @@ class ProblemBoardHostRelayAdapter:
             "",
         )
         # W371: the coordinator's owner's GitHub key, when Connection Hub gives
-        # it for this repository; without it the push goes as before (deploy
-        # key, and gh when it is signed in).
+        # it for this repository. W1098: without it a GitHub repository's edit
+        # is refused (needs_github_grant); nothing goes through a deploy key or
+        # the machine's gh.
         github_token = None
+        key_code = ""
         issuer = getattr(self.client, "github_key", None)
         repository = github_repository(url)
         if issuer is not None and repository:
             try:
                 github_token = await issuer(f"work:project:{self.config.project_id}", repository)
-            except Exception as exc:  # noqa: BLE001 - a refused key falls back, and says why in the log
+            except Exception as exc:  # noqa: BLE001 - a refused key refuses the edit, with its code
+                key_code = str(getattr(exc, "code", "") or type(exc).__name__)
                 logger.info(
-                    "[relay.file_edit] owner's GitHub key not used for %s: %s",
+                    "[relay.file_edit] owner's GitHub key refused step=file_edit project=%s repository=%s code=%s",
+                    f"work:project:{self.config.project_id}",
                     repository,
-                    getattr(exc, "code", "") or type(exc).__name__,
+                    key_code,
                 )
         result = await asyncio.to_thread(
             apply_file_edit,
@@ -3496,6 +4138,8 @@ class ProblemBoardHostRelayAdapter:
             edit_id=hashlib.sha256(edit_ref.encode("utf-8")).hexdigest()[:12],
             policy=str(payload.get("file_edits") or ""),
             github_token=github_token,
+            project_ref=f"work:project:{self.config.project_id}",
+            key_code=key_code,
         )
         return await publish(result)
 
@@ -4275,21 +4919,60 @@ class ProblemBoardHostRelayAdapter:
                 exc_info=task.exception(),
             )
 
-    async def _outbox_action(self, **kwargs: Any) -> Any:
+    def _outbox_client(self, row: Mapping[str, Any], action: str) -> ControlClient:
+        """The client whose Card carries one outbox row: its project's own Card, else the agent's own (W1083).
+
+        The row's ``project_ref`` decides, never the adapter that claimed it: the base adapter claims every
+        project's rows. A further project whose Card is not connected now is not sent with another Card: the
+        row is retried (503), as ``_request_client`` does for queued requests.
+        """
+
+        project = str(row.get("project_ref") or "").strip()
+        if project and not project.startswith(PROJECT_REF_PREFIX):
+            project = PROJECT_REF_PREFIX + project
+        outbox_id = str(row.get("outbox_id") or "")
+        project_clients = getattr(self, "project_clients", None) or {}
+        project_profiles = getattr(self, "project_profiles", None) or {}
+        config = getattr(self, "config", None)
+        worker_name = str(getattr(config, "worker_name", "") or "")
+        if project in project_clients:
+            logger.info("Problem Board relay outbox send worker_name=%s outbox_id=%s action=%s project=%s profile=%s card=project",
+                        worker_name, outbox_id, action, project, project_profiles.get(project, ""))
+            return project_clients[project]
+        if project in project_profiles:
+            logger.warning("Problem Board relay outbox send refused worker_name=%s outbox_id=%s action=%s project=%s "
+                           "profile=%s code=work_relay_project_card_unavailable step=outbox.send",
+                           worker_name, outbox_id, action, project, project_profiles[project])
+            raise DomainError(
+                "work_relay_project_card_unavailable",
+                "This project's own Card is not connected now; the message waits and is sent with it later.",
+                status=503,
+                details={"project_ref": project, "step": "outbox.send"},
+            )
+        logger.info("Problem Board relay outbox send worker_name=%s outbox_id=%s action=%s project=%s profile=%s card=own",
+                    worker_name, outbox_id, action, project, getattr(self, "own_profile", ""))
+        return getattr(self, "own_client", None) or self.client
+
+    async def _outbox_action(self, row: Mapping[str, Any], **kwargs: Any) -> Any:
         """One outbox board send, timed apart from the flush's store calls (W943 F3)."""
 
+        client = self._outbox_client(row, str(kwargs.get("action") or ""))
         started = time.monotonic()
         try:
-            return await self.client.action(**kwargs)
+            return await client.action(**kwargs)
         finally:
             record_outbox_send(time.monotonic() - started)
 
-    async def _outbox_upload(self, files: Any) -> Any:
+    async def _outbox_upload(self, row: Mapping[str, Any], files: Any) -> Any:
         """One outbox attachment upload, timed with the sends (W943 F3)."""
 
         started = time.monotonic()
         try:
-            return await self._upload_attachments(files)
+            project = str(row.get("project_ref") or "").strip()
+            if project and not project.startswith(PROJECT_REF_PREFIX):
+                project = PROJECT_REF_PREFIX + project
+            return await self._upload_attachments(files, self._outbox_client(row, "attachment.request_upload"),
+                                                  project_ref=project)
         finally:
             record_outbox_send(time.monotonic() - started)
 
@@ -4335,12 +5018,14 @@ class ProblemBoardHostRelayAdapter:
             try:
                 if kind == "plan.nodes.publish":
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("project_ref") or ""),
                         action=kind,
                         payload={"batch": payload},
                     )
                 elif kind == "project.plan.index":
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("project_ref") or ""),
                         action=kind,
                         payload=payload,
@@ -4352,6 +5037,7 @@ class ProblemBoardHostRelayAdapter:
                         or ""
                     )
                     response = await self._outbox_action(
+                        row,
                         object_ref=project_ref,
                         action=kind,
                         payload=payload,
@@ -4359,14 +5045,16 @@ class ProblemBoardHostRelayAdapter:
                 elif kind == "mail.route":
                     files = payload.pop("attachment_files", None) or []
                     if files:
-                        payload["attachments"] = await self._outbox_upload(files)
+                        payload["attachments"] = await self._outbox_upload(row, files)
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("project_ref") or ""),
                         action=kind,
                         payload=payload,
                     )
                 elif kind == "mail.reconciliation.publish":
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("project_ref") or ""),
                         action=kind,
                         payload=payload,
@@ -4374,6 +5062,7 @@ class ProblemBoardHostRelayAdapter:
                 elif kind == "control.worker_settle":
                     command_ref = str(payload.pop("command_ref", "") or "")
                     response = await self._outbox_action(
+                        row,
                         object_ref=command_ref,
                         action=kind,
                         payload={
@@ -4386,6 +5075,7 @@ class ProblemBoardHostRelayAdapter:
                 elif kind == "assignment.report":
                     assignment_ref = str(payload.pop("assignment_ref", "") or "")
                     response = await self._outbox_action(
+                        row,
                         object_ref=assignment_ref,
                         action=kind,
                         payload=payload,
@@ -4393,14 +5083,16 @@ class ProblemBoardHostRelayAdapter:
                 elif kind == "project.report.publish":
                     files = payload.pop("attachment_files", None) or []
                     if files:
-                        payload["staged_refs"] = await self._outbox_upload(files)
+                        payload["staged_refs"] = await self._outbox_upload(row, files)
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("object_ref") or ""),
                         action=kind,
                         payload=payload,
                     )
                 elif kind == "project.report.fail":
                     response = await self._outbox_action(
+                        row,
                         object_ref=str(row.get("object_ref") or ""),
                         action=kind,
                         payload=payload,
@@ -4678,6 +5370,7 @@ class ProblemBoardHostRelayAdapter:
             self._sync_project_repositories(project)
             self._sync_project_card(project)
             self._sync_project_files(project, heartbeat)
+            self._sync_project_knowledge(project)
             return False
         if not project:
             return False
@@ -4701,6 +5394,7 @@ class ProblemBoardHostRelayAdapter:
         self._sync_project_repositories(project)
         self._sync_project_card(project)
         self._sync_project_files(project, heartbeat)
+        self._sync_project_knowledge(project)
         return True
 
     def _sync_project_files(self, project: Mapping[str, Any], heartbeat: Mapping[str, Any]) -> None:
@@ -4720,6 +5414,21 @@ class ProblemBoardHostRelayAdapter:
             goal=project.get("goal"),
             edit_allowed=allowed if isinstance(allowed, bool) else None,
             worker_name=self.config.worker_name,
+        )
+
+    def _sync_project_knowledge(self, project: Mapping[str, Any]) -> None:
+        """Keep the card's knowledge package section on this host (W1062, W1063).
+
+        ``knowledge_revision`` marks a board that sends the section; an older
+        board omits it and ``pb worker context`` reports no knowledge fields.
+        """
+
+        if "knowledge_revision" not in project:
+            return
+        self.field.sync_project_knowledge(
+            self.config.project_id,
+            knowledge=project.get("knowledge"),
+            revision=int(project.get("knowledge_revision") or 0),
         )
 
     def _sync_project_card(self, project: Mapping[str, Any]) -> None:
@@ -4988,19 +5697,28 @@ class ProblemBoardHostRelayAdapter:
             # W827 S2b: when to send is decided above and unchanged (W875);
             # only the form shrinks, and only for a Board whose last reply for
             # this project accepted it. Otherwise the full forms as before.
+            model_observation = self._model_session_report(
+                project_ref, agent_sessions, lambda: self._active_poll_interval(agent_sessions),
+            )
+            compact_model = bool(model_observation and MODEL_SESSION_TIMES_FEATURE in reply_request.features)
             if session_delta is not None:
                 times = (
                     self._session_times(project_ref=project_ref, projected=session_delta)
                     if SESSION_TIMES_FEATURE in reply_request.features else None
                 )
                 if times is not None:
-                    heartbeat_payload["agent_session_times"] = times
-                    session_form = SESSION_TIMES_FEATURE
+                    heartbeat_payload["agent_session_times"] = (
+                        _with_model_observation(times, model_observation) if compact_model else times
+                    )
+                    session_form = MODEL_SESSION_TIMES_FEATURE if compact_model else SESSION_TIMES_FEATURE
                 else:
-                    heartbeat_payload["agent_sessions"] = session_delta
+                    heartbeat_payload["agent_sessions"] = _with_model_observation(session_delta, model_observation)
                     # Until this full report is acknowledged, the Board may
                     # hold either projection: no times-only form against one.
                     self._compact_baseline_map().pop(("sessions", project_ref), None)
+            elif compact_model:
+                heartbeat_payload["agent_session_times"] = [model_observation]
+                session_form = MODEL_SESSION_TIMES_FEATURE
             if assignment_files_delta is not None:
                 heartbeat_payload["assignment_files"] = assignment_files_delta
             if store_reads_delta is not None:
@@ -5205,6 +5923,7 @@ class ProblemBoardHostRelayAdapter:
             heartbeat_payload = prepared["heartbeat_payload"]
             await self._add_disk_usage(heartbeat_payload)
             await self._add_runtime_account(heartbeat_payload)
+            self._add_project_states(heartbeat_payload)
             try:
                 with self._trace_stage(
                     "attendance.heartbeat",
@@ -5295,7 +6014,7 @@ class ProblemBoardHostRelayAdapter:
             ):
                 async with self._pull_lock():
                     controls = await self._pull_controls()
-            self._record_caught_up(scope, generation)
+            self._record_caught_up(scope, generation, controls)
         await run_off_loop(self._report_dead_notification_path, executor=self._store_thread())
         outbox = await self._flush_outbox()
         return {
@@ -5552,6 +6271,7 @@ class ProblemBoardHostRelayAdapter:
 
         heartbeat_payload = dict(payload)
         await self._add_runtime_account(heartbeat_payload)
+        self._add_project_states(heartbeat_payload)
 
         async def attempt() -> dict[str, Any]:
             request, wire_payload = await run_off_loop(
@@ -5692,8 +6412,16 @@ class ProblemBoardHostRelayAdapter:
         heartbeat_payload: dict[str, Any] = {}
         if sent:
             heartbeat_payload = {"availability": "available"}
-            if discovery_session_delta is not None:
-                heartbeat_payload["agent_sessions"] = discovery_session_delta
+            model_observation = self._model_session_report("", sessions, lambda: (
+                self.config.idle_reconcile_ceiling_seconds
+                if self._attendance_cache.get("initialized") and not self._attendance_cache.get("items")
+                else self._active_poll_interval(sessions)
+            ))
+            if discovery_session_delta is not None or model_observation is not None:
+                rows = discovery_session_delta if discovery_session_delta is not None else [
+                    _heartbeat_session_projection(row) for row in sessions
+                ]
+                heartbeat_payload["agent_sessions"] = _with_model_observation(rows, model_observation)
             self._add_worker_info(heartbeat_payload, worker_info)
             self._add_alias_request(heartbeat_payload, alias_request)
         return discovery_session_delta, session_signature, worker_info, alias_request, sent, heartbeat_payload
@@ -5730,7 +6458,11 @@ class ProblemBoardHostRelayAdapter:
                 }
             ),
             field=self.field,
-            client=self.client,
+            client=self._project_client(project_id),
+            project_clients=self.project_clients,
+            own_client=self.own_client,
+            project_profiles=self.project_profiles,
+            own_profile=self.own_profile,
             session_report_signatures=self._session_report_signatures,
             assignment_files_signatures=self._assignment_files_signatures,
             store_reads_signatures=self._store_reads_signatures,
@@ -5748,6 +6480,68 @@ class ProblemBoardHostRelayAdapter:
             store_executor=self._store_thread(),
             team_snapshots=self._heartbeat_teams(),
             reply_snapshots=self._heartbeat_replies(),
+            transcription_notice=self._transcription_notice,
+            card_link_notice=getattr(self, "_card_link_notice", None),
+            core_view_direct=getattr(self, "core_view_direct", None),
+            host_settings_notice=getattr(self, "_host_settings_notice", None),
+            extra_capabilities=self._extra_capabilities,
+        )
+
+    def _note_project_card_missing(self, project_ref: str, *, missing: bool, cause: str = "") -> None:
+        """Log once when a further project starts and stops being skipped for want of its own Card (W1116)."""
+
+        skipped = self.__dict__.setdefault("_card_missing_projects", set())
+        causes = self.__dict__.setdefault("_card_missing_causes", {})
+        if missing:
+            causes[project_ref] = cause or "-"
+        else:
+            causes.pop(project_ref, None)
+        if missing and project_ref not in skipped:
+            skipped.add(project_ref)
+            logger.warning(
+                "Problem Board relay project skipped worker_name=%s project=%s code=work_relay_project_card_unavailable "
+                "step=attendance cause=%s",
+                self.config.worker_name, project_ref, cause or "-",
+            )
+        elif not missing and project_ref in skipped:
+            skipped.discard(project_ref)
+            logger.info(
+                "Problem Board relay project served again worker_name=%s project=%s code=work_relay_project_card_reconnected",
+                self.config.worker_name, project_ref,
+            )
+
+    def _project_client(self, project_id: str) -> ControlClient:
+        """The client of this project's own Card, else the agent's own (W1060).
+
+        Children are built from the bare project id; project profiles are keyed
+        by the full project ref the board uses (``work:project:<id>``).
+        """
+
+        project = str(project_id or "")
+        ref = project if project.startswith(PROJECT_REF_PREFIX) else PROJECT_REF_PREFIX + project
+        if ref in self.project_clients:
+            return self.project_clients[ref]
+        if ref in self.project_profiles:
+            # W1116: a further project whose own Card is not connected is never served with the agent's own Card
+            # (the board refuses it, work_worker_card_not_bound, and its mail is never pulled).
+            raise DomainError(
+                "work_relay_project_card_unavailable",
+                "This project's own Card is not connected now; the relay retries it and serves the project then.",
+                status=503,
+                details={"project_ref": ref, "step": "attendance"},
+            )
+        return self.client
+
+    async def _report_project_attendance(self, observed: Sequence[Mapping[str, Any]]) -> None:
+        """Tell the supervisor the board's authoritative attendance (W1060 R1); a cached snapshot is not."""
+
+        project_attendance = getattr(self, "_project_attendance", None)
+        if project_attendance is None or not self._attendance_cache.get("initialized"):
+            return
+        await run_off_loop(
+            project_attendance,
+            [str(item["project_ref"]) for item in observed],
+            executor=self._store_thread(),
         )
 
     async def poll_attendances_once(self) -> dict[str, Any]:
@@ -5804,19 +6598,56 @@ class ProblemBoardHostRelayAdapter:
             ):
                 async with self._pull_lock():
                     direct_controls = await self._pull_controls(project_ref="")
-            self._record_caught_up("", generation)
+            self._record_caught_up("", generation, direct_controls)
         attendances = [
             dict(item)
             for item in self._attendance_cache.get("items") or []
             if isinstance(item, Mapping) and item.get("project_ref")
         ]
         projects: list[dict[str, Any]] = []
+        # A project no longer attended (unlinked) is no longer skipped either: its recorded cause goes with it, so
+        # pb status never keeps naming it (review of #1101).
+        attended_refs = {str(item.get("project_ref") or "") for item in attendances}
+        for stale in [ref for ref in self.__dict__.get("_card_missing_causes", {}) if ref not in attended_refs]:
+            self._note_project_card_missing(stale, missing=False)
         for attendance in attendances:
             parsed = parse_ref(str(attendance["project_ref"]))
             if parsed.kind != "project":
                 continue
-            adapter = self._attended_project_adapter(parsed.object_id)
-            project = await adapter._poll_project_once(agent_sessions=sessions)
+            project_ref = str(attendance["project_ref"])
+            try:
+                adapter = self._attended_project_adapter(parsed.object_id)
+            except DomainError as exc:
+                if exc.code != "work_relay_project_card_unavailable":
+                    raise
+                self._note_project_card_missing(project_ref, missing=True, cause="absent")
+                continue
+            further = adapter.client is not self.own_client
+            state = project_card_state(adapter.client) if further else "up"
+            if state != "up":
+                # A further project's Card that dropped is never polled, so its failure cannot end the channel.
+                self._note_project_card_missing(project_ref, missing=True, cause=state)
+                continue
+            try:
+                project = await adapter._poll_project_once(agent_sessions=sessions)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - review of #1060: a further project's failure is that project's
+                if not further and not _refuses_only_this_project(exc, project_ref):
+                    raise
+                if not further:
+                    # W1140: a project the board binds to its own Card, reached on the agent's own Card (its mapping
+                    # was lost on this machine). Only that project is refused; the others keep attending and the
+                    # turn succeeds, so a parked channel resumes by itself.
+                    logger.warning(
+                        "Problem Board project refused worker=%s project=%s code=work_worker_card_not_bound "
+                        "next=relink_project: the other projects keep working",
+                        self.config.worker_name, project_ref,
+                    )
+                self._note_project_card_missing(project_ref, missing=True,
+                                                cause=str(getattr(exc, "code", "") or type(exc).__name__))
+                continue
+            self._note_project_card_missing(project_ref, missing=False)
             if project.get("attendance") == "linked":
                 projects.append(project)
         observed_attendances = [
@@ -5830,6 +6661,7 @@ class ProblemBoardHostRelayAdapter:
             [str(item["project_ref"]) for item in observed_attendances],
             executor=self._store_thread(),
         )
+        await self._report_project_attendance(observed_attendances)
         worker_alias = str(
             self._attendance_cache.get("worker_alias")
             or discovery.get("worker_alias")
@@ -6040,6 +6872,65 @@ def transient_failure(error: BaseException) -> bool:
     return False
 
 
+PROJECT_REF_PREFIX = "work:project:"
+# W1060: the one call that proves the agent's own Card is held; it never uses a project's Card.
+CARD_CONFIRM_ACTION = "project.worker.card_confirm"
+
+
+def _request_client(session: Any, request: Mapping[str, Any]) -> Any:
+    """The client whose Card a queued worker request must carry.
+
+    A request for a further project goes out with that project's own Card, so the
+    board can check the Card is bound to the project the call names. Everything
+    else, and ``card_confirm`` always, uses the agent's own Card.
+    """
+
+    own = session.adapter.client
+    if str(request.get("action") or "") == CARD_CONFIRM_ACTION:
+        return own
+    project = _request_project(request)
+    project_clients = getattr(session, "project_clients", None) or {}
+    if project in project_clients:
+        return project_clients[project]
+    if project and project in (getattr(session, "project_profiles", None) or {}):
+        # W1060 R2: this project's Card could not be opened; never send its call with another Card.
+        raise DomainError(
+            "work_relay_project_card_unavailable",
+            "This project's own Card is not connected now; the call was not sent. Run it again later, "
+            "or authorize the project again if its Card ended.",
+            status=503,
+            details={"project_ref": project},
+        )
+    return own
+
+
+def _request_project(request: Mapping[str, Any]) -> str:
+    """The project a queued request names: its object when that is a project, else the payload's project_ref.
+
+    Both may name it; when they name different projects the request is refused,
+    since no one Card can carry it. A record's own ref (a control, an item, a
+    report) names no project here: such calls for a further project go through
+    that project's child adapter and outbox, which carry its Card, or name the
+    project beside the request (``card_project_ref``, ``pb coordinate --project-ref``).
+    """
+
+    object_ref = str(request.get("object_ref") or "")
+    from_object = object_ref if object_ref.startswith(PROJECT_REF_PREFIX) else ""
+    payload = request.get("payload")
+    from_payload = str(payload.get("project_ref") or "").strip() if isinstance(payload, Mapping) else ""
+    # A call on a record names its project beside the request (pb coordinate --project-ref).
+    from_request = str(request.get("card_project_ref") or "").strip()
+    named = {value for value in (from_object, from_payload, from_request) if value}
+    if len(named) > 1:
+        raise DomainError(
+            "work_relay_request_project_mismatch",
+            "The request names two different projects; no one Card can carry it.",
+            status=400,
+            details={"object_ref": from_object, "project_ref": from_payload, "card_project_ref": from_request},
+        )
+    return next(iter(named), "")
+
+
 @dataclass
 class _ChannelSession:
     """One worker's Data Bus connection kept open across relay cycles."""
@@ -6053,12 +6944,46 @@ class _ChannelSession:
     card_fingerprint: str = ""
     closing: bool = False
     close_failure: Exception | None = None
+    # W1060: this session's own Card per further project, each on its own connection, so a
+    # call or heartbeat for project B carries B's bearer and never the agent's own Card.
+    project_profiles: Mapping[str, str] = field(default_factory=dict)
+    project_clients: Mapping[str, Any] = field(default_factory=dict)
+    # W1116: each further project's own exit stack, so a replaced Card is closed at once (the parent's callback
+    # for it is then a no-op).
+    project_stacks: dict[str, AsyncExitStack] = field(default_factory=dict)
+    # W1116 (review of #1060): closes of replaced project Cards, owned by the session so that cancelling the
+    # repair never interrupts one; the session joins them before its own stack closes.
+    project_closes: set[asyncio.Task[Any]] = field(default_factory=set)
 
     async def aclose(self) -> None:
         try:
             await self.adapter.aclose()
         finally:
             await self.stack.aclose()
+
+
+def project_card_state(client: Any) -> str:
+    """W1116: a further project's Card client is "up", "recovering" (its transport repairs itself) or "down".
+
+    A client that reports no connection state (a test double) is up.
+    """
+
+    connected = getattr(client, "connected", None)
+    if connected is None or connected:
+        return "up"
+    return "recovering" if getattr(client, "transport_recovering", False) else "down"
+
+
+# W1116: every scope is pulled again at least this often, besides once per connection (W875 B3).
+SCOPE_REPULL_SECONDS = 180.0
+# W1116: the longest one further-project Card open may take inside the background repair.
+PROJECT_CARD_OPEN_SECONDS = 30.0
+# W1082: the key of the machine's resident links among the per-worker card links (no worker can hold this name).
+RESIDENT_LINKS_KEY = "@resident"
+# W1116: how long a further project's Card waits between retries inside a live session.
+PROJECT_CARD_RETRY_SECONDS = (30.0, 60.0, 120.0, 300.0, 600.0)
+# W1140: how long a further project's Card must stay failed before its heartbeat reports it (two retries).
+PROJECT_STATE_GRACE_SECONDS = 120.0
 
 
 def _transport_retained(session: Any) -> bool:
@@ -6121,6 +7046,7 @@ class ProblemBoardRelaySupervisor:
         log_owner = relay_log_owner()
         self._trace = trace or RelayActivityTrace(
             log=logger,
+            wake_submit=log_owner.submit_line if log_owner is not None else None,
             writer=(
                 DiagnosticWriter(submit=log_owner.submit_line)
                 if log_owner is not None
@@ -6171,6 +7097,29 @@ class ProblemBoardRelaySupervisor:
         # inside it (W287, rule LS5 in storage-and-retention.md).
         self._maintenance_task: asyncio.Task | None = None
         self._loop_lag_task: asyncio.Task | None = None
+        # W1051: one transcriber per machine, serving every channel. Its queue
+        # runs beside the cycle; a channel's new connection is noticed after
+        # its attendance poll (keyed by client identity and its reconnect
+        # generation), and a readiness change re-publishes every channel.
+        self._transcriber = relay_transcriber.TranscriberRunner(
+            on_capabilities_changed=self._transcriber_capabilities_changed,
+            enabled=self._transcribe_enabled,  # W1086: the machine's switch, on by default
+        )
+        self._transcribe_setting: tuple[float, bool] | None = None
+        self._transcriber_connections: dict[str, tuple[int, int]] = {}
+        # W1082 v3: the machine's residents (one per served project), each on its own resident Card, independent of
+        # every worker channel and turn (relay_resident).
+        self._residents = relay_resident.ResidentRunner(connector=self.connector, direct=self._resident_direct_call)
+        # W1083: each channel's card links (one task per link) and the channels already swept after a start.
+        self._card_links: dict[str, card_link.CardLinks] = {}
+        self._card_links_swept: set[str] = set()
+        # W1091: machine settings requests being applied and reported (kept so they are not collected mid-run),
+        # one at a time, and resumed once after a start.
+        self._host_settings_tasks: set[asyncio.Task] = set()
+        self._host_settings_running: set[str] = set()
+        self._host_settings_lock = asyncio.Lock()
+        self._host_settings_resumed = False
+        self._card_link_sweeps: set[asyncio.Task] = set()
         # Each channel's turn (open or reopen, reconnect grace, drain,
         # attendance, then its own finishing) runs as its own task, keyed by
         # worker name. The cycle starts turns and waits only a short grace for
@@ -6360,6 +7309,10 @@ class ProblemBoardRelaySupervisor:
         )
         if return_signals:
             wake_provenance["return_reconciliation"] = return_signals
+        queue_started = time.monotonic()
+        record_wake(self._trace, "queue_started", channel.worker_name,
+                    wake_id=delivery_wake_id, message_refs=message_refs,
+                    message_count=len(message_refs), retried=retried)
         result = dict(
             await asyncio.to_thread(
                 self.session_notifier,
@@ -6371,6 +7324,11 @@ class ProblemBoardRelaySupervisor:
         )
         result.setdefault("event_kind", "queue.reconcile")
         result.setdefault("delivered", False)
+        record_wake(self._trace, "queue_finished", channel.worker_name,
+                    reason="queued" if result.get("delivered") else "unconfirmed",
+                    wake_id=delivery_wake_id, submission_id=result.get("queued_submission_id"),
+                    admission_seen=bool(result.get("admission_seen")), error_code=result.get("reason"),
+                    retried=retried, seconds=time.monotonic() - queue_started)
         # A pushed wake leaves a line. A Claude Code channel records an attempt
         # every cycle by design (its session-owned watch is the path), so that
         # case stays at debug and a Codex push or any delivery is information.
@@ -6577,9 +7535,17 @@ class ProblemBoardRelaySupervisor:
             and recorded.get("account_email_sha256") != fingerprint):
             self._codex_quota_refresh_at.pop(channel.worker_name, None)
         if time.monotonic() < self._codex_quota_refresh_at.get(channel.worker_name, 0):
-            return merge_codex_quota(base_state, recorded, runtime_session_id=channel.runtime_session_id,
-                                     now=now, use_credits=worker_use_credits(field.worker_board_record(channel.worker_name))), self._codex_quota_errors.get(channel.worker_name, "")
+            cached = merge_codex_quota(base_state, recorded, runtime_session_id=channel.runtime_session_id,
+                                      now=now, use_credits=worker_use_credits(field.worker_board_record(channel.worker_name)))
+            error = self._codex_quota_errors.get(channel.worker_name, "")
+            record_wake(self._trace, "quota_cache", channel.worker_name, repeat=True,
+                        reason="cache_error" if error else "cache_ok", error_code=error,
+                        kind=(cached or {}).get("kind"), source=(cached or {}).get("source"),
+                        quota_observed_at=recorded.get("observed_at"))
+            return cached, error
         self._codex_quota_refresh_at[channel.worker_name] = time.monotonic() + QUOTA_REFRESH_SECONDS
+        read_started = time.monotonic()
+        record_wake(self._trace, "quota_read_started", channel.worker_name)
         try:
             observation = await self._codex_quota_reader(
                 expected_email=email, runtime_session_id=channel.runtime_session_id,
@@ -6598,9 +7564,14 @@ class ProblemBoardRelaySupervisor:
             self._codex_quota_errors.pop(channel.worker_name, None)
         except DomainError as exc:
             self._codex_quota_errors[channel.worker_name] = exc.code
+            record_wake(self._trace, "quota_read_finished", channel.worker_name,
+                        reason="read_error", error_code=exc.code, seconds=time.monotonic() - read_started)
             return state, exc.code
         except Exception:  # a failed reader is unavailable, never permission to spend a turn
             self._codex_quota_errors[channel.worker_name] = "work_codex_quota_unavailable"
+            record_wake(self._trace, "quota_read_finished", channel.worker_name,
+                        reason="read_error", error_code="work_codex_quota_unavailable",
+                        seconds=time.monotonic() - read_started)
             return state, "work_codex_quota_unavailable"
         merged = merge_codex_quota(base_state, observation, runtime_session_id=channel.runtime_session_id,
                                    now=utc_now(), use_credits=worker_use_credits(field.worker_board_record(channel.worker_name)))
@@ -6608,7 +7579,14 @@ class ProblemBoardRelaySupervisor:
             or not merged or (merged.get("source") == SOURCE_CODEX_APP_SERVER and merged.get("kind") == "unknown")
             or (observation.get("kind") == "ok" and merged.get("source") != SOURCE_CODEX_APP_SERVER)):
             self._codex_quota_errors[channel.worker_name] = "work_codex_quota_unmeasured"
+            record_wake(self._trace, "quota_read_finished", channel.worker_name,
+                        reason="read_unmeasured", error_code="work_codex_quota_unmeasured",
+                        seconds=time.monotonic() - read_started)
             return merged, "work_codex_quota_unmeasured"
+        record_wake(self._trace, "quota_read_finished", channel.worker_name,
+                    reason="read_ok", seconds=time.monotonic() - read_started,
+                    kind=(merged or {}).get("kind"), source=(merged or {}).get("source"),
+                    quota_observed_at=observation.get("observed_at"))
         return merged, ""
 
     async def _pending_for_wake(
@@ -6642,8 +7620,40 @@ class ProblemBoardRelaySupervisor:
         return pending_refs, listener, True
 
     async def _notify_available_input(
+        self,
+        host: HostRelayConfig,
+        channel: WorkerChannelConfig,
+        *,
+        lock_wait: tuple[str, float] | None = None,
+    ) -> dict[str, Any] | None:
+        observer = getattr(self._trace, "wakes", None)
+        check = observer.check(channel.worker_name) if isinstance(observer, WakeTrace) else nullcontext()
+        with check:
+            started = time.monotonic()
+            if lock_wait is not None:
+                reason, seconds = lock_wait
+                record_wake(self._trace, "notify_lock", channel.worker_name, repeat=True,
+                            reason=reason, seconds=seconds)
+            outcome = "succeeded"
+            try:
+                return await self._notify_available_input_body(host, channel)
+            except asyncio.CancelledError:
+                outcome = "cancelled"
+                raise
+            except Exception:
+                outcome = "error"
+                raise
+            finally:
+                record_wake(self._trace, "check_finished", channel.worker_name, repeat=True,
+                            reason=outcome, seconds=time.monotonic() - started)
+
+    async def _notify_available_input_body(
         self, host: HostRelayConfig, channel: WorkerChannelConfig
     ) -> dict[str, Any] | None:
+        def decision(reason: str, **fields: Any) -> None:
+            record_wake(self._trace, "decision", channel.worker_name, repeat=True,
+                        reason=reason, **fields)
+
         field = await self._channel_off_loop(channel, SharedFieldStore, host.field_root)
         try:
             listener = await self._channel_off_loop(
@@ -6653,11 +7663,19 @@ class ProblemBoardRelaySupervisor:
             if exc.code != "field_record_not_found":
                 raise
             await self._channel_off_loop(channel, field.clear_wake_hold, channel.worker_name)
+            decision("no_listener")
             return None
         if not listener or listener.get("state") == "detached":
             # Nobody to wake: no hold, so a later attach starts a fresh one (W334 review).
             await self._channel_off_loop(channel, field.clear_wake_hold, channel.worker_name)
+            decision("detached")
             return None
+        observed_subscription = listener.get("subscription")
+        receipt = observed_subscription.get("last_wake_receipt") if isinstance(observed_subscription, Mapping) else None
+        if isinstance(receipt, Mapping) and receipt.get("wake_id"):
+            record_wake(self._trace, "ack_observed", channel.worker_name, repeat=True,
+                        reason=receipt.get("state"), wake_id=receipt.get("wake_id"),
+                        recorded_at=receipt.get("recorded_at"))
         queue_reconciliation = await self._reconcile_session_queue(
             host, channel, listener
         )
@@ -6667,10 +7685,12 @@ class ProblemBoardRelaySupervisor:
             if exc.code != "field_record_not_found":
                 raise
             await self._channel_off_loop(channel, field.clear_wake_hold, channel.worker_name)
+            decision("no_listener")
             return queue_reconciliation
         if not pending_refs or not listener or listener.get("state") == "detached":
             # Nothing to wake for, or nobody to wake: no hold (W334).
             await self._channel_off_loop(channel, field.clear_wake_hold, channel.worker_name)
+            decision("empty" if not pending_refs else "detached", pending=len(pending_refs or ()))
             return queue_reconciliation
         # W563 (Q2): only notices that need no action are pending: they wake
         # no turn and are received with the next wake or receive. Each message
@@ -6692,6 +7712,7 @@ class ProblemBoardRelaySupervisor:
             del known[ref]
         if all(known.get(ref) for ref in pending_refs):
             await self._channel_off_loop(channel, field.clear_wake_hold, channel.worker_name)
+            decision("quiet", pending=len(pending_refs))
             return queue_reconciliation
 
         def wake_refs() -> list[str]:
@@ -6712,7 +7733,10 @@ class ProblemBoardRelaySupervisor:
             refs = wake_refs()
             if not refs:
                 await self._channel_off_loop(channel, field.clear_wake_hold, channel.worker_name)
+                decision("empty", pending=0)
                 return queue_reconciliation
+            decision("eligible", pending=len(refs), message_refs=refs,
+                     wake_id=kwargs.get("wake_id"), retried=bool(kwargs.get("retried")))
             return await self._notify_session(
                 host, channel, event_kind="input.available", message_refs=refs, **kwargs,
             )
@@ -6733,6 +7757,8 @@ class ProblemBoardRelaySupervisor:
                         raise
                     pending_refs = []
                 mailbox_read = True
+            if not pending_refs:
+                decision("empty", pending=0)
             return not pending_refs
         # W26: a wake to an agent the runtime says is out of tokens or rate
         # limited only piles up turns it cannot take. It waits for the reset
@@ -6766,9 +7792,11 @@ class ProblemBoardRelaySupervisor:
             if exc.code != "field_record_not_found":
                 raise
             await self._channel_off_loop(channel, field.clear_wake_hold, channel.worker_name)
+            decision("no_listener")
             return queue_reconciliation
         if not pending_refs or not listener or listener.get("state") == "detached":
             await self._channel_off_loop(channel, field.clear_wake_hold, channel.worker_name)
+            decision("after_quota_empty" if not pending_refs else "detached", pending=len(pending_refs or ()))
             return queue_reconciliation
         if quota_error or (limit_state and limit_state.get("source") == SOURCE_CODEX_APP_SERVER
                            and limit_state.get("kind") in {"rate_limited", "out_of_tokens"}
@@ -6792,6 +7820,11 @@ class ProblemBoardRelaySupervisor:
                                    "kind": str((limit_state or {}).get("kind") or ""),
                                    "source": str((limit_state or {}).get("source") or "unknown")},
                 )
+            decision("quota_error" if quota_error else "quota_hold", pending=len(pending_refs),
+                     message_refs=pending_refs, mailbox_read=mailbox_read,
+                     error_code=quota_error, retry_at=retry_at, kind=(limit_state or {}).get("kind"),
+                     source=(limit_state or {}).get("source"),
+                     quota_observed_at=(limit_state or {}).get("observed_at"))
             return {"wake_deferred": True, "wake_deferred_until": retry_at,
                     "reason": quota_error or "agent_rate_limited"}
         deferred_until = wake_deferred_until(limit_state, now=now)
@@ -6821,6 +7854,10 @@ class ProblemBoardRelaySupervisor:
                     deferred_until,
                     len(pending_refs),
                 )
+            decision("quota_hold", pending=len(pending_refs), retry_at=deferred_until,
+                     message_refs=pending_refs, mailbox_read=mailbox_read,
+                     kind=(limit_state or {}).get("kind"), source=(limit_state or {}).get("source"),
+                     quota_observed_at=(limit_state or {}).get("observed_at"))
             return {
                 **(queue_reconciliation or {}),
                 "wake_deferred": True,
@@ -6838,6 +7875,7 @@ class ProblemBoardRelaySupervisor:
             # is no native wake to attempt, so none is recorded, and inspect
             # no longer reads "wake delivery failed" (rehearsal, 2026-09-26).
             await self._channel_off_loop(channel, field.clear_wake_hold, channel.worker_name)
+            decision("session_watch", pending=len(pending_refs))
             return None
         withheld = wake_withheld_by_reconciliation(queue_reconciliation, subscription)
         if withheld and await mailbox_empty():
@@ -6855,6 +7893,9 @@ class ProblemBoardRelaySupervisor:
             # Every withheld wake is said out loud. On 2026-09-23 Codex
             # sessions sat without a wake for minutes and the log had no line
             # about it, so the cause could only be read from the queue database.
+            decision("queue_withheld", pending=len(pending_refs),
+                     message_refs=pending_refs, mailbox_read=mailbox_read,
+                     wake_id=subscription.get("outstanding_wake_id"))
             logger.warning(
                 "Problem Board wake withheld worker=%s reason=%s detail=%s "
                 "prior_wake=%s prior_state=%s pending=%d",
@@ -6965,6 +8006,8 @@ class ProblemBoardRelaySupervisor:
                     retried=True,
                 )
             wake_state = str(subscription.get("wake_delivery_state") or "")
+            decision("coalesced", pending=len(pending_refs), wake_id=outstanding_wake_id,
+                     message_refs=pending_refs, retry_at=deadline, mailbox_read=mailbox_read)
             logger.info(
                 "Problem Board wake deduplicated worker=%s wake_id=%s state=%s "
                 "retry_at=%s pending=%d mailbox=%s",
@@ -7085,6 +8128,282 @@ class ProblemBoardRelaySupervisor:
             )
             return False
 
+    async def _open_project_clients(
+        self,
+        host: HostRelayConfig,
+        channel: WorkerChannelConfig,
+        stack: AsyncExitStack,
+        *,
+        replacement_epoch: int,
+        stacks: dict[str, AsyncExitStack] | None = None,
+    ) -> dict[str, Any]:
+        """One connection per further project's Card; one that fails is left out (W1060 R2).
+
+        A revoked, expired or unreachable project Card must not take down the
+        agent's own channel and inbox. Each opens in its own stack, entered into
+        the session's only once it is open; a failure is logged and that project's
+        calls are then refused locally, never sent with another Card.
+        """
+
+        clients: dict[str, Any] = {}
+        for project_ref, project_profile in sorted(channel.project_profiles.items()):
+            opened = await self._open_project_card(host, channel, project_ref, project_profile,
+                                                   replacement_epoch=replacement_epoch)
+            if opened is None:
+                continue
+            clients[project_ref], own_stack = opened
+            stack.push_async_callback(own_stack.aclose)
+            if stacks is not None:
+                stacks[project_ref] = own_stack
+        return clients
+
+    async def _open_project_card(
+        self, host: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str, project_profile: str, *,
+        replacement_epoch: int,
+    ) -> tuple[Any, AsyncExitStack] | None:
+        """One further project's Card connection on its own stack, not yet registered anywhere (W1060 R2, W1116).
+
+        A failure, or a cancellation, closes whatever the open had entered; the caller registers the stack.
+        """
+
+        own_stack = AsyncExitStack()
+        try:
+            client = await own_stack.enter_async_context(
+                self.connector(host, replace(channel, profile=project_profile), replacement_epoch=replacement_epoch)
+            )
+        except asyncio.CancelledError:
+            await own_stack.aclose()
+            raise
+        except Exception as exc:  # noqa: BLE001 - one project's Card never fails the channel
+            await own_stack.aclose()
+            code = self._failure_code(exc)
+            logger.warning(
+                "Problem Board project Card unavailable worker=%s project=%s code=work_relay_project_card_unavailable "
+                "cause=%s",
+                channel.worker_name,
+                project_ref,
+                code,
+            )
+            self._note_project_card(channel.worker_name, project_ref, code)
+            return None
+        self._note_project_card(channel.worker_name, project_ref, "")
+        return client, own_stack
+
+    def _spawn_project_close(
+        self, session: Any, channel: WorkerChannelConfig, project_ref: str, stack: AsyncExitStack,
+    ) -> asyncio.Task[Any]:
+        """Close one project Card's stack in a task the session owns (review of #1060).
+
+        AsyncExitStack consumes a callback before awaiting it, and the Data Bus client marks itself closed
+        before its own awaits, so an interrupted close could never be retried: the close must outlive a
+        cancelled repair. The session joins these tasks before its own stack closes.
+        """
+
+        closes = getattr(session, "project_closes", None)
+        if closes is None:
+            closes = set()
+            try:
+                session.project_closes = closes
+            except AttributeError:
+                pass
+        task = asyncio.get_running_loop().create_task(self._close_project_stack(channel, project_ref, stack))
+        closes.add(task)
+        task.add_done_callback(closes.discard)
+        return task
+
+    async def _close_project_stack(self, channel: WorkerChannelConfig, project_ref: str, stack: AsyncExitStack) -> None:
+        try:
+            await asyncio.wait_for(stack.aclose(), timeout=PROJECT_CARD_OPEN_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a stale connection that will not close is logged, never fatal
+            logger.warning(
+                "Problem Board project Card close failed worker=%s project=%s code=work_relay_project_card_close_failed "
+                "error=%s", channel.worker_name, project_ref, type(exc).__name__)
+
+    def _schedule_project_card_repair(
+        self, host: HostRelayConfig, channel: WorkerChannelConfig, session: "_ChannelSession",
+    ) -> asyncio.Task[Any] | None:
+        """Start the repair for this worker unless one is running; never awaited by the channel poll (W1116)."""
+
+        if not getattr(channel, "project_profiles", None):
+            return None
+        tasks = self.__dict__.setdefault("_project_card_repairs", {})
+        running = tasks.get(channel.worker_name)
+        if running is not None and not running.done():
+            return running
+        task = asyncio.get_running_loop().create_task(self._repair_project_clients(host, channel, session))
+        tasks[channel.worker_name] = task
+
+        def finished(done: asyncio.Task[Any]) -> None:
+            if not done.cancelled() and done.exception() is not None:
+                logger.warning(
+                    "Problem Board project Card repair failed worker=%s code=work_relay_project_card_repair_failed "
+                    "error=%s", channel.worker_name, type(done.exception()).__name__)
+
+        task.add_done_callback(finished)
+        return task
+
+    async def _repair_project_clients(
+        self, host: HostRelayConfig, channel: WorkerChannelConfig, session: "_ChannelSession",
+    ) -> None:
+        """Open, inside the live session, each further project Card that failed when the session opened (W1116).
+
+        Before this a Card that failed once (01:35Z, oauth_challenge_not_advertised during a platform restart)
+        stayed missing until the relay restarted. Each missing Card is retried on a backoff, never touching the
+        agent's own channel; an opened one joins the session's and the adapter's project clients, and every
+        attempt is logged with its code.
+        """
+
+        profiles = dict(getattr(channel, "project_profiles", None) or {})
+        clients = getattr(session, "project_clients", None)
+        status_book = getattr(self, "_channel_status", None)
+        if status_book is not None:
+            # W1140: projects the board refuses this agent's Card for (work_worker_card_not_bound), each by name, so
+            # pb status says which project needs its owner's re-link while the others keep working.
+            causes = dict(getattr(getattr(session, "adapter", None), "_card_missing_causes", None) or {})
+            status_book.note_projects_refused(
+                channel.worker_name, sorted(ref for ref, code in causes.items() if code == "work_worker_card_not_bound"))
+        if clients is None:
+            return
+        if not profiles:
+            book = getattr(self, "_channel_status", None)
+            if book is not None:
+                book.note_project_cards_unavailable(channel.worker_name, [])
+            return
+        adapter_clients = getattr(session.adapter, "project_clients", {})
+        for ref in sorted(profiles):
+            if ref in clients and project_card_state(clients[ref]) == "down":
+                # Review of #1060: a Card that opened and then dropped past its own recovery is replaced, and its
+                # connection is closed now, not when the whole session closes.
+                clients.pop(ref, None)  # type: ignore[attr-defined]
+                adapter_clients.pop(ref, None)
+                stale = getattr(session, "project_stacks", {}).pop(ref, None)
+                if stale is not None:
+                    await asyncio.shield(self._spawn_project_close(session, channel, ref, stale))
+                logger.warning(
+                    "Problem Board project Card dropped worker=%s project=%s code=work_relay_project_card_unavailable "
+                    "cause=down",
+                    channel.worker_name, ref,
+                )
+                self._note_project_card(channel.worker_name, ref, "project_card_down")
+        missing = sorted(ref for ref in profiles if ref not in clients)
+        retries = self.__dict__.setdefault("_project_card_retries", {}).setdefault(channel.worker_name, {})
+        for ref in list(retries):
+            if ref not in missing:
+                retries.pop(ref, None)
+        now = time.monotonic()
+        for ref in missing:
+            due, attempt = retries.get(ref, (now + PROJECT_CARD_RETRY_SECONDS[0], 0))
+            if ref not in retries:
+                retries[ref] = (due, attempt)  # the failure at open is the first attempt
+            if now < due:
+                continue
+            try:
+                result = await asyncio.wait_for(
+                    self._open_project_card(host, channel, ref, profiles[ref],
+                                            replacement_epoch=session.replacement_epoch),
+                    timeout=PROJECT_CARD_OPEN_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Problem Board project Card unavailable worker=%s project=%s code=work_relay_project_card_unavailable "
+                    "cause=open_timeout",
+                    channel.worker_name, ref,
+                )
+                result = None
+            if result is not None and (getattr(session, "closing", False)
+                                       or getattr(self, "_sessions", {}).get(channel.worker_name, session) is not session):
+                # Review of #1060: the session was replaced or is closing while the Card opened; never register on it.
+                await asyncio.shield(self._spawn_project_close(session, channel, ref, result[1]))
+                return
+            if result is not None:
+                client, own_stack = result
+                session.stack.push_async_callback(own_stack.aclose)
+                getattr(session, "project_stacks", {})[ref] = own_stack
+                clients[ref] = client  # type: ignore[index]
+                adapter_clients[ref] = client
+                retries.pop(ref, None)
+                logger.info(
+                    "Problem Board project Card reconnected worker=%s project=%s code=work_relay_project_card_reconnected "
+                    "attempt=%d",
+                    channel.worker_name, ref, attempt + 1,
+                )
+            else:
+                # Review of #1060: the delay starts when the attempt ends, so a slow failure keeps its backoff.
+                delay = PROJECT_CARD_RETRY_SECONDS[min(attempt + 1, len(PROJECT_CARD_RETRY_SECONDS) - 1)]
+                retries[ref] = (time.monotonic() + delay, attempt + 1)
+        book = getattr(self, "_channel_status", None)
+        if book is not None:
+            book.note_project_cards_unavailable(
+                channel.worker_name,
+                [ref for ref in profiles if ref not in clients or project_card_state(clients[ref]) != "up"])
+        failures = self.__dict__.setdefault("_project_card_failures", {}).setdefault(channel.worker_name, {})
+        for ref in list(failures):
+            if ref not in profiles:
+                failures.pop(ref, None)
+
+    def _note_project_card(self, worker_name: str, project_ref: str, code: str) -> None:
+        """W1140: a further project's Card opened (``code`` empty) or failed with ``code``; the first failure's time
+        is kept until it opens again."""
+
+        failures = self.__dict__.setdefault("_project_card_failures", {}).setdefault(worker_name, {})
+        if not code:
+            failures.pop(project_ref, None)
+            return
+        _old, first, since = failures.get(project_ref, ("", time.monotonic(), utc_now()))
+        failures[project_ref] = (code, first, since)
+
+    def project_states_for(self, channel: WorkerChannelConfig) -> dict[str, dict[str, str]]:
+        """W1140: this agent's further projects' Card states for its heartbeat, ``{ref: {state, code, since}}``.
+
+        ``up`` unless the project's Card has failed for longer than ``PROJECT_STATE_GRACE_SECONDS``: a Card that
+        recovers by itself (a platform restart, a token refresh) never shows a person anything. An expiry is
+        ``card_expired``, any other lasting failure ``card_refused``. Every state concerns that project only: the
+        heartbeat itself travels on the agent's own Card.
+        """
+
+        profiles = dict(getattr(channel, "project_profiles", None) or {})
+        failures = self.__dict__.get("_project_card_failures", {}).get(channel.worker_name, {})
+        now = time.monotonic()
+        states: dict[str, dict[str, str]] = {}
+        for ref in sorted(profiles):
+            failure = failures.get(ref)
+            if failure is None or now - failure[1] < PROJECT_STATE_GRACE_SECONDS:
+                states[ref] = {"state": "up", "code": "", "since": ""}
+                continue
+            code, _first, since = failure
+            state = "card_expired" if "expired" in code else "card_refused"
+            states[ref] = {"state": state, "code": code[:120], "since": since}
+        return states
+
+    def _observe_project_attendance(self, channel: WorkerChannelConfig, attending: Sequence[str]) -> list[str]:
+        """Follow the board's attendance for this agent's further projects; the session then reopens.
+
+        W1140: first re-record any attended further project whose mapping this host lost while Connection Hub
+        still holds its Card (no person, no consent); then forget a project the agent left (W1060 R1).
+        """
+
+        identity = WorkerSessionIdentity.create(channel.runtime_kind, channel.runtime_session_id)
+        try:
+            from .authorization import recover_project_profiles
+
+            recovered = recover_project_profiles(self.config_path, identity=identity, attending=attending)
+        except Exception as exc:  # noqa: BLE001 - a repair that cannot run now is tried at the next read
+            logger.warning("Problem Board project profile repair failed worker=%s error=%s", channel.worker_name,
+                           type(exc).__name__)
+            recovered = []
+        if not channel.project_profiles and not recovered:
+            return []
+        left = observe_worker_project_attendance(self.config_path, identity=identity, attending=attending)
+        for project_ref in left:
+            logger.info(
+                "Problem Board project left worker=%s project=%s: its profile was forgotten",
+                channel.worker_name,
+                project_ref,
+            )
+        return left
+
     def _session_matches(
         self,
         host: HostRelayConfig,
@@ -7113,6 +8432,7 @@ class ProblemBoardRelaySupervisor:
         if (
             session.closing
             or session.profile != channel.profile
+            or dict(getattr(session, "project_profiles", None) or {}) != dict(channel.project_profiles)
             or session.channel_identity != channel.worker_identity
         ):
             return False
@@ -7327,6 +8647,9 @@ class ProblemBoardRelaySupervisor:
                     replacement_epoch=replacement_epoch,
                 )
             )
+            project_stacks: dict[str, AsyncExitStack] = {}
+            project_clients = await self._open_project_clients(
+                host, channel, stack, replacement_epoch=replacement_epoch, stacks=project_stacks)
             adapter = ProblemBoardHostRelayAdapter(
                 config=RelayConfig.from_host_channel(
                     host, channel, project_id="attendance"
@@ -7346,6 +8669,19 @@ class ProblemBoardRelaySupervisor:
                 ),
                 workspace_sizes=self._workspace_sizes,
                 store_executor=self._store_executors.for_channel(channel.worker_name),
+                project_clients=project_clients,
+                project_profiles=dict(channel.project_profiles),
+                own_profile=channel.profile,
+                # W1140: always observed, so a lost further-project mapping is re-recorded from Connection Hub.
+                project_attendance=(
+                    lambda attending, channel=channel: self._observe_project_attendance(channel, attending)
+                ),
+                transcription_notice=self._transcriber.notice,
+                card_link_notice=self._card_link_notice,
+                host_settings_notice=self._host_settings_notice,
+                extra_capabilities=self._transcriber.capabilities,
+                core_view_direct=self._core_view_direct_call(host, channel),
+                project_states=(lambda channel=channel: self.project_states_for(channel)),
             )
         except BaseException as exc:
             self._pacing.record_attempt_ended(channel.worker_name)
@@ -7401,6 +8737,9 @@ class ProblemBoardRelaySupervisor:
             stack=stack,
             adapter=adapter,
             card_fingerprint=card_fingerprint,
+            project_profiles=dict(channel.project_profiles),
+            project_clients=project_clients,
+            project_stacks=project_stacks,
         )
         logger.info(
             "Problem Board relay channel lifecycle event=opened worker_name=%s "
@@ -7416,7 +8755,424 @@ class ProblemBoardRelaySupervisor:
         # open (W274: three minutes seven seconds after a relay restart on
         # 2026-09-22, while the first cycle came round).
         self._pacing.record_success(channel.worker_name)
+        self._sweep_card_links_once(host, channel)
+        self._resume_host_settings_once(host)
         return session
+
+    def _card_links_for(self, host: HostRelayConfig, worker_name: str) -> card_link.CardLinks:
+        links = self._card_links.get(worker_name)
+        if links is None:
+            links = card_link.CardLinks(Path(host.field_root) / "card-links" / f"{worker_name}.json")
+            self._card_links[worker_name] = links
+        return links
+
+    def _own_card_call(self, host: HostRelayConfig, channel: WorkerChannelConfig):
+        """A call with the agent's own Card over its live Data Bus channel (W1083 live, 2 Dec).
+
+        Connection Hub's MCP guard, which ``_coordinate_direct`` goes through, checks the Card's own operation list;
+        an agent whose Card predates the card link operations is refused there (``operation_not_consented``) before
+        the board sees the call. The Data Bus admits any active Card for the board and leaves the decision to the
+        board, as for every other relay call (transcription included), and keeps one transport identity across a
+        resend. Without a live channel the call falls back to the direct path.
+        """
+
+        async def call(*, action: str, object_ref: str, payload: Mapping[str, Any],
+                       transport_request_id: str = "") -> Any:
+            session = self._sessions.get(channel.worker_name)
+            client = None if session is None or session.closing else session.adapter.client
+            if client is not None and getattr(client, "connected", True):
+                with_identity = getattr(client, "action_with_transport_identity", None)
+                if transport_request_id and callable(with_identity):
+                    return await with_identity(object_ref=object_ref, action=action, payload=dict(payload),
+                                               transport_request_id=transport_request_id)
+                return await client.action(object_ref=object_ref, action=action, payload=dict(payload))
+            from .cli import _coordinate_direct  # lazy: cli imports this module
+
+            return await _coordinate_direct(config=host, channel=channel, action=action, object_ref=object_ref,
+                                            payload=dict(payload), transport_request_id=transport_request_id)
+
+        return call
+
+    def _new_card_call(self, host: HostRelayConfig, channel: WorkerChannelConfig):
+        """A call with a further project's **new** Card over a Data Bus connection opened with it, for this call only
+        (W1083 live, 2 Dec, try 4: Connection Hub's MCP guard refused card_ready because the new Card's own operation
+        list, taken from that project's preset, does not name it; the Data Bus admits the active Card)."""
+
+        async def call(*, project_profile: str, action: str, object_ref: str, payload: Mapping[str, Any]) -> Any:
+            epoch = self._replacement_epochs.get(channel.worker_name, 0)
+            logger.info("Problem Board card link new-Card call worker=%s action=%s transport=data_bus",
+                        channel.worker_name, action)
+            async with self.connector(host, replace(channel, profile=project_profile),
+                                      replacement_epoch=epoch) as client:
+                return await client.action(object_ref=object_ref, action=action, payload=dict(payload))
+
+        return call
+
+    def _card_link_report(self, host: HostRelayConfig, channel: WorkerChannelConfig, project_ref: str):
+        """The report callable for one link: the agent's own Card, object the project being linked."""
+
+        call = self._own_card_call(host, channel)
+
+        async def report(payload: Mapping[str, Any]) -> Any:
+            # One transport identity per link and state: a resend after a lost outcome replays the stored answer.
+            identity = f"card-link-{payload.get('link_id')}-{payload.get('state')}"
+            return await call(action=card_link.REPORT_ACTION, object_ref=project_ref, payload=dict(payload),
+                              transport_request_id=identity)
+
+        return report
+
+    def _card_link_discard(self, channel: WorkerChannelConfig):
+        """End the pending project Card a link took (review P1): its channel record and its Connection Hub profile."""
+
+        async def discard(project_ref: str, access_id: str = "", since: str = "") -> Any:
+            from .authorization import discard_project_card
+
+            return await discard_project_card(self.config_path, profile_name=channel.profile, project_ref=project_ref,
+                                              access_id=access_id, since=since)
+
+        return discard
+
+    def _card_link_notice(self, worker_name: str, link: Any) -> tuple[bool, str, str]:
+        """W1083: run (or cancel) a card link the owner started from the board, on this machine."""
+
+        host = HostRelayConfig.load(self.config_path)
+        channel = next((item for item in host.workers if item.worker_name == worker_name), None)
+        if channel is None:
+            return False, "card link refused: no channel for this worker here", "work_relay_worker_not_enrolled"
+        if getattr(link, "kind", "agent") == "resident":
+            return self._resident_link_notice(host, channel, link)
+        async def authorize(*, project_ref: str, device_presenter: Any, card_link_id: str = "",
+                            before_card_ready: Any = None) -> Any:
+            from .authorization import authorize_worker_profile
+
+            return await authorize_worker_profile(
+                self.config_path, profile_name=channel.profile, device=True, project_ref=project_ref,
+                device_presenter=device_presenter, card_link_id=card_link_id, before_card_ready=before_card_ready,
+                own_card_call=self._own_card_call(host, channel), new_card_call=self._new_card_call(host, channel))
+
+        state = self._card_links_for(host, worker_name).start(
+            link, authorize=authorize, report=self._card_link_report(host, channel, link.project_ref),
+            discard=self._card_link_discard(channel))
+        logger.info("Problem Board card link worker=%s link=%s action=%s state=%s",
+                    worker_name, link.link_id, link.action, state)
+        return True, f"card link {link.action}: {state}", ""
+
+    # --- W1082: the PM Center resident, started, renewed, switched and released from the board ----------------
+    def _resident_links_for(self, host: HostRelayConfig) -> card_link.CardLinks:
+        """The machine's resident links, kept apart from every agent's links (a resident names no worker)."""
+
+        links = self._card_links.get(RESIDENT_LINKS_KEY)
+        if links is None:
+            links = card_link.CardLinks(Path(host.field_root) / "card-links" / "resident.json")
+            self._card_links[RESIDENT_LINKS_KEY] = links
+        return links
+
+    def _resident_link_discard(self, host: HostRelayConfig):
+        """End a resident Card a link took and then lost (cancelled after the approval, or a restart), fenced on that
+        link's own access id: a resident Card this machine already held is never disconnected by a link."""
+
+        async def discard(project_ref: str, access_id: str = "", since: str = "") -> Any:
+            if not access_id:
+                logger.warning("Problem Board resident Card kept project=%s reason=no_access_id_of_this_link",
+                               project_ref)
+                return {"project_ref": project_ref, "disconnected": False}
+            from connection_hub.caller.paths import StatePaths
+            from connection_hub.caller.services import build_caller_services
+
+            from . import relay_resident
+
+            paths = (StatePaths(host.connection_hub_state_root) if host.connection_hub_state_root is not None
+                     else StatePaths.default())
+            services = build_caller_services(paths=paths)
+            profile = relay_resident.resident_profile_name(host.host_id, host.profile_scope, project_ref)
+            existing = services.profiles.get(profile)
+            if existing is None or str(existing.access_id or "") != access_id:
+                logger.warning("Problem Board resident Card kept project=%s profile=%s reason=access_id_differs",
+                               project_ref, profile)
+                return {"project_ref": project_ref, "disconnected": False}
+            relay_resident.remove_resident(self.config_path, project_ref=project_ref)
+            await services.profile_service.disconnect(profile)
+            logger.warning("Problem Board resident Card discarded project=%s profile=%s reason=card_link_ended",
+                           project_ref, profile)
+            return {"project_ref": project_ref, "disconnected": True}
+
+        return discard
+
+    def _resident_link_notice(self, host: HostRelayConfig, channel: WorkerChannelConfig,
+                              link: Any) -> tuple[bool, str, str]:
+        """W1082: the board asks this machine to serve a project's PM Center (authorize), stop asking (cancel), or
+        stop serving it (release). The link's reports go out on the receiving worker's own Card."""
+
+        if link.host_id != host.host_id:
+            logger.warning("Problem Board resident link refused link=%s code=work_relay_card_link_other_host",
+                           link.link_id)
+            return False, "resident link refused: another machine's", "work_relay_card_link_other_host"
+        report = self._card_link_report(host, channel, link.project_ref)
+        if link.action == "release":
+            task = asyncio.get_running_loop().create_task(self._release_resident(host, link, report))
+            self._card_link_sweeps.add(task)
+            task.add_done_callback(self._card_link_sweeps.discard)
+            return True, "resident release: taken", ""
+
+        async def authorize(*, project_ref: str, device_presenter: Any, card_link_id: str = "",
+                            before_card_ready: Any = None) -> Any:
+            from .authorization import authorize_resident_profile
+
+            result = await authorize_resident_profile(self.config_path, project_ref=project_ref, device=True,
+                                                      device_presenter=device_presenter)
+            if before_card_ready is not None:
+                await before_card_ready()   # every prompt report landed before the end state
+            access_id = str(result.get("access_id") or "")
+            await report({"link_id": card_link_id, "state": "confirmed", "access_id": access_id})
+            # A Card this machine already held is not this link's: a later cancel never disconnects it.
+            fresh = str(result.get("action") or "") != "already_authorized"
+            logger.info("Problem Board resident link confirmed link=%s project=%s fresh=%s", card_link_id,
+                        project_ref, fresh)
+            return {"project_card": {"access_id": access_id if fresh else ""}}
+
+        state = self._resident_links_for(host).start(link, authorize=authorize, report=report,
+                                                     discard=self._resident_link_discard(host))
+        logger.info("Problem Board resident link link=%s project=%s action=%s state=%s", link.link_id,
+                    link.project_ref, link.action, state)
+        return True, f"resident link {link.action}: {state}", ""
+
+    async def _release_resident(self, host: HostRelayConfig, link: Any, report: Any) -> None:
+        """Stop serving ``link.project_ref`` here: leave residents.json (the relay stops serving it on its next
+        cycle) and disconnect this machine's resident Card for it. ``released`` also when nothing served."""
+
+        from . import relay_resident
+
+        loop = asyncio.get_running_loop()
+        try:
+            removed = await loop.run_in_executor(
+                None, lambda: relay_resident.remove_resident(self.config_path, project_ref=link.project_ref))
+            disconnected = False
+            from connection_hub.caller.paths import StatePaths
+            from connection_hub.caller.services import build_caller_services
+
+            paths = (StatePaths(host.connection_hub_state_root) if host.connection_hub_state_root is not None
+                     else StatePaths.default())
+            services = build_caller_services(paths=paths)
+            profile = relay_resident.resident_profile_name(host.host_id, host.profile_scope, link.project_ref)
+            if services.profiles.get(profile) is not None:
+                await services.profile_service.disconnect(profile)
+                disconnected = True
+            logger.warning("Problem Board resident released link=%s project=%s served=%s card_disconnected=%s",
+                           link.link_id, link.project_ref, removed, disconnected)
+            end = {"link_id": link.link_id, "state": "released"}
+        except Exception as exc:  # noqa: BLE001 - the board hears the code; it may ask again
+            code = card_link._safe_code(str(getattr(exc, "code", "") or "work_relay_resident_release_failed"))
+            logger.warning("Problem Board resident release failed link=%s project=%s code=%s", link.link_id,
+                           link.project_ref, code)
+            end = {"link_id": link.link_id, "state": "refused", "code": code}
+        try:
+            await report(end)
+        except Exception as exc:  # noqa: BLE001 - a lost end report leaves the link for the board's expiry
+            logger.warning("Problem Board resident release not reported link=%s code=%s", link.link_id,
+                           getattr(exc, "code", "") or type(exc).__name__)
+
+    def _host_settings_ledger(self, host: HostRelayConfig) -> host_settings.HostSettingsLedger:
+        return host_settings.HostSettingsLedger(Path(host.field_root) / "host-settings.json")
+
+    def _host_settings_notice(self, worker_name: str, request: Any) -> tuple[bool, str, str]:
+        """W1091: take a machine settings request from the board: recorded durably first, then acknowledged.
+
+        Applying and reporting run in the background; a stop or a lost report leaves the record for the next start
+        (or the next delivery of the same request), never a lost request (review P1).
+        """
+
+        try:
+            host = HostRelayConfig.load(self.config_path)
+        except Exception as exc:  # noqa: BLE001 - refused at the control, with its code
+            code = host_settings._safe_code(getattr(exc, "code", "") or "work_relay_host_config_unreadable")
+            return False, "machine settings refused: this machine's config is unreadable", code
+        channel = next((item for item in host.workers if item.worker_name == worker_name), None)
+        if channel is None:
+            return False, "machine settings refused: no channel for this worker here", "work_relay_worker_not_enrolled"
+        ledger = self._host_settings_ledger(host)
+        row = ledger.get(request.request_id)
+        if row is not None and row.get("state") == "reported":
+            return True, "machine settings request already reported", ""
+        if row is None:
+            ledger.admit(request, worker_name)   # durable before the control is acknowledged
+        self._start_host_settings(host, request)
+        return True, "machine settings request taken", ""
+
+    def _start_host_settings(self, host: HostRelayConfig, request: Any) -> None:
+        if request.request_id in self._host_settings_running:
+            return
+        self._host_settings_running.add(request.request_id)
+        task = asyncio.get_running_loop().create_task(self._run_host_settings(host, request))
+        self._host_settings_tasks.add(task)
+
+        def done(finished: asyncio.Task, request_id: str = request.request_id) -> None:
+            self._host_settings_tasks.discard(finished)
+            self._host_settings_running.discard(request_id)
+
+        task.add_done_callback(done)
+
+    async def _run_host_settings(self, host: HostRelayConfig, request: Any) -> None:
+        ledger = self._host_settings_ledger(host)
+        async with self._host_settings_lock:   # one request at a time: revisions apply in order
+            row = ledger.get(request.request_id) or {}
+            if row.get("state") == "reported":
+                return
+            if row.get("state") != "applied":
+                loop = asyncio.get_running_loop()
+                answer = None
+                before = dict(row.get("before") or {}) if row.get("state") == "applying" else None
+                own_id = await loop.run_in_executor(None, host_settings.host_id, self.config_path)
+                # Fences first, on every path (review): another machine's request, or one older than a revision
+                # already applied here, is refused before anything is recorded, reconciled or written.
+                if own_id is None:
+                    answer = host_settings.refused(request, "work_relay_host_config_unreadable")
+                elif own_id != request.host_id:
+                    answer = host_settings.refused(request, "work_relay_host_settings_other_host")
+                elif request.revision <= ledger.last_revision:
+                    answer = host_settings.refused(request, "work_relay_host_settings_stale")
+                elif before is not None:
+                    # A stop may have come between the write and its record: reconcile with the config (review P2).
+                    answer = await loop.run_in_executor(None, host_settings.reconcile, self.config_path, request,
+                                                        before)
+                if answer is None:
+                    if before is None:
+                        before = await loop.run_in_executor(None, host_settings.held, self.config_path)
+                    if before is None:
+                        answer = host_settings.refused(request, "work_relay_host_config_unreadable")
+                    else:
+                        ledger.applying(request, before)   # durable before the write, with what it replaces
+                        # The write itself checks the host and these values under the config lock (review P2).
+                        answer = await loop.run_in_executor(None, host_settings.apply, self.config_path, request,
+                                                            before)
+                ledger.applied(request, answer)   # durable before the report: never applied twice
+                logger.info("Problem Board machine settings request=%s revision=%s state=%s code=%s",
+                            request.request_id, request.revision, answer.get("state"), answer.get("code", ""))
+                if answer.get("state") == "applied":
+                    await self._host_settings_changed(str(answer.get("host_label") or ""),
+                                                      enabled=bool(answer.get("transcribe")))
+            else:
+                answer = dict(row.get("answer") or {})
+        worker_name = str(row.get("worker_name") or "")
+        channel = next((item for item in host.workers if item.worker_name == worker_name), None) or (
+            host.workers[0] if host.workers else None)
+        if channel is None:
+            return
+        for delay in host_settings_report_retry_seconds():
+            if delay:
+                await asyncio.sleep(delay)
+            if await self._report_host_settings(host, channel, request, answer):
+                ledger.reported(request.request_id)
+                return
+        logger.warning("Problem Board machine settings report still pending request=%s; it resumes on the next "
+                       "start", request.request_id)
+
+    async def _resident_direct_call(self, host: HostRelayConfig, channel: Any, action: str, project_ref: str,
+                                    payload: Mapping[str, Any]) -> Any:
+        """W1082 v3: a resident's governed call (register, publish, fail) on the direct HTTPS route, its own Card."""
+
+        from .cli import _coordinate_direct  # lazy: cli imports this module
+
+        return await _coordinate_direct(config=host, channel=channel, action=action, object_ref=project_ref,
+                                        payload=dict(payload))
+
+    def _core_view_direct_call(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
+        """W1068: a console answer's direct HTTPS MCP call, with the Card of the project it answers for."""
+
+        async def call(project_ref: str, action: str, payload: Mapping[str, Any]) -> Any:
+            from .cli import _coordinate_direct  # lazy: cli imports this module
+
+            card = replace(channel, profile=channel.profile_for(project_ref))
+            return await _coordinate_direct(config=host, channel=card, action=action, object_ref=project_ref,
+                                            payload=dict(payload))
+
+        return call
+
+    async def _report_host_settings(self, host: HostRelayConfig, channel: WorkerChannelConfig, request: Any,
+                                    answer: Mapping[str, Any]) -> bool:
+        from .cli import _coordinate_direct  # lazy: cli imports this module
+
+        try:
+            await _coordinate_direct(config=host, channel=channel, action=host_settings.REPORT_ACTION,
+                                     object_ref=request.project_ref, payload=dict(answer))
+        except DomainError as exc:
+            logger.warning("Problem Board machine settings report refused request=%s code=%s",
+                           request.request_id, exc.code)
+            # Only the board's answer that the request is closed on its side ends it (review P1); an admission
+            # refusal (403), a transport loss or anything else keeps it for a resend.
+            return exc.code in host_settings.REPORT_TERMINAL_CODES
+        except Exception:  # noqa: BLE001 - lost: resent with the same answer
+            logger.warning("Problem Board machine settings report failed request=%s", request.request_id,
+                           exc_info=True)
+            return False
+        logger.info("Problem Board machine settings reported request=%s", request.request_id)
+        return True
+
+    def _resume_host_settings_once(self, host: HostRelayConfig) -> None:
+        """After the first channel opens: resume the requests a previous relay left unfinished."""
+
+        if self._host_settings_resumed:
+            return
+        self._host_settings_resumed = True
+        for request, _row in self._host_settings_ledger(host).resumable():
+            self._start_host_settings(host, request)
+
+    async def _host_settings_changed(self, host_label: str, *, enabled: bool = False) -> None:
+        """Publish every connected channel again at once, with the machine's new name and capabilities.
+
+        Switched on while running (review P2): a channel that connected while transcription was off never started
+        preparing, and the transcriber notes each connection once, so it is told about every live connection again.
+        """
+
+        if enabled:
+            self._transcriber_connections.clear()
+        for worker_name, session in list(self._sessions.items()):
+            if session.closing:
+                continue
+            adapter = session.adapter
+            if host_label and adapter.config.host_label != host_label:
+                adapter.config = replace(adapter.config, host_label=host_label)
+            if enabled:
+                self._transcriber_note_connection(worker_name, session)
+            try:
+                await adapter._publish_worker(reconcile_ceiling_seconds=adapter._published_interval)
+            except Exception as exc:  # noqa: BLE001 - the next registration publishes it anyway
+                logger.warning("Problem Board machine settings publish failed worker=%s error=%s",
+                               worker_name, getattr(exc, "code", "") or type(exc).__name__)
+
+    def _sweep_card_links_once(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> None:
+        """After the first open of a channel, report the links a previous relay left waiting as expired, and resume
+        the Card cleanups it left pending (review: a cleanup-only record must be resumed too)."""
+
+        if RESIDENT_LINKS_KEY not in self._card_links_swept:
+            # W1082: resident links a previous relay left waiting, reported through the first channel that opens.
+            self._card_links_swept.add(RESIDENT_LINKS_KEY)
+            resident = self._resident_links_for(host)
+            resident_taken = resident._taken()
+            if resident_taken or resident._pending_cleanups():
+                async def report_resident(payload: Mapping[str, Any]) -> Any:
+                    project_ref = resident_taken.get(str(payload.get("link_id") or ""), "")
+                    return await self._card_link_report(host, channel, project_ref)(payload)
+
+                sweep = asyncio.get_running_loop().create_task(
+                    resident.sweep_after_restart(report_resident, self._resident_link_discard(host)))
+                self._card_link_sweeps.add(sweep)
+                sweep.add_done_callback(self._card_link_sweeps.discard)
+        if channel.worker_name in self._card_links_swept:
+            return
+        self._card_links_swept.add(channel.worker_name)
+        links = self._card_links_for(host, channel.worker_name)
+        taken = links._taken()
+        if not taken and not links._pending_cleanups():
+            return
+
+        async def report_any(payload: Mapping[str, Any]) -> Any:
+            project_ref = taken.get(str(payload.get("link_id") or ""), "")
+            return await self._card_link_report(host, channel, project_ref)(payload)
+
+        task = asyncio.get_running_loop().create_task(
+            links.sweep_after_restart(report_any, self._card_link_discard(channel)))
+        self._card_link_sweeps.add(task)
+        task.add_done_callback(self._card_link_sweeps.discard)
 
     async def _drop_session(self, worker_name: str) -> None:
         session = self._sessions.get(worker_name)
@@ -7434,6 +9190,19 @@ class ProblemBoardRelaySupervisor:
             )
             raise session.close_failure
         session.closing = True
+        # W1116: a background project Card repair for this session is cancelled and joined first, so a slow open
+        # can never register on a stack that is closing (the open closes what it had entered).
+        repair = self.__dict__.get("_project_card_repairs", {}).pop(worker_name, None)
+        if repair is not None and not repair.done() and repair is not asyncio.current_task():
+            repair.cancel()
+            await asyncio.gather(repair, return_exceptions=True)
+        # Review of #1060: a project Card close the repair started is joined, never cut short. The join is
+        # shielded: a cancelled drop (a session mismatch, or the turn wrapper cancelling its body) would
+        # otherwise cancel gather's children, the session-owned closes themselves. They keep running, and a
+        # retried drop joins whatever is still in flight.
+        closes = list(getattr(session, "project_closes", ()) or ())
+        if closes:
+            await asyncio.shield(asyncio.gather(*closes, return_exceptions=True))
         # A drain beside the cycle may be using this session's client. Closing
         # marks the session so no new drain starts; the running one finishes
         # its request and writes the response before the client closes.
@@ -7623,6 +9392,9 @@ class ProblemBoardRelaySupervisor:
         for request in requests:
             request_scope.enter(str(request.get("request_id") or ""))
             relay_started = time.monotonic()
+            # W574: only a fresh send's answer may meet a lose_reply fault.
+            fresh_send = False
+            arguments: Mapping[str, Any] = {}
             governed_action_seconds = 0.0
             outcome = "refused"
             queue_window = _coordinate_queue_window(request)
@@ -7713,13 +9485,40 @@ class ProblemBoardRelaySupervisor:
                 if is_agent_services_action(str(request.get("action") or "")):
                     # W918: the services this Card allows, through Connection Hub's
                     # gateway with this channel's Card; never the board's Data Bus.
-                    agent_services = getattr(session.adapter.client, "agent_services", None)
+                    # W1098: a call naming a further project goes with that project's Card,
+                    # and is refused (work_relay_project_card_unavailable) when it is not open.
+                    card_project = str(request.get("card_project_ref") or "").strip()
+                    try:
+                        card_project = _request_project(request)
+                        services_client = _request_client(session, request)
+                    except DomainError as exc:
+                        logger.warning(
+                            "Problem Board agent services refused worker=%s request_id=%s action=%s "
+                            "project=%s code=%s",
+                            channel.worker_name, str(request.get("request_id") or ""),
+                            str(request.get("action") or ""), card_project or "own", exc.code,
+                        )
+                        raise
+                    agent_services = getattr(services_client, "agent_services", None)
                     if not callable(agent_services):
+                        logger.warning(
+                            "Problem Board agent services refused worker=%s request_id=%s action=%s "
+                            "project=%s code=work_agent_services_unavailable",
+                            channel.worker_name, str(request.get("request_id") or ""),
+                            str(request.get("action") or ""), card_project or "own",
+                        )
                         raise DomainError(
                             "work_agent_services_unavailable",
                             "This relay cannot reach the services the Card allows.",
                             status=503,
+                            details={"project_ref": card_project},
                         )
+                    logger.info(
+                        "Problem Board agent services card worker=%s request_id=%s action=%s card=%s",
+                        channel.worker_name, str(request.get("request_id") or ""),
+                        str(request.get("action") or ""),
+                        card_project if services_client is not session.adapter.client else "own",
+                    )
                     action_started = time.monotonic()
                     try:
                         result = await agent_services(
@@ -7729,7 +9528,7 @@ class ProblemBoardRelaySupervisor:
                         governed_action_seconds = time.monotonic() - action_started
                 else:
                     stable_action = getattr(
-                        session.adapter.client,
+                        _request_client(session, request),
                         "action_with_transport_identity",
                         None,
                     )
@@ -7757,6 +9556,7 @@ class ProblemBoardRelaySupervisor:
                                 **arguments,
                                 transport_request_id=str(request.get("request_id") or ""),
                             )
+                            fresh_send = True
                     finally:
                         governed_action_seconds = time.monotonic() - action_started
                 if not isinstance(result, Mapping):
@@ -7797,15 +9597,20 @@ class ProblemBoardRelaySupervisor:
                     outcome = "refused"
             else:
                 try:
-                    await run_off_loop(
-                        queue.complete, request, result=dict(result), executor=store_executor
+                    dropped = await self._complete_or_lose_reply(
+                        channel, request, arguments, dict(result), queue, store_executor,
+                        fresh_send=fresh_send,
                     )
                 except DomainError as exc:
                     if exc.code == COORDINATE_LEASE_LOST:
                         continue
                     raise
-                counts["completed"] += 1
-                outcome = "completed"
+                if dropped:
+                    counts["deferred"] += 1
+                    outcome = "outcome_unknown_deferred"
+                else:
+                    counts["completed"] += 1
+                    outcome = "completed"
             log_stages(
                 request,
                 outcome=outcome,
@@ -7814,6 +9619,79 @@ class ProblemBoardRelaySupervisor:
                 wait_context=wait_context,
             )
         return counts
+
+    async def _complete_or_lose_reply(
+        self,
+        channel: WorkerChannelConfig,
+        request: Mapping[str, Any],
+        arguments: Mapping[str, Any],
+        result: dict[str, Any],
+        queue: Any,
+        store_executor: Any,
+        *,
+        fresh_send: bool,
+    ) -> bool:
+        """Complete the request with the board's answer, or drop it on a lose_reply fault (W574).
+
+        Returns True when the answer was discarded and the request deferred as
+        an unknown outcome; the next drain settles it by operation.receipt.get,
+        never by a resend. Only a fresh send of a keyed mutation qualifies: a
+        read, a keyless mutation, the receipt read and a receipt-settled answer
+        complete as always.
+
+        Either way this is exactly one store-thread call, as the plain
+        completion was, and a cancellation waits for it (run_off_loop): the
+        fault step adds no await between the answer and its recording. With no
+        fault file the call is the plain completion.
+        """
+
+        action = str(arguments.get("action") or "")
+        payload = arguments.get("payload") if isinstance(arguments.get("payload"), Mapping) else {}
+        eligible = (
+            fresh_send
+            and not operation_is_read(action)
+            and action != RECEIPT_READ_OPERATION
+            and bool(str(payload.get("idempotency_key") or "").strip())
+        )
+        try:
+            armed = eligible and relay_fault_may_be_armed(self.config_path, worker_name=channel.worker_name)
+        except Exception:  # noqa: BLE001 - the board's answer is kept
+            armed = False
+        if not armed:
+            await run_off_loop(queue.complete, request, result=result, executor=store_executor)
+            return False
+        outcome = await run_off_loop(
+            _complete_or_drop_reply,
+            queue,
+            request,
+            result,
+            self.config_path,
+            channel.worker_name,
+            executor=store_executor,
+        )
+        failure = outcome.get("check_error")
+        if failure:
+            logger.warning(
+                "Problem Board relay lose-reply check failed code=work_relay_fault_check_failed "
+                "worker=%s request_id=%s operation=%s error=%s; %s",
+                channel.worker_name,
+                str(request.get("request_id") or ""),
+                action,
+                failure,
+                "the request was already deferred" if outcome["dropped"] else "the board's reply is kept",
+            )
+        if not outcome["dropped"]:
+            return False
+        logger.warning(
+            "Problem Board relay discarded a reply for live acceptance code=%s "
+            "fault_id=%s worker=%s request_id=%s operation=%s",
+            LOSE_REPLY_CODE,
+            str((outcome.get("fault") or {}).get("fault_id") or ""),
+            channel.worker_name,
+            str(request.get("request_id") or ""),
+            action,
+        )
+        return True
 
     async def _retire_channel(
         self,
@@ -8101,6 +9979,9 @@ class ProblemBoardRelaySupervisor:
                     status=503,
                     details={"worker_name": channel.worker_name},
                 )
+        # W1116: a further project's Card that failed to open, or dropped, is retried inside the live session, in
+        # the background: a slow project Card never holds up the agent's own channel.
+        self._schedule_project_card_repair(host, channel, session)
         # A socket the client is reconnecting on its own is given its grace
         # before anything is asked of it. When the grace expires the drain and
         # the poll below fail as they always did, and the cycle records the
@@ -8141,6 +10022,7 @@ class ProblemBoardRelaySupervisor:
                 operation="attendance.reconcile",
             ):
                 result = await session.adapter.poll_attendances_once()
+            self._transcriber_note_connection(channel.worker_name, session)
             if coordinate["claimed"]:
                 result = {**dict(result), "coordinate_requests": coordinate}
             return result
@@ -8173,6 +10055,8 @@ class ProblemBoardRelaySupervisor:
         await self.stop_outbox_server()
         await self.stop_local_state_maintenance()
         await self.stop_loop_lag_sampler()
+        await self._transcriber.close()
+        await self._residents.aclose()
         # W461: turns still running now are counted once as abandoned at
         # shutdown, before their cancellation below, and the final bucket is
         # handed to the writer with one bounded wait.
@@ -8669,6 +10553,79 @@ class ProblemBoardRelaySupervisor:
             # frames holding the loop while a stall is happening (W456).
             self._trace.watchdog.start()
             self._trace.accounting.announce_process_start()
+
+    # --- W1051: the machine's transcriber ------------------------------
+
+    def _transcribe_enabled(self) -> bool:
+        """W1086: this machine's transcription switch from its host config (``pb host configure --transcribe``),
+        re-read only when the file changed. An unreadable config keeps the last value, or the default."""
+
+        try:
+            mtime = Path(self.config_path).stat().st_mtime
+        except OSError:
+            mtime = -1.0
+        cached = self._transcribe_setting
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+        try:
+            enabled = HostRelayConfig.load(self.config_path).transcribe
+        except (OSError, DomainError, ValueError):
+            enabled = cached[1] if cached is not None else TRANSCRIBE_DEFAULT
+        self._transcribe_setting = (mtime, enabled)
+        return enabled
+
+    def _transcriber_client(self, worker_name: str, project_ref: str = "") -> ControlClient | None:
+        """A worker's live client for the transcriber in ``project_ref``: that project's own Card for a further
+        project (W1140: the agent's own Card is refused there), else the agent's own; None while closing,
+        reconnecting, or while the project's own Card is not connected."""
+
+        session = self._sessions.get(worker_name)
+        if session is None or session.closing:
+            return None
+        if project_ref:
+            try:
+                client = session.adapter._project_client(project_ref)
+            except DomainError:
+                return None
+        else:
+            client = session.adapter.client
+        if not getattr(client, "connected", True):
+            return None
+        return client
+
+    def _transcriber_note_connection(self, worker_name: str, session: "_ChannelSession") -> None:
+        """After an attendance poll: on a new connection, let the transcriber check the role and drain."""
+
+        client = session.adapter.client
+        key = (id(client), int(getattr(client, "connection_generation", 0) or 0))
+        if self._transcriber_connections.get(worker_name) == key:
+            return
+        self._transcriber_connections[worker_name] = key
+        cache = getattr(session.adapter, "_attendance_cache", None) or {}
+        items = cache.get("items") if isinstance(cache, Mapping) else None
+        project_refs = sorted({
+            str(item.get("project_ref") or "")
+            for item in (items or [])
+            if isinstance(item, Mapping) and item.get("project_ref")
+        })
+        self._transcriber.connected(worker_name, project_refs, client)
+
+    async def _transcriber_capabilities_changed(self) -> None:
+        """Publish every connected channel again at once, so the board sees the new readiness."""
+
+        for worker_name, session in list(self._sessions.items()):
+            if self._transcriber_client(worker_name) is None:
+                continue
+            try:
+                await session.adapter._publish_worker(
+                    reconcile_ceiling_seconds=session.adapter._published_interval
+                )
+            except Exception as exc:  # the next registration publishes it anyway
+                logger.warning(
+                    "Problem Board transcriber capability publish failed worker=%s error=%s",
+                    worker_name,
+                    getattr(exc, "code", "") or type(exc).__name__,
+                )
 
     async def stop_loop_lag_sampler(self) -> None:
         self._trace.watchdog.stop()
@@ -9463,14 +11420,18 @@ class ProblemBoardRelaySupervisor:
         lock = self._notify_lock(channel.worker_name)
         if lock.locked():
             return None
+        lock_started = time.monotonic()
         try:
             async with lock:
+                lock_seconds = time.monotonic() - lock_started
                 with self._trace.stage(
                     "session.notify",
                     channel=channel.worker_name,
                     operation=operation,
                 ):
-                    return await self._notify_available_input(host, channel)
+                    return await self._notify_available_input(
+                        host, channel, lock_wait=("beside_turn", lock_seconds),
+                    )
         except Exception:  # noqa: BLE001 - a local wake never blocks the cycle
             logger.warning(
                 "Problem Board session wake failed worker=%s", channel.worker_name,
@@ -9510,12 +11471,14 @@ class ProblemBoardRelaySupervisor:
             )
             return outcome
 
+        lock_started = time.monotonic()
         async with self._trace.timed_lock(
             self._notify_lock(channel.worker_name),
             "session.notify_lock_wait",
             channel=channel.worker_name,
             operation="input.available",
         ):
+            lock_seconds = time.monotonic() - lock_started
             # Local mail and the native session wake do not depend on a healthy
             # Data Bus reconciliation. A poisoned outbox or remote operation
             # refusal must not make an already-running coding session deaf.
@@ -9526,7 +11489,9 @@ class ProblemBoardRelaySupervisor:
                     channel=channel.worker_name,
                     operation="input.available",
                 ):
-                    delivery = await self._notify_available_input(host, channel)
+                    delivery = await self._notify_available_input(
+                        host, channel, lock_wait=("normal", lock_seconds),
+                    )
             except Exception as exc:  # noqa: BLE001
                 failure = staged_failure(
                     exc, operation="session.notify", target=channel.worker_name,
@@ -9782,6 +11747,8 @@ class ProblemBoardRelaySupervisor:
             host = await self._load_host_config()
         self._ensure_local_state_maintenance(host.field_root)
         self._ensure_loop_lag_sampler()
+        self._transcriber.start(self._transcriber_client)
+        self._residents.reconcile(host, self.config_path, Path(host.field_root).parent / "core-view" / "residents")
         with self._trace.stage(
             "channels.retire_local",
             operation="terminal_listener.reconcile",
@@ -9986,3 +11953,13 @@ __all__ = [
     "RelayConfig",
     "channel_lifecycle_labels",
 ]
+
+
+
+def host_settings_report_retry_seconds() -> tuple[float, ...]:
+    """In-process attempts to report a machine settings outcome; one still unreported resumes on the next start."""
+
+    return HOST_SETTINGS_REPORT_RETRY_SECONDS
+
+
+HOST_SETTINGS_REPORT_RETRY_SECONDS: tuple[float, ...] = (0.0, 5.0, 30.0)

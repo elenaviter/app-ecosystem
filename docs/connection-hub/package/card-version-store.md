@@ -262,6 +262,26 @@ queue entry and clears it after it retires. A pointer writer reads that one file
 (`issuer_update_preparation_unresolved`, `lifecycle_preparation_unresolved`) instead of listing the
 queues. The queues remain for those flows' own crash recovery until the scope-B follow-up.
 
+## Candidate set custody
+
+For one write group, the Hub stores a bounded file manifest with exact
+original and candidate version links, canonical member digests and a sealed
+root. Card bodies reside in their immutable hidden files. The version-store
+hash binds the saved Card. The logical digests bind the Card, member
+coordinates and ordered effects.
+
+The set ID includes the admitted scope, request ID and deadline. Registration,
+adoption and cleanup take the same set section before the ordered Card
+sections. Registration records planned links before writing versions and
+keeps them across retries. PREPARE records the exact adopting transaction
+before changing markers, then reuses the local linked-intent recorder.
+
+A bounded pass on the existing recovery cron retires never-adopted staging
+after the deadline and a 15-minute grace. Each deletion checks the exact
+hidden owner and link. After a terminal FINISH, the existing durable receipt
+supports replay and adopted set metadata can retire. Published and
+historical Card versions stay in version storage.
+
 ## The Card lock and who may write (option R, with phase-1 guards)
 
 **The Card file-lock root.** It is the Hub bundle's own platform storage root plus `_card_locks`
@@ -418,3 +438,19 @@ reacquired while old code still acts, so durable effects need a resource-enforce
 - **Residual without P.** The Redis lock (R) alone leaves one stall window: a holder paused past the
   lock's TTL can still write once. With P that write is refused by the row; the test
   `test_a_holder_whose_lock_expired_cannot_write_after_another_writer_published` pins it.
+
+
+## Bound Save preview consumption
+
+The explicit [v2 Save preview path](card-save-preview.md) uses the same store
+with an additional lock-local planning callback. It takes the transaction
+fence and the signed member/read fences before fresh planning. A changed
+candidate, policy, catalog, effect blueprint or dependency set refuses before
+any new marker or effect preparation.
+
+Bound markers and immutable version records carry only `stage_evidence:
+{binding_id, request_digest}` beside their existing links. This permits exact
+staged or published replay after preview expiry. Partial staging remains
+uncertain and routes to the existing owner recovery. Bound rollback keeps its
+terminal identity after cleanup, so a delayed retry cannot restart it. The
+v1 rollback and version-read behavior above remain unchanged.

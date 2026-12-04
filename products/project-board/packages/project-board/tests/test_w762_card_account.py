@@ -288,10 +288,13 @@ def test_a_plain_push_from_a_card_managed_clone_is_checked_too(tmp_path, monkeyp
     assert "pushes over HTTPS only" in capsys.readouterr().err and pushed == []
 
 
-def test_a_clone_outside_any_card_route_keeps_its_plain_push(tmp_path, monkeypatch):
+def test_a_clone_outside_any_card_route_no_longer_pushes_over_ssh(tmp_path, monkeypatch, capsys):
+    """W1098: the deploy-key route is gone; a push that is not over HTTPS with the owner's key is refused."""
+
     clone = _clone(tmp_path, origin="git@github.com:example-org/deploy-only.git", helper="")
     pushed: list[list[str]] = []
     monkeypatch.setattr(cli.subprocess, "call", lambda argv, *a, **k: pushed.append(list(argv)) or 0)
     monkeypatch.chdir(clone)
-    assert cli._push_command(SimpleNamespace(git_args=["--", "origin", "main"])) == 0  # noqa: SLF001
-    assert pushed == [["git", "push", "origin", "main"]]
+    assert cli._push_command(SimpleNamespace(git_args=["--", "origin", "main"])) == 2  # noqa: SLF001
+    assert pushed == []
+    assert "pb pushes over HTTPS only" in capsys.readouterr().err

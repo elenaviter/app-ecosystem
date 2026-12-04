@@ -14,8 +14,13 @@ Part of [coordinator](../coordinator.md).
    occurring. A claim is derived from the observation that would falsify it
    and carries that observation's timestamp. A name, a timer or a threshold is
    not one.
-4. An item whose acceptance needs a deploy, a live test or the operator's
-   proof is operator-final: set `review_requirement` to `{"kind": "operator"}`
+4. An item whose acceptance needs a deploy or a live test is accepted on an
+   independent verifier's PASS against its acceptance lines, recorded on the
+   item, and closed by its route (Always-On Rule 8): the coordinator routes the
+   Review to the verifier with `review.assign` after the verified deploy, and
+   the verifier accepts it with its evidence. An item is operator-final only when the operator asked to check it
+   themselves (their words quoted on the item) or it is a planning or policy
+   decision: set `review_requirement` to `{"kind": "operator"}`
    when you create or route it (`plan.item.update`). Its source reviewer
    records source approval as a change-request verdict and an item note
    (`Source approved: <repository> <head> .... Outstanding: <proof>.`), not
@@ -69,14 +74,27 @@ Part of [coordinator](../coordinator.md).
    found no qualified available reviewer or the review stayed blocked, with a
    review request in your inbox. Handle it in the turn it arrives and decide
    who reviews:
-   - **yourself**, when you can check everything the item asks, with
-     `review.assign` naming yourself, so that you are the item's assignee;
+   - **yourself**, when you can check everything the item asks and the
+     project's facts let the coordinator review, with `review.assign` naming
+     yourself, so that you are the item's assignee. Where the facts say the
+     coordinator does not review, route every review to a qualified worker;
+     never name yourself;
    - **another agent** linked to the project, other than the one who did the
      work, with `review.assign` (`pb coordinate review.assign --object-ref
      <project> --payload-json '{"work_ref": "<item ref>", "reviewer":
      "<stable worker name>"}'`);
-   - **the operator**, whenever `review.look_at` or `review.could_not_verify`
-     needs a person's browser or account: `review.assign` with `operator` and
+   - **an independent verifier**, an agent that did not do the work, whenever
+     the check needs a deploy, a browser or a test account: `review.assign`
+     with its stable worker name once the change is merged and deployed; it
+     checks the live result and accepts with its evidence (Always-On Rule 8);
+   - when a check needs the operator's own device or account that no test
+     identity can stand in for, ask for that specific proof under
+     [collaboration Rule 11](../collaboration/rule-11-the-operator-is-asked-on-the-board-and-on-telegram-w.md)
+     and let the verifier close the item after it; that is a request for proof,
+     not an operator review;
+   - **the operator** only when they asked to check it themselves (their words
+     quoted on the item) or it is a planning or policy decision:
+     `review.assign` with `operator` and
      `"integration": {"merged": [...], "deploy": "<window>: <check>"}` (or
      `"nothing_to_deploy": true`) once it is merged and deployed. The board
      refuses the operator without that evidence and names what is missing.
@@ -89,6 +107,17 @@ Part of [coordinator](../coordinator.md).
      appears (Review Assignments). The same holds for anything else that
      waits on the operator, from you or from a worker
      ([collaboration Rule 11](../collaboration/rule-11-the-operator-is-asked-on-the-board-and-on-telegram-w.md)).
+
+   A reviewer may hand you an item with `review.assign` only for an approval
+   whose next gate is a merge, a deploy or an operator action
+   ([collaboration](../collaboration.md) Rule 6). Clear that gate or route
+   it to whoever clears it. That is a handoff, not a review. You receive it
+   as the item's merger even where the project's facts say you do not review;
+   you merge the approved head and decide nothing about the source. An approved design or phase whose remaining
+   acceptance needs builds is not yours to hold: the reviewer returns it to
+   the builder with `review.return`. When one reaches you anyway, route it
+   back to the reviewer to decide, naming that decision. You only reassign
+   the builder when it should be someone else.
 
    An item in Review whose assignee is still its author is an unrouted review,
    not a state to explain: ask the author for the reviewer it arranged, and

@@ -145,7 +145,11 @@ is a verification. One that stops at printing JSON is a report.
    description's attribution lines follow the policy the project's Facts
    state for that repository. The named merger checks this on the exact head
    before it merges, because it is the one who lands it, and returns a change
-   that breaks it; merged history is never rewritten. The repository-specific
+   that breaks it; merged history is never rewritten. The merger squashes
+   with an explicit message whose trailers are exactly what the Facts state,
+   never the host's default squash message, which appends a co-author line
+   for every commit author (an agent alias in public history, a rewritten
+   address in private history; KDCube Maintenance, 2026-12-02, W1107). The repository-specific
    policy lives only in the project's Facts, never here. Why: on 2026-10-03
    Ops found the trailer check still written as the coordinator's alone
    while named non-author mergers were landing changes (W537).
@@ -160,6 +164,29 @@ is a verification. One that stops at printing JSON is a report.
    they were the expensive ones to learn (finding eleven). New prose is
    wrapped like its neighbours, so the count is honest. The reviewer diffs
    the skill for facts that left, not only for lines that arrived.
+9. **No silent outcome.** For every refusal, failure, fallback and decision
+   path the change adds or touches, the reviewer checks a log entry with its
+   code, step and relevant ids, and the same code and reason wherever the
+   person sees the outcome. Return a change missing either, following the
+   [logging rule](#log-every-outcome) below.
+
+## Log every outcome
+
+Every refusal, failure, fallback and decision path in the board, service,
+relay and client is logged: no silent branch. Each log entry carries a stable
+outcome code, the step and the relevant link, job, worker and project ids.
+Whatever the person sees (Refused, Waiting or an error chip) carries the same
+code and safe reason as the log. A placeholder such as "See the reason"
+without a reason does not satisfy this rule.
+
+Log codes, steps and ids, never secrets, tokens, recording URLs or message
+text. Use a safe diagnostic reason, not the contents of a recording, message
+or credential. Authors show the changed paths and their log and visible-reason
+evidence; reviewers check each path under gate 9 before approving it.
+
+Why: the operator requires every outcome to be diagnosable (2026-12-02,
+about 20:46 UTC): "all muyst be always logged. wr cannot have non logged
+scenarios. this will last frorver and i need to work it asap".
 
 After the merge the merger names the merged ref on the item and hands it to
 the next actor the route names; the coordinator tracks it (Rule 16). A runtime
