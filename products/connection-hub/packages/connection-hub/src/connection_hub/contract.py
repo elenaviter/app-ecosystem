@@ -52,6 +52,9 @@ AGENT_CAPABILITY_PUBLISH = "agent_capability.publish"
 # A resident agent's turn asks for the token naming its conversation.
 # Local-only: the runtime presents the signed-in user and the calling app.
 AGENT_CAPABILITY_TURN = "agent_capability.turn"
+# The conversation picker writes this conversation's selection (its slice).
+# Local-only: the runtime presents the signed-in user and the calling app.
+AGENT_CAPABILITY_CONVERSATION = "agent_capability.conversation"
 
 CONNECTION_OPERATIONS = (
     CONNECTION_CATALOG,
@@ -64,12 +67,15 @@ CONNECTION_OPERATIONS = (
     AGENT_CAPABILITY_SYNC,
     AGENT_CAPABILITY_PUBLISH,
     AGENT_CAPABILITY_TURN,
+    AGENT_CAPABILITY_CONVERSATION,
 )
 
 
 # Descriptor provenance is asserted by the host's binding of the calling app;
 # these operations are never exposed over a remote transport.
-LOCAL_ONLY_OPERATIONS = frozenset({AGENT_CAPABILITY_SYNC, AGENT_CAPABILITY_PUBLISH, AGENT_CAPABILITY_TURN})
+LOCAL_ONLY_OPERATIONS = frozenset({
+    AGENT_CAPABILITY_SYNC, AGENT_CAPABILITY_PUBLISH, AGENT_CAPABILITY_TURN, AGENT_CAPABILITY_CONVERSATION,
+})
 
 
 @dataclass(frozen=True)
@@ -339,6 +345,7 @@ __all__ = [
     "AGENT_GRANT_CHECK",
     "AGENT_CAPABILITY_PUBLISH",
     "AGENT_CAPABILITY_TURN",
+    "AGENT_CAPABILITY_CONVERSATION",
     "AGENT_CAPABILITY_SYNC",
     "CONNECTION_OPERATIONS",
     "ConnectionOperationSpec",
