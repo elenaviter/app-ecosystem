@@ -1161,6 +1161,28 @@ def index_refusal(result: Mapping[str, Any]) -> CoreViewError | None:
     return CoreViewError(code, reason, step="index")
 
 
+_REFUSAL_CODE = re.compile(r"^[a-z][a-z0-9_]{2,79}$")
+_REFUSAL_TEXT = re.compile(r"valid result: ([a-z][a-z0-9_]{2,79}): ")
+
+
+def refusal_code(result: Mapping[str, Any]) -> str:
+    """The code of a viewer's tool refusal (``isError``), for the log and the page; ``viewer_refused`` without one.
+
+    The package's refusal names it in ``structuredContent.code``; an older viewer only in its text, as
+    ``Tool could not produce a valid result: <code>: <message>`` (a package failure prints ``code: message``)."""
+
+    structured = result.get("structuredContent") if isinstance(result.get("structuredContent"), Mapping) else {}
+    code = str(structured.get("code") or "")
+    if _REFUSAL_CODE.fullmatch(code):
+        return code
+    for part in result.get("content") or ():
+        if isinstance(part, Mapping):
+            found = _REFUSAL_TEXT.search(str(part.get("text") or ""))
+            if found:
+                return found.group(1)
+    return "viewer_refused"
+
+
 class _Viewer:
     """One warm ``project_viewer``: an initialized MCP stdio session, its config file, and one read at a time."""
 
@@ -1449,6 +1471,13 @@ class ViewerPool:
             log_viewer("refused", refusal.code, project=project, commit=commit, reason="index",
                        viewers=len(self._viewers))
             raise refusal
+        if result.get("isError") is True:
+            # Any other refusal is the viewer's own answer, published unchanged; its code is logged here and named
+            # for the page in ``_meta.refusal_code`` (W1082: the page and the log show the same code).
+            code = refusal_code(result)
+            log_viewer("refused", code, project=project, commit=commit, reason="tool", viewers=len(self._viewers))
+            meta = dict(result["_meta"]) if isinstance(result.get("_meta"), Mapping) else {}
+            return {**dict(result), "_meta": {**meta, "refusal_code": code}}
         return dict(result)
 
 
@@ -1492,7 +1521,7 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 
 __all__ = [
     "CORE_INDEX_CODES", "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS",
-    "FAIL_ACTION", "VIEWERS", "VIEWER_IDLE_SECONDS", "VIEWER_MAX_PER_HOST", "ViewerPool", "index_refusal", "log_viewer",
+    "FAIL_ACTION", "VIEWERS", "VIEWER_IDLE_SECONDS", "VIEWER_MAX_PER_HOST", "ViewerPool", "index_refusal", "log_viewer", "refusal_code",
     "PUBLISH_ACTION", "CoreContext", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
     "context_lock", "context_snapshot", "directory_lock", "core_location", "protect_context", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
     "project_config", "serves_some_core", "tool_arguments", "with_input",
