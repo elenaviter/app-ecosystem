@@ -383,20 +383,41 @@ async def test_worker_device_login_without_card_continuity_is_named_and_touches_
 
 @pytest.mark.asyncio
 async def test_replace_card_applies_the_selected_profile(monkeypatch, tmp_path):
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class _Staged:
+        name: str
+        endpoint: str
+        access_id: str
+        auth_type: str
+
     existing = _profile()
-    replacement = _profile(access_id="access-two")
+    replacement = _Staged("spark1-worker.replacement", "https://runtime.example.test/mcp", "access-two", "oauth")
     oauth = SimpleNamespace(
         authorize=AsyncMock(
             return_value=SimpleNamespace(profile=replacement, probe=_probe())
         )
     )
     profile_service = SimpleNamespace(disconnect=AsyncMock(return_value=None))
-    _install_services(
+    services = _install_services(
         monkeypatch,
         tmp_path,
         existing=existing,
         oauth=oauth,
         profile_service=profile_service,
+    )
+    staged: dict = {}
+
+    async def authorize_staged(**_kwargs):
+        staged[replacement.name] = replacement
+        return SimpleNamespace(profile=replacement, probe=_probe())
+
+    oauth.authorize.side_effect = authorize_staged
+    services.profiles = SimpleNamespace(
+        get=lambda name: staged.get(name) if name.endswith(".replacement") else existing,
+        remove=lambda name: staged.pop(name),
+        add=lambda profile: staged.__setitem__(profile.name, profile),
     )
 
     response = await authorization.authorize_worker_profile(
@@ -406,7 +427,9 @@ async def test_replace_card_applies_the_selected_profile(monkeypatch, tmp_path):
         coordinator=True,
     )
 
-    profile_service.disconnect.assert_awaited_once_with("spark1-worker")
+    # W1140: the replacement is authorized under its staging name first, then the old Card is ended.
+    assert oauth.authorize.await_args.kwargs["name"] == "spark1-worker.replacement"
+    profile_service.disconnect.assert_awaited_once_with("spark1-worker", force=True)
     assert (
         oauth.authorize.await_args.kwargs["scope"]
         == authorization.COORDINATOR_AUTHORIZATION_PROFILE_SCOPE

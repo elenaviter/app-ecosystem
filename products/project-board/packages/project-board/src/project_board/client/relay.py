@@ -6949,6 +6949,28 @@ def _transport_retained(session: Any) -> bool:
     )
 
 
+_STOP_CODE = re.compile(r"[^a-z0-9_.:-]+")
+
+# W1140: the Data Bus gateway's own verdict that a Card is not active. On 4 Dec 2026 the gateway answered
+# ``delegated_card_expired`` for a Card Connection Hub never expired; parking the channel for thirty minutes then
+# looked permanent, and the person's --replace-card broke the Card. The relay checks again once a minute with the
+# same Card, and a channel the gateway accepts again is active without a new authorization.
+GATEWAY_CARD_STATUS_CODES = frozenset({"delegated_card_expired", "delegated_card_not_active"})
+CARD_STATUS_RECHECK_SECONDS = 60.0
+
+
+def _card_status_recheck(code: str, credential: bool) -> float | None:
+    """The short recheck for the gateway's own "Card not active" (W1140); None keeps the refusal's own pacing."""
+
+    return CARD_STATUS_RECHECK_SECONDS if code in GATEWAY_CARD_STATUS_CODES and not credential else None
+
+
+def _stop_code(value: Any) -> str:
+    """A cause as a log-safe code: lower case, at most 96 characters, never free text."""
+
+    return _STOP_CODE.sub("_", str(value or "").strip().lower())[:96].strip("_")
+
+
 class ProblemBoardRelaySupervisor:
     """One machine process multiplexing independently authorized workers."""
 
@@ -8925,7 +8947,16 @@ class ProblemBoardRelaySupervisor:
         self._card_link_sweeps.add(task)
         task.add_done_callback(self._card_link_sweeps.discard)
 
-    async def _drop_session(self, worker_name: str) -> None:
+    async def _drop_session(self, worker_name: str, *, reason: str = "", detail: str = "") -> None:
+        """Stop this worker's channel session; every stop logs why (W1140).
+
+        ``reason`` names the caller's cause as a code and ``detail`` the code underneath it (a failure code, the
+        channel's configured state). The operator, 2 Dec 2026: "all muyst be always logged. wr cannot have non
+        logged scenarios." A caller that names no reason is logged as ``unnamed``; a test keeps every relay caller
+        naming one.
+        """
+        cause = _stop_code(reason) or "unnamed"
+        under = _stop_code(detail) or "-"
         session = self._sessions.get(worker_name)
         if session is None:
             return
@@ -8933,11 +8964,13 @@ class ProblemBoardRelaySupervisor:
             logger.error(
                 "Problem Board relay channel lifecycle event=stop_blocked "
                 "worker_name=%s channel_identity=%s replacement_epoch=%d "
-                "error_code=%s",
+                "error_code=%s reason=%s detail=%s",
                 session.worker_name,
                 session.channel_identity,
                 session.replacement_epoch,
                 self._failure_code(session.close_failure),
+                cause,
+                under,
             )
             raise session.close_failure
         session.closing = True
@@ -8971,20 +9004,24 @@ class ProblemBoardRelaySupervisor:
             await asyncio.gather(*side_drains, return_exceptions=True)
         logger.info(
             "Problem Board relay channel lifecycle event=stopping worker_name=%s "
-            "channel_identity=%s replacement_epoch=%d",
+            "channel_identity=%s replacement_epoch=%d reason=%s detail=%s",
             session.worker_name,
             session.channel_identity,
             session.replacement_epoch,
+            cause,
+            under,
         )
         try:
             await session.aclose()
         except Exception as exc:
             logger.error(
                 "Problem Board relay channel lifecycle event=stop_failed "
-                "worker_name=%s channel_identity=%s replacement_epoch=%d",
+                "worker_name=%s channel_identity=%s replacement_epoch=%d reason=%s detail=%s",
                 session.worker_name,
                 session.channel_identity,
                 session.replacement_epoch,
+                cause,
+                under,
                 exc_info=True,
             )
             session.close_failure = DomainError(
@@ -9457,7 +9494,7 @@ class ProblemBoardRelaySupervisor:
         # Bus client has stopped do local state and relay configuration exclude
         # this worker. If close cannot be proved, _drop_session fails closed
         # and this channel remains visible for process-level recovery.
-        await self._drop_session(channel.worker_name)
+        await self._drop_session(channel.worker_name, reason="worker_retired", detail=reason)
         identity = WorkerSessionIdentity.create(
             channel.runtime_kind, channel.runtime_session_id
         )
@@ -9520,7 +9557,7 @@ class ProblemBoardRelaySupervisor:
             if not reason:
                 continue
 
-            await self._drop_session(channel.worker_name)
+            await self._drop_session(channel.worker_name, reason="listener_ended", detail=reason)
 
             # A user can explicitly resume while an old cycle is closing. Do
             # not disable that new listener: its next cycle must be allowed to
@@ -9660,7 +9697,7 @@ class ProblemBoardRelaySupervisor:
             worker_name=channel.worker_name,
         )
         if injected is not None:
-            await self._drop_session(channel.worker_name)
+            await self._drop_session(channel.worker_name, reason="relay_fault_injected")
             raise DomainError(
                 str(injected["code"]),
                 "A host operator injected one relay channel-open failure for live acceptance.",
@@ -9682,7 +9719,7 @@ class ProblemBoardRelaySupervisor:
             host, channel, session, require_card=False,
             card=await self._channel_off_loop(channel, self._card_fingerprint, host, channel),
         ):
-            await self._drop_session(channel.worker_name)
+            await self._drop_session(channel.worker_name, reason="channel_binding_changed")
             session = None
         if session is None:
             # The Card can be replaced while the connector opens. The new
@@ -9720,7 +9757,7 @@ class ProblemBoardRelaySupervisor:
                     session.channel_identity,
                     session.replacement_epoch,
                 )
-                await self._drop_session(channel.worker_name)
+                await self._drop_session(channel.worker_name, reason="card_replaced_during_open")
                 session = None
             if session is None:
                 raise DomainError(
@@ -9788,7 +9825,11 @@ class ProblemBoardRelaySupervisor:
                 and self._still_bound(host, channel, session)
             )
             if not keep_uncertain_session:
-                await self._drop_session(channel.worker_name)
+                await self._drop_session(
+                    channel.worker_name,
+                    reason="turn_cancelled" if isinstance(exc, asyncio.CancelledError) else "turn_failed",
+                    detail=self._failure_code(exc) if isinstance(exc, Exception) else type(exc).__name__,
+                )
             if isinstance(exc, Exception):
                 failure = staged_failure(
                     exc, operation="attendance.poll", target=channel.worker_name,
@@ -9823,7 +9864,7 @@ class ProblemBoardRelaySupervisor:
         self._mail_scan_executors.shutdown()
         self._local_work_scanner.close()
         for worker_name in list(self._sessions):
-            await self._drop_session(worker_name)
+            await self._drop_session(worker_name, reason="relay_shutdown")
 
     def _listener_reconciliation_signature(
         self, worker_path: Path
@@ -10944,7 +10985,7 @@ class ProblemBoardRelaySupervisor:
                 channel.worker_name,
                 self.CHANNEL_TURN_CLEANUP_SECONDS,
             )
-        await self._bounded_drop_session(channel.worker_name)
+        await self._bounded_drop_session(channel.worker_name, reason="turn_deadline")
         elapsed = time.monotonic() - started
         failure = RelayStageError(
             "work_relay_channel_turn_deadline_exceeded",
@@ -10963,8 +11004,8 @@ class ProblemBoardRelaySupervisor:
         self._log_slow_turn(channel, failure, elapsed)
         return outcome
 
-    async def _bounded_drop_session(self, worker_name: str) -> None:
-        drop = asyncio.ensure_future(self._drop_session(worker_name))
+    async def _bounded_drop_session(self, worker_name: str, *, reason: str) -> None:
+        drop = asyncio.ensure_future(self._drop_session(worker_name, reason=reason))
         done, _ = await asyncio.wait(
             {drop}, timeout=self.CHANNEL_TURN_CLEANUP_SECONDS
         )
@@ -11263,13 +11304,34 @@ class ProblemBoardRelaySupervisor:
         if isinstance(result, BaseException):
             observation = self._authorization_failure_observation(result)
             if observation["terminal_channel"]:
+                failure_code = self._failure_code(result)
+                refused_credential = credential_refused(result)
+                hub_error = connection_hub_failure_code(result)
+                # W1140: the gateway's "not active" is checked again soon with the same Card; only a credential
+                # the Hub itself refused, or a Card it revoked, waits for a new authorization.
+                recheck = _card_status_recheck(failure_code, refused_credential)
                 pacing.record_pending_refusal(
                     channel.worker_name,
                     fingerprint=self._profile_fingerprint(host, channel),
                     permanent=True,
-                    reason=self._failure_code(result),
-                    credential=credential_refused(result),
-                    connection_hub_error=connection_hub_failure_code(result),
+                    reason=failure_code,
+                    credential=refused_credential,
+                    connection_hub_error=hub_error,
+                    retry_after_seconds=recheck,
+                )
+                logger.warning(
+                    "Problem Board relay channel authorization event=parked worker_name=%s "
+                    "state=pending_authorization cause=%s observed=%s action=%s status=%s "
+                    "connection_hub_error=%s credential_refused=%s retry=%s",
+                    channel.worker_name,
+                    _stop_code(failure_code) or "unnamed",
+                    observation.get("state") or "-",
+                    observation.get("action") or "-",
+                    observation.get("status") or "-",
+                    hub_error or "-",
+                    str(bool(refused_credential)).lower(),
+                    "card_status_recheck_60s" if recheck is not None
+                    else "after_authorize" if refused_credential else "capped_30m",
                 )
                 identity = WorkerSessionIdentity.create(
                     channel.runtime_kind, channel.runtime_session_id
@@ -11392,13 +11454,29 @@ class ProblemBoardRelaySupervisor:
             pacing.observe(result)
             # A runtime that is not there refused nothing: never permanent.
             permanent = not self._is_retryable(result) and not is_runtime_unavailable(result)
+            refused_credential = permanent and credential_refused(result)
             pacing.record_pending_refusal(
                 channel.worker_name,
                 fingerprint=fingerprint,
                 permanent=permanent,
                 reason=self._failure_code(result),
-                credential=permanent and credential_refused(result),
+                credential=refused_credential,
                 connection_hub_error=connection_hub_failure_code(result),
+                retry_after_seconds=_card_status_recheck(self._failure_code(result), refused_credential),
+            )
+            # W1140: a pending channel's refused attempt is logged with its cause like every other one.
+            logger.warning(
+                "Problem Board relay channel authorization event=still_pending worker_name=%s cause=%s "
+                "error_type=%s permanent=%s credential_refused=%s retry=%s",
+                channel.worker_name,
+                _stop_code(self._failure_code(result)) or "unnamed",
+                failure_type(result),
+                str(permanent).lower(),
+                str(bool(refused_credential)).lower(),
+                "card_status_recheck_60s"
+                if _card_status_recheck(self._failure_code(result), refused_credential) is not None
+                else "after_authorize" if refused_credential else "capped_30m" if permanent else "backoff",
+                exc_info=not isinstance(result, DomainError),
             )
             if not permanent:
                 self._record_channel_failure(pacing, channel.worker_name, result)
@@ -11433,11 +11511,16 @@ class ProblemBoardRelaySupervisor:
                 state="active",
                 expected_state="pending_authorization",
             )
-        except DomainError:
-            await self._drop_session(channel.worker_name)
+        except DomainError as exc:
+            await self._drop_session(channel.worker_name, reason="activation_refused", detail=exc.code)
             raise
         row = dict(result)
         row["authorization_transition"] = "activated"
+        logger.info(
+            "Problem Board relay channel authorization event=activated worker_name=%s recovered_from=%s",
+            channel.worker_name,
+            _stop_code(pacing.pending_reason(channel.worker_name)) or "-",
+        )
         pacing.record_success(channel.worker_name)
         await self._record_relay_channel_recovered(host, channel)
         with self._trace.stage(
@@ -11512,6 +11595,7 @@ class ProblemBoardRelaySupervisor:
         for worker_name in list(self._beside_notifies):
             if worker_name not in active_names:
                 await self._cancel_notify_beside_turn(worker_name)
+        configured_states = {worker.worker_name: worker.state for worker in host.workers}
         for worker_name in list(self._sessions):
             if worker_name not in active_names:
                 with self._trace.stage(
@@ -11519,7 +11603,11 @@ class ProblemBoardRelaySupervisor:
                     channel=worker_name,
                     operation="inactive_session.close",
                 ):
-                    await self._drop_session(worker_name)
+                    await self._drop_session(
+                        worker_name,
+                        reason="channel_inactive",
+                        detail=configured_states.get(worker_name) or "not_configured",
+                    )
         with self._trace.stage(
             "native_queue.reconcile",
             operation="session_queue.preflight",
