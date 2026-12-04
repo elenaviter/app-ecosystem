@@ -65,13 +65,14 @@ change before it, into the host's managed backup folder, never an agent's
 scratch folder, and keeps only the newest once the window's ALL CLEAR is
 verified.
 
-The window holds one lock across the whole of it, a recovery included: when a
-window turns into a recovery it keeps that lock until the runtime answers
-again, because a host watch that restarts the container engine outside any
-window could otherwise restart it in the middle of the recovery. The backup
-runs under a time limit (for example `timeout 240`) and before the checkout,
-so a dump that hangs stops the window with the runtime still at its last
-deployment point.
+When the host keeps a window lock (the project's host page or environment
+file names it, its path and its line format), the window holds it across the
+whole of it, a recovery included, until the runtime answers again: a host
+watch that starts the stack or restarts the container engine outside any
+window could otherwise act in the middle of the recovery. The backup runs
+under a time limit (for example `timeout 240`, or the host's equivalent) and
+before the checkout, so a dump that hangs stops the window with the runtime
+still at its last deployment point.
 
 1. **Name the file.** `pb worker backup --project-ref <project> --new --dump-format plain-sql-gzip`
    prints where to write it: `<backup root>/<project id>/pb-backup-<UTC time>.sql.gz`,
