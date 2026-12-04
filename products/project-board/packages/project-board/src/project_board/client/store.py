@@ -10459,7 +10459,10 @@ class SharedFieldStore:
             )
             return True
 
-    PROJECT_FILE_PURPOSES = ("instructions", "facts", "environment")
+    # The board decides which purposes exist (it refuses any other on project.set_files); this store keeps
+    # whatever well-formed purpose the board lists, each at most once, so a purpose added on the board (the
+    # direction, 4 Dec 2026) reaches pb worker context without a client change. A list here once dropped it.
+    PROJECT_FILE_PURPOSE_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 
     def sync_project_files(
         self,
@@ -10474,8 +10477,9 @@ class SharedFieldStore:
         """Keep where the project's files are, as the board last listed them (W370).
 
         Operator, 2026-09-27: the files live in the project's repositories;
-        the card lists each as a repository alias and a path, three of them
-        with a purpose (instructions, facts, environment). The list is kept
+        the card lists each as a repository alias and a path, some of them
+        with a purpose (direction, instructions, facts, environment: the board
+        names them, each at most once). The list is kept
         by its revision, like the repositories; this worker's permission to
         edit them (``project.files.edit`` on its Card) is kept beside it and
         follows every answer.
@@ -10497,7 +10501,7 @@ class SharedFieldStore:
             if not alias or not relative or relative.startswith("/") or ".." in parts:
                 continue
             purpose = str(raw.get("purpose") or "").strip()
-            if purpose not in self.PROJECT_FILE_PURPOSES or purpose in purposes:
+            if not self.PROJECT_FILE_PURPOSE_PATTERN.fullmatch(purpose) or purpose in purposes:
                 purpose = ""
             if purpose:
                 purposes.add(purpose)
