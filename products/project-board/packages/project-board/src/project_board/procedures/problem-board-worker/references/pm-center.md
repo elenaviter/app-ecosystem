@@ -40,8 +40,9 @@ decides this. As of 4 December 2026:
   each agent's relay today and move there next), a resident on a
   host with its own Card. The first host serves until a knowledge keeper is
   assigned, then the keeper's host. Which machine serves is a PM Center setting
-  a project admin changes in the Project dialog (being built, W1082); a switch
-  to let another machine take over while it is off comes next. An agent is
+  a project admin changes in the Project dialog, under PM Center (Set up or
+  Change, with the approval in the same view); a switch to let another machine
+  take over while it is off comes next. An agent is
   never a fallback for reads. With no serving machine, the read is refused in
   one sentence that says where to choose one.
 - **The serving machine serves committed upstream only** and keeps its clone in
