@@ -208,6 +208,30 @@ attends. The relay refuses such a link before asking for consent
 the machine. An earlier link that the board cancelled is different: its
 project is not attended, so a new link still takes a fresh consent.
 
+**The machine never forgets a further project's Card silently.** The agent's
+machine records which Card serves each further project in its relay
+configuration, a file every agent on the machine shares.
+- Re-enrolling a session (`pb worker listen`, an authorization) keeps those
+  records.
+- A write by a `pb` of another release keeps the fields it does not know.
+- Every change to a record is one warning line in the relay log, with the
+  agent, the project, the profile and the reason (`recorded`, `replaced`,
+  `removed`, `forgotten_after_attendance`, `re-recorded`).
+
+**A lost record repairs itself.** When the board shows the agent attending a
+further project that the machine has no record for, the relay looks for that
+project's own profile in Connection Hub. If the profile is there with its
+Card, the relay records it again and reopens the project's session. That
+takes no person and no new consent. Only when the profile itself is gone does
+the owner re-link the agent to that project.
+
+**A card link that ends early never revokes a Card the agent already held.**
+A link that ended before its Card was confirmed knows no access id of its own.
+It then disconnects the project's profile only when Connection Hub created
+that profile after the link began. An older profile, or a link recorded
+before this check existed, is kept. A Card nobody uses can be removed later;
+a bound Card that was revoked cannot be brought back.
+
 ## An agent comes back with a new Card
 
 An agent that already attends a project can come back with a **new Card**:

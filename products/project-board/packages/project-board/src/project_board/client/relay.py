@@ -8298,11 +8298,23 @@ class ProblemBoardRelaySupervisor:
                 [ref for ref in profiles if ref not in clients or project_card_state(clients[ref]) != "up"])
 
     def _observe_project_attendance(self, channel: WorkerChannelConfig, attending: Sequence[str]) -> list[str]:
-        """Forget the profile of a further project the agent left (W1060 R1); the session then reopens."""
+        """Follow the board's attendance for this agent's further projects; the session then reopens.
 
-        if not channel.project_profiles:
-            return []
+        W1140: first re-record any attended further project whose mapping this host lost while Connection Hub
+        still holds its Card (no person, no consent); then forget a project the agent left (W1060 R1).
+        """
+
         identity = WorkerSessionIdentity.create(channel.runtime_kind, channel.runtime_session_id)
+        try:
+            from .authorization import recover_project_profiles
+
+            recovered = recover_project_profiles(self.config_path, identity=identity, attending=attending)
+        except Exception as exc:  # noqa: BLE001 - a repair that cannot run now is tried at the next read
+            logger.warning("Problem Board project profile repair failed worker=%s error=%s", channel.worker_name,
+                           type(exc).__name__)
+            recovered = []
+        if not channel.project_profiles and not recovered:
+            return []
         left = observe_worker_project_attendance(self.config_path, identity=identity, attending=attending)
         for project_ref in left:
             logger.info(
@@ -8580,10 +8592,9 @@ class ProblemBoardRelaySupervisor:
                 project_clients=project_clients,
                 project_profiles=dict(channel.project_profiles),
                 own_profile=channel.profile,
+                # W1140: always observed, so a lost further-project mapping is re-recorded from Connection Hub.
                 project_attendance=(
-                    (lambda attending, channel=channel: self._observe_project_attendance(channel, attending))
-                    if channel.project_profiles
-                    else None
+                    lambda attending, channel=channel: self._observe_project_attendance(channel, attending)
                 ),
                 transcription_notice=self._transcriber.notice,
                 card_link_notice=self._card_link_notice,
@@ -8732,11 +8743,11 @@ class ProblemBoardRelaySupervisor:
     def _card_link_discard(self, channel: WorkerChannelConfig):
         """End the pending project Card a link took (review P1): its channel record and its Connection Hub profile."""
 
-        async def discard(project_ref: str, access_id: str = "") -> Any:
+        async def discard(project_ref: str, access_id: str = "", since: str = "") -> Any:
             from .authorization import discard_project_card
 
             return await discard_project_card(self.config_path, profile_name=channel.profile, project_ref=project_ref,
-                                              access_id=access_id)
+                                              access_id=access_id, since=since)
 
         return discard
 

@@ -56,7 +56,7 @@ MAX_USER_CODE = 32
 
 Report = Callable[[Mapping[str, Any]], Awaitable[Any]]
 Authorize = Callable[..., Awaitable[Any]]  # authorize(project_ref=..., device_presenter=...)
-Discard = Callable[..., Awaitable[Any]]    # discard(project_ref, access_id=""): end this link's project Card
+Discard = Callable[..., Awaitable[Any]]    # discard(project_ref, access_id="", since=""): end this link's project Card
 
 
 @dataclass(frozen=True)
@@ -207,8 +207,11 @@ class CardLinks:
         for delay in CLEANUP_RETRY_SECONDS:
             if delay:
                 await asyncio.sleep(delay)
+            # W1140: a cleanup without an access id is fenced on when this link began; a record from before that
+            # field existed has none, and its cleanup then ends nothing (a Card it cannot prove is its own is kept).
+            since = str(self._records().get(link_id, {}).get("started_at") or "")
             try:
-                await discard(project_ref, access_id=access_id)
+                await discard(project_ref, access_id=access_id, since=since)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - a temporary Hub or store error: try again
@@ -275,7 +278,9 @@ class CardLinks:
         for other_id, task in list(self.tasks.items()):
             if task in previous and not task.done() and records.get(other_id, {}).get("state") == "running":
                 task.cancel()
-        self._set(link.link_id, project_ref=link.project_ref, state="running", confirmed=False)
+        # W1140: when the link began, so a cleanup without an access id ends only a Card written since then.
+        self._set(link.link_id, project_ref=link.project_ref, state="running", confirmed=False,
+                  started_at=self._clock().isoformat(timespec="seconds").replace("+00:00", "Z"))
         self._register(link.link_id, link.project_ref, asyncio.get_running_loop().create_task(
             self._run(link, authorize=authorize, report=report, discard=discard, after=previous)), discard)
         return "started"
