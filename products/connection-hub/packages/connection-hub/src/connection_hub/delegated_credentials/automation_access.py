@@ -6875,6 +6875,57 @@ class AutomationAccessService:
             result = {**result, "changed": True, "added": added}
         return result
 
+    def _without_removed_claims(
+        self,
+        held_grants: Mapping[str, Any],
+        removed: Mapping[str, Any],
+        remaining_named: Any,
+        selected_grants: Mapping[str, Any] | None,
+        *,
+        config: Any = None,
+    ) -> dict[str, list[str]]:
+        """The held claims without those an explicitly removed choice needed.
+
+        ``removed`` names the owner's removed choices (resource -> namespace ->
+        operations). A claim one of them needs (by the catalog's operation to
+        claim mapping, as in ``_keep_outside_control_choices``) is dropped,
+        unless a remaining choice needs it or the Save selects it. When the
+        mapping cannot account for a removed or a remaining operation, or the
+        remaining choices are unknown, nothing is dropped for that resource:
+        the same fallback as keeping every held claim.
+        """
+        from connection_hub.delegated_credentials.agent_capability_sync import _named_operation_grants
+        out = {resource: list(_as_list(values)) for resource, values in (held_grants or {}).items()}
+        if not isinstance(remaining_named, Mapping):
+            return out
+        for resource, namespaces in removed.items():
+            if resource not in out or not isinstance(namespaces, Mapping):
+                continue
+            cfg = self._configured_resource(resource, config=config) if config is not None else None
+            policies = getattr(cfg, "named_services", None) if cfg is not None else None
+            if not isinstance(policies, Mapping):
+                continue
+
+            def claims_of(choices: Mapping[str, Any]) -> set[str] | None:
+                claims: set[str] = set()
+                for namespace, operations in choices.items():
+                    by_operation = _named_operation_grants(policies, namespace)
+                    for operation in _as_list(operations):
+                        if operation not in by_operation:
+                            return None
+                        claims.update(by_operation[operation])
+                return claims
+
+            dropped = claims_of(namespaces)
+            remaining = remaining_named.get(resource)
+            still_needed = claims_of(remaining) if isinstance(remaining, Mapping) else set()
+            if not dropped or still_needed is None:
+                continue
+            dropped -= still_needed
+            dropped -= set(_as_list((selected_grants or {}).get(resource, ())))
+            out[resource] = [claim for claim in out[resource] if claim not in dropped]
+        return out
+
     async def _keep_outside_control_choices(
         self,
         existing: AutomationAccessRecord,
@@ -7492,9 +7543,16 @@ class AutomationAccessService:
                                                               new_named.get(resource, {}).get(namespace, ()))
                                    for namespace in set(kept_named.get(resource, {})) | set(new_named.get(resource, {}))}
                         for resource in set(kept_named) | set(new_named)}
+                # The claims of a removed choice leave with it, unless a remaining choice
+                # needs them or the Save selects them; otherwise the union below would put
+                # them back.
+                held_grants = (self._without_removed_claims(existing.resource_grants, removed_outside_control,
+                                                            named_union, selected_resource_grants,
+                                                            config=catalog_config)
+                               if isinstance(removed_outside_control, Mapping) else existing.resource_grants)
                 kept = await self._resolve_card_authority(
                     user=user, existing=existing, active=active,
-                    resource_grants=_ordered_union(existing.resource_grants, selected_resource_grants),
+                    resource_grants=_ordered_union(held_grants, selected_resource_grants),
                     resource_operations=_ordered_union(existing.resource_operations,
                                                        selected_resource_operations or {}),
                     operations=selected_operations, named_service_operations=named_union,

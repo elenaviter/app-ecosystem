@@ -631,6 +631,9 @@ async def test_an_owners_plain_save_removes_an_outside_choice_from_the_grants_to
     assert saved["ok"], saved
     after = await _current(store, resident)
     assert set(after.named_service_operations.operations[NAMED_RESOURCE]["slack"]) == {READ}
+    # the removed choice's own claim leaves with it; the claims a remaining choice needs stay
+    assert "slack:post" not in after.resource_grants[NAMED_RESOURCE]
+    assert {"named_services:use", "slack:read"} <= set(after.resource_grants[NAMED_RESOURCE])
 
 
 @pytest.mark.asyncio
