@@ -10,7 +10,7 @@ case of new project even NONE" and "the folders must be aliases".
 
 So ``pb worker context`` writes one managed block into the workspace's
 AGENTS.md from the project's files list, and only the files present in this
-agent's clones: the instructions, facts and environment files (an ``@``
+agent's clones: the direction, instructions, facts and environment files (an ``@``
 import for Claude, a path to read for Codex) and the further files with their
 descriptions (read when the description fits). A Claude Code workspace also
 gets a CLAUDE.md whose managed block imports AGENTS.md. Nothing is written at
@@ -39,7 +39,11 @@ _BLOCK_BODY = re.compile(r"<!-- problem-board:begin (?P<marker>[^>]*)-->\n(?P<bo
 # W779's block (the pb rules, "rev=") and its single instructions link are retired by W802.
 LEGACY_LINK = Path(".problem-board") / "project-instructions.md"
 CLAUDE_RUNTIMES = frozenset({"claude-code"})
-PURPOSES = (("instructions", "Instructions"), ("facts", "Facts"), ("environment", "Environment"))
+# The project's direction (the operator's words on its goal and how the product must feel) is imported first, before
+# the instructions (operator, 4 Dec 2026).
+PURPOSES = (("direction", "Direction"), ("instructions", "Instructions"), ("facts", "Facts"),
+            ("environment", "Environment"))
+_KNOWN_PURPOSES = frozenset(purpose for purpose, _label in PURPOSES)
 
 
 def _present(files: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -65,7 +69,8 @@ def render_body(files: Iterable[Mapping[str, Any]], runtime_kind: str) -> str:
         local = f"{row['alias']}/{row['path']}"
         lines += ["", f"## {label}: `{local}`"]
         lines.append(f"@{local}" if claude else f"Read `{local}` at the start of every session.")
-    further = [item for item in present if not item.get("purpose")]
+    # A purpose this client does not know yet (a newer board) is still read, as a further file, never dropped.
+    further = [item for item in present if item.get("purpose") not in _KNOWN_PURPOSES]
     if further:
         lines += ["", "## Further files (read one when its description fits the task)"]
         for row in further:

@@ -240,9 +240,13 @@ project is told where they are, reads them in its own clone, and follows them
 card lists each as a repository alias and a path, and the board keeps no copy.
 
 When an agent starts or joins the project, `pb worker context` gives it the
-three purpose files, each with its path in this agent's clone and whether it
-is there, and the list of further files with their one-line descriptions:
+purpose files, each with its path in this agent's clone and whether it is
+there, and the list of further files with their one-line descriptions:
 
+- `project_direction_ref`, `local_project_direction`,
+  `project_direction_state`: **Direction**, where the project is going and how
+  its product must feel, in the words of the people who steer it. Read it
+  first, before the instructions; the managed AGENTS.md block imports it first.
 - `project_instructions_ref`, `local_project_instructions`,
   `project_instructions_state`: **Instructions**, what the project is, its
   rules and conventions, how work is done there.

@@ -508,10 +508,12 @@ lists where each one is: a repository from the card and a path, with an
 optional one-line description. As many as the person provides.
 
 When an agent starts or joins the project, `pb worker context` gives it the
-three purpose files (each with its path in this agent's clone and whether it is
+purpose files (each with its path in this agent's clone and whether it is
 there) and the list of further files with their one-line descriptions. The
-agent reads them first, before any work:
+agent reads them first, before any work, the direction first of all:
 
+- **Direction:** where the project is going and how its product must feel, in
+  the words of the people who steer it.
 - **Instructions:** what the project is, its rules and conventions, how work is
   done there.
 - **Facts:** the decisions and rulings in force now.
@@ -522,8 +524,8 @@ The descriptions are a table of contents, not a reading list.
 
 **The workspace's own instruction file.** `pb worker context` also writes one
 managed block into the agent's workspace (`<root>/<alias>`, the folder named
-after the agent's alias) from the same list: the Instructions, Facts and
-Environment files and the further files with their descriptions, each only
+after the agent's alias) from the same list: the Direction, Instructions,
+Facts and Environment files (Direction first) and the further files with their descriptions, each only
 when it is present in this agent's clones. The block goes into `AGENTS.md`:
 the purpose files as `@` imports for a Claude Code agent, as paths to read for
 Codex. A Claude Code workspace also gets a `CLAUDE.md` whose block imports

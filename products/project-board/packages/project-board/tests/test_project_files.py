@@ -124,11 +124,29 @@ def test_context_lists_each_file_in_this_agents_clone_and_the_purposes_decide_th
     assert context["project_goal"] == "Onboard agents."
 
 
+def test_the_direction_purpose_has_its_own_refs_and_an_unknown_purpose_stays_a_further_file(tmp_path):
+    from project_board.client.project_files import files_context
+
+    workspace = tmp_path / "ws"
+    (workspace / "notes" / ".git").mkdir(parents=True)
+    (workspace / "notes" / "direction.md").write_text("# Direction\n", encoding="utf-8")
+    record = {"files_revision": 4, "edit_allowed": False, "files": [
+        {"purpose": "direction", "alias": "notes", "path": "direction.md", "description": ""},
+        {"purpose": "roadmap", "alias": "notes", "path": "roadmap.md", "description": "Later plans"},
+    ]}
+    fields = files_context(str(workspace), record)
+    assert fields["project_direction_ref"] == "repo:notes/direction.md"
+    assert fields["local_project_direction"] == str(workspace / "notes" / "direction.md")
+    assert fields["project_direction_state"] == "present"
+    assert [row["path"] for row in fields["project_files"]] == ["roadmap.md"]
+    assert fields["project_files"][0]["state"] == "missing"
+
+
 def test_an_empty_slot_is_empty_and_never_falls_back_to_the_journal(tmp_path, monkeypatch):
     only_further = [{"purpose": "", "alias": "applications", "path": "docs/release-notes.md", "description": ""}]
     identity, *_ = _setup(tmp_path, monkeypatch, files=only_further, edit_allowed=False)
     context = _cli(identity, "context", "--project-ref", PROJECT_REF)
-    for key in ("project_instructions_ref", "project_facts_ref", "project_environment_ref"):
+    for key in ("project_direction_ref", "project_instructions_ref", "project_facts_ref", "project_environment_ref"):
         assert context[key] == ""
     assert context["project_files_editable"] is False
 
