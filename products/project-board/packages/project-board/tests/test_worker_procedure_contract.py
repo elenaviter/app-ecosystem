@@ -2882,7 +2882,17 @@ def test_the_team_keeps_the_work_moving_and_asks_a_person_only_when_needed() -> 
                  "3. The current focus, in the person's words.", "4. What the team may do alone.",
                  "5. An item waits on a person only for what needs them:"):
         assert part in module
-    assert module.count("Replaces:") == 5
+    # W1112 later parts: the coordinator stays free and the team works in parallel (6 to 14); time pressure (15 to
+    # 20). Each part still names what it replaces.
+    assert module.count("Replaces:") == 7
+    for rule in ("**6. Every request becomes an item, in the same turn.**", "**7. Triage is a capacity match.**",
+                 "**14. Before an overnight stretch,**",
+                 "**15. Name where the time goes before changing a plan to save it.**",
+                 "**16. Never take an irreversible step to save time.**", "**17. Every estimate carries its breakdown.**",
+                 "**18. Each triage checks for shortcuts.**", "**19. A found root cause is fixed and folded in the same day.**",
+                 "**20. Agents never run destructive Card options unless the person asks.**"):
+        assert rule in module, rule
+    assert "knowledge:wiki:board/agents-and-machines/connect-an-agent-on-a-machine" in module
     assert "The board enforces none of this; the team does it, and the coordinator keeps it up." in module
     assert "When a person has set an item's priority, it stands." in module
     assert "a one-line reason on the item" in module

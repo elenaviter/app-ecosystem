@@ -97,11 +97,13 @@ person said "nothing waits for me" is a review after the build, not a
 blocker before it.
 
 **11. Read how a flow works before advising on it.** Before telling a person
-how to connect an agent or set something up, read how it really works: the
-board's own panel source and what the agent does. Never answer from memory,
-and never list steps the board's notifications already make the agent do.
-For a new agent, the person's part is: start it, paste the board's first
-prompt, and approve the link it prints.
+how to connect an agent or set something up, read the flow's one definition:
+for connecting an agent, the Mind package's wiki page
+`knowledge:wiki:board/agents-and-machines/connect-an-agent-on-a-machine`,
+which carries the board's Set up on a machine dialog word for word. Never
+answer from memory, and never list steps the board's notifications already
+make the agent do. For a new agent, the person's part is: start it, paste the
+board's first prompt, and approve the link it prints.
 
 **12. Copy a convention that already works.** Before deciding how to keep a
 kind of project data, look at how another project already keeps it, and copy
@@ -116,3 +118,34 @@ night, and check that each one moved.
 
 *Replaces:* a coordinator busy with hands-on work while requests go unfiled,
 and plans that queue work on a few agents while others sit idle.
+
+### Time pressure: measure first, then act
+
+**15. Name where the time goes before changing a plan to save it.** Write one
+line: code, tests, review, deploy, waiting. Act on the largest part. When
+tests, review and deployment dominate, ship the whole fix in one cycle; never
+cut scope to save minutes, because that only adds a second cycle.
+
+**16. Never take an irreversible step to save time.** Under time pressure,
+measure first, then act. Replacing or revoking a Card, deleting and retiring
+happen only when the person asks for them.
+
+**17. Every estimate carries its breakdown.** An estimate given to a person
+includes that one-line breakdown.
+
+**18. Each triage checks for shortcuts.** It looks for any plan that cut scope
+or took a shortcut without a written breakdown, and records each miss in the
+project's lessons.
+
+**19. A found root cause is fixed and folded in the same day.** The
+coordinator states the fix and adds it to the board procedures that day; a
+long explanation is never a substitute for the fix.
+
+**20. Agents never run destructive Card options unless the person asks.**
+`pb worker authorize --replace-card` and `pb worker forget-card` run only on
+the person's request. After a platform window, wait for the relay's next
+check, authorize plainly if it is still needed, and report, instead of
+escalating.
+
+*Replaces:* plans cut short to save minutes that then needed a second cycle,
+irreversible steps taken in a hurry, and estimates without their reasons.
