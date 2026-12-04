@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import logging
 import sys
 from collections.abc import Mapping
 from dataclasses import replace
-import logging
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -22,6 +22,7 @@ from ..contract.worker_identity import WorkerSessionIdentity
 from .runtime_account import read_runtime_account
 
 logger = logging.getLogger("project_board.relay.project_profiles")
+LOGGER = logging.getLogger(__name__)
 
 
 PROFILE_METADATA_ABSENT = "profile_metadata_absent"
@@ -784,31 +785,28 @@ async def _authorize_worker_profile(
                 details={"profile": profile_name},
             )
         if replace_card:
+            # W1140: the old Card is never revoked before its replacement is secured. The replacement is
+            # authorized under a staging name first; only then is the old Card ended (see _swap_replacement).
             replaced_access_id = str(existing.access_id or "")
-            try:
-                await services.profile_service.disconnect(profile_name)
-            except Exception as disconnect_error:
+            staging_name = replacement_profile_name(profile_name)
+            if services.profiles.get(staging_name) is not None:
                 raise DomainError(
-                    "work_relay_profile_disconnect_required",
-                    "The old worker Card could not be revoked and retired safely. Resolve that Card in Connection Hub before authorizing a replacement.",
+                    "work_relay_replacement_already_staged",
+                    "A replacement Card is already staged for this profile from an earlier attempt; nothing was "
+                    "changed. Tell the operator: they decide whether to keep it or revoke it in Connection Hub.",
                     status=409,
-                    details={
-                        "profile": profile_name,
-                        "access_id": existing.access_id,
-                        "cause": str(
-                            getattr(disconnect_error, "code", "")
-                            or type(disconnect_error).__name__
-                        ),
-                    },
-                ) from disconnect_error
-            existing = None
+                    details={"profile": profile_name, "staging_profile": staging_name},
+                )
         else:
             try:
-                probe = (
-                    recovered_probe
-                    if recovered_probe is not None
-                    else await services.profile_service.probe_profile(profile_name)
-                )
+                if recovered_probe is not None:
+                    probe = recovered_probe
+                else:
+                    # W1140: "already connected" is the Hub's answer, never the local record's. A forced refresh
+                    # presents the Card's refresh grant to Connection Hub now (under the credential's cross-process
+                    # lock, so the relay's own refresh is never raced), then the probe uses the fresh token.
+                    await _check_grant_at_hub(services, existing)
+                    probe = await services.profile_service.probe_profile(profile_name)
             except Exception as exc:
                 cause = str(getattr(exc, "code", "") or type(exc).__name__)
                 if not _requires_browser_reconnect(exc):
@@ -911,6 +909,7 @@ async def _authorize_worker_profile(
             )
     else:
         replaced_access_id = ""
+    staged = existing is not None and replace_card
 
     oauth = services.oauth_profile_sessions
     if oauth is None:
@@ -931,7 +930,7 @@ async def _authorize_worker_profile(
     runtime_account = await _optional_runtime_account(channel.runtime_kind)
     try:
         result = await oauth.authorize(
-            name=profile_name,
+            name=replacement_profile_name(profile_name) if staged else profile_name,
             endpoint=config.endpoint,
             # This explicit request chooses the descriptor profile. A generic
             # protected-resource challenge cannot widen a worker into the
@@ -954,13 +953,24 @@ async def _authorize_worker_profile(
         )
     except Exception as exc:
         raise _connection_hub_error(exc) from exc
+    old_card_end = ""
+    if staged:
+        result, old_card_end = await _swap_replacement(
+            services, result, profile_name=profile_name, old=existing,
+        )
     action = "replaced_card" if replaced_access_id else "authorized"
     message = (
         f"Replaced Card {replaced_access_id} with {result.profile.access_id}."
         if replaced_access_id
         else f"Authorized Card {result.profile.access_id}."
     )
-    return _profile_result(
+    if old_card_end == OLD_CARD_LEFT_TO_BOARD:
+        message += (
+            f" Card {replaced_access_id} was forgotten on this machine and not revoked here: the board's Card "
+            "transaction ends it when this agent publishes the new Card. If this agent attends no project, "
+            "revoke it in Connection Hub."
+        )
+    response = _profile_result(
         channel=channel,
         profile=result.profile,
         probe=result.probe,
@@ -969,6 +979,88 @@ async def _authorize_worker_profile(
         already_authorized=False,
         previous_access_id=replaced_access_id,
     )
+    if old_card_end:
+        response["previous_card_end"] = old_card_end
+    return response
+
+
+OLD_CARD_REVOKED = "revoked_after_replacement"
+OLD_CARD_LEFT_TO_BOARD = "left_to_board_card_transaction"
+
+
+async def _check_grant_at_hub(services: Any, profile: Any) -> None:
+    """Refresh an OAuth Card's token at Connection Hub now, whatever the local expiry says (W1140)."""
+
+    if str(getattr(profile, "auth_type", "") or "") != "oauth":
+        return
+    refresh = getattr(services.oauth_profile_sessions, "refresh_access_token", None)
+    if callable(refresh):
+        await refresh(profile.name)
+
+
+def replacement_profile_name(profile_name: str) -> str:
+    """Where ``--replace-card`` stages the new Card until it is secured (W1140)."""
+
+    return f"{profile_name}.replacement"
+
+
+async def _swap_replacement(services: Any, result: Any, *, profile_name: str, old: Any) -> tuple[Any, str]:
+    """Put the secured replacement under ``profile_name`` and end the old Card (W1140).
+
+    The replacement already holds its own credential under the staging name. The old Card is then revoked directly
+    only when Connection Hub accepts that; a Card under Card transactions (a project's agent Card or Control Card)
+    is refused, and is forgotten on this machine without any server write, so the board's own Card transaction ends
+    it when the relay publishes the new Card (docs/cards.md, "An agent comes back with a new Card"). The staged
+    record then moves to the profile name; its credential follows its own credential reference.
+    """
+
+    staging_name = replacement_profile_name(profile_name)
+    old_access_id = str(getattr(old, "access_id", "") or "")
+    try:
+        await services.profile_service.disconnect(profile_name, force=True)
+        ended = OLD_CARD_REVOKED
+    except Exception as revoke_error:  # noqa: BLE001 - every refusal falls back to the board's transaction
+        cause = str(getattr(revoke_error, "code", "") or type(revoke_error).__name__)
+        LOGGER.warning(
+            "Project Board replace card: the old Card was not revoked here profile=%s access_id=%s cause=%s "
+            "next=board_card_transaction", profile_name, old_access_id, cause,
+        )
+        try:
+            services.profile_service.remove(
+                profile_name, force=True, server_card_revoked=True, access_id=old_access_id,
+            )
+        except Exception as forget_error:
+            raise DomainError(
+                "work_relay_replacement_staged_old_card_kept",
+                "The new Card is approved and kept under its staging profile, and the old Card is untouched on "
+                "this machine; nothing is broken. Tell the operator: the old Card's local record could not be set "
+                "aside, so the new Card is not in use yet.",
+                status=409,
+                details={"profile": profile_name, "staging_profile": staging_name, "access_id": old_access_id,
+                         "new_access_id": str(result.profile.access_id or ""), "revoke_cause": cause,
+                         "cause": str(getattr(forget_error, "code", "") or type(forget_error).__name__)},
+            ) from forget_error
+        ended = OLD_CARD_LEFT_TO_BOARD
+    staged = services.profiles.remove(staging_name)
+    moved = replace(staged, name=profile_name)
+    try:
+        services.profiles.add(moved)
+    except Exception:
+        services.profiles.add(staged)
+        raise
+    LOGGER.info(
+        "Project Board replace card: replacement in place profile=%s access_id=%s previous=%s previous_end=%s",
+        profile_name, moved.access_id, old_access_id, ended,
+    )
+    return _Replaced(moved, result.probe), ended
+
+
+class _Replaced:
+    """The authorize result, now naming the profile under its own name."""
+
+    def __init__(self, profile: Any, probe: Any) -> None:
+        self.profile = profile
+        self.probe = probe
 
 
 # The state and action for each permanent credential code the branches above
