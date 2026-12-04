@@ -57,7 +57,8 @@ def test_outbox_sends_and_uploads_are_timed_on_the_current_turn(monkeypatch) -> 
     adapter = object.__new__(relay.ProblemBoardHostRelayAdapter)
     adapter.client = Board()
 
-    async def upload(files, client=None):
+    async def upload(files, client=None, *, project_ref=""):
+        assert project_ref == ""
         await asyncio.sleep(0.02)
         return ["ref"]
 
