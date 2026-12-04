@@ -241,7 +241,7 @@ For each present Git package, `core_view_diagnostics` reports the discovery
 outcomes with stable codes and reasons, including an unavailable upstream or
 an omitted results home.
 
-On supported platforms, pb installs the matching `pb-project-core` wheel.
+On supported platforms, pb installs the matching `pm-center` wheel.
 `pb worker knowledge-migrate` verifies the installed programs and the Card's
 release for planning, applying, and retiring the file migration. An installed
 `<release>.postN` (the same content rebuilt) matches `<release>`. The CLI
@@ -250,7 +250,7 @@ project and worker IDs. pb refuses by name when a check fails:
 
 - `knowledge_platform_unsupported`: the package runs on macOS arm64 and Linux
   x86_64 or aarch64 only;
-- `knowledge_not_installed`: the `pb-project-core` package is missing from
+- `knowledge_not_installed`: the `pm-center` package is missing from
   this pb installation;
 - `knowledge_package_missing`, `knowledge_ui_missing`: an install whose package
   folder or console is incomplete;

@@ -1,4 +1,4 @@
-"""W1061: finding the pb-project-core programs and checking the project's pinned release."""
+"""W1061: finding the pm-center programs and checking the project's pinned release."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _package(paths=None, release="0.2.0", error=None):
 
 def _importer(package):
     def load(name):
-        assert name == "pb_project_core"
+        assert name == "pm_center"
         if package is None:
             raise ImportError(name)
         return package
