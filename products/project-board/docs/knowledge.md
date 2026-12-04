@@ -138,8 +138,31 @@ The profile is recorded in `residents.json` beside the host's `relay.json`,
 and the relay starts serving on its next cycle. `--replace-card` approves the
 new Card under a staging profile first and revokes the old one only after
 that; a refused approval keeps the old Card, and a refused revoke keeps both
-(`work_resident_replacement_staged_old_card_kept`) for the admin to decide. The resident does four
-things:
+(`work_resident_replacement_staged_old_card_kept`) for the admin to decide.
+
+**Started from the board (W1082).** A project admin doesn't need the
+command. The board sends the request to the keeper host as a card link with
+`kind: "resident"` and the host's id. It is addressed to an agent of the
+project on that machine, because a resident names no worker. That machine's
+relay runs:
+- **`authorize`:** the same device flow as the command above. It reports the
+  verification link and code (`prompted`), then `confirmed` with the resident
+  Card's access id, through `project.worker.card_link.report` on the receiving
+  agent's own Card. The resident then registers on its next cycle. A Card the
+  machine already held is reported as it is and never counts as the link's.
+- **`cancel`:** stops a running approval. A Card the link took and confirmed
+  before the cancel is disconnected, fenced on that Card's access id.
+- **`release`:** stops serving the project here. It leaves `residents.json`,
+  disconnects this machine's resident Card for the project and reports
+  `released`, also when nothing served. The board sends it to the old machine
+  only after the new one has registered, so PM Center is never left without a
+  machine.
+
+A link for another machine is refused (`work_relay_card_link_other_host`).
+Resident links are kept apart from every agent's links, in
+`card-links/resident.json`, and a restart reports those it left waiting.
+
+The resident does four things:
 
 - **Registers and renews:** it calls `project.core.serving.register` with
   the host id, gets a 90 s lease, and renews it every 30 s with the last

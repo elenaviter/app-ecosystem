@@ -6924,6 +6924,8 @@ def project_card_state(client: Any) -> str:
 SCOPE_REPULL_SECONDS = 180.0
 # W1116: the longest one further-project Card open may take inside the background repair.
 PROJECT_CARD_OPEN_SECONDS = 30.0
+# W1082: the key of the machine's resident links among the per-worker card links (no worker can hold this name).
+RESIDENT_LINKS_KEY = "@resident"
 # W1116: how long a further project's Card waits between retries inside a live session.
 PROJECT_CARD_RETRY_SECONDS = (30.0, 60.0, 120.0, 300.0, 600.0)
 
@@ -8731,6 +8733,8 @@ class ProblemBoardRelaySupervisor:
         channel = next((item for item in host.workers if item.worker_name == worker_name), None)
         if channel is None:
             return False, "card link refused: no channel for this worker here", "work_relay_worker_not_enrolled"
+        if getattr(link, "kind", "agent") == "resident":
+            return self._resident_link_notice(host, channel, link)
         async def authorize(*, project_ref: str, device_presenter: Any, card_link_id: str = "",
                             before_card_ready: Any = None) -> Any:
             from .authorization import authorize_worker_profile
@@ -8746,6 +8750,120 @@ class ProblemBoardRelaySupervisor:
         logger.info("Problem Board card link worker=%s link=%s action=%s state=%s",
                     worker_name, link.link_id, link.action, state)
         return True, f"card link {link.action}: {state}", ""
+
+    # --- W1082: the PM Center resident, started, renewed, switched and released from the board ----------------
+    def _resident_links_for(self, host: HostRelayConfig) -> card_link.CardLinks:
+        """The machine's resident links, kept apart from every agent's links (a resident names no worker)."""
+
+        links = self._card_links.get(RESIDENT_LINKS_KEY)
+        if links is None:
+            links = card_link.CardLinks(Path(host.field_root) / "card-links" / "resident.json")
+            self._card_links[RESIDENT_LINKS_KEY] = links
+        return links
+
+    def _resident_link_discard(self, host: HostRelayConfig):
+        """End a resident Card a link took and then lost (cancelled after the approval, or a restart), fenced on that
+        link's own access id: a resident Card this machine already held is never disconnected by a link."""
+
+        async def discard(project_ref: str, access_id: str = "", since: str = "") -> Any:
+            if not access_id:
+                logger.warning("Problem Board resident Card kept project=%s reason=no_access_id_of_this_link",
+                               project_ref)
+                return {"project_ref": project_ref, "disconnected": False}
+            from connection_hub.caller.paths import StatePaths
+            from connection_hub.caller.services import build_caller_services
+
+            from . import relay_resident
+
+            paths = (StatePaths(host.connection_hub_state_root) if host.connection_hub_state_root is not None
+                     else StatePaths.default())
+            services = build_caller_services(paths=paths)
+            profile = relay_resident.resident_profile_name(host.host_id, host.profile_scope, project_ref)
+            existing = services.profiles.get(profile)
+            if existing is None or str(existing.access_id or "") != access_id:
+                logger.warning("Problem Board resident Card kept project=%s profile=%s reason=access_id_differs",
+                               project_ref, profile)
+                return {"project_ref": project_ref, "disconnected": False}
+            relay_resident.remove_resident(self.config_path, project_ref=project_ref)
+            await services.profile_service.disconnect(profile)
+            logger.warning("Problem Board resident Card discarded project=%s profile=%s reason=card_link_ended",
+                           project_ref, profile)
+            return {"project_ref": project_ref, "disconnected": True}
+
+        return discard
+
+    def _resident_link_notice(self, host: HostRelayConfig, channel: WorkerChannelConfig,
+                              link: Any) -> tuple[bool, str, str]:
+        """W1082: the board asks this machine to serve a project's PM Center (authorize), stop asking (cancel), or
+        stop serving it (release). The link's reports go out on the receiving worker's own Card."""
+
+        if link.host_id != host.host_id:
+            logger.warning("Problem Board resident link refused link=%s code=work_relay_card_link_other_host",
+                           link.link_id)
+            return False, "resident link refused: another machine's", "work_relay_card_link_other_host"
+        report = self._card_link_report(host, channel, link.project_ref)
+        if link.action == "release":
+            task = asyncio.get_running_loop().create_task(self._release_resident(host, link, report))
+            self._card_link_sweeps.add(task)
+            task.add_done_callback(self._card_link_sweeps.discard)
+            return True, "resident release: taken", ""
+
+        async def authorize(*, project_ref: str, device_presenter: Any, card_link_id: str = "",
+                            before_card_ready: Any = None) -> Any:
+            from .authorization import authorize_resident_profile
+
+            result = await authorize_resident_profile(self.config_path, project_ref=project_ref, device=True,
+                                                      device_presenter=device_presenter)
+            if before_card_ready is not None:
+                await before_card_ready()   # every prompt report landed before the end state
+            access_id = str(result.get("access_id") or "")
+            await report({"link_id": card_link_id, "state": "confirmed", "access_id": access_id})
+            # A Card this machine already held is not this link's: a later cancel never disconnects it.
+            fresh = str(result.get("action") or "") != "already_authorized"
+            logger.info("Problem Board resident link confirmed link=%s project=%s fresh=%s", card_link_id,
+                        project_ref, fresh)
+            return {"project_card": {"access_id": access_id if fresh else ""}}
+
+        state = self._resident_links_for(host).start(link, authorize=authorize, report=report,
+                                                     discard=self._resident_link_discard(host))
+        logger.info("Problem Board resident link link=%s project=%s action=%s state=%s", link.link_id,
+                    link.project_ref, link.action, state)
+        return True, f"resident link {link.action}: {state}", ""
+
+    async def _release_resident(self, host: HostRelayConfig, link: Any, report: Any) -> None:
+        """Stop serving ``link.project_ref`` here: leave residents.json (the relay stops serving it on its next
+        cycle) and disconnect this machine's resident Card for it. ``released`` also when nothing served."""
+
+        from . import relay_resident
+
+        loop = asyncio.get_running_loop()
+        try:
+            removed = await loop.run_in_executor(
+                None, lambda: relay_resident.remove_resident(self.config_path, project_ref=link.project_ref))
+            disconnected = False
+            from connection_hub.caller.paths import StatePaths
+            from connection_hub.caller.services import build_caller_services
+
+            paths = (StatePaths(host.connection_hub_state_root) if host.connection_hub_state_root is not None
+                     else StatePaths.default())
+            services = build_caller_services(paths=paths)
+            profile = relay_resident.resident_profile_name(host.host_id, host.profile_scope, link.project_ref)
+            if services.profiles.get(profile) is not None:
+                await services.profile_service.disconnect(profile)
+                disconnected = True
+            logger.warning("Problem Board resident released link=%s project=%s served=%s card_disconnected=%s",
+                           link.link_id, link.project_ref, removed, disconnected)
+            end = {"link_id": link.link_id, "state": "released"}
+        except Exception as exc:  # noqa: BLE001 - the board hears the code; it may ask again
+            code = card_link._safe_code(str(getattr(exc, "code", "") or "work_relay_resident_release_failed"))
+            logger.warning("Problem Board resident release failed link=%s project=%s code=%s", link.link_id,
+                           link.project_ref, code)
+            end = {"link_id": link.link_id, "state": "refused", "code": code}
+        try:
+            await report(end)
+        except Exception as exc:  # noqa: BLE001 - a lost end report leaves the link for the board's expiry
+            logger.warning("Problem Board resident release not reported link=%s code=%s", link.link_id,
+                           getattr(exc, "code", "") or type(exc).__name__)
 
     def _host_settings_ledger(self, host: HostRelayConfig) -> host_settings.HostSettingsLedger:
         return host_settings.HostSettingsLedger(Path(host.field_root) / "host-settings.json")
@@ -8919,6 +9037,20 @@ class ProblemBoardRelaySupervisor:
         """After the first open of a channel, report the links a previous relay left waiting as expired, and resume
         the Card cleanups it left pending (review: a cleanup-only record must be resumed too)."""
 
+        if RESIDENT_LINKS_KEY not in self._card_links_swept:
+            # W1082: resident links a previous relay left waiting, reported through the first channel that opens.
+            self._card_links_swept.add(RESIDENT_LINKS_KEY)
+            resident = self._resident_links_for(host)
+            resident_taken = resident._taken()
+            if resident_taken or resident._pending_cleanups():
+                async def report_resident(payload: Mapping[str, Any]) -> Any:
+                    project_ref = resident_taken.get(str(payload.get("link_id") or ""), "")
+                    return await self._card_link_report(host, channel, project_ref)(payload)
+
+                sweep = asyncio.get_running_loop().create_task(
+                    resident.sweep_after_restart(report_resident, self._resident_link_discard(host)))
+                self._card_link_sweeps.add(sweep)
+                sweep.add_done_callback(self._card_link_sweeps.discard)
         if channel.worker_name in self._card_links_swept:
             return
         self._card_links_swept.add(channel.worker_name)

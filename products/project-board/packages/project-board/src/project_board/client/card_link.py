@@ -41,6 +41,11 @@ PAYLOAD_KEY = "card_link"
 BOARD_SENDER_NAMES = frozenset({"", "control-plane"})
 REPORT_ACTION = "project.worker.card_link.report"
 ACTIONS = ("authorize", "cancel")
+# W1082: the board starts a machine's PM Center resident the same way; ``release`` ends serving on a host the board
+# moved PM Center away from. A resident link names the host, never a worker.
+KINDS = ("agent", "resident")
+RESIDENT_ACTIONS = ("authorize", "cancel", "release")
+_HOST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 EXPIRED_CODES = frozenset({"oauth_device_expired"})
 _LINK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}\Z")
 _USER_CODE = re.compile(r"[A-Za-z0-9-]{1,32}\Z")
@@ -64,6 +69,8 @@ class CardLinkNotice:
     link_id: str
     project_ref: str
     action: str
+    kind: str = "agent"
+    host_id: str = ""
 
 
 def notice(item: Mapping[str, Any]) -> CardLinkNotice | None:
@@ -106,6 +113,18 @@ def notice(item: Mapping[str, Any]) -> CardLinkNotice | None:
         raise DomainError("work_relay_card_link_invalid", "The card link names no valid link id.", status=422)
     if not _PROJECT.match(project_ref):
         raise DomainError("work_relay_card_link_invalid", "The card link names no valid project.", status=422)
+    kind = str(raw.get("kind") or "agent")
+    if kind not in KINDS:
+        raise DomainError("work_relay_card_link_invalid", "The card link kind is agent or resident.",
+                          status=422, details={"kind": kind[:40]})
+    if kind == "resident":
+        host_id = str(raw.get("host_id") or "")
+        if action not in RESIDENT_ACTIONS:
+            raise DomainError("work_relay_card_link_invalid", "A resident link's action is authorize, cancel or "
+                              "release.", status=422, details={"action": action[:40]})
+        if not _HOST_ID.match(host_id):
+            raise DomainError("work_relay_card_link_invalid", "A resident link names no valid host.", status=422)
+        return CardLinkNotice(link_id=link_id, project_ref=project_ref, action=action, kind=kind, host_id=host_id)
     if action not in ACTIONS:
         raise DomainError("work_relay_card_link_invalid", "The card link action is authorize or cancel.",
                           status=422, details={"action": action[:40]})
