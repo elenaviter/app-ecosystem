@@ -48,7 +48,7 @@ def test_claude_imports_the_purpose_files_and_lists_the_further_ones(tmp_path):
 
 
 def test_the_direction_is_imported_first_before_the_instructions(tmp_path):
-    """Operator, 4 Dec 2026: the project's direction is read first; for Codex it is the first file to read."""
+    """The direction purpose (added 4 Dec 2026) is imported first; for Codex it is the first file to read."""
     rows = [{"purpose": "direction", "alias": "notes", "path": "direction.md", "description": "", "state": "present"},
             *_files()]
     workspace = tmp_path / ALIAS
