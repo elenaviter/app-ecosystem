@@ -1084,3 +1084,53 @@ def test_a_failed_fetch_is_never_kept(tmp_path, monkeypatch):
     with pytest.raises(cv.CoreViewError):
         asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: SLF001
     assert asyncio.run(cv._fetch_newest_for_reads(**args)) == ("b" * 40, "main")  # noqa: SLF001
+
+
+def test_a_failed_fetch_after_the_window_keeps_serving_the_last_good_commit(tmp_path, monkeypatch, caplog):
+    import asyncio
+
+    outcomes = [("a" * 40, "main"), cv.CoreViewError("core_view_fetch_failed", "no", step="snapshot"),
+                ("b" * 40, "main")]
+
+    async def fake_fetch(**kwargs):
+        result = outcomes.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(cv, "_fetch_newest", fake_fetch)
+    now = [100.0]
+    monkeypatch.setattr(cv, "_clock", lambda: now[0])
+    args = dict(clone=tmp_path, core_path="core", state_root=tmp_path, project_id="p1", token=None,
+                expected_repository="owner/repo")
+    read = lambda: asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: E731, SLF001
+    assert read() == ("a" * 40, "main")
+    now[0] += cv.FETCH_FRESH_SECONDS + 1
+    with caplog.at_level("WARNING"):
+        assert read() == ("a" * 40, "main"), "the network failed: the last good commit keeps serving"
+    [line] = [r.getMessage() for r in caplog.records if "core view fetch" in r.getMessage()]
+    assert "code=core_view_fetch_failed_serving_last cause=core_view_fetch_failed" in line and "kept_age_ms=31000" in line
+    assert read() == ("b" * 40, "main"), "the next read tried again and the new commit replaced it"
+
+
+def test_a_refusal_about_the_copy_itself_is_never_masked_by_a_kept_commit(tmp_path, monkeypatch):
+    import asyncio
+
+    outcomes = [("a" * 40, "main"), cv.CoreViewError("core_view_origin_mismatch", "no", step="snapshot")]
+
+    async def fake_fetch(**kwargs):
+        result = outcomes.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(cv, "_fetch_newest", fake_fetch)
+    now = [100.0]
+    monkeypatch.setattr(cv, "_clock", lambda: now[0])
+    args = dict(clone=tmp_path, core_path="core", state_root=tmp_path, project_id="p1", token=None,
+                expected_repository="owner/repo")
+    asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: SLF001
+    now[0] += cv.FETCH_FRESH_SECONDS + 1
+    with pytest.raises(cv.CoreViewError) as refused:
+        asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: SLF001
+    assert refused.value.code == "core_view_origin_mismatch"

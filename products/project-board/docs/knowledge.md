@@ -197,7 +197,9 @@ how old the board's request was when the relay picked it up (`age_ms=`), so a
 slow read says where its time went. Reads share one fetch of the Core's
 default branch for 30 seconds: a burst of clicks no longer fetches from GitHub
 on each click, and a new commit shows within half a minute. A failed fetch is
-never kept.
+never kept: after a network or git failure the read keeps the last good
+commit and logs `core_view_fetch_failed_serving_last`, while a refusal about
+the machine's copy itself (an unlisted or rewritten origin) is never masked.
 
 For a Git package with a local branch and remote-tracking upstream, the
 listing also gives `core_checkout` with `path`, `branch` and `upstream`.

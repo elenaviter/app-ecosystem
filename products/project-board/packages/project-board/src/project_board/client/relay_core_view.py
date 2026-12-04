@@ -630,6 +630,9 @@ def _prune(project_state: Path, keep: str) -> None:
 
 FETCH_FRESH_SECONDS = 30.0
 _clock = time.monotonic  # the read cache's clock, replaceable in tests without touching the event loop's
+# Network and git failures only: a read keeps the last good commit through these. A refusal about the copy itself
+# (an unlisted or rewritten origin, not HTTPS, the Core missing at the commit) is never masked.
+_TRANSIENT_FETCH_CODES = frozenset({"core_view_fetch_failed", "core_view_git_failed", "core_view_git_timeout"})
 _FETCHED: dict[tuple[str, str, str, str], tuple[str, str, float]] = {}
 _FETCH_LOCKS: dict[tuple[str, ...], asyncio.Lock] = {}
 
@@ -643,7 +646,8 @@ async def _fetch_newest_for_reads(*, clone: Path, core_path: str, state_root: Pa
     throttles. A PM Center click is a read: it needs a recent commit, not a network fetch of its own. Each read used to run
     ``ls-remote`` and ``fetch`` against GitHub (about 2 s of a 3-5 s read, 4 Dec 2026); now a burst of clicks
     shares one fetch, concurrent reads wait for the same one, and a new commit is seen within the window. A failed
-    fetch is never kept.
+    fetch is never kept: after a network or git failure the last good commit keeps serving, logged with
+    ``core_view_fetch_failed_serving_last``; a refusal about the copy itself is never masked.
     """
 
     key = (str(Path(clone).resolve()), str(expected_repository or "").lower(), str(core_path or ""), project_id)
@@ -656,9 +660,19 @@ async def _fetch_newest_for_reads(*, clone: Path, core_path: str, state_root: Pa
         kept = _FETCHED.get(key)
         if kept is not None and _clock() - kept[2] < FETCH_FRESH_SECONDS:
             return kept[0], kept[1]
-        commit, branch = await _fetch_newest(
-            clone=clone, core_path=core_path, state_root=state_root, project_id=project_id, token=token,
-            expected_repository=expected_repository)
+        try:
+            commit, branch = await _fetch_newest(
+                clone=clone, core_path=core_path, state_root=state_root, project_id=project_id, token=token,
+                expected_repository=expected_repository)
+        except CoreViewError as exc:
+            if kept is None or exc.code not in _TRANSIENT_FETCH_CODES:
+                raise
+            # Review of #1106: the last good commit keeps serving; its time is left as it was, so the next read
+            # tries again.
+            LOGGER.warning("core view fetch outcome=serving_last code=core_view_fetch_failed_serving_last cause=%s "
+                           "project=%s commit=%s kept_age_ms=%d", exc.code, project_id, kept[0][:12],
+                           int((_clock() - kept[2]) * 1000))
+            return kept[0], kept[1]
         _FETCHED[key] = (commit, branch, _clock())
         return commit, branch
 
