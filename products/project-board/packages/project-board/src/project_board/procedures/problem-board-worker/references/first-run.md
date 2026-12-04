@@ -30,7 +30,24 @@ again after each step, because each step changes what the next one is.
 ## One Session Sets Up, Then Becomes The Worker
 
 The person starts this session as the worker from the words the README and
-the board's **Connect a machine** panel give them. At the machine, a terminal tab is enough: the agent runs while the tab stays open. Over ssh, use tmux, so the agent keeps running when the connection drops.
+the board's **Set up on a machine** dialog give them. The same words, and what
+the person and the agent each do, have one home: the Mind package's wiki page `knowledge:wiki:board/agents-and-machines/connect-an-agent-on-a-machine` (in the installed client, `pb_project_core/package/data/wiki/board/agents-and-machines/connect-an-agent-on-a-machine.md`; on the board, PM Center, Project Knowledge, package scope). At the machine, a terminal tab is enough: the agent runs while the tab stays open. Over ssh, use tmux, so the agent keeps running when the connection drops.
+
+**Probe first, reuse what exists** (W1139; the operator, 4 Dec 2026: "why it
+ever may want to set it up again? it should have been make a proba and if
+something exist simply use it!"). `pb status` names the profile in use
+(`target`) and whether its relay runs. When this board is already a profile on
+the machine with a running relay, never run `pb setup` or `pb relay-service
+install` again: go straight to enrolling this session, which `next` names. A
+machine with more than one profile lists them in the `work_profile_unknown`
+answer to `pb status --profile <any name>`; run this session with
+`PB_PROFILE=<name>` for this board's. Ask the person only when two existing
+profiles could both be this board, and name them.
+
+**What the person does, and what the board and the agent then do by themselves,**
+is the wiki page's, not this procedure's: give it from there. Until the installed
+package carries that page, use the words of the board's **Set up on a machine**
+dialog. The operator, 4 Dec 2026: "why i am as a user mus tdo anything? no i dont".
 
 At the machine: a terminal tab
 
@@ -49,9 +66,10 @@ tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '$HOME/
 tmux attach -t "$ALIAS"
 ```
 
-and says "Use the problem-board-worker skill. Help me set up Project Board on
-this machine, then enroll this session as a Project Board worker with alias
-<name>@<machine>", with the same name as in ALIAS. Edit only the ALIAS and
+and says "Use the problem-board-worker skill. Check this machine's Project
+Board setup, reuse what is there and set up only what is missing, then enroll
+this session as a Project Board worker with alias <name>@<machine>", with the
+same name as in ALIAS. Edit only the ALIAS and
 ACCOUNT lines, for example ana@mint and ana@example.com. Use letters, digits,
 '-' and '@' in ALIAS: tmux does not allow '.' and ':' in a session name. ACCOUNT is the Claude
 account the agent works under: its folder `~/.claude-accounts/<email>` holds
@@ -252,7 +270,7 @@ that carries messages between the agents here and that server.
 
 When `next.step` is `configure_target`:
 
-1. Ask for the endpoint only. It comes from **Connect a machine** in the
+1. Ask for the endpoint only. It comes from **Set up on a machine** in the
    board's top bar in the Project Board web app (it needs no project), filled
    in and copyable: ask them to copy it. Without the panel, ask for the
    endpoint URL, the address ending in `/public/mcp/problem_board`, as this
@@ -341,18 +359,18 @@ work with.
 
 ## Part 2: Connect To A Project
 
-Part 2 of the board's **Connect a machine** panel, **Connect to a project**,
-runs per machine and project, and the person can reopen it from the project.
-Its steps, word for word as the panel shows them:
+Part 2 of the board's **Set up on a machine** dialog, **Connect to a
+project**, is the person's choice on the board, not instructions to you. Its
+steps, word for word as the dialog shows them:
 
 1. **Pick the project**
 2. **Add the agent**
-3. **Your GitHub key for this project**: "Your agents push and open pull requests under your GitHub key, linked on your My Card for this project in Connection Hub." It comes before the sentence, so the setup clones over HTTPS with the key.
-4. **Say to your agent**: "Use the problem-board-worker skill. Set up this project's repositories on this machine."
-5. **Grant this project's GitHub key** ("Needed only for a repository your GitHub key does not serve yet."): "For each repository this project's GitHub key does not serve yet, your agent shows the grant step. In Connection Hub, tick Use GitHub on this agent's Card for the project and on the project's Control Card; connect GitHub on My Card and set a commit email there."
-6. **Tell your agent it is granted**: "Your agent runs the setup again: it clones each repository over HTTPS with the key, and each repository shows as reachable here."
+3. **What you will see**: "The board tells your agent it was added, and the agent connects the project's repositories on this machine by itself. Each repository shows below as the agent reports it."
 
-When the person says step 3's sentence, or you are added to a project, run:
+The person says nothing to you for this (the operator, 4 Dec 2026: "my only
+action is to start it and send it invite prompt and get the authorization link
+from it and run it in borwser. the rest must happen automatically (nad it
+does)."). When the board tells you that you were added to a project, run:
 
 ```bash
 pb worker connect-project --format brief
@@ -389,8 +407,9 @@ key, even when this machine's SSH would reach the repository.
 - `reachable`: cloned over HTTPS with the key, or fetched and fast-forwarded.
 - `needs_github_grant`: a GitHub repository this project's key does not serve
   yet. Nothing is cloned. Its `reason` is the grant step, with the key's own
-  answer: show it to the person with the panel's step 5. When they say it is
-  granted, run the command again. An old SSH clone is reported the same way
+  answer: tell the person that one step, in one line (the dialog then shows
+  the key step under the repository). When they say it is granted, run the
+  command again. An old SSH clone is reported the same way
   (`origin: ssh_not_used`), left as it is and never fetched or pushed over SSH.
 - `unreachable`: with its reason. A local repository (a folder path or
   `file://`) whose folder is not on this machine reads "local to another

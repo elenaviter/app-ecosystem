@@ -9864,7 +9864,7 @@ def _require_claude_profile_for_new_session() -> None:
     raise DomainError(
         "work_claude_profile_required",
         "A Claude agent runs in its own account folder. Quit this session and start it with "
-        f'env CLAUDE_CONFIG_DIR="{expected}" claude (the start line on the board\'s Connect a machine panel); '
+        f'env CLAUDE_CONFIG_DIR="{expected}" claude (the start line on the board\'s Set up on a machine dialog); '
         "the first start in a new folder asks for that account's login once.",
         status=409,
         details={"reason": preview.get("reason", ""), "expected_config_dir": preview.get("expected_config_dir", "")},

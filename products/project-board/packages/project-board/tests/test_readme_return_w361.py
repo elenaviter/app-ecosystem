@@ -25,12 +25,11 @@ def _readme() -> str:
 
 def test_part_2_steps_are_lettered_and_say_who_and_what_you_see():
     text = _readme()
-    for letter, title in zip("ABCDE", (
-        "Pick the project", "Add the agent", "Say to your agent",
-        "Grant this project's GitHub key", "Tell your agent it is granted",
-    )):
+    for letter, title in zip("AB", ("Pick the project", "Add the agent")):
         assert f"**{letter}. {title}**" in text, title
-    assert "*You, in the board's **Connect a machine** dialog.* Choose one of the projects you administer. You should see" in text
+    # W1139: what follows is the board's and the agent's, described, not a step for the person.
+    assert "**What you will see**" in text and "**C. " not in text
+    assert "*You, in the board's **Set up on a machine** dialog.* Choose one of the projects you administer. You should see" in text
     assert "*You, in the same dialog.* Pick this machine's agent and press **Add to project**. You should see" in text
     assert "skip to step 9, \"Check it works\"" in text
     assert "1. **Pick the project**" not in text

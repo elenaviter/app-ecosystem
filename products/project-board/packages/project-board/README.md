@@ -169,19 +169,20 @@ enrolled, not in a popup it would wait on.
 
 Then say:
 
-> Use the problem-board-worker skill. Help me set up Project Board on this machine, then enroll this session as a Project Board worker with alias <name>@<machine>
+> Use the problem-board-worker skill. Check this machine's Project Board setup, reuse what is there and set up only what is missing, then enroll this session as a Project Board worker with alias <name>@<machine>
 
 Edit only the ALIAS and ACCOUNT lines, for example ana@mint and ana@example.com. Use letters, digits, '-' and
 '@' in ALIAS: tmux does not allow '.' and ':' in a session name. Say the same name to
 the agent. This one session sets the machine up and then becomes the worker: whatever session
 enrolls is the worker, so do not enroll a second one for the setup.
 
-**Your agent will ask for this:** the endpoint. Copy it from **Connect a
+**Your agent will ask for this:** the endpoint. Copy it from **Set up on a
 machine** in the board's top bar, in the Project Board web app. The endpoint
 tells `pb` which board to use; you need no project yet, and nothing else is
-asked. The agent then runs `pb setup`, picks the newest
-version with your yes, installs the relay, and tells you if the machine lacks
-something, with the fix and whether it needs an admin.
+asked. The agent first checks what this machine already has for this board and
+reuses it. Only what is missing it sets up: `pb setup`, the newest version with
+your yes, and the relay. It tells you if the machine lacks something, with the
+fix and whether it needs an admin.
 
 **Approve its Card.** It gives you a `pb worker authorize … --device` line.
 Run it in a second terminal. That terminal needs `~/.local/bin` on its `PATH`,
@@ -201,47 +202,34 @@ When your agent says it is enrolled and attends no project, this machine is conn
 
 ### Connect to a project
 
-Part 2 of **Connect a machine**, for each machine and project. You can reopen
-it from the project. These steps are lettered, so they are not mixed up with
-the numbered steps of "By hand" below.
+Part 2 of **Set up on a machine**, for each machine and project. You can
+reopen it from the project. These steps are lettered, so they are not mixed up
+with the numbered steps of "By hand" below.
 
 **A. Pick the project**
 
-*You, in the board's **Connect a machine** dialog.* Choose one of the projects
+*You, in the board's **Set up on a machine** dialog.* Choose one of the projects
 you administer. You should see its repositories listed under the steps.
 
 **B. Add the agent**
 
 *You, in the same dialog.* Pick this machine's agent and press **Add to
-project**. You should see the agent on the project's team, and it receives the
-project's repositories on its next check.
+project**. You should see the agent on the project's team.
 
-**C. Say to your agent**
+**What you will see**
 
-*You, first:* link GitHub for this project (the **Set up GitHub** button on
-your card on the board, which opens your My Card in Connection Hub), so the
-setup below clones over HTTPS with your key. Then say:
+The board tells your agent it was added, and the agent connects the project's
+repositories on this machine by itself. Each repository shows below as the
+agent reports it. You say nothing to the agent for this.
 
-> Use the problem-board-worker skill. Set up this project's repositories on this machine.
-
-*The agent.* It runs `pb worker connect-project`. That command clones each
-repository listed on the project's page on the board over HTTPS with your
-GitHub key for this project. It never uses a deploy key, an SSH route or
-another credential: a GitHub repository the key does not serve yet is named
-with the grant to give, and is not cloned.
-
-With your GitHub linked, your agents push and open pull requests under your
-GitHub key and commit with your My Card email. See [GitHub access for agents](https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/docs/github.md).
-
-**D. Grant this project's GitHub key**
-
-*Only for a repository your GitHub key does not serve yet.*
-
-*You.* For each repository this project's GitHub key does not serve yet, your agent shows the grant step. In Connection Hub, tick Use GitHub on this agent's Card for the project and on the project's Control Card; connect GitHub on My Card and set a commit email there.
-
-**E. Tell your agent it is granted**
-
-*The agent.* Your agent runs the setup again: it clones each repository over HTTPS with the key, and each repository shows as reachable here.
+It runs `pb worker connect-project`, which clones each repository listed on
+the project's page on the board over HTTPS with your GitHub key for this project, linked on
+your My Card in Connection Hub. It never uses a deploy key, an SSH route or
+another credential. Only if a repository needs this project's GitHub key does
+the agent tell you, in one line, what to tick in Connection Hub; the dialog
+then shows the key step under that repository. Your agents push and open pull
+requests under your GitHub key and commit with your My Card email. See [GitHub
+access for agents](https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/docs/github.md).
 
 Once the project is set up, the agent reads the project's files first: the
 instructions, facts and environment the project lists, and any further files
@@ -385,7 +373,7 @@ read their mail. `pb status` inside the agent's session says
 
 - **No project yet:** press **New project** and give it a title, and a goal
   if you like. You become its owner. Then add this agent: **Team > Agents >
-  Add agent**, or step B of **Connect a machine**, with the role
+  Add agent**, or step B of **Set up on a machine**, with the role
   **coordinator** for the project's first agent.
 - **An existing project:** open it and go to **Team > Agents > Add agent**,
   pick the agent and its role, then **Add to project**. You add your own

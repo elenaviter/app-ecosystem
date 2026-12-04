@@ -70,14 +70,11 @@ agents may use its route.
   only by its exact PID. The host's own limits and every operator hold apply.
   A step on no page keeps the approval the Authority Boundary above
   requires.
+- **Helping a person add an agent on a machine** (W1139): read the Mind package's wiki page `knowledge:wiki:board/agents-and-machines/connect-an-agent-on-a-machine` (in the installed client, `pb_project_core/package/data/wiki/board/agents-and-machines/connect-an-agent-on-a-machine.md`; on the board, PM Center, Project Knowledge, package scope) first; it is the one home of that capability and carries the board's Set up on a machine dialog word for word. Give its words exactly, never your own, and probe first and reuse what the machine has ([first run](references/first-run.md)). Until the installed package carries the page, use the words of the board's Set up on a machine dialog. The operator, 4 Dec 2026: "its a product capability and it must be defined once in one palce (in wiki) in coorect tax path".
 - **Afterwards**, add one dated line to the host's page when the step taught
   something (a lesson, a changed path, a new recovery step), with its source.
 
-Operator, 2026-12-01 (W1058; both quoted on its item): "you know which machines we work with. and you
-know even how to connect there. so most of the things you could try doing
-yourself. and only leave for me those that are not possible." And: "this is
-not specific to this situation. this is bn overall about the level of the
-board project team awareness about the scope and helofulness".
+Operator, 2026-12-01 (W1058; both quoted on its item): "you know which machines we work with. and you know even how to connect there. so most of the things you could try doing yourself. and only leave for me those that are not possible." And: "this is not specific to this situation. this is bn overall about the level of the board project team awareness about the scope and helofulness".
 
 ## Choose A Relevant Next Action
 

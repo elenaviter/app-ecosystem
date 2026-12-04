@@ -317,20 +317,13 @@ PART_ONE_DONE = (
     "When your agent says it is enrolled and attends no project, this machine is connected. "
     "Continue with Part 2 to connect it to a project."
 )
-CONNECT_PROJECT_SENTENCE = "Use the problem-board-worker skill. Set up this project's repositories on this machine."
-PART_TWO_TITLES = [
-    "Pick the project",
-    "Add the agent",
-    "Say to your agent",
-    "Grant this project's GitHub key",
-    "Tell your agent it is granted",
-]
+# W1139 (the operator, 4 Dec 2026: "my only action is to start it and send it invite prompt and get the authorization
+# link from it and run it in borwser. the rest must happen automatically (nad it does)."): no sentence for Part 2.
+GONE_FROM_PART_TWO = ["Set up this project's repositories on this machine.", "Tell your agent it is granted"]
+PART_TWO_TITLES = ["Pick the project", "Add the agent", "What you will see"]
 PART_TWO_NOTES = [
-    "For each repository this project's GitHub key does not serve yet, your agent shows the grant step. In Connection "
-    "Hub, tick Use GitHub on this agent's Card for the project and on the project's Control Card; connect GitHub on "
-    "My Card and set a commit email there.",
-    "Your agent runs the setup again: it clones each repository over HTTPS with the key, and each repository shows as "
-    "reachable here.",
+    "The board tells your agent it was added, and the agent connects the project's repositories on this machine by "
+    "itself. Each repository shows below as the agent reports it.",
 ]
 WORKER_INTRO = (
     "At the machine, a terminal tab is enough: the agent runs while the tab stays open. "
@@ -350,9 +343,11 @@ def test_readme_and_first_run_carry_the_panels_words_for_part_2_and_both_start_l
     readme = " ".join((package / "README.md").read_text(encoding="utf-8").split())
     first_run = " ".join((source_package_path() / "references" / "first-run.md").read_text(encoding="utf-8").split())
     for text in (readme, first_run):
-        for piece in (PART_ONE_DONE, CONNECT_PROJECT_SENTENCE, *PART_TWO_TITLES, *PART_TWO_NOTES, WORKER_INTRO, WORKER_TAB,
+        for piece in (PART_ONE_DONE, *PART_TWO_TITLES, *PART_TWO_NOTES, WORKER_INTRO, WORKER_TAB,
                       "At the machine: a terminal tab", "Over ssh: in tmux"):
             assert piece in text, piece
+        for gone in GONE_FROM_PART_TWO:
+            assert gone not in text, gone
     assert "deploy key" not in PART_TWO_NOTES[0], "W1098: the panel offers no deploy key"
     assert "pb worker connect-project" in first_run and "local to another machine" in first_run
     # W304 finding 22: the second install comes before the bootstrap is deleted.
