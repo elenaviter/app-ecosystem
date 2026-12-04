@@ -124,6 +124,28 @@ missing":
   refuses to retire a managed Card outside a Card transaction
   (`card_transactions_direct_write_refused`), which leaves the agent with a Card
   that neither works nor retires.
+  When the plain authorize answers `already_authorized` but `pb status` still
+  shows `session_not_attending` with `refusal: delegated_card_expired` a minute
+  later (and `pb worker listen` does not change it), the relay still holds the
+  expired socket session. This is the fallback for a pb client in which a
+  gateway "Card not active" does not yet recover by itself. Once the installed
+  pb release includes that recovery (a `delegated_card_expired` from the Data
+  Bus, with the credential not refused, is retried once a minute with the same
+  Card; W1140), the channel recovers without this step, so it should be rare;
+  each use is reported on W1140 with the host, the time and the refusal. The
+  next step is one relay
+  restart, which opens new sessions for every channel on the host. It is a host
+  action, never done alone: announce it to every agent on the host
+  (`pb worker list`) and, when the runtime is shared with another project, to
+  that project's coordinator; tell the coordinator directly between the
+  sessions when board mail cannot leave; then follow
+  [Relay Restart Is Host-Local](runtime-actions.md#relay-restart-is-host-local),
+  waiting for any runtime window open on the host. Restart once; if the channel
+  still does not attend, stop and report. Never use `--replace-card` or
+  `pb worker forget-card` for this: the Card is active. Meanwhile keep working
+  through the routes that still answer (GitHub through Connection Hub), and
+  send what was not delivered with `pb worker replay-delivery` once the channel
+  attends again.
 - metadata or authority mismatch: correlate the worker, profile, Card, resource,
   and Client ID before changing anything.
 - relay transport failure: inspect relay diagnostics; do not rotate a valid Card
