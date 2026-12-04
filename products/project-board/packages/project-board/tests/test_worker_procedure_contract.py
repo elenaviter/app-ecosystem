@@ -173,7 +173,7 @@ def test_package_manifest_ships_every_reference_the_skill_opens() -> None:
             "references/brief-output.md",
             "references/pb-command-interface.md",
             "references/project-workspace.md",
-            "references/project-mind.md",
+            "references/pm-center.md",
         "references/journaling.md",
         "references/start-or-resume.md",
         "references/source-and-review.md",
@@ -2892,7 +2892,7 @@ def test_the_team_keeps_the_work_moving_and_asks_a_person_only_when_needed() -> 
                  "**18. Each triage checks for shortcuts.**", "**19. A found root cause is fixed and folded in the same day.**",
                  "**20. Agents never run destructive Card options unless the person asks.**"):
         assert rule in module, rule
-    assert "knowledge:wiki:board/agents-and-machines/connect-an-agent-on-a-machine" in module
+    assert "knowledge:wiki:agents-and-machines/connect-an-agent-on-a-machine" in module
     assert "**Plan each move by what it carries.**" in module
     assert "include it in the same move rather than paying for another integration cycle" in module
     assert "The board enforces none of this; the team does it, and the coordinator keeps it up." in module

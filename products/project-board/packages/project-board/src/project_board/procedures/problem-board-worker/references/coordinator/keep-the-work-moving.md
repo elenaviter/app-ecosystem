@@ -98,8 +98,8 @@ blocker before it.
 
 **11. Read how a flow works before advising on it.** Before telling a person
 how to connect an agent or set something up, read the flow's one definition:
-for connecting an agent, the Mind package's wiki page
-`knowledge:wiki:board/agents-and-machines/connect-an-agent-on-a-machine`,
+for connecting an agent, PM Center's package wiki page
+`knowledge:wiki:agents-and-machines/connect-an-agent-on-a-machine`,
 which carries the board's Set up on a machine dialog word for word. Never
 answer from memory, and never list steps the board's notifications already
 make the agent do. For a new agent, the person's part is: start it, paste the
