@@ -191,7 +191,10 @@ The resident does four things:
 
 Each read ends with `project.core.view.publish` or `project.core.view.fail`,
 and one log line with its code, step, request id and sizes, never its input,
-answer or a local path.
+answer or a local path. The line also names the serving agent (`worker=`), the
+milliseconds of each step (`steps=input:…,location:…,viewer:…,publish:…`) and
+how old the board's request was when the relay picked it up (`age_ms=`), so a
+slow read says where its time went.
 
 For a Git package with a local branch and remote-tracking upstream, the
 listing also gives `core_checkout` with `path`, `branch` and `upstream`.

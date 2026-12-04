@@ -50,6 +50,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping
 
 import yaml
@@ -139,17 +140,38 @@ class CoreSource:
 
 
 def log_outcome(outcome: str, code: str, step: str, *, project: str, tool: str, request: str, commit: str = "",
-                answer_size: int = 0, elapsed_ms: int = 0) -> None:
+                answer_size: int = 0, elapsed_ms: int = 0, worker: str = "", steps: Mapping[str, int] | None = None,
+                age_ms: int | None = None) -> None:
     """One line per read (operator, 2 Dec 2026: every outcome is logged with its code).
 
-    Ids, codes, sizes and timings only: never the input, the answer or a local path, at any level.
+    Ids, codes, sizes and timings only: never the input, the answer or a local path, at any level. ``worker`` is the
+    agent whose channel served the read; ``steps`` the milliseconds of each step it ran (input, location, viewer,
+    publish); ``age_ms`` how old the board's control was when this relay picked it up (the wait before ``ms``).
     """
 
     (LOGGER.info if outcome == "answered" else LOGGER.warning)(
-        "Problem Board core view outcome=%s code=%s step=%s project=%s tool=%s request=%s commit=%s bytes=%d ms=%d",
+        "Problem Board core view outcome=%s code=%s step=%s project=%s tool=%s request=%s commit=%s bytes=%d ms=%d "
+        "worker=%s steps=%s age_ms=%s",
         outcome, code or "-", step, project or "-", tool or "-", request or "-", commit or "-",
-        int(answer_size), int(elapsed_ms),
+        int(answer_size), int(elapsed_ms), worker or "-",
+        ",".join(f"{name}:{int(value)}" for name, value in (steps or {}).items()) or "-",
+        "-" if age_ms is None else int(age_ms),
     )
+
+
+def control_age_ms(created_at: Any, *, now: datetime | None = None) -> int | None:
+    """Milliseconds since the board created a control (its ``created_at``), or None when it carries none."""
+
+    text = str(created_at or "").strip()
+    if not text:
+        return None
+    try:
+        created = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return max(0, int(((now or datetime.now(timezone.utc)) - created).total_seconds() * 1000))
 
 
 # --- the request ---------------------------------------------------------------------------------------------------

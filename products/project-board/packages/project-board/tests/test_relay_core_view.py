@@ -7,6 +7,8 @@ answer must come from the remote default branch's newest commit, read from a sna
 
 from __future__ import annotations
 
+import re
+
 import asyncio
 import logging
 import json
@@ -279,6 +281,8 @@ def test_an_allowed_read_is_answered_unchanged_at_the_remote_default_branchs_new
     [line] = [r.getMessage() for r in caplog.records if "core view outcome=" in r.getMessage()]
     assert "outcome=answered" in line and f"request={REQUEST_ID}" in line and f"commit={core_clone.newest}" in line
     assert "tool=knowledge_search" in line and "headers" not in line and "newest" not in line
+    # Where the time goes: the serving worker, each step's milliseconds, and the control's age (operator, 4 Dec 2026).
+    assert re.search(r" worker=\S+ steps=input:\d+,location:\d+,viewer:\d+,publish:\d+ age_ms=", line), line
 
 
 def test_an_operation_tool_gets_request_id_and_input_and_a_version_read_gets_empty_arguments(
@@ -1025,3 +1029,13 @@ def test_a_console_fixture_that_is_not_a_readable_object_is_too_old_too(package,
     with pytest.raises(cv.CoreViewError) as refused:
         cv.package_paths()
     assert refused.value.code == "core_view_package_too_old"
+
+
+def test_a_controls_age_is_read_from_its_created_at():
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 4, 19, 0, 5, tzinfo=timezone.utc)
+    assert cv.control_age_ms("2026-12-04T19:00:00Z", now=now) == 5000
+    assert cv.control_age_ms("2026-12-04T19:00:00.500000+00:00", now=now) == 4500
+    assert cv.control_age_ms("", now=now) is None
+    assert cv.control_age_ms("not a time", now=now) is None
