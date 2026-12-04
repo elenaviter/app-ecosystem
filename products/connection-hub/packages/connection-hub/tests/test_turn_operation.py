@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from connection_hub.contract import AGENT_CAPABILITY_TURN, LOCAL_ONLY_OPERATIONS
+from connection_hub.contract import (
+    AGENT_CAPABILITY_CONVERSATION, AGENT_CAPABILITY_TURN, LOCAL_ONLY_OPERATIONS, TRANSPORT_LOCAL,
+    build_connection_operations,
+)
 from connection_hub.delegated_credentials.slices.store import BundleStorageConversationSliceStore
 from connection_hub.delegated_credentials.slices.turn_operation import seed_selection_of
 from connection_hub.delegated_credentials.slices.turns import TurnTokens, card_generation_of
@@ -52,3 +55,11 @@ async def test_the_turn_operation_refuses_without_its_parts_or_for_another_owner
 
 def test_the_turn_operation_is_local_only():
     assert AGENT_CAPABILITY_TURN in LOCAL_ONLY_OPERATIONS
+
+
+def test_the_conversation_picker_operation_is_served_locally_only():
+    """The picker's write must be in the provider spec, or the client refuses it before the Hub."""
+    assert AGENT_CAPABILITY_CONVERSATION in LOCAL_ONLY_OPERATIONS
+    served = build_connection_operations(transports=(TRANSPORT_LOCAL, "api"))
+    assert AGENT_CAPABILITY_CONVERSATION in served
+    assert served[AGENT_CAPABILITY_CONVERSATION].transports == (TRANSPORT_LOCAL,)
