@@ -140,10 +140,17 @@ def running_entry_ref(*, project_ref: str, feature: str, month: str) -> str:
     return ref
 
 
-def running_entry_path(*, feature: str, month: str) -> str:
-    """The entry's path relative to the journal home: ``journal/features/<feature>/<YYYY-MM>.md``."""
+def running_entry_path(*, feature: str, month: str, tree_node: bool = False) -> str:
+    """The entry's path relative to the journal home.
+
+    A classic home: ``journal/features/<feature>/<YYYY-MM>.md``. A PM Center journals
+    node (``journal_layout``): one flat file in the home, ``<feature>-<YYYY-MM>.md``,
+    because PM Center refuses a file whose folder is not a node of the product tree.
+    """
 
     _month_start(month)
+    if tree_node:
+        return f"{running_entry_semantic_name(feature=feature, month=month)}.md"
     return f"{FEATURES_DIRECTORY}/{normalize_feature(feature)}/{month}.md"
 
 

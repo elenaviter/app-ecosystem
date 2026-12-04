@@ -31,6 +31,7 @@ from .io import (
     utc_now,
 )
 from .journal_history import load_frontmatter_yaml, published_chain, running_generations
+from .journal_layout import JournalLayout, journal_layout
 from .journal_running import FEATURES_DIRECTORY, check_append_only, parse_records
 from .journal_search import JournalDocument, JournalSearchIndex
 from .project_setup import PROJECT_SETUP_FILE, read_project_setup
@@ -568,7 +569,7 @@ class JournalWorkspace:
         self._check_cancelled()
         binding = self._binding(value)
         try:
-            _, target = self.repositories.resolve(
+            target_ref, target = self.repositories.resolve(
                 binding["journal_home_ref"], create=create_home
             )
         except DomainError as exc:
@@ -585,7 +586,7 @@ class JournalWorkspace:
                 str(binding["project_artifact_ref"])
             )
         self._check_cancelled()
-        (target / "journal").mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._layout(target_ref, target).entries.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.initialize()
         with self._lock("catalog.lock"):
             catalog = read_json(self.catalog_path)
@@ -713,7 +714,8 @@ class JournalWorkspace:
             )
             project_artifact = str(artifact)
         project_id = parse_ref(project_ref).object_id
-        journal_directory = journal_home / "journal"
+        layout = self._layout(home_ref, journal_home)
+        journal_directory = layout.entries
         # W262: the setup, facts, environment, instructions and profiles are
         # read from the alias's read root, a never-edited worktree the relay
         # keeps at its integration ref, when the host maps one. Writes (the
@@ -798,7 +800,7 @@ class JournalWorkspace:
                 "author": "agent",
                 "body": "Free-form Markdown shaped for the work and its future reader.",
                 "directory_ref": self._portable_child(
-                    home_ref, PurePosixPath("journal")
+                    home_ref, layout.entries_relative
                 ),
                 "required_frontmatter": {
                     "entry_ref": (
@@ -811,6 +813,14 @@ class JournalWorkspace:
                 "rule": (
                     "The agent writes the complete file, including front matter. "
                     "Project Board does not generate its filename, tags, sections, or body."
+                    + (
+                        " This journal home is a PM Center journals node: write each entry"
+                        " in this folder, or in the folder of a deeper node of the product tree,"
+                        " with the month in its file name (<feature>-<YYYY-MM>.md); no year or"
+                        " month subfolders, because PM Center refuses a file whose folder is not"
+                        " a node of the product tree."
+                        if layout.tree_node else ""
+                    )
                 ),
             },
             "journal_index": self.index_status(),
@@ -857,7 +867,7 @@ class JournalWorkspace:
         reference, path = self.repositories.resolve(
             repository_journal_ref, require_directory=False
         )
-        journal_directory = (home / "journal").resolve()
+        journal_directory = self._layout(home_ref, home).entries.resolve()
         resolved_path = path.resolve()
         if not resolved_path.is_file():
             raise DomainError(
@@ -951,7 +961,7 @@ class JournalWorkspace:
                     raise
                 issues.append(exc.to_dict())
                 continue
-            for path in self._journal_paths(home):
+            for path in self._journal_paths(home, home_ref):
                 self._check_cancelled()
                 try:
                     document = self._document_from_path(
@@ -1015,15 +1025,15 @@ class JournalWorkspace:
         for project_ref, binding in sorted(self.catalog().get("bindings", {}).items()):
             self._check_cancelled()
             home_ref, home = self.repositories.resolve(binding["journal_home_ref"])
-            journal = home / "journal"
-            if home not in journal.resolve().parents:
+            journal = self._layout(home_ref, home).entries
+            if journal.resolve() != home.resolve() and home not in journal.resolve().parents:
                 raise DomainError(
                     "journal_repository_ref_escape",
                     "The journal directory resolves outside its bound home.",
                     details={"journal_home_ref": str(home_ref)},
                 )
             files = []
-            for path in self._journal_paths(home):
+            for path in self._journal_paths(home, home_ref):
                 self._check_cancelled()
                 # W448: the walk resolved every directory inside the home, so a
                 # plain file there cannot escape; only a symlink is resolved.
@@ -1051,10 +1061,16 @@ class JournalWorkspace:
             }
         return sources
 
-    def _journal_paths(self, home: Path) -> list[Path]:
+    @staticmethod
+    def _layout(home_ref: RepositoryRef, home: Path) -> JournalLayout:
+        """The home's layout, decided by its path inside its repository."""
+
+        return journal_layout(home, home_ref.path)
+
+    def _journal_paths(self, home: Path, home_ref: RepositoryRef) -> list[Path]:
         """Unlike glob, a failed directory read must not look like no entries."""
 
-        journal = home / "journal"
+        journal = self._layout(home_ref, home).entries
         if not journal.exists():
             return []
 
@@ -1390,7 +1406,8 @@ class JournalWorkspace:
             if memo is not None:
                 memo[str(home)] = (str(root), head)
         try:
-            scope = (home.resolve() / "journal").relative_to(root.resolve()).as_posix()
+            home_path = home.resolve().relative_to(root.resolve())
+            scope = journal_layout(home.resolve(), home_path.as_posix()).entries.relative_to(root.resolve()).as_posix()
         except ValueError:
             return False
         cache_path = (self.control / "running-admission"
@@ -1626,6 +1643,9 @@ class JournalWorkspace:
             except DomainError as exc:
                 return {"kind": "exclude", "code": exc.code, "message": str(exc), "details": {}}
             return {"kind": "admit", "served_commit": "", "observed_commit": "", "invalid_versions": []}
+        # A PM Center journals node has no journal/features/ folder: there a running
+        # entry is recognised by its declaration and its record markers alone, which
+        # stay on every later version (running status is sticky).
         in_features = (home_relative or relative).startswith(FEATURES_DIRECTORY + "/")
         marked = any("<!-- pb-record" in version.text or "<!--pb-record" in version.text for version in versions)
         if not declared and not marked and not _declares_running(text) and not in_features:
@@ -1808,7 +1828,7 @@ class JournalWorkspace:
                 boundary = decoded_boundary
 
             def checked_paths():
-                for path in (home / "journal").glob("**/*.md"):
+                for path in self._layout(home_ref, home).entries.glob("**/*.md"):
                     self._check_cancelled()
                     yield path
 
