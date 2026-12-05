@@ -475,6 +475,56 @@ def test_hook_consumes_only_its_projects_reads(tmp_path):
     assert len(started) == 1
 
 
+# --- W1154: a machine's folders, for PM Center's content ------------------------------------------------------
+
+def test_a_folder_request_is_answered_without_a_serving_lease(tmp_path):
+    board = Board()
+    root = (tmp_path / "projects").resolve()
+    (root / "steuer").mkdir(parents=True)
+    server = _server(tmp_path, board, allowed_roots=(str(root),))
+    server.standby = True   # a stand-by machine answers too: it is the person's pick, not a console read
+
+    answered, code = asyncio.run(server.folders(rr.parse_input(
+        _push(rr.MACHINE_FOLDERS_TOOL, {"op": "list", "folder": str(root)}))))
+
+    assert (answered, code) == (True, "")
+    assert [action for action, _ in board.calls] == [cv.PUBLISH_ACTION]   # no registration first
+    payload = board.calls[-1][1]
+    assert payload["request_id"] == REQUEST_ID
+    assert payload["answer"]["structuredContent"]["folders"] == [{"name": "steuer", "path": str(root / "steuer")}]
+
+
+def test_a_folder_is_made_for_the_project_and_a_refusal_is_one_code(tmp_path, caplog):
+    board = Board()
+    root = (tmp_path / "projects").resolve()
+    root.mkdir()
+    server = _server(tmp_path, board, allowed_roots=(str(root),))
+
+    made = asyncio.run(server.folders(rr.parse_input(
+        _push(rr.MACHINE_FOLDERS_TOOL, {"op": "create", "folder": str(root), "name": "steuer"}))))
+    assert made == (True, "") and (root / "steuer").is_dir()
+    assert board.calls[-1][1]["answer"]["structuredContent"] == {"path": str(root / "steuer"), "created": True}
+
+    with caplog.at_level(logging.INFO, logger=rr.LOGGER.name):
+        refused = asyncio.run(server.folders(rr.parse_input(
+            _push(rr.MACHINE_FOLDERS_TOOL, {"op": "list", "folder": str(tmp_path)}))))
+    assert refused == (False, "work_machine_folder_outside_roots")
+    action, payload = board.calls[-1]
+    assert action == cv.FAIL_ACTION and payload["code"] == "work_machine_folder_outside_roots"
+    assert str(tmp_path) not in caplog.text   # codes and counts in the log, never a path
+
+    assert asyncio.run(server.folders(rr.parse_input(_push(rr.MACHINE_FOLDERS_TOOL, {"op": "delete"})))) == \
+        (False, "work_machine_folder_op_invalid")
+
+
+def test_the_hook_starts_a_folder_request_outside_the_read_queue(tmp_path):
+    server = _server(tmp_path, Board())
+    started: list[Any] = []
+    server._spawn = lambda coroutine: (started.append(coroutine.__qualname__), coroutine.close())  # type: ignore[method-assign]
+    assert server.on_input(_push(rr.MACHINE_FOLDERS_TOOL, {"op": "list"})) is True
+    assert started == ["ResidentServer.folders"]
+
+
 # --- one read, end to end --------------------------------------------------------------------------------------
 
 def test_a_read_is_answered_from_the_residents_own_clones(tmp_path, remotes, package):

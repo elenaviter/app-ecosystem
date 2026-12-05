@@ -32,6 +32,7 @@ from typing import Any, Awaitable, Callable, Mapping
 
 from ..contract.errors import DomainError
 from ..contract.resident_view import RESIDENT_VIEW_INPUT_EVENT, RESIDENT_VIEW_INPUT_MAX_BYTES
+from . import machine_folders
 from . import relay_core_view
 from .io import atomic_write_json, exclusive_lock, read_json, utc_now
 
@@ -42,6 +43,10 @@ REGISTER_ACTION = "project.core.serving.register"
 RESIDENTS_FILENAME = "residents.json"
 RESIDENTS_SCHEMA = "problem-board.residents.v1"
 INPUT_HOOK_PREFIX = "problem-board.resident-input:"
+# W1154: a person picking a folder on this machine for PM Center's content. It reaches this machine's resident whether
+# it serves or stands by, and is answered with the same publish/fail as a console read (the board binds the answer to
+# its stored request and this resident's principal), so a resident Card needs no new operation.
+MACHINE_FOLDERS_TOOL = "machine_folders"
 
 DEFAULT_RENEW_AFTER_SECONDS = 30.0
 RETRY_SECONDS = 30.0
@@ -751,6 +756,10 @@ class ResidentServer:
             return False
         LOGGER.info("Problem Board resident outcome=received code=- step=input project=%s request=%s tool=%s "
                     "relay=%s", self.project_ref, parsed.request_id, parsed.tool, self.relay_label)
+        if parsed.tool == MACHINE_FOLDERS_TOOL:
+            # Not a console read: no serving lease is needed, only this machine's resident Card on the project.
+            self._spawn(self.folders(parsed))
+            return True
         if len(self._reads) >= MAX_CONCURRENT_READS + MAX_QUEUED_READS:
             self._spawn(self._fail(parsed, "core_view_resident_busy",
                                    "This machine is answering many console reads; try again in a moment.", "queue",
@@ -861,6 +870,50 @@ class ResidentServer:
         relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,
                                     request=read.request_id, commit=commit, answer_size=size,
                                     elapsed_ms=int((time.monotonic() - started) * 1000), steps=steps)
+        return True, ""
+
+    async def folders(self, read: ResidentInput) -> tuple[bool, str]:
+        """W1154: list this machine's folders, or make the project's own, inside its approved roots, and answer.
+
+        Input: ``{"op": "list", "folder": <path or "">}`` or ``{"op": "create", "folder": <parent>, "name": <name>}``.
+        The answer is ``structuredContent`` with the folder rows (``machine_folders``); a refusal is one code. Paths
+        go only into the answer, for the location the person saves; the log carries codes and counts.
+        """
+
+        started = time.monotonic()
+        op = str(read.input.get("op") or "")
+        try:
+            if op == "list":
+                result = await asyncio.to_thread(machine_folders.list_folders, self.allowed_roots,
+                                                 str(read.input.get("folder") or ""))
+                count = len(result["folders"])
+            elif op == "create":
+                result = await asyncio.to_thread(machine_folders.create_folder, self.allowed_roots,
+                                                 str(read.input.get("folder") or ""), str(read.input.get("name") or ""))
+                count = 1 if result["created"] else 0
+            else:
+                raise DomainError("work_machine_folder_op_invalid", "Ask this machine to list or make a folder.",
+                                  status=422)
+        except DomainError as exc:
+            return await self._fail(read, exc.code, str(exc), "folders", started)
+        except Exception as exc:  # noqa: BLE001 - every request ends with a code, never a traceback to the page
+            LOGGER.warning("Problem Board resident outcome=failed code=work_machine_folder_unavailable step=folders "
+                           "project=%s request=%s relay=%s error=%s", self.project_ref, read.request_id,
+                           self.relay_label, type(exc).__name__)
+            return await self._fail(read, "work_machine_folder_unavailable", "This machine could not read its folders.",
+                                    "folders", started)
+        try:
+            await self._governed(relay_core_view.PUBLISH_ACTION,
+                                 {"request_id": read.request_id, "answer": {"structuredContent": result},
+                                  "source_commit": ""}, "publish")
+        except (DomainError, relay_core_view.CoreViewError) as exc:
+            LOGGER.warning("Problem Board resident outcome=refused code=%s step=publish project=%s request=%s "
+                           "tool=%s relay=%s", exc.code, self.project_ref, read.request_id, MACHINE_FOLDERS_TOOL,
+                           self.relay_label)
+            return False, exc.code
+        LOGGER.info("Problem Board resident outcome=answered code=- step=folders project=%s request=%s op=%s count=%d "
+                    "elapsed_ms=%d relay=%s", self.project_ref, read.request_id, op, count,
+                    int((time.monotonic() - started) * 1000), self.relay_label)
         return True, ""
 
     async def _fail(self, read: ResidentInput, code: str, reason: str, step: str, started: float,

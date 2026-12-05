@@ -232,6 +232,16 @@ The resident does five things:
   still answers. A `host:` Core is read in place, only inside the host's
   approved roots (`core_view_location_outside_roots`).
 
+A person picks that folder from the screen (W1154): the board sends the
+machine's resident a `machine_folders` request, served or standing by, with
+no serving lease needed. The resident lists the approved roots or a folder's
+subfolders (hidden folders and links leading outside the roots left out, at
+most 200), or makes the project's own folder directly under one. It answers
+with the same `project.core.view.publish` or `fail`, so a resident Card needs
+no new operation. Each refusal is one code (`work_machine_folder_outside_roots`,
+`_missing`, `_unreadable`, `_name_invalid`, `_name_taken`, `_no_roots`), and
+the log carries codes and counts, never a path.
+
 Each read ends with `project.core.view.publish` or `project.core.view.fail`,
 and one log line with its code, step, request id and sizes, never its input,
 answer or a local path. The line also names the serving agent (`worker=`), the
