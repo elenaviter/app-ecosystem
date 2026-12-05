@@ -1088,3 +1088,74 @@ def test_a_clone_folder_removed_from_outside_is_read_as_a_first_fetch(tmp_path, 
     newer = _commit(remotes["core"].seed, {"pm/data/wiki/start.md": "second\n"}, "second")
     assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
     assert board.calls[-1][1]["source_commit"] == newer
+
+
+def test_the_resident_warms_each_new_commit_once_in_the_background(tmp_path, remotes, package, caplog):
+    # Lab P1, 5 Dec 2026: the first read at a new commit waited 13 s for the viewer to build that commit's snapshot.
+    # The resident's loop now reads once itself after each sync, only when the commit is new.
+    board = Board()
+    clock = [1000.0]
+    server = _server(tmp_path, board)
+    server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    warmed: list[tuple[str, str]] = []
+    newer: list[str] = []
+    real = rr.relay_core_view.answer_read
+
+    async def recorded(request, source, paths, **kwargs):
+        if request.request_id.startswith("warm-"):
+            warmed.append((request.tool, source.source_commit))
+        return await real(request, source, paths, **kwargs)
+
+    pruned: list[str] = []
+    real_prune = rr.prune_pins
+
+    async def walk() -> None:
+        await server.register()
+        rr.relay_core_view.answer_read = recorded
+        rr.prune_pins = lambda root, *a, **k: pruned.append(str(root))   # type: ignore[assignment]
+        try:
+            server.sync_soon()
+            await server._sync                                       # the first pass clones and warms
+            clock[0] += 61
+            server.sync_soon()
+            await server._sync                                       # nothing new: no second warm
+            newer.append(_commit(remotes["core"].seed, {"pm/data/wiki/start.md": "second\n"}, "second"))
+            clock[0] += 61
+            server.sync_soon()
+            await server._sync                                       # a new commit: warmed once more
+        finally:
+            rr.relay_core_view.answer_read = real
+            rr.prune_pins = real_prune
+
+    asyncio.run(walk())
+    assert [tool for tool, _ in warmed] == ["viewer_bootstrap", "viewer_bootstrap"]
+    assert len(pruned) == 2   # each warm prunes older pins, as a person's read does
+    assert warmed[0][1] == remotes["core"].commit and warmed[1][1] == newer[0]
+    assert caplog.text.count("outcome=warmed code=- step=warm") == 2
+
+
+def test_a_failed_warm_is_logged_and_the_next_pass_tries_again(tmp_path, remotes, package, caplog):
+    board = Board()
+    server = _server(tmp_path, board)
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    real = rr.relay_core_view.answer_read
+    calls = [0]
+
+    async def failing(request, source, paths, **kwargs):
+        calls[0] += 1
+        raise cv.CoreViewError("core_view_viewer_start_failed", "no viewer", step="viewer")
+
+    async def walk() -> None:
+        await server.register()
+        rr.relay_core_view.answer_read = failing
+        try:
+            await server.warm()
+            await server.warm()
+        finally:
+            rr.relay_core_view.answer_read = real
+
+    asyncio.run(walk())
+    assert calls[0] == 2
+    assert caplog.text.count("outcome=failed code=core_view_viewer_start_failed step=warm") == 2
+    assert server._warmed == ""
