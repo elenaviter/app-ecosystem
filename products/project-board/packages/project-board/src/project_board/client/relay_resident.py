@@ -63,6 +63,12 @@ STANDBY_SECONDS = 300.0
 CLONE_MAX_BYTES = 2 * 1024 ** 3
 FETCH_MIN_INTERVAL_SECONDS = 60.0
 MAX_CONCURRENT_READS = 2
+# Every pushed read ends within this time, inside the board's 120 s request TTL, with an answer or a code: a read
+# that waited on a call with no answer was silent until the page's own deadline (seen 5 Dec 2026).
+READ_DEADLINE_SECONDS = 100.0
+READ_TIMEOUT_CODE = "core_view_resident_timeout"
+# One governed call (publish, fail) or one GitHub key issuance for a read.
+CALL_TIMEOUT_SECONDS = 30.0
 MAX_QUEUED_READS = 16
 PINS_KEEP = 2
 LINKED_FETCH_CONCURRENCY = 2
@@ -633,7 +639,11 @@ class ResidentServer:
         if parsed is None:
             return False
         if parsed.project_ref != self.project_ref:
+            LOGGER.info("Problem Board resident outcome=ignored code=core_view_input_other_project step=input "
+                        "project=%s request=%s relay=%s", self.project_ref, parsed.request_id, self.relay_label)
             return False
+        LOGGER.info("Problem Board resident outcome=received code=- step=input project=%s request=%s tool=%s "
+                    "relay=%s", self.project_ref, parsed.request_id, parsed.tool, self.relay_label)
         if len(self._reads) >= MAX_CONCURRENT_READS + MAX_QUEUED_READS:
             self._spawn(self._fail(parsed, "core_view_resident_busy",
                                    "This machine is answering many console reads; try again in a moment.", "queue",
@@ -657,35 +667,62 @@ class ResidentServer:
     # -- one read --
 
     async def serve(self, read: ResidentInput) -> tuple[bool, str]:
+        """Answer one pushed read within :data:`READ_DEADLINE_SECONDS`; past it the read fails with its last step."""
+
         started = time.monotonic()
-        step = "request"
+        progress = {"step": "queue", "commit": ""}
+        try:
+            return await asyncio.wait_for(self._serve(read, started, progress), timeout=READ_DEADLINE_SECONDS)
+        except asyncio.TimeoutError:
+            return await self._fail(read, READ_TIMEOUT_CODE, "This machine did not finish the read in time.",
+                                    progress["step"], started, progress["commit"])
+
+    async def _governed(self, action: str, payload: Mapping[str, Any], step: str) -> Any:
+        try:
+            return await asyncio.wait_for(self.call(action, payload), timeout=CALL_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise relay_core_view.CoreViewError("core_view_call_timeout",
+                                                "The board did not take this machine's answer in time.",
+                                                step=step) from None
+
+    async def _serve(self, read: ResidentInput, started: float, progress: dict[str, str]) -> tuple[bool, str]:
+        step = "queue"
+
+        def at(name: str) -> str:
+            progress["step"] = name
+            LOGGER.debug("Problem Board resident step=%s project=%s request=%s relay=%s", name, self.project_ref,
+                         read.request_id, self.relay_label)
+            return name
+
         commit = ""
         async with self._slots:
+            step = at("request")
             try:
                 if read.tool not in relay_core_view.CORE_VIEW_TOOLS:
                     raise relay_core_view.CoreViewError("core_view_tool_refused",
                                                         "This machine answers only the console's read tools.",
                                                         step="request")
-                step = "lease"
+                step = at("lease")
                 if self.lease is None or (read.card_revision is not None
                                           and read.card_revision != self.lease.card_revision):
                     # Renew first: never answer from a location the card no longer names.
                     await self.register()
                 request = relay_core_view.CoreViewRequest(request_id=read.request_id, tool=read.tool,
                                                           input=dict(read.input))
-                step = "package"
+                step = at("package")
                 paths = relay_core_view.package_paths()
-                step = "location"
+                step = at("location")
                 source = await self.source()
-                commit = source.source_commit
-                step = "viewer"
+                commit = progress["commit"] = source.source_commit
+                step = at("viewer")
                 answer = await relay_core_view.answer_read(request, source, paths, state_root=self.state_root)
                 size = relay_core_view.answer_bytes(answer)
                 if source.snapshot_root:
                     await asyncio.to_thread(prune_pins, Path(source.snapshot_root))
-                step = "publish"
-                await self.call(relay_core_view.PUBLISH_ACTION,
-                                {"request_id": read.request_id, "answer": dict(answer), "source_commit": commit})
+                step = at("publish")
+                await self._governed(relay_core_view.PUBLISH_ACTION,
+                                     {"request_id": read.request_id, "answer": dict(answer), "source_commit": commit},
+                                     "publish")
             except relay_core_view.CoreViewError as exc:
                 return await self._fail(read, exc.code, exc.reason, exc.step, started, commit)
             except DomainError as exc:
@@ -715,8 +752,8 @@ class ResidentServer:
                                     request=read.request_id, commit=commit,
                                     elapsed_ms=int((time.monotonic() - started) * 1000))
         try:
-            await self.call(relay_core_view.FAIL_ACTION, {"request_id": read.request_id, "code": code,
-                                                         "reason": reason[: relay_core_view.REASON_MAX]})
+            await self._governed(relay_core_view.FAIL_ACTION, {"request_id": read.request_id, "code": code,
+                                                              "reason": reason[: relay_core_view.REASON_MAX]}, "fail")
         except Exception as exc:  # noqa: BLE001 - the page's own timeout tells the person; the code stays logged
             LOGGER.warning("Problem Board resident outcome=refused code=%s step=fail project=%s request=%s relay=%s",
                            getattr(exc, "code", "") or type(exc).__name__, self.project_ref, read.request_id,
@@ -912,7 +949,8 @@ class ResidentRunner:
 
                         async def token() -> str:
                             try:
-                                issued = await _issuer(resident.project_ref, repository)
+                                issued = await asyncio.wait_for(_issuer(resident.project_ref, repository),
+                                                                timeout=CALL_TIMEOUT_SECONDS)
                             except Exception as exc:  # noqa: BLE001 - the refusal is named, never the token
                                 raise relay_core_view.CoreViewError(
                                     "core_view_github_key_refused",
