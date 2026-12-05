@@ -1428,3 +1428,108 @@ def test_a_refused_registration_forgets_the_kept_token(tmp_path):
     with pytest.raises(DomainError):
         asyncio.run(server.register())
     assert not (tmp_path / "state" / PROJECT_REF.split(":", 2)[2] / rr.LEASE_FILE).exists()
+
+
+_RESULTS_SETTINGS = ("name: qs\nviewer:\n  tests_visible: true\n"
+                     "experiments:\n  results:\n    repository: lab-results\n    path: qs\n")
+_RUN = {"kind": "history", "items": 107, "done": 60, "median_hours": 1.9}   # dry run 2's result, in short
+
+
+def _results_server(tmp_path, remotes, board, email="1+bot@users.noreply.github.com"):
+    _commit(remotes["core"].seed, {"pm/data/project.yaml": _RESULTS_SETTINGS}, "results home")
+    server = _server(tmp_path, board, identity_for=lambda repository: ("machine resident", email))
+    asyncio.run(server.register())
+    return server, tmp_path / "state" / PROJECT_ID / "results" / "lab-results"
+
+
+def test_an_empty_results_home_shows_no_runs_as_a_plain_state(tmp_path, remotes, package, caplog):
+    # W1123 gap 2: no commit in the results folder yet: nothing is pinned, the read is answered, and the log says so.
+    board = Board()
+    server, home = _results_server(tmp_path, remotes, board)
+    with caplog.at_level(logging.INFO, logger=rr.LOGGER.name):
+        assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    structured = board.calls[-1][1]["answer"]["structuredContent"]
+    assert set(structured["source_pins"]) == {"core"} and structured["results"] is None
+    assert "outcome=none code=core_view_results_empty step=results" in caplog.text
+
+
+def test_a_committed_run_is_pinned_so_the_read_only_lab_shows_it(tmp_path, remotes, package, caplog):
+    # W1123 gap 2: once a Run committed its records in the results folder, the serving machine's read-only viewer
+    # gets the folder's newest commit as its results pin, with the matching results home (push off: no remote).
+    board = Board()
+    server, home = _results_server(tmp_path, remotes, board)
+    assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")   # makes the folder
+    (home / "qs" / "runs").mkdir(parents=True)
+    (home / "qs" / "runs" / "result.json").write_text(json.dumps(_RUN), encoding="utf-8")
+    _git("add", "qs", cwd=home)
+    _git("commit", "-q", "-m", "run", cwd=home)   # the folder's own identity, as the Run's commit uses it
+    head = _git("rev-parse", "HEAD", cwd=home)
+    with caplog.at_level(logging.INFO, logger=rr.LOGGER.name):
+        assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    structured = board.calls[-1][1]["answer"]["structuredContent"]
+    assert structured["source_pins"]["results"] == {"repository": "lab-results", "commit": head, "path": "qs"}
+    assert structured["results"] == {"checkout": str(home.resolve()), "path": "qs", "push": False}
+    assert structured["repositories"]["lab-results"] == str(home.resolve())
+    assert f"outcome=pinned code=- step=results project={PROJECT_REF} label=lab-results commit={head[:12]}" \
+        in caplog.text
+
+
+def test_results_home_names_the_folder_and_the_run_live_argument(tmp_path, remotes, package, caplog):
+    # Route A of W1123: the agent running a Lab Run on the serving machine passes this folder to run-live.
+    config = tmp_path / "relay.json"
+    rr.set_resident(config, project_ref=PROJECT_REF, profile="problem-board-resident-aaaa")
+    field_root = tmp_path / "field"   # the resident's state is <field_root>/../core-view/residents
+    board = Board()
+    server = rr.ResidentServer(project_ref=PROJECT_REF, host_id=HOST, call=board, token_for=lambda repo: None,
+                               identity_for=lambda repository: ("machine resident", "1+bot@users.noreply.github.com"),
+                               state_root=tmp_path / "core-view" / "residents")
+    _commit(remotes["core"].seed, {"pm/data/project.yaml": _RESULTS_SETTINGS}, "results home")
+    asyncio.run(server.register())
+    with pytest.raises(DomainError) as refused:
+        rr.results_home(config, field_root, PROJECT_REF)
+    assert refused.value.code == "resident_results_home_not_ready"
+    assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    with caplog.at_level(logging.INFO, logger=rr.LOGGER.name):
+        answer = rr.results_home(config, field_root, PROJECT_REF)
+    home = tmp_path / "core-view" / "residents" / PROJECT_ID / "results" / "lab-results"
+    assert answer["folder"] == str(home.resolve()) and answer["label"] == "lab-results" and answer["kind"] == "local"
+    assert answer["run_live_argument"] == f"--repository lab-results={home.resolve()}"
+    assert answer["runs"] == "none yet" and answer["path"] == "qs"
+    assert "outcome=answered code=- step=results-home" in caplog.text
+    assert "1+bot@users.noreply.github.com" not in caplog.text + json.dumps(answer)
+
+
+def test_results_home_refuses_plainly(tmp_path, remotes, package):
+    config = tmp_path / "relay.json"
+    field_root = tmp_path / "field"
+    with pytest.raises(DomainError) as refused:
+        rr.results_home(config, field_root, PROJECT_REF)
+    assert refused.value.code == "resident_results_home_not_served"
+    rr.set_resident(config, project_ref=PROJECT_REF, profile="problem-board-resident-aaaa")
+    # The project names no results home: the record says unset and the command says so.
+    board = Board()
+    server = rr.ResidentServer(project_ref=PROJECT_REF, host_id=HOST, call=board, token_for=lambda repo: None,
+                               state_root=tmp_path / "core-view" / "residents")
+    asyncio.run(server.register())
+    assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    with pytest.raises(DomainError) as refused:
+        rr.results_home(config, field_root, PROJECT_REF)
+    assert refused.value.code == "resident_results_home_unset"
+    # A results home whose folder has no commit identity (no key issued yet) is refused before a Run would fail.
+    _commit(remotes["core"].seed, {"pm/data/project.yaml": _RESULTS_SETTINGS}, "results home")
+    shutil.rmtree(tmp_path / "core-view")
+    server = rr.ResidentServer(project_ref=PROJECT_REF, host_id=HOST, call=board, token_for=lambda repo: None,
+                               state_root=tmp_path / "core-view" / "residents")
+    asyncio.run(server.register())
+    assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    with pytest.raises(DomainError) as refused:
+        rr.results_home(config, field_root, PROJECT_REF)
+    assert refused.value.code == "resident_results_home_identity_unknown"
+
+
+def test_a_results_label_a_card_repository_has_is_pinned_at_its_fetched_commit():
+    assert rr._results_setting({"experiments": {"results": {"repository": "linked", "path": "qs/",
+                                                             "branch": "lab"}}}) == ("linked", "qs", "lab")
+    assert rr._results_setting({"experiments": {"results": {"repository": "linked", "path": "../x"}}}) == ("", "", "")
+    assert rr._results_setting({"experiments": {"results": {"repository": "lab-results"}}}) == (
+        "lab-results", ".", "")
