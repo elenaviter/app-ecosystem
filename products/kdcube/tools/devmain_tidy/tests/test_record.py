@@ -84,6 +84,41 @@ class RecordTest(unittest.TestCase):
         self.assertIn("Free disk: 50.0 GB -> 48.0 GB", text)
         self.assertIn("+2.00 GB  .kdcube/pb/workspaces/agent-a", text.splitlines()[3])
 
+    def test_a_new_folder_counts_its_whole_size_and_a_removed_one_its_loss(self):
+        changes = record.growth({"folders_kib": {"a": 1000, "old": 2048}},
+                                {"folders_kib": {"a": 1000, "new-agent": 5 * 1024 ** 2}})
+        self.assertEqual(changes[0], (5 * 1024 ** 2, "new-agent", None, 5 * 1024 ** 2, "new"))
+        self.assertIn((-2048, "old", 2048, None, "gone"), changes)
+
+    def test_an_unmeasured_folder_is_unknown_and_never_counted(self):
+        changes = record.growth({"folders_kib": {"slow": None, "b": 10}}, {"folders_kib": {"slow": 999999, "b": 10}})
+        self.assertEqual(changes[-1], (0, "slow", None, 999999, "unknown"))
+
+    def test_report_shows_new_and_gone_folders(self):
+        record.record(self.store, self.host(FakeRun({"agent-a": 1024 ** 2}), at=AT))
+        (self.home / ".kdcube/pb/workspaces/agent-c").mkdir()
+        later = AT + dt.timedelta(hours=12)
+        record.record(self.store, self.host(FakeRun({"agent-a": 1024 ** 2, "agent-c": 3 * 1024 ** 2}), at=later))
+        text = record.report(self.store, now=later)
+        self.assertIn("+3.00 GB  .kdcube/pb/workspaces/agent-c  (new, 3.00 GB)", text)
+
+    def test_an_unlistable_split_root_is_unknown_and_the_record_is_still_written(self):
+        real = record.Path.iterdir
+        locked = self.home / ".kdcube/pb/workspaces"
+
+        def iterdir(path):
+            if path == locked:
+                raise PermissionError("denied")
+            return real(path)
+        record.Path.iterdir = iterdir
+        try:
+            entry = record.record(self.store, self.host(FakeRun({".codex": 7})))
+        finally:
+            record.Path.iterdir = real
+        self.assertIsNone(entry["folders_kib"][".kdcube/pb/workspaces"])
+        self.assertEqual(entry["folders_kib"][".codex"], 7)
+        self.assertTrue((self.store / record.RECORD_FILE).is_file())
+
     def test_report_with_one_record_says_so(self):
         record.record(self.store, self.host(FakeRun({})))
         self.assertIn("Fewer than two records", record.report(self.store, now=AT))

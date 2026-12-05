@@ -85,8 +85,13 @@ def du_kib(host: Host, path: Path, label: str) -> Optional[int]:
     return int(first)
 
 
-def _children(root: Path) -> list[Path]:
-    return [child for child in sorted(root.iterdir()) if not child.name.startswith(".") and not child.is_symlink()]
+def _children(root: Path, label: str) -> Optional[list[Path]]:
+    """The children to measure one by one, or None when the folder cannot be listed (the root is then unknown)."""
+    try:
+        return [child for child in sorted(root.iterdir()) if not child.name.startswith(".") and not child.is_symlink()]
+    except OSError as error:
+        log("list", "unreadable", path=label, error=type(error).__name__)
+        return None
 
 
 def measure_folders(host: Host) -> dict[str, Optional[int]]:
@@ -95,11 +100,21 @@ def measure_folders(host: Host) -> dict[str, Optional[int]]:
         root = host.home / relative
         if not root.is_dir():
             continue
-        for path in (_children(root) if split else [root]):
+        if not split:
+            sizes[relative] = du_kib(host, root, relative)
+            continue
+        children = _children(root, relative)
+        if children is None:
+            sizes[relative] = None
+            continue
+        for path in children:
             label = str(path.relative_to(host.home))
             sizes[label] = du_kib(host, path, label)
     if host.scratch.is_dir():
-        for path in _children(host.scratch):
+        children = _children(host.scratch, "scratch")
+        if children is None:
+            sizes["scratch"] = None
+        for path in children or []:
             label = f"scratch/{path.name}"
             sizes[label] = du_kib(host, path, label)
     return sizes
@@ -171,14 +186,23 @@ def load(store: Path, days: int, now: dt.datetime) -> list[dict]:
     return rows
 
 
-def growth(first: dict, last: dict) -> list[tuple[int, str, Optional[int], Optional[int]]]:
-    """(change KiB, folder, before, after), largest change first. A folder measured once counts as no change."""
+def growth(first: dict, last: dict) -> list[tuple[int, str, Optional[int], Optional[int], str]]:
+    """(change KiB, folder, before, after, kind), largest change first.
+
+    kind is "new" or "gone" for a folder absent from one record (absent counts as 0 KiB: a new agent workspace is the
+    main way the disk fills), "unknown" when either record could not measure it (never counted), else "".
+    """
     before, after = first.get("folders_kib", {}), last.get("folders_kib", {})
     changes = []
     for name in sorted(set(before) | set(after)):
+        old_absent, new_absent = name not in before, name not in after
         old, new = before.get(name), after.get(name)
-        changes.append(((new - old) if old is not None and new is not None else 0, name, old, new))
-    changes.sort(key=lambda item: (-abs(item[0]), item[1]))
+        if (not old_absent and old is None) or (not new_absent and new is None):
+            changes.append((0, name, old, new, "unknown"))
+            continue
+        kind = "new" if old_absent else "gone" if new_absent else ""
+        changes.append(((new or 0) - (old or 0), name, old, new, kind))
+    changes.sort(key=lambda item: (item[4] == "unknown", -abs(item[0]), item[1]))
     return changes
 
 
@@ -191,12 +215,16 @@ def report(store: Path, days: int = 7, top: int = 15, now: Optional[dt.datetime]
     gib = 1024 ** 2
 
     def size(value: Optional[int]) -> str:
-        return "-" if value is None else f"{value / gib:.2f} GB"
+        return "?" if value is None else f"{value / gib:.2f} GB"
 
     lines = [f"From {first['at']} to {last['at']} ({len(rows)} records)",
              f"Free disk: {first['disk']['free_kib'] / gib:.1f} GB -> {last['disk']['free_kib'] / gib:.1f} GB",
              f"Largest changes (top {top}):"]
-    for delta, name, old, new in growth(first, last)[:top]:
-        lines.append(f"  {delta / gib:+7.2f} GB  {name}  ({size(old)} -> {size(new)})")
+    for delta, name, old, new, kind in growth(first, last)[:top]:
+        if kind == "unknown":
+            lines.append(f"  unknown     {name}  (not measured in one of the records)")
+            continue
+        shown = {"new": f"new, {size(new)}", "gone": f"gone, was {size(old)}"}.get(kind, f"{size(old)} -> {size(new)}")
+        lines.append(f"  {delta / gib:+7.2f} GB  {name}  ({shown})")
     log("report", "ok", records=len(rows))
     return "\n".join(lines)
