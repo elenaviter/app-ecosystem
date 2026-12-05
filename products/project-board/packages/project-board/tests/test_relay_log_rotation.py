@@ -109,6 +109,8 @@ def test_service_managers_use_a_separate_crash_log(tmp_path: Path) -> None:
 
     assert launchd["StandardOutPath"] == os.devnull
     assert launchd["StandardErrorPath"] == str(launchd_service.crash_log_path)
+    # not a Background job: macOS would clamp the relay and every viewer it starts (W1166)
+    assert launchd["ProcessType"] == "Standard"
     assert "StandardOutput=null\n" in systemd
     assert (
         f"StandardError=append:{systemd_service.crash_log_path}\n" in systemd
