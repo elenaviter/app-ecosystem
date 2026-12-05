@@ -418,6 +418,8 @@ RENEW_COMMAND = "kdcube secrets backend host-vault renew"
 def _certificate_days_left(path: Path, now: float) -> float | None:
     """Days until the certificate at ``path`` expires, or None when it is absent or unreadable."""
     try:
+        # ssl._ssl._test_decode_cert is a private stdlib API (no public PEM decoder without a dependency); a Python
+        # upgrade could remove it, and then this item reports "not readable" rather than failing pb status.
         decoded = ssl._ssl._test_decode_cert(str(path))  # noqa: SLF001 - stdlib PEM decoder; no key is read
         return (ssl.cert_time_to_seconds(decoded["notAfter"]) - now) / 86400
     except (OSError, KeyError, ValueError, ssl.SSLError):
