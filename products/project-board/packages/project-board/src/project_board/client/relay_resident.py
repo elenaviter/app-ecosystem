@@ -765,7 +765,8 @@ class ResidentServer:
                                        "This machine is answering other folder requests; try again in a moment.",
                                        "folders", time.monotonic()))
                 return True
-            self._spawn(self.folders(parsed))
+            self._folder_requests += 1   # counted before the task starts, so a same-moment burst meets the cap
+            self._spawn(self._counted_folders(parsed))
             return True
         if len(self._reads) >= MAX_CONCURRENT_READS + MAX_QUEUED_READS:
             self._spawn(self._fail(parsed, "core_view_resident_busy",
@@ -879,6 +880,12 @@ class ResidentServer:
                                     elapsed_ms=int((time.monotonic() - started) * 1000), steps=steps)
         return True, ""
 
+    async def _counted_folders(self, read: ResidentInput) -> tuple[bool, str]:
+        try:
+            return await self.folders(read)
+        finally:
+            self._folder_requests -= 1
+
     async def folders(self, read: ResidentInput) -> tuple[bool, str]:
         """W1154: list this machine's folders, or make the project's own, inside its approved roots, and answer.
 
@@ -887,13 +894,6 @@ class ResidentServer:
         go only into the answer, for the location the person saves; the log carries codes and counts.
         """
 
-        self._folder_requests += 1
-        try:
-            return await self._folders(read)
-        finally:
-            self._folder_requests -= 1
-
-    async def _folders(self, read: ResidentInput) -> tuple[bool, str]:
         started = time.monotonic()
         op = str(read.input.get("op") or "")
         try:
