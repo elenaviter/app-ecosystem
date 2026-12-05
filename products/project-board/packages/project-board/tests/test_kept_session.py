@@ -187,3 +187,47 @@ def test_a_closed_session_refuses_with_a_code():
         return refused.value.code
 
     assert run(scenario()) == "work_session_closed"
+
+
+def test_a_timed_out_call_drops_the_session_so_a_stall_costs_one_answer(caplog):
+    """claude-e-main's review: the resident's own time limit cancels a stalled call; the next call must not reuse the
+    stalled session (before the kept session, a stall cost one answer, not every answer for 5 minutes)."""
+
+    caplog.set_level(logging.INFO)
+    stall = asyncio.Event()
+
+    def behaviour(generation, action):
+        return {"generation": generation}
+
+    opener = Opener(behaviour)
+
+    def stalling():
+        cm = opener()
+
+        @contextlib.asynccontextmanager
+        async def session():
+            async with cm as client:
+                class Stalling:
+                    async def action(self, *, object_ref, action, payload):
+                        if action == "stalls":
+                            await stall.wait()
+                        return await client.action(object_ref=object_ref, action=action, payload=payload)
+                yield Stalling()
+
+        return session()
+
+    async def scenario():
+        kept = KeptGovernedSession(stalling, label="prof")
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(kept.action(object_ref="o", action="stalls", payload={}), 0.05)
+        answer = await kept.action(object_ref="o", action="after", payload={})
+        await asyncio.sleep(0.01)
+        closed_before_close = opener.closed
+        await kept.aclose()
+        return answer, closed_before_close
+
+    answer, closed_before_close = run(scenario())
+    assert answer == {"generation": 2} and opener.opened == 2
+    assert closed_before_close == 1, "the stalled session was not closed"
+    assert opener.wrong_task == 0
+    assert "outcome=dropped code=cancelled step=call profile=prof" in caplog.text

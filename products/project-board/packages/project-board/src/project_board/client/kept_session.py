@@ -8,7 +8,7 @@ MCP session for each one (profile, Card bearer, initialize) cost about a second 
   opened it whichever caller's task asked for it (MCP sessions run in task groups that must exit where they entered);
 - several calls may use it at once: an MCP session answers each request by its own id;
 - the board's own refusal (a ``DomainError``) leaves the session as it is; any other failure (the connection, the
-  bearer, the transport) drops it, and the next call opens a fresh one. A failed call is never resent here: the
+  bearer, the transport) drops it, and so does a call cancelled mid-flight (a caller's time limit), and the next call opens a fresh one. A failed call is never resent here: the
   caller's own failure path decides, so nothing is applied twice;
 - a session older than ``max_age_seconds`` is retired at the next call (a fresh one opens for it), so a Card bearer
   never outlives its session's welcome; the retired one closes once its calls in flight end.
@@ -78,6 +78,10 @@ class KeptGovernedSession:
         except DomainError:
             raise  # the board answered: the session works
         except asyncio.CancelledError:
+            # A call cut off mid-flight (a caller's time limit, a stop) leaves the session's state unknown: drop it
+            # so a stalled session never fails every later answer until it retires; reopening costs one open.
+            if not self._closed:
+                self._drop(generation, "cancelled")
             raise
         except Exception as exc:
             self._drop(generation, getattr(exc, "code", "") or type(exc).__name__)
@@ -121,6 +125,8 @@ class KeptGovernedSession:
         except BaseException as exc:
             generation.stop.set()
             generation.task.cancel()
+            # Nobody awaits the opening any more: mark its outcome read, so asyncio logs no unretrieved exception.
+            generation.ready.add_done_callback(lambda f: f.cancelled() or f.exception())
             code = getattr(exc, "code", "") or type(exc).__name__
             LOGGER.warning("Problem Board kept session outcome=failed code=%s step=open profile=%s", code, self._label)
             raise

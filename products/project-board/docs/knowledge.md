@@ -186,7 +186,7 @@ The resident does five things:
 - **Keeps one governed session:** its register, renew, publish and fail calls
   go down one MCP session for its Card, opened on first use and reused (a
   new session per answer cost about a second). Several calls may use it at
-  once. The board's own refusal keeps it; any other failure drops it, is
+  once. The board's own refusal keeps it; any other failure, or a call cut off by its time limit, drops it, is
   logged (`Problem Board kept session outcome=dropped` with its code), and
   the next call opens a fresh one. A failed call is never resent. A session
   is retired after 5 minutes, once its calls in flight end, and the session
