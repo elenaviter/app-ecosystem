@@ -198,7 +198,11 @@ class ResidentLease:
 
 
 def _operation_result(answer: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The governed operation's result body, whichever envelope level the direct route returns."""
+    """The governed operation's result body, whichever envelope level the direct route returns.
+
+    The board's MCP surface answers ``{"ok": true, "operation": ..., "object": <result>}`` (a replayed request too);
+    the browser API and the Data Bus answer under ``result``. Both are walked: before this, only ``result`` was, so
+    a live register answer was refused as ``work_resident_register_answer_invalid`` and no lease was kept."""
 
     value: Any = answer
     for _ in range(4):
@@ -212,7 +216,8 @@ def _operation_result(answer: Mapping[str, Any]) -> Mapping[str, Any]:
                               details=dict(error.get("details")) if isinstance(error.get("details"), Mapping) else {})
         if "card_revision" in value or "renew_token" in value:
             return value
-        value = value.get("result") if isinstance(value.get("result"), Mapping) else None
+        nested = next((value.get(key) for key in ("object", "result") if isinstance(value.get(key), Mapping)), None)
+        value = nested
     return answer
 
 
