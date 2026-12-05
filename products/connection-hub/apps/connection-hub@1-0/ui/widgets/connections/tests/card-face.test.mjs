@@ -88,6 +88,9 @@ test('no card face shows a work:, cognito: or claude-code: string, and the face 
 test('the board\'s names arrive with every open and with a direct link; a plain open still ends a focus', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
   assert.match(app, /rememberProjectNames\(params\.project_names\);/)
-  assert.match(app, /rememberProjectNames\(new URLSearchParams\(window\.location\.search\)\.get\('project_names'\)\)/)
+  // A direct link carries them in the fragment, never the query, and the panel clears it once read.
+  assert.match(app, /new URLSearchParams\(window\.location\.hash\.replace\(\/\^#\/, ''\)\)/)
+  assert.match(app, /fragment\.delete\('project_names'\);[\s\S]*?window\.history\.replaceState\(/)
+  assert.doesNotMatch(app, /location\.search\)\.get\('project_names'\)/)
   assert.match(app, /!Object\.keys\(params\)\.some\(\(key\) => key !== 'project_names'\)/)
 })

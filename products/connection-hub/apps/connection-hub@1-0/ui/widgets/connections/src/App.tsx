@@ -81,12 +81,20 @@ function tabFromLocation(): ConnectionsTab {
   return tabFromValue(value) ?? 'delegatedToKdcube';
 }
 
-// W1150 part 2: a direct link (a standalone board's new tab) carries the same project names as an open message.
+// W1150 part 2: a direct link (a standalone board's new tab) carries the project names in its fragment, never its
+// query (titles can be private: the address bar, history and logs never see them). Read once, then cleared.
 function rememberProjectNamesFromLocation(): void {
   try {
-    rememberProjectNames(new URLSearchParams(window.location.search).get('project_names'));
+    const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const names = fragment.get('project_names');
+    if (!names) return;
+    rememberProjectNames(names);
+    fragment.delete('project_names');
+    const url = new URL(window.location.href);
+    url.hash = fragment.toString();
+    window.history.replaceState(window.history.state, '', url.toString());
   } catch {
-    // An unreadable address changes nothing: cards keep their plain titles.
+    // An unreadable address or a frame without history changes nothing: cards keep their plain titles.
   }
 }
 
