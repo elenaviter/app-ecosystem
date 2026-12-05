@@ -26,12 +26,14 @@ import random
 import re
 import shutil
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Awaitable, Callable, Mapping
 
 from ..contract.errors import DomainError
 from ..contract.resident_view import RESIDENT_VIEW_INPUT_EVENT, RESIDENT_VIEW_INPUT_MAX_BYTES
+from . import machine_folders
 from . import relay_core_view
 from .io import atomic_write_json, exclusive_lock, read_json, utc_now
 
@@ -42,6 +44,11 @@ REGISTER_ACTION = "project.core.serving.register"
 RESIDENTS_FILENAME = "residents.json"
 RESIDENTS_SCHEMA = "problem-board.residents.v1"
 INPUT_HOOK_PREFIX = "problem-board.resident-input:"
+# W1154: a person picking a folder on this machine for PM Center's content. It reaches this machine's resident whether
+# it serves or stands by, and is answered with the same publish/fail as a console read (the board binds the answer to
+# its stored request and this resident's principal), so a resident Card needs no new operation.
+MACHINE_FOLDERS_TOOL = "machine_folders"
+MAX_FOLDER_REQUESTS = 4   # at once; a burst beyond is refused busy, off the thread pool
 
 DEFAULT_RENEW_AFTER_SECONDS = 30.0
 RETRY_SECONDS = 30.0
@@ -586,6 +593,8 @@ class ResidentServer:
     _clones: ResidentClones | None = None
     _woken: asyncio.Event = field(default_factory=asyncio.Event)
     _sync: asyncio.Task[None] | None = None
+    _folder_requests: int = 0
+    _warmed: str = ""
 
     def __post_init__(self) -> None:
         if not _PROJECT_REF.fullmatch(self.project_ref):
@@ -701,7 +710,46 @@ class ResidentServer:
 
         if self._clones is None or (self._sync is not None and not self._sync.done()):
             return
-        self._sync = asyncio.ensure_future(self._clones.sync(self.project_id, self.token_for))
+        self._sync = asyncio.ensure_future(self._sync_and_warm())
+
+    async def _sync_and_warm(self) -> None:
+        await self._clones.sync(self.project_id, self.token_for)
+        await self.warm()
+
+    async def warm(self) -> None:
+        """Read once at a commit no read has used yet, so no person waits for the viewer's first start there.
+
+        The first read at a new commit builds that commit's snapshot (13 s on 5 Dec 2026, a Lab P1); the reads after
+        it reuse it. The resident's loop does it here, in the background, after each sync and after registration.
+        A failure is logged with its code and the next pass tries again; a person's read never waits for it.
+        """
+
+        if self.lease is None:
+            return
+        started = time.monotonic()
+        commit = ""
+        try:
+            source = await self.source()
+            commit = source.source_commit
+            if not commit or commit == self._warmed:
+                return
+            request = relay_core_view.CoreViewRequest(request_id=f"warm-{uuid.uuid4().hex[:12]}",
+                                                      tool="viewer_bootstrap", input={})
+            await relay_core_view.answer_read(request, source, relay_core_view.package_paths(),
+                                              state_root=self.state_root)
+            if source.snapshot_root:
+                # As after a person's read: the pins of older commits go, so a quiet project's pins never pile up.
+                await asyncio.to_thread(prune_pins, Path(source.snapshot_root))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a person's read still works, only slower; the next pass retries
+            LOGGER.warning("Problem Board resident outcome=failed code=%s step=warm project=%s relay=%s commit=%s",
+                           getattr(exc, "code", "") or type(exc).__name__, self.project_ref, self.relay_label,
+                           commit[:12] or "-")
+            return
+        self._warmed = commit
+        LOGGER.info("Problem Board resident outcome=warmed code=- step=warm project=%s relay=%s commit=%s took_ms=%d",
+                    self.project_ref, self.relay_label, commit[:12], int((time.monotonic() - started) * 1000))
 
     def wake(self) -> None:
         """Register now (W1082): a project admin just approved this machine in the Project dialog, so the board's
@@ -751,6 +799,16 @@ class ResidentServer:
             return False
         LOGGER.info("Problem Board resident outcome=received code=- step=input project=%s request=%s tool=%s "
                     "relay=%s", self.project_ref, parsed.request_id, parsed.tool, self.relay_label)
+        if parsed.tool == MACHINE_FOLDERS_TOOL:
+            # Not a console read: no serving lease is needed, only this machine's resident Card on the project.
+            if self._folder_requests >= MAX_FOLDER_REQUESTS:
+                self._spawn(self._fail(parsed, "core_view_resident_busy",
+                                       "This machine is answering other folder requests; try again in a moment.",
+                                       "folders", time.monotonic()))
+                return True
+            self._folder_requests += 1   # counted before the task starts, so a same-moment burst meets the cap
+            self._spawn(self._counted_folders(parsed))
+            return True
         if len(self._reads) >= MAX_CONCURRENT_READS + MAX_QUEUED_READS:
             self._spawn(self._fail(parsed, "core_view_resident_busy",
                                    "This machine is answering many console reads; try again in a moment.", "queue",
@@ -862,6 +920,56 @@ class ResidentServer:
         relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,
                                     request=read.request_id, commit=commit, answer_size=size,
                                     elapsed_ms=int((time.monotonic() - started) * 1000), steps=steps)
+        return True, ""
+
+    async def _counted_folders(self, read: ResidentInput) -> tuple[bool, str]:
+        try:
+            return await self.folders(read)
+        finally:
+            self._folder_requests -= 1
+
+    async def folders(self, read: ResidentInput) -> tuple[bool, str]:
+        """W1154: list this machine's folders, or make the project's own, inside its approved roots, and answer.
+
+        Input: ``{"op": "list", "folder": <path or "">}`` or ``{"op": "create", "folder": <parent>, "name": <name>}``.
+        The answer is ``structuredContent`` with the folder rows (``machine_folders``); a refusal is one code. Paths
+        go only into the answer, for the location the person saves; the log carries codes and counts.
+        """
+
+        started = time.monotonic()
+        op = str(read.input.get("op") or "")
+        try:
+            if op == "list":
+                result = await asyncio.to_thread(machine_folders.list_folders, self.allowed_roots,
+                                                 str(read.input.get("folder") or ""))
+                count = len(result["folders"])
+            elif op == "create":
+                result = await asyncio.to_thread(machine_folders.create_folder, self.allowed_roots,
+                                                 str(read.input.get("folder") or ""), str(read.input.get("name") or ""))
+                count = 1 if result["created"] else 0
+            else:
+                raise DomainError("work_machine_folder_op_invalid", "Ask this machine to list or make a folder.",
+                                  status=422)
+        except DomainError as exc:
+            return await self._fail(read, exc.code, str(exc), "folders", started)
+        except Exception as exc:  # noqa: BLE001 - every request ends with a code, never a traceback to the page
+            LOGGER.warning("Problem Board resident outcome=failed code=work_machine_folder_unavailable step=folders "
+                           "project=%s request=%s relay=%s error=%s", self.project_ref, read.request_id,
+                           self.relay_label, type(exc).__name__)
+            return await self._fail(read, "work_machine_folder_unavailable", "This machine could not read its folders.",
+                                    "folders", started)
+        try:
+            await self._governed(relay_core_view.PUBLISH_ACTION,
+                                 {"request_id": read.request_id, "answer": {"structuredContent": result},
+                                  "source_commit": ""}, "publish")
+        except (DomainError, relay_core_view.CoreViewError) as exc:
+            LOGGER.warning("Problem Board resident outcome=refused code=%s step=publish project=%s request=%s "
+                           "tool=%s relay=%s", exc.code, self.project_ref, read.request_id, MACHINE_FOLDERS_TOOL,
+                           self.relay_label)
+            return False, exc.code
+        LOGGER.info("Problem Board resident outcome=answered code=- step=folders project=%s request=%s op=%s count=%d "
+                    "elapsed_ms=%d relay=%s", self.project_ref, read.request_id, op, count,
+                    int((time.monotonic() - started) * 1000), self.relay_label)
         return True, ""
 
     async def _fail(self, read: ResidentInput, code: str, reason: str, step: str, started: float,
