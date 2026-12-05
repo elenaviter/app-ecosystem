@@ -70,7 +70,10 @@ STANDBY_CODE = "work_core_view_serving_standby"
 STANDBY_SECONDS = 300.0
 CLONE_MAX_BYTES = 2 * 1024 ** 3
 FETCH_MIN_INTERVAL_SECONDS = 60.0
-MAX_CONCURRENT_READS = 2
+# Reads that run the viewer at the same time (operator, 5 Dec 2026: "make sure that client servs this all async. and
+# that multiple users can send request and be served"). A slot is
+# held only around the viewer call, never through the lease check, the source or the publish.
+MAX_CONCURRENT_READS = 8
 # Every pushed read ends within this time, with an answer or a code; with the 30 s fail call after it, it stays
 # inside the board's 120 s request TTL. A read that waited on a call with no answer was silent until the page's own
 # deadline (seen 5 Dec 2026).
@@ -595,6 +598,12 @@ class ResidentServer:
     _sync: asyncio.Task[None] | None = None
     _folder_requests: int = 0
     _warmed: str = ""
+    # The source of the commit warmed last, and the card location it was read for: reads keep it while a newer commit
+    # warms in the background, so no read waits for a viewer start (the 43 s first open on 5 Dec 2026).
+    _served: relay_core_view.CoreSource | None = None
+    _served_key: str = ""
+    _warm_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _warming: asyncio.Task[None] | None = None
 
     def __post_init__(self) -> None:
         if not _PROJECT_REF.fullmatch(self.project_ref):
@@ -716,6 +725,33 @@ class ResidentServer:
         await self._clones.sync(self.project_id, self.token_for)
         await self.warm()
 
+    def _location_key(self) -> str:
+        lease = self.lease
+        if lease is None:
+            return ""
+        return json.dumps({"knowledge": dict(lease.knowledge), "repositories": [dict(row) for row in lease.repositories]},
+                          sort_keys=True, default=str)
+
+    def _settled(self, source: relay_core_view.CoreSource) -> relay_core_view.CoreSource:
+        """The source a read uses: the newest commit once it is warmed; until then the commit warmed last, for the
+        same card location, while the warm runs in the background. A read never waits for a viewer start."""
+
+        served = self._served
+        if (served is None or not source.snapshot_root or not source.source_commit or not self._warmed
+                or source.source_commit == self._warmed or served.source_commit != self._warmed
+                or self._served_key != self._location_key()):
+            return source
+        self.warm_soon()
+        LOGGER.info("Problem Board resident outcome=kept code=- step=location project=%s relay=%s commit=%s "
+                    "newer=%s", self.project_ref, self.relay_label, self._warmed[:12], source.source_commit[:12])
+        return served
+
+    def warm_soon(self) -> None:
+        """Warm the newest commit in the background, once at a time."""
+
+        if self._warming is None or self._warming.done():
+            self._warming = asyncio.ensure_future(self.warm())
+
     async def warm(self) -> None:
         """Read once at a commit no read has used yet, so no person waits for the viewer's first start there.
 
@@ -726,8 +762,13 @@ class ResidentServer:
 
         if self.lease is None:
             return
+        async with self._warm_lock:
+            await self._warm()
+
+    async def _warm(self) -> None:
         started = time.monotonic()
         commit = ""
+        key = self._location_key()
         try:
             source = await self.source()
             commit = source.source_commit
@@ -748,6 +789,7 @@ class ResidentServer:
                            commit[:12] or "-")
             return
         self._warmed = commit
+        self._served, self._served_key = source, key
         LOGGER.info("Problem Board resident outcome=warmed code=- step=warm project=%s relay=%s commit=%s took_ms=%d",
                     self.project_ref, self.relay_label, commit[:12], int((time.monotonic() - started) * 1000))
 
@@ -823,6 +865,10 @@ class ResidentServer:
         task.add_done_callback(self._reads.discard)
 
     async def close(self) -> None:
+        if self._warming is not None and not self._warming.done():
+            self._warming.cancel()
+            with contextlib.suppress(BaseException):
+                await self._warming
         for task in list(self._reads):
             task.cancel()
         for task in list(self._reads):
@@ -867,53 +913,54 @@ class ResidentServer:
             return name
 
         commit = ""
-        async with self._slots:
-            step = at("request")
-            try:
-                if read.tool not in relay_core_view.CORE_VIEW_TOOLS:
-                    raise relay_core_view.CoreViewError("core_view_tool_refused",
-                                                        "This machine answers only the console's read tools.",
-                                                        step="request")
-                step = at("lease")
-                if self.lease is None or (read.card_revision is not None
-                                          and read.card_revision != self.lease.card_revision):
-                    # Renew first: never answer from a location the card no longer names.
-                    await self.register()
-                request = relay_core_view.CoreViewRequest(request_id=read.request_id, tool=read.tool,
-                                                          input=dict(read.input))
-                step = at("package")
-                paths = relay_core_view.package_paths()
-                step = at("location")
-                source = await self.source()
-                commit = progress["commit"] = source.source_commit
+        step = at("request")
+        try:
+            if read.tool not in relay_core_view.CORE_VIEW_TOOLS:
+                raise relay_core_view.CoreViewError("core_view_tool_refused",
+                                                    "This machine answers only the console's read tools.",
+                                                    step="request")
+            step = at("lease")
+            if self.lease is None or (read.card_revision is not None
+                                      and read.card_revision != self.lease.card_revision):
+                # Renew first: never answer from a location the card no longer names.
+                await self.register()
+            request = relay_core_view.CoreViewRequest(request_id=read.request_id, tool=read.tool,
+                                                      input=dict(read.input))
+            step = at("package")
+            paths = relay_core_view.package_paths()
+            step = at("location")
+            source = self._settled(await self.source())
+            commit = progress["commit"] = source.source_commit
+            step = at("slot")
+            async with self._slots:
                 step = at("viewer")
                 answer = await relay_core_view.answer_read(request, source, paths, state_root=self.state_root)
-                size = relay_core_view.answer_bytes(answer)
-                if source.snapshot_root:
-                    await asyncio.to_thread(prune_pins, Path(source.snapshot_root))
-                step = at("publish")
-                await self._governed(relay_core_view.PUBLISH_ACTION,
-                                     {"request_id": read.request_id, "answer": dict(answer), "source_commit": commit},
-                                     "publish")
-            except relay_core_view.CoreViewError as exc:
-                return await self._fail(read, exc.code, exc.reason, exc.step, started, commit)
-            except DomainError as exc:
-                if step == "publish":
-                    at("done")
-                    relay_core_view.log_outcome("refused", exc.code, step, project=self.project_ref, tool=read.tool,
-                                                request=read.request_id, commit=commit,
-                                                elapsed_ms=int((time.monotonic() - started) * 1000), steps=steps)
-                    return False, exc.code
-                code = exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "") else "core_view_relay_error"
-                return await self._fail(read, code, "This machine could not prepare the read.", step, started, commit)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - every read ends with a code, never a traceback to the page
-                LOGGER.warning("Problem Board resident outcome=failed code=core_view_relay_error step=%s project=%s "
-                               "request=%s relay=%s error=%s", step, self.project_ref, read.request_id,
-                               self.relay_label, type(exc).__name__)
-                return await self._fail(read, "core_view_relay_error", "This machine could not answer the read.",
-                                        step, started, commit)
+            size = relay_core_view.answer_bytes(answer)
+            if source.snapshot_root:
+                await asyncio.to_thread(prune_pins, Path(source.snapshot_root))
+            step = at("publish")
+            await self._governed(relay_core_view.PUBLISH_ACTION,
+                                 {"request_id": read.request_id, "answer": dict(answer), "source_commit": commit},
+                                 "publish")
+        except relay_core_view.CoreViewError as exc:
+            return await self._fail(read, exc.code, exc.reason, exc.step, started, commit)
+        except DomainError as exc:
+            if step == "publish":
+                at("done")
+                relay_core_view.log_outcome("refused", exc.code, step, project=self.project_ref, tool=read.tool,
+                                            request=read.request_id, commit=commit,
+                                            elapsed_ms=int((time.monotonic() - started) * 1000), steps=steps)
+                return False, exc.code
+            code = exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "") else "core_view_relay_error"
+            return await self._fail(read, code, "This machine could not prepare the read.", step, started, commit)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - every read ends with a code, never a traceback to the page
+            LOGGER.warning("Problem Board resident outcome=failed code=core_view_relay_error step=%s project=%s "
+                           "request=%s relay=%s error=%s", step, self.project_ref, read.request_id,
+                           self.relay_label, type(exc).__name__)
+            return await self._fail(read, "core_view_relay_error", "This machine could not answer the read.",
+                                    step, started, commit)
         at("done")
         steps.pop("done", None)
         relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,

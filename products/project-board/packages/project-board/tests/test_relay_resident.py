@@ -1027,13 +1027,13 @@ def test_a_pushed_read_logs_received_and_another_projects_read_logs_ignored(tmp_
     assert any("outcome=ignored" in line and "core_view_input_other_project" in line for line in lines)
 
 
-def test_a_read_that_cannot_finish_fails_at_its_deadline_naming_its_step(tmp_path, monkeypatch, caplog):
-    """A read stuck waiting (here for a read slot) ends at the deadline with its own code and step, and the board is
+def test_a_read_that_cannot_finish_fails_at_its_deadline_naming_its_step(tmp_path, package, monkeypatch, caplog):
+    """A read stuck waiting (here for a viewer slot) ends at the deadline with its own code and step, and the board is
     told, instead of staying silent until the page gives up."""
 
-    monkeypatch.setattr(rr, "READ_DEADLINE_SECONDS", 0.05)
+    monkeypatch.setattr(rr, "READ_DEADLINE_SECONDS", 0.5)
     caplog.set_level(logging.INFO)
-    board = Board()
+    board = Board([_answer(knowledge={})])
     server = _server(tmp_path, board)
     server._slots = asyncio.Semaphore(0)   # every slot taken
     read = rr.parse_input(_push())
@@ -1041,7 +1041,7 @@ def test_a_read_that_cannot_finish_fails_at_its_deadline_naming_its_step(tmp_pat
     assert (ok, code) == (False, rr.READ_TIMEOUT_CODE)
     fails = [payload for action, payload in board.calls if action == cv.FAIL_ACTION]
     assert fails and fails[0]["code"] == rr.READ_TIMEOUT_CODE and fails[0]["request_id"] == REQUEST_ID
-    assert any(rr.READ_TIMEOUT_CODE in r.getMessage() and "step=queue" in r.getMessage() for r in caplog.records)
+    assert any(rr.READ_TIMEOUT_CODE in r.getMessage() and "step=slot" in r.getMessage() for r in caplog.records)
 
 
 def test_a_governed_call_that_never_answers_is_a_named_failure(tmp_path, monkeypatch):
@@ -1159,3 +1159,94 @@ def test_a_failed_warm_is_logged_and_the_next_pass_tries_again(tmp_path, remotes
     assert calls[0] == 2
     assert caplog.text.count("outcome=failed code=core_view_viewer_start_failed step=warm") == 2
     assert server._warmed == ""
+
+
+def test_several_people_are_answered_at_once_and_a_slow_read_holds_up_no_one(tmp_path, package):
+    # Operator, 5 Dec 2026: "make sure that client servs this all async. and that multiple users can send request and
+    # be served". Three slow viewer runs never hold up a fourth.
+    board = Board([_answer(knowledge={})])
+    server = _server(tmp_path, board)
+    release = asyncio.Event()
+    answered: list[str] = []
+    real = rr.relay_core_view.answer_read
+
+    async def viewer(request, source, paths, **kwargs):
+        if request.request_id.startswith("cv_51"):
+            await release.wait()
+        answered.append(request.request_id)
+        return {"structuredContent": {"ok": True}}
+
+    async def walk() -> None:
+        await server.register()
+        rr.relay_core_view.answer_read = viewer
+        try:
+            slow = [asyncio.ensure_future(server.serve(rr.parse_input(_push(request_id=f"cv_5100000{n}"))))
+                    for n in range(3)]
+            fast = await asyncio.wait_for(server.serve(rr.parse_input(_push(request_id="cv_fa570001"))), timeout=5)
+            assert fast == (True, "")
+            assert answered == ["cv_fa570001"]   # answered while the three slow reads still run
+            release.set()
+            assert [await task for task in slow] == [(True, "")] * 3
+        finally:
+            rr.relay_core_view.answer_read = real
+
+    asyncio.run(walk())
+    assert rr.MAX_CONCURRENT_READS >= 4
+
+
+def test_a_read_at_a_new_commit_keeps_the_warmed_one_until_the_new_one_is_warm(tmp_path, remotes, package, caplog):
+    # 5 Dec 2026, 14:33Z: a merge moved main, the read waited for the viewer to start at the new commit (43 s). The read
+    # now uses the commit warmed last while the new one warms in the background; the read after uses the new one.
+    board = Board()
+    clock = [1000.0]
+    server = _server(tmp_path, board)
+    server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    read_at: list[str] = []
+    warm_at: list[str] = []
+    real = rr.relay_core_view.answer_read
+
+    async def viewer(request, source, paths, **kwargs):
+        (warm_at if request.request_id.startswith("warm-") else read_at).append(source.source_commit)
+        return {"structuredContent": {"ok": True}}
+
+    async def walk() -> str:
+        await server.register()
+        rr.relay_core_view.answer_read = viewer
+        try:
+            server.sync_soon()
+            await server._sync                                     # first commit cloned and warmed
+            second = _commit(remotes["core"].seed, {"pm/data/wiki/start.md": "second\n"}, "second")
+            clock[0] += 61
+            await server._clones.sync(server.project_id, server.token_for)   # the sync moves the clone, no warm yet
+            assert await server.serve(rr.parse_input(_push(request_id="cv_00000001"))) == (True, "")
+            assert server._warming is not None
+            await server._warming                                  # the new commit warms in the background
+            assert await server.serve(rr.parse_input(_push(request_id="cv_00000002"))) == (True, "")
+            return second
+        finally:
+            rr.relay_core_view.answer_read = real
+
+    second = asyncio.run(walk())
+    first = remotes["core"].commit
+    assert read_at == [first, second]          # r-1 kept the warmed commit, r-2 reads the new one
+    assert warm_at == [first, second]
+    assert "outcome=kept code=- step=location" in caplog.text
+
+
+def test_a_new_card_location_is_never_answered_from_the_old_one(tmp_path, remotes, package):
+    server = _server(tmp_path, Board())
+    old = rr.relay_core_view.CoreSource(project_root=tmp_path, source_commit="a" * 40, builtin=False, config_base={},
+                                        source_pins={}, repositories={}, snapshot_root=str(tmp_path))
+    new = rr.relay_core_view.CoreSource(project_root=tmp_path, source_commit="b" * 40, builtin=False, config_base={},
+                                        source_pins={}, repositories={}, snapshot_root=str(tmp_path))
+
+    async def walk() -> None:
+        await server.register()
+        server._served, server._served_key, server._warmed = old, "another location", "a" * 40
+        assert server._settled(new) is new          # the card names another location: no stale answer
+        server._served_key = server._location_key()
+        server.warm_soon = lambda: None             # type: ignore[method-assign]
+        assert server._settled(new) is old          # same location: the warmed commit until the new one is warm
+
+    asyncio.run(walk())
