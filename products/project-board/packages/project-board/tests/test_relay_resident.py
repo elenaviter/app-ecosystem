@@ -770,3 +770,57 @@ def test_a_refusal_under_the_envelope_keeps_its_code():
                                       "error": {"code": "work_core_view_resident_conflict", "message": "busy",
                                                 "status": 409}})
     assert refused.value.code == "work_core_view_resident_conflict"
+
+
+# --- every pushed read logs and ends (seen 5 Dec 2026: a read reached the resident and left no line at all) ---
+
+def test_a_pushed_read_logs_received_and_another_projects_read_logs_ignored(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    server = _server(tmp_path, Board())
+    started: list[str] = []
+
+    async def serve(read):
+        started.append(read.request_id)
+        return True, ""
+
+    server.serve = serve
+
+    async def scenario():
+        assert server.on_input(_push()) is True
+        assert server.on_input(_push(project_ref="work:project:another-0a1b2c3d")) is False
+        await asyncio.gather(*list(server._reads))
+
+    asyncio.run(scenario())
+    assert started == [REQUEST_ID]
+    lines = [r.getMessage() for r in caplog.records]
+    assert any("outcome=received" in line and REQUEST_ID in line and "tool=knowledge_read" in line for line in lines)
+    assert any("outcome=ignored" in line and "core_view_input_other_project" in line for line in lines)
+
+
+def test_a_read_that_cannot_finish_fails_at_its_deadline_naming_its_step(tmp_path, monkeypatch, caplog):
+    """A read stuck waiting (here for a read slot) ends at the deadline with its own code and step, and the board is
+    told, instead of staying silent until the page gives up."""
+
+    monkeypatch.setattr(rr, "READ_DEADLINE_SECONDS", 0.05)
+    caplog.set_level(logging.INFO)
+    board = Board()
+    server = _server(tmp_path, board)
+    server._slots = asyncio.Semaphore(0)   # every slot taken
+    read = rr.parse_input(_push())
+    ok, code = asyncio.run(server.serve(read))
+    assert (ok, code) == (False, rr.READ_TIMEOUT_CODE)
+    fails = [payload for action, payload in board.calls if action == cv.FAIL_ACTION]
+    assert fails and fails[0]["code"] == rr.READ_TIMEOUT_CODE and fails[0]["request_id"] == REQUEST_ID
+    assert any(rr.READ_TIMEOUT_CODE in r.getMessage() and "step=queue" in r.getMessage() for r in caplog.records)
+
+
+def test_a_governed_call_that_never_answers_is_a_named_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(rr, "CALL_TIMEOUT_SECONDS", 0.05)
+
+    async def hanging(action, payload):
+        await asyncio.Event().wait()
+
+    server = _server(tmp_path, hanging)
+    with pytest.raises(cv.CoreViewError) as failed:
+        asyncio.run(server._governed(cv.PUBLISH_ACTION, {"request_id": REQUEST_ID}, "publish"))
+    assert failed.value.code == "core_view_call_timeout" and failed.value.step == "publish"
