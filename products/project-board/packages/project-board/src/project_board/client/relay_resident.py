@@ -737,6 +737,9 @@ class ResidentServer:
                                                       tool="viewer_bootstrap", input={})
             await relay_core_view.answer_read(request, source, relay_core_view.package_paths(),
                                               state_root=self.state_root)
+            if source.snapshot_root:
+                # As after a person's read: the pins of older commits go, so a quiet project's pins never pile up.
+                await asyncio.to_thread(prune_pins, Path(source.snapshot_root))
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a person's read still works, only slower; the next pass retries

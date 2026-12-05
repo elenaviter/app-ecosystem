@@ -1107,9 +1107,13 @@ def test_the_resident_warms_each_new_commit_once_in_the_background(tmp_path, rem
             warmed.append((request.tool, source.source_commit))
         return await real(request, source, paths, **kwargs)
 
+    pruned: list[str] = []
+    real_prune = rr.prune_pins
+
     async def walk() -> None:
         await server.register()
         rr.relay_core_view.answer_read = recorded
+        rr.prune_pins = lambda root, *a, **k: pruned.append(str(root))   # type: ignore[assignment]
         try:
             server.sync_soon()
             await server._sync                                       # the first pass clones and warms
@@ -1122,9 +1126,11 @@ def test_the_resident_warms_each_new_commit_once_in_the_background(tmp_path, rem
             await server._sync                                       # a new commit: warmed once more
         finally:
             rr.relay_core_view.answer_read = real
+            rr.prune_pins = real_prune
 
     asyncio.run(walk())
     assert [tool for tool, _ in warmed] == ["viewer_bootstrap", "viewer_bootstrap"]
+    assert len(pruned) == 2   # each warm prunes older pins, as a person's read does
     assert warmed[0][1] == remotes["core"].commit and warmed[1][1] == newer[0]
     assert caplog.text.count("outcome=warmed code=- step=warm") == 2
 
