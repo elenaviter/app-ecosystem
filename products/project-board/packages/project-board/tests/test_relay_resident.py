@@ -74,7 +74,8 @@ def _no_github_api(monkeypatch):
 
 
 def _answer(revision=3, *, knowledge=None, repositories=None, token="t1"):
-    return {"ok": True, "result": {
+    # The board's MCP surface answers under "object" (services/worker_operations.py, dispatch_worker_operation).
+    return {"ok": True, "operation": rr.REGISTER_ACTION, "object": {
         "operation": rr.REGISTER_ACTION, "project_ref": PROJECT_REF, "host_id": HOST, "card_revision": revision,
         "lease_seconds": 90, "renew_after_seconds": 30, "lease_expires_at": "2026-12-04T13:00:00Z",
         "renew_token": token,
@@ -101,7 +102,7 @@ class Board:
             if isinstance(answer, Exception):
                 raise answer
             return answer
-        return {"ok": True, "result": {"operation": action, "state": "answered"}}
+        return {"ok": True, "operation": action, "object": {"state": "answered"}}
 
 
 def _server(tmp_path, board, **kwargs):
@@ -235,7 +236,7 @@ def test_another_refusal_resets_the_mismatch_count(tmp_path):
 
 def test_register_answer_without_token_is_refused(tmp_path):
     broken = _answer()
-    broken["result"].pop("renew_token")
+    broken["object"].pop("renew_token")
     server = _server(tmp_path, Board([broken]))
     with pytest.raises(DomainError) as refused:
         asyncio.run(server.register())
@@ -324,7 +325,7 @@ def test_fetch_is_throttled_to_once_a_minute(tmp_path, remotes, package):
 
 
 def test_an_unreachable_linked_repository_marks_only_itself(tmp_path, remotes, package, caplog):
-    repositories = _answer()["result"]["repositories"] + [
+    repositories = _answer()["object"]["repositories"] + [
         {"alias": "gone", "repository": "example/gone", "url": "https://github.com/example/gone.git",
          "role": "work"}]
     board = Board([_answer(repositories=repositories)])
@@ -516,7 +517,7 @@ def test_a_disk_that_cannot_hold_the_repository_is_refused_before_fetching(tmp_p
 
 
 def test_linked_repositories_fetch_side_by_side_at_most_two_at_a_time(tmp_path, remotes, package):
-    repositories = _answer()["result"]["repositories"] + [
+    repositories = _answer()["object"]["repositories"] + [
         {"alias": f"extra{i}", "repository": f"example/extra{i}", "url": f"https://github.com/example/extra{i}.git",
          "role": "work"} for i in range(4)]
     board = Board([_answer(repositories=repositories)])
@@ -525,7 +526,7 @@ def test_linked_repositories_fetch_side_by_side_at_most_two_at_a_time(tmp_path, 
     real = rr.ResidentClones(server.state_root)
     running = {"now": 0, "most": 0}
 
-    core_alias = _answer()["result"]["knowledge"]["alias"]
+    core_alias = _answer()["object"]["knowledge"]["alias"]
 
     class Overlap:
         async def fetch(self, *, label, **kwargs):
@@ -545,3 +546,27 @@ def test_linked_repositories_fetch_side_by_side_at_most_two_at_a_time(tmp_path, 
     answered, _ = asyncio.run(server.serve(rr.parse_input(_push())))
     assert answered
     assert running["most"] == rr.LINKED_FETCH_CONCURRENCY
+
+
+@pytest.mark.parametrize("envelope", ["object", "result", "replay"])
+def test_the_register_answer_is_read_from_the_boards_real_envelopes(envelope):
+    """Live, 5 Dec 00:51Z: the board's MCP surface answers {"ok", "operation", "object"}, and the client read only
+    "result", so every register was refused as work_resident_register_answer_invalid and no lease was kept."""
+    body = dict(_answer()["object"])
+    if envelope == "object":
+        answer = {"ok": True, "operation": rr.REGISTER_ACTION, "object": body}
+    elif envelope == "result":
+        answer = {"ok": True, "operation": rr.REGISTER_ACTION, "result": body}
+    else:  # a replayed request: the stored outcome plus its receipt, still under "object"
+        answer = {"ok": True, "operation": rr.REGISTER_ACTION,
+                  "object": {**body, "receipt_replay": {"state": "applied", "settled_at": ""}}}
+    lease = rr.ResidentLease.from_answer(answer)
+    assert lease.card_revision == 3 and lease.renew_token == "t1" and lease.host_id == HOST
+
+
+def test_a_refusal_under_the_envelope_keeps_its_code():
+    with pytest.raises(DomainError) as refused:
+        rr.ResidentLease.from_answer({"ok": False, "operation": rr.REGISTER_ACTION,
+                                      "error": {"code": "work_core_view_resident_conflict", "message": "busy",
+                                                "status": 409}})
+    assert refused.value.code == "work_core_view_resident_conflict"
