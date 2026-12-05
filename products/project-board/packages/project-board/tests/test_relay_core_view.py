@@ -1231,3 +1231,18 @@ def test_the_package_is_named_once_and_only_by_its_final_name():
     assert (cv.PACKAGE_MODULE, cv.PACKAGE_DISTRIBUTION) == ("pm_center", "pm-center")
     source = Path(cv.__file__).read_text(encoding="utf-8")
     assert "pb_project_core" not in source and "pb_mind" not in source
+
+
+def test_the_viewer_gets_only_the_pins_it_takes(tmp_path):
+    """The viewer decodes its configuration strictly and its pins are core and results only: a linked repository's
+    pin ended it at start ("unknown field") and every PM Center read failed (seen 5 Dec 2026)."""
+
+    source = cv.CoreSource(project_root=tmp_path, source_commit="c" * 40, builtin=False, config_base={},
+                           source_pins={"core": {"repository": "core", "commit": "c" * 40, "path": "pm"},
+                                        "results": {"repository": "core", "commit": "c" * 40, "path": "results"},
+                                        "linked": {"repository": "linked", "commit": "d" * 40, "path": ""}},
+                           repositories={"core": "/clones/core", "linked": "/clones/linked"},
+                           snapshot_root=str(tmp_path / "pins"))
+    config = cv.viewer_config(source, tmp_path / "package")
+    assert set(config["source_pins"]) == {"core", "results"}
+    assert config["repositories"] == {"core": "/clones/core", "linked": "/clones/linked"}

@@ -231,3 +231,29 @@ def test_a_viewer_refusal_is_published_with_its_code_and_logged(tmp_path, packag
     assert answer["content"][0]["text"].startswith("Tool could not produce a valid result:")  # otherwise unchanged
     assert any("event=refused code=viewer_index_unavailable" in line and "reason=tool" in line
                for line in _viewer_lines(caplog))
+
+
+def test_a_viewer_that_ends_at_start_logs_its_exit_and_last_stderr_lines(tmp_path, caplog):
+    """Seen 5 Dec 2026: the viewer ended at start and the log said only reason=initialize. Now its exit status and
+    its last stderr lines are logged, with anything shaped like a credential masked."""
+
+    import time as _time
+
+    executable = tmp_path / "viewer"
+    executable.write_text("#!/bin/sh\necho 'json: unknown field \"linked\"' >&2\necho 'token=abc123secret' >&2\n"
+                          "exit 3\n", encoding="utf-8")
+    executable.chmod(0o755)
+    caplog.set_level(logging.WARNING)
+    pool = cv.ViewerPool()
+
+    async def start() -> None:
+        await pool._start(("work:project:x", "c" * 40, "k" * 8), executable=str(executable), config={},
+                          project="work:project:x", commit="c" * 40, cwd=tmp_path / "cwd",
+                          deadline=_time.monotonic() + 10)
+
+    with pytest.raises(Exception):
+        asyncio.run(start())
+    lines = [r.getMessage() for r in caplog.records if "viewer stderr" in r.getMessage()]
+    assert len(lines) == 1
+    assert "exit=3" in lines[0] and 'json: unknown field "linked"' in lines[0]
+    assert "abc123secret" not in lines[0] and "[masked]" in lines[0]

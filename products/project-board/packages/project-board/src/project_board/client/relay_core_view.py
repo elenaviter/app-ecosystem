@@ -43,6 +43,7 @@ for that one read and hands the MCP ``tools/call`` result back unchanged with
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import fcntl
 import hashlib
@@ -1107,6 +1108,11 @@ def builtin_source(package_root: Path) -> CoreSource:
     return CoreSource(project_root=fixture, source_commit="", builtin=True, config_base={**base, "demo": True})
 
 
+# The pins the viewer takes (its ``SourcePins``: core and results). It decodes its configuration strictly, so any
+# other key ends it at start ("unknown field"); a linked repository is read from ``repositories`` instead.
+VIEWER_PIN_KEYS = ("core", "results")
+
+
 def viewer_config(source: CoreSource, package_root: Path, ui_root: Path | None = None) -> dict[str, Any]:
     """The viewer's configuration: the package, the project, and the package's built console when it ships apart.
 
@@ -1118,7 +1124,9 @@ def viewer_config(source: CoreSource, package_root: Path, ui_root: Path | None =
     if ui_root is not None:
         config["ui_root"] = str(ui_root)
     if source.source_pins:
-        config.update(source_pins=dict(source.source_pins), repositories=dict(source.repositories or {}),
+        pins = {key: dict(value) for key, value in dict(source.source_pins).items()
+                if key in VIEWER_PIN_KEYS and isinstance(value, Mapping)}
+        config.update(source_pins=pins, repositories=dict(source.repositories or {}),
                       snapshot_root=source.snapshot_root)
     return config
 
@@ -1233,6 +1241,34 @@ def refusal_code(result: Mapping[str, Any]) -> str:
     return "viewer_refused"
 
 
+STDERR_TAIL_LINES = 8
+STDERR_LINE_MAX = 300
+# A viewer's stderr is its own diagnostics (codes, paths, timings); anything shaped like a credential is masked
+# before a line is kept for the log.
+_SECRETISH = re.compile(r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?i:bearer)\s+\S+|"
+                        r"(?i:token|password|secret)[=:]\s*\S+|https?://[^\s/@]+@)")
+
+
+def _stderr_line(raw: bytes) -> str:
+    text = raw.decode("utf-8", errors="replace").rstrip()
+    return _SECRETISH.sub("[masked]", text)[:STDERR_LINE_MAX]
+
+
+async def _drain_stderr(stream: Any, tail: "collections.deque[str]") -> None:
+    """Read a viewer's stderr to its end, keeping its last lines; a full pipe never blocks the viewer."""
+
+    if stream is None:
+        return
+    with contextlib.suppress(Exception):
+        while True:
+            line = await stream.readline()
+            if not line:
+                return
+            text = _stderr_line(line)
+            if text:
+                tail.append(text)
+
+
 class _Viewer:
     """One warm ``project_viewer``: an initialized MCP stdio session, its config file, and one read at a time."""
 
@@ -1241,6 +1277,8 @@ class _Viewer:
         self.key, self.project, self.commit = key, project, commit
         self.process, self.config_path, self.loop = process, config_path, loop
         self.lock = asyncio.Lock()
+        self.stderr_tail: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL_LINES)
+        self.stderr_drain: asyncio.Future[Any] | None = None
         self.next_id = 2
         self.last_used = now
         self.closed = False
@@ -1284,8 +1322,15 @@ class _Viewer:
     async def _reap(self) -> None:
         """Wait for the process and read its stdout to the end, so its pipes close on this loop."""
 
+        async def finish() -> None:
+            if self.process.stdout is not None:
+                await self.process.stdout.read()
+            await self.process.wait()
+            if self.stderr_drain is not None:
+                await self.stderr_drain
+
         with contextlib.suppress(Exception):
-            await asyncio.wait_for(self.process.communicate(), 5)
+            await asyncio.wait_for(finish(), 5)
 
     async def aclose(self) -> None:
         self.close()
@@ -1410,7 +1455,7 @@ class ViewerPool:
         try:
             process = await asyncio.create_subprocess_exec(
                 executable, "--config", str(config_path), cwd=str(cwd), env=_viewer_env(),
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 limit=MCP_LINE_LIMIT,
             )
         except OSError as exc:
@@ -1421,6 +1466,7 @@ class ViewerPool:
                                 step="viewer") from exc
         viewer = _Viewer(key=key, project=project, commit=commit, process=process, config_path=config_path,
                          loop=asyncio.get_running_loop(), now=self._clock())
+        viewer.stderr_drain = asyncio.ensure_future(_drain_stderr(process.stderr, viewer.stderr_tail))
         await self._guard_loop()
         try:
             viewer.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -1437,6 +1483,10 @@ class ViewerPool:
             code = exc.code if isinstance(exc, CoreViewError) else (
                 "core_view_timeout" if isinstance(exc, asyncio.TimeoutError) else "core_view_viewer_exited")
             log_viewer("failed", code, project=project, commit=commit, reason="initialize", viewers=len(self._viewers))
+            # Why it ended, from the viewer itself: its exit status and its last stderr lines (masked, bounded).
+            LOGGER.warning("Problem Board core view viewer stderr project=%s commit=%s exit=%s error=%s lines=%s",
+                           project or "-", (commit or "-")[:12], process.returncode, type(exc).__name__,
+                           " | ".join(viewer.stderr_tail) or "-")
             if isinstance(exc, asyncio.TimeoutError):
                 raise CoreViewError("core_view_timeout", f"The Project Core viewer did not answer within "
                                     f"{int(CORE_VIEW_TIMEOUT_SECONDS)} s.", step="viewer") from exc
