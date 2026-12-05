@@ -250,6 +250,14 @@ gives that agent its own access. A line for a machine with no agent (to serve
 PM Center) gives the machine its own access for that project, and the machine
 names itself to the board by its host id.
 
+The line installs pb and runs `pb connect <board address> <join id>`, which
+does the rest itself: it reuses this machine's setup for that board, or sets one
+up, and for an agent it enrolls the session it runs in, installs the relay when
+missing, and joins once the relay has reached the board (within about three
+minutes of your approval). An agent line must run inside that agent's own
+session, so paste it to the agent; in a plain terminal it stops at once and
+says so. The line works on macOS and Linux.
+
 ## 6. Add the agents to your project
 
 On the board, add each new agent to the project it should work on, in one of
