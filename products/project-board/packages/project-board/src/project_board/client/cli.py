@@ -565,6 +565,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _host_config(command)
     command.add_argument("--project-ref", required=True)
+    command = resident_commands.add_parser(
+        "results-home",
+        help="The folder this machine keeps a project's Lab results in, and the run-live argument for a Run here.",
+    )
+    _host_config(command)
+    command.add_argument("--project-ref", required=True)
 
     relay_fault = host_commands.add_parser(
         "relay-fault",
@@ -2800,6 +2806,8 @@ def _host_command(args: Any) -> dict[str, Any]:
             return asyncio.run(authorize_resident_profile(
                 path, project_ref=args.project_ref, wait_seconds=args.wait_seconds, no_open=args.no_open,
                 callback_port=args.callback_port, device=args.device, replace_card=args.replace_card))
+        if args.resident_command == "results-home":
+            return relay_resident.results_home(path, HostRelayConfig.load(path).field_root, args.project_ref)
         if args.resident_command == "forget":
             removed = relay_resident.remove_resident(path, project_ref=args.project_ref)
             return {"project_ref": args.project_ref, "forgotten": removed,
