@@ -1,6 +1,6 @@
 """W1068 step 2b: the relay answers Project Core console reads (``core.view``) with the package's viewer.
 
-The viewer here is a tiny fake MCP stdio server written by the test, and ``pb_project_core`` is a stub module:
+The viewer here is a tiny fake MCP stdio server written by the test, and ``pm_center`` is a stub module:
 the real binary never runs. The Core is a folder in a git clone whose remote moved on after the clone, so the
 answer must come from the remote default branch's newest commit, read from a snapshot, not the working tree.
 """
@@ -120,7 +120,7 @@ def core_clone(tmp_path):
 
 @pytest.fixture()
 def package(tmp_path, monkeypatch):
-    """A stub ``pb_project_core`` whose viewer is the fake MCP server."""
+    """A stub ``pm_center`` whose viewer is the fake MCP server."""
 
     base = tmp_path / "pcw"
     (base / "package" / "data" / "wiki").mkdir(parents=True)
@@ -136,10 +136,10 @@ def package(tmp_path, monkeypatch):
     viewer = base / "project-viewer"
     viewer.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{base / "viewer.py"}" "$@"\n', encoding="utf-8")
     viewer.chmod(0o755)
-    module = types.ModuleType("pb_project_core")
+    module = types.ModuleType("pm_center")
     module.paths = lambda: {"project_viewer": str(viewer), "package_root": str(base / "package"),  # type: ignore[attr-defined]
                             "ui_root": str(base / "ui"), "knowledge": "", "experiment": ""}
-    monkeypatch.setitem(sys.modules, "pb_project_core", module)
+    monkeypatch.setitem(sys.modules, "pm_center", module)
     return base
 
 
@@ -326,13 +326,34 @@ def test_an_input_that_did_not_arrive_fails_input_unavailable(tmp_path, package,
     assert not (package / "started").exists()
 
 
-def test_without_project_core_installed_the_read_fails_package_missing(tmp_path, core_clone, monkeypatch):
-    monkeypatch.setitem(sys.modules, "pb_project_core", None)  # import raises ImportError
+def test_without_pm_center_installed_the_read_fails_package_missing(tmp_path, core_clone, monkeypatch):
+    # W1147, 5 Dec 2026: the person read "Project Core (the pb-project-core package) is not installed in this
+    # machine's pb; install it into the interpreter pb runs from and restart the relay." Now one plain sentence with
+    # one action; the code says what is missing.
+    monkeypatch.setitem(sys.modules, "pm_center", None)  # import raises ImportError
     board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}))
     [fail] = board.named("project.core.view.fail")
     assert fail["payload"]["code"] == "core_view_package_missing"
-    assert "pb-project-core" in fail["payload"]["reason"] and "/" not in fail["payload"]["reason"].replace(
-        "pb-project-core", "")
+    reason = fail["payload"]["reason"]
+    assert reason == cv.UPDATE_REASON == "This machine needs an update to show PM Center. Update pb on it, then try again."
+    for word in ("package", "interpreter", "relay", "pm-center", "pm_center", "install", "/"):
+        assert word not in reason
+
+
+def test_an_incomplete_or_old_pm_center_reads_the_same_plain_sentence(tmp_path, core_clone, monkeypatch):
+    module = types.ModuleType("pm_center")
+
+    def broken():
+        error = RuntimeError("missing")
+        error.code = "knowledge_ui_missing"
+        raise error
+
+    module.paths = broken
+    monkeypatch.setitem(sys.modules, "pm_center", module)
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}))
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_package_incomplete"
+    assert fail["payload"]["reason"] == cv.UPDATE_REASON
 
 
 def test_a_location_this_machine_cannot_read_fails_with_its_state_and_no_path(tmp_path, package, core_clone):
@@ -413,7 +434,7 @@ def test_core_view_is_advertised_only_with_the_package_and_a_readable_core(tmp_p
     assert serves(None) is False                  # a board that never sent the section
     assert serves("git:applications/absent") is False   # state missing
     assert serves("git:kdcube/core") is False     # state not_cloned
-    monkeypatch.setitem(sys.modules, "pb_project_core", None)
+    monkeypatch.setitem(sys.modules, "pm_center", None)
     assert serves("git:applications/core") is False
 
 
@@ -816,8 +837,8 @@ def test_a_stale_timer_never_expires_a_newer_input_for_the_same_read():
 # --- Project Core 0.2.2: pinned reads (applications #1237, "Read at Git commits") ------------------------------------
 
 def test_pins_are_used_exactly_when_the_package_names_the_capability(monkeypatch):
-    module = types.ModuleType("pb_project_core")
-    monkeypatch.setitem(sys.modules, "pb_project_core", module)
+    module = types.ModuleType("pm_center")
+    monkeypatch.setitem(sys.modules, "pm_center", module)
     assert cv.pins_supported() is False  # 0.2.1: no capabilities()
     module.capabilities = lambda: ()  # type: ignore[attr-defined]
     assert cv.pins_supported() is False
@@ -829,7 +850,7 @@ def test_pins_are_used_exactly_when_the_package_names_the_capability(monkeypatch
 
 def test_a_pinned_read_names_the_fetched_commit_and_the_relay_extracts_nothing(tmp_path, package, core_clone,
                                                                                monkeypatch):
-    package_module = sys.modules["pb_project_core"]
+    package_module = sys.modules["pm_center"]
     monkeypatch.setattr(package_module, "capabilities", lambda: ("source_pins",), raising=False)
     clone = core_clone.workspace / "applications"
     # A dirty project.yaml in the working tree must not reach the viewer: the settings come from the commit.
@@ -852,7 +873,7 @@ def test_a_pinned_read_names_the_fetched_commit_and_the_relay_extracts_nothing(t
 
 
 def test_a_pinned_read_keeps_every_origin_binding(tmp_path, package, core_clone, monkeypatch):
-    monkeypatch.setattr(sys.modules["pb_project_core"], "capabilities", lambda: ("source_pins",), raising=False)
+    monkeypatch.setattr(sys.modules["pm_center"], "capabilities", lambda: ("source_pins",), raising=False)
     monkeypatch.setattr(cv, "TEST_REWRITE_TARGETS", frozenset())  # the fixture's rewrite now counts as foreign
     board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
     [fail] = board.named("project.core.view.fail")

@@ -197,10 +197,10 @@ def test_apply_commits_on_a_branch_and_pb_then_reads_the_package(tmp_path):
 def test_generated_front_matter_matches_the_package_article_schema(tmp_path):
     """Checked against the package's own schema when it is installed with pb; the shape is fixed otherwise."""
     jsonschema = pytest.importorskip("jsonschema")
-    install = pytest.importorskip("pb_knowledge_base")
+    install = pytest.importorskip("pm_center")
     schema_path = Path(install.__file__).parent / "package" / "knowledge" / "schema" / "article.schema.json"
     if not schema_path.is_file():
-        pytest.skip("the installed pb-knowledge-base has no article schema at the expected place")
+        pytest.skip("the installed pm-center has no article schema at the expected place")
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     workspace, files, knowledge = _world(tmp_path)
     plan = km.plan_migration(str(workspace), files, knowledge)

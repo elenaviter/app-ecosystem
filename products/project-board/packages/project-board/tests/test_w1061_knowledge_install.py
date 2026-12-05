@@ -1,4 +1,4 @@
-"""W1061: finding the pb-knowledge-base programs and checking the project's pinned release."""
+"""W1061: finding the pm-center programs and checking the project's pinned release."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _package(paths=None, release="0.2.0", error=None):
 
 def _importer(package):
     def load(name):
-        assert name == "pb_knowledge_base"
+        assert name == "pm_center"
         if package is None:
             raise ImportError(name)
         return package
@@ -111,7 +111,7 @@ def test_a_program_code_is_split_into_a_plain_code_and_the_program(code):
 
 
 def test_the_package_codes_this_module_passes_through_are_the_wheels_own():
-    # pb-knowledge-base's paths() (applications src/project-mgmt@1-0/wheel/pb_knowledge_base) raises
+    # pm-center's paths() (applications src/project-mgmt@1-0/wheel/pm_center) raises
     # these; a rename there must be made here too.
     doc = ki.__doc__
     for code in ("knowledge_package_missing", "knowledge_ui_missing", "knowledge_binary_missing",

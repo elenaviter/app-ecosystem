@@ -17,6 +17,17 @@ was gated with. Its own version, its README (which describes the published
 CLI) and the product record's `cli_package` stay. A CLI release whose
 dependency metadata differs from a published CLI gets a new version.
 
+`project-board` also pins `pm-center`, PM Center's programs and console, on
+the three platforms it has wheels for (W1147), so a fresh machine that serves
+a project can show PM Center. applications publishes it with its own
+`pm-center-wheels` workflow, not this set. **PM Center comes first:** before
+a set that moves the pin, the maintainer runs that workflow on applications
+`main` with the pinned version and `publish=true`. `prepare` and `publish` refuse until that exact version is on
+PyPI. On those platforms the gate's wheel smoke and `verify` prove that a
+clean install opens PM Center: the relay finds the package, and its viewer
+answers one read of the built-in content. Elsewhere they say the check did not
+run.
+
 1. **Write the release notes.** *The maintainer who cuts the release.* One short file saying
    what changed since the last release. It becomes the description in each
    release record.
