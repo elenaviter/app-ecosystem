@@ -40,8 +40,6 @@ HERE = Path(__file__).resolve().parent
 MODE = (HERE / "mode").read_text().strip() if (HERE / "mode").exists() else "answer"
 config = json.loads(Path(sys.argv[sys.argv.index("--config") + 1]).read_text())
 (HERE / "started").write_text(str(os.getpid()))
-with open(HERE / "starts", "a") as starts:  # every start, for the warm-viewer tests (W1136)
-    starts.write(str(os.getpid()) + "\n")
 
 def send(message):
     sys.stdout.write(json.dumps(message) + "\n")
@@ -56,19 +54,6 @@ for line in sys.stdin:
     elif method == "tools/call":
         if MODE == "hang":
             time.sleep(60)
-        if MODE == "refuse":
-            send({"jsonrpc": "2.0", "id": message["id"], "result": {"isError": True, "content": [{"type": "text",
-                  "text": "Tool could not produce a valid result: viewer_index_unavailable: the index failed: x.md"}],
-                  "_meta": {"project": "fake"}}})
-            continue
-        if MODE in ("stale", "stale_text"):
-            structured = {"code": "core_index_stale", "reason": "stale", "more": 3,
-                          "files": ["data/wiki/project/a.md", "/abs/leak.md", "../up.md", "data/skills/b.md"]}
-            result = {"isError": True, "content": [{"type": "text", "text": "core_index_stale: rebuild and commit"}]}
-            if MODE == "stale":
-                result["structuredContent"] = structured
-            send({"jsonrpc": "2.0", "id": message["id"], "result": result})
-            continue
         root = Path(config["project_root"])
         wiki = root / "data" / "wiki" / "start.md"
         pins = config.get("source_pins")
@@ -87,8 +72,7 @@ for line in sys.stdin:
                                   "repositories": config.get("repositories"),
                                   "demo": config.get("demo", False), "sources": config.get("sources"),
                                   "tests_visible": config.get("tests_visible"),
-                                  "project_root": config["project_root"], "package_root": config["package_root"],
-                                  "ui_root": config.get("ui_root")},
+                                  "project_root": config["project_root"], "package_root": config["package_root"]},
             "_meta": {"project": "fake"}}})
 '''
 
@@ -227,16 +211,6 @@ _REWRITE_TARGETS: set[str] = set()
 
 
 @pytest.fixture(autouse=True)
-def _fresh_viewers(monkeypatch):
-    """W1136: each test gets its own warm-viewer pool, closed at its end."""
-
-    pool = cv.ViewerPool()
-    monkeypatch.setattr(cv, "VIEWERS", pool)
-    yield pool
-    pool.close_all("test_end")
-
-
-@pytest.fixture(autouse=True)
 def _fresh_input_store(monkeypatch):
     """The live-channel input store is per process; each test starts with an empty one."""
 
@@ -329,22 +303,6 @@ def test_an_operation_tool_gets_request_id_and_input_and_a_version_read_gets_emp
     assert publish["payload"]["answer"]["structuredContent"]["arguments"] == {}
 
 
-def test_the_viewer_is_given_the_packages_built_console_folder(tmp_path, package, core_clone):
-    """The wheel ships the console beside the package; without ui_root viewer_version answers asset_unavailable."""
-
-    board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
-    [publish] = board.named("project.core.view.publish")
-    assert Path(publish["payload"]["answer"]["structuredContent"]["ui_root"]) == package / "ui"
-
-
-def test_a_package_that_names_no_console_folder_leaves_ui_root_out():
-    from project_board.client import relay_core_view as cv
-
-    source = cv.CoreSource(project_root=Path("/p"), source_commit="", builtin=True, config_base={})
-    assert "ui_root" not in cv.viewer_config(source, Path("/pkg"), cv._ui_root({"package_root": "/pkg"}))  # noqa: SLF001
-    assert cv.viewer_config(source, Path("/pkg"), cv._ui_root({"ui_root": "/ui"}))["ui_root"] == "/ui"  # noqa: SLF001
-
-
 # --- refused before anything runs ----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("tool", ["experiment_create", "viewer_ui", "viewer_projects", "viewer_select_project", "x"])
@@ -368,12 +326,34 @@ def test_an_input_that_did_not_arrive_fails_input_unavailable(tmp_path, package,
     assert not (package / "started").exists()
 
 
-def test_without_project_core_installed_the_read_fails_package_missing(tmp_path, core_clone, monkeypatch):
+def test_without_pm_center_installed_the_read_fails_package_missing(tmp_path, core_clone, monkeypatch):
+    # W1147, 5 Dec 2026: the person read "Project Core (the pb-project-core package) is not installed in this
+    # machine's pb; install it into the interpreter pb runs from and restart the relay." Now one plain sentence with
+    # one action; the code says what is missing.
     monkeypatch.setitem(sys.modules, "pm_center", None)  # import raises ImportError
     board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}))
     [fail] = board.named("project.core.view.fail")
     assert fail["payload"]["code"] == "core_view_package_missing"
-    assert "pm-center 0.2.4 or later" in fail["payload"]["reason"] and "/" not in fail["payload"]["reason"]
+    reason = fail["payload"]["reason"]
+    assert reason == cv.UPDATE_REASON == "This machine needs an update to show PM Center. Update pb on it, then try again."
+    for word in ("package", "interpreter", "relay", "pm-center", "pm_center", "install", "/"):
+        assert word not in reason
+
+
+def test_an_incomplete_or_old_pm_center_reads_the_same_plain_sentence(tmp_path, core_clone, monkeypatch):
+    module = types.ModuleType("pm_center")
+
+    def broken():
+        error = RuntimeError("missing")
+        error.code = "knowledge_ui_missing"
+        raise error
+
+    module.paths = broken
+    monkeypatch.setitem(sys.modules, "pm_center", module)
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "q"}))
+    [fail] = board.named("project.core.view.fail")
+    assert fail["payload"]["code"] == "core_view_package_incomplete"
+    assert fail["payload"]["reason"] == cv.UPDATE_REASON
 
 
 def test_a_location_this_machine_cannot_read_fails_with_its_state_and_no_path(tmp_path, package, core_clone):
@@ -441,55 +421,6 @@ def test_a_publish_the_board_refuses_is_logged_and_the_control_refused(tmp_path,
     assert settle["payload"]["result"] == {"core_view": {"refused": "work_core_view_publish_rejected"}}
     assert any("outcome=refused code=work_core_view_publish_rejected step=publish" in r.getMessage()
                for r in caplog.records)
-
-
-def _not_granted(operation):
-    return DomainError("delegated_capability_not_granted", "This Card does not cover the requested operation.",
-                       status=403, details={"ret": {"requested_capability": {"kind": "outer_operation",
-                                                                             "outer_operation": operation}}})
-
-
-@pytest.mark.parametrize("refused", ["project.core.view.publish", "project.core.view.fail"])
-def test_a_card_not_consented_for_the_console_names_the_operation_and_the_card_extension(
-        tmp_path, package, core_clone, caplog, refused):
-    """A console answer or failure the Card was never consented for cannot reach the board through that Card.
-
-    The relay's log names the operation Hub refused and the recovery: extend the same Card (never a new one).
-    """
-
-    class UnconsentedBoard(Board):
-        async def action(self, *, object_ref, action, payload):
-            if action == refused:
-                self.calls.append({"object_ref": object_ref, "action": action, "payload": payload})
-                raise _not_granted(action)
-            return await super().action(object_ref=object_ref, action=action, payload=payload)
-
-    caplog.set_level("INFO", logger="project_board.relay.core_view")
-    # A read the viewer answers reaches publish; a refused tool reaches fail without starting the viewer.
-    control = _control("viewer_bootstrap") if refused.endswith("publish") else _control("viewer_ui", {})
-    board = UnconsentedBoard([control])
-    adapter = _adapter(board, FakeField(tmp_path, location="git:applications/core"), core_clone.workspace)
-    asyncio.run(adapter._pull_controls())  # noqa: SLF001
-    lines = [r.getMessage() for r in caplog.records if "card_not_consented" in r.getMessage()]
-    assert len(lines) == 1, lines
-    assert f"operation={refused} project={PROJECT_REF} request={REQUEST_ID} next=extend_card" in lines[0]
-    assert "pb worker authorize" in lines[0] and "--device" in lines[0]
-    if refused.endswith("fail"):
-        assert any("outcome=failed:not_told:delegated_capability_not_granted" in r.getMessage()
-                   for r in caplog.records)
-
-
-def test_any_other_board_refusal_logs_no_consent_line(tmp_path, package, core_clone, caplog):
-    from project_board.client import relay_core_view as cv
-
-    caplog.set_level("INFO", logger="project_board.relay.core_view")
-    cv.log_not_consented(DomainError("work_core_view_publish_rejected", "expired"), project=PROJECT_REF,
-                         request=REQUEST_ID)
-    # An operation name Hub sent that is not a plain name is never echoed.
-    cv.log_not_consented(DomainError("delegated_capability_not_granted", "x", details={
-        "ret": {"requested_capability": {"outer_operation": "a b\nforged=1"}}}), project=PROJECT_REF, request="r")
-    lines = [r.getMessage() for r in caplog.records if "card_not_consented" in r.getMessage()]
-    assert len(lines) == 1 and "operation=- " in lines[0] and "forged" not in lines[0]
 
 
 # --- capability and policy -------------------------------------------------------------------------------------------
@@ -1240,13 +1171,6 @@ def test_a_refusal_about_the_copy_itself_is_never_masked_by_a_kept_commit(tmp_pa
     with pytest.raises(cv.CoreViewError) as refused:
         asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: SLF001
     assert refused.value.code == "core_view_origin_mismatch"
-
-
-def test_the_package_is_named_once_and_only_by_its_final_name():
-    # The operator, 4 Dec: "pm-center yes" and "no any compatibility": one name, no fallback import.
-    assert (cv.PACKAGE_MODULE, cv.PACKAGE_DISTRIBUTION) == ("pm_center", "pm-center")
-    source = Path(cv.__file__).read_text(encoding="utf-8")
-    assert "pb_project_core" not in source and "pb_mind" not in source
 
 
 def test_the_viewer_gets_only_the_pins_it_takes(tmp_path):

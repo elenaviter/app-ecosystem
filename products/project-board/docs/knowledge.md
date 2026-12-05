@@ -292,7 +292,7 @@ by name otherwise:
 
 - `knowledge_platform_unsupported`: the package runs on macOS arm64 and Linux
   x86_64 or aarch64 only;
-- `knowledge_not_installed`: the `pb-knowledge-base` package is not installed
+- `knowledge_not_installed`: the `pm-center` package is not installed
   with pb;
 - `knowledge_package_missing`, `knowledge_ui_missing`: an install whose package
   folder or console is incomplete;

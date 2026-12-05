@@ -121,8 +121,8 @@ def test_it_says_what_pip_installs_and_what_the_board_needs() -> None:
                   "service-foundation", "same version", "Card authority", "password store",
                   "KDCube deployment with Connection Hub"):
         assert piece in part, piece
-    assert "`pm-center==0.2.4`" in part
-    assert "`pb worker knowledge-migrate --project-ref <project-ref>`" in part
+    assert "No KDCube package is installed" in part
+    assert "`pm-center`" in part   # W1147: PM Center's programs come with a regular install
 
 
 def test_the_architecture_diagram_is_shipped_and_shown_by_an_absolute_url() -> None:

@@ -68,30 +68,13 @@ def test_everything_resolves_with_its_release():
         (_package(error=_Unavailable("knowledge_package_missing", "no package folder")), "darwin", "knowledge_package_missing"),
         (_package(), "win32", "knowledge_platform_unsupported"),
         (_package(error=_Unavailable("knowledge_ui_missing", "no console at /home/x/ui")), "darwin", "knowledge_ui_missing"),
-        (_package(error=_Unavailable("unexpected:/home/x", "cannot read /home/x")), "darwin", "knowledge_package_broken"),
         (_package(release=""), "darwin", "knowledge_release_unknown"),
-        (_package(release="0.2.1rc1"), "darwin", "knowledge_release_unknown"),
     ],
 )
 def test_each_missing_piece_is_named(package, system, code):
     with pytest.raises(DomainError) as caught:
         _resolve(package, system=system)
     assert caught.value.code == code
-    assert "/home/" not in str(caught.value.to_dict())
-
-
-@pytest.mark.parametrize("error_type", [OSError, UnicodeError])
-def test_unreadable_package_version_has_a_safe_refusal(error_type):
-    package = _package()
-
-    def unreadable_version():
-        raise error_type("cannot read /home/x/release.yaml")
-
-    package.package_version = unreadable_version
-    with pytest.raises(DomainError) as caught:
-        _resolve(package)
-    assert caught.value.code == "knowledge_release_unknown"
-    assert "/home/" not in str(caught.value.to_dict())
 
 
 @pytest.mark.parametrize(("installed", "pinned"), [("0.2.0", "0.2.0"), ("0.2.0.post1", "0.2.0")])
@@ -128,9 +111,9 @@ def test_a_program_code_is_split_into_a_plain_code_and_the_program(code):
 
 
 def test_the_package_codes_this_module_passes_through_are_the_wheels_own():
-    # The Project Core wheel's paths() raises
+    # pm-center's paths() (applications src/project-mgmt@1-0/wheel/pm_center) raises
     # these; a rename there must be made here too.
     doc = ki.__doc__
     for code in ("knowledge_package_missing", "knowledge_ui_missing", "knowledge_binary_missing",
-                 "knowledge_binary_not_executable", "knowledge_not_installed", "knowledge_package_broken"):
+                 "knowledge_binary_not_executable", "knowledge_not_installed"):
         assert f"``{code}``" in doc

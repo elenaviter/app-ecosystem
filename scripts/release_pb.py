@@ -31,6 +31,15 @@ failure), waits for the run, then runs `verify`.
 `verify` checks each version on PyPI, installs `project-board==<version>` in a
 clean environment, checks `pb --version`, and prints the line hosts run.
 
+PM Center comes first (W1147). `project-board` pins `pm-center` (PM Center's
+programs and console), which applications publishes with its own
+`pm-center-wheels` workflow, not this set. `prepare` and `publish` refuse
+until that exact version is on PyPI, so a set never names a PM Center a fresh
+machine cannot install. On the platforms pm-center has wheels for, the gate's
+wheel smoke and `verify` then prove the clean install can open PM Center: the
+relay finds the package and the viewer answers a `viewer_version` read of the
+built-in content.
+
 Every GitHub operation goes through the agent's governed route, `pb worker gh`
 and `pb worker push` for one named project (W454): never an ambient `gh`
 login, and never the deploy key. Environments and built distributions go in
@@ -87,6 +96,27 @@ SET = (
 # gated with. Its own version, its README (which describes the published CLI)
 # and the record's `cli_package` stay until a CLI release moves them.
 CLI_PYPROJECT = "products/connection-hub/packages/connection-hub-cli/pyproject.toml"
+
+# PM Center (W1147): published before the set, by applications' pm-center-wheels workflow; project-board pins it.
+PM_CENTER = "pm-center"
+# The pin names one release exactly. pm-center is versioned like the set, by date and time (YYYY.MM.DD.HHMM,
+# Berlin); a rebuild is a new release with a new version.
+PM_CENTER_PIN = re.compile(r"""['"]pm-center==(\d{4}\.\d{2}\.\d{2}\.\d{4})\s*;""")
+PM_CENTER_PLATFORMS = (("darwin", "arm64"), ("linux", "x86_64"), ("linux", "aarch64"))
+# Run in the clean environment: the relay finds PM Center and its viewer answers one read of the built-in content.
+PM_CENTER_OPENS = (
+    "import asyncio, sys, tempfile\n"
+    "from pathlib import Path\n"
+    "from project_board.client import relay_core_view as cv\n"
+    "paths = cv.package_paths()\n"
+    "source = cv.builtin_source(Path(paths['package_root']))\n"
+    "request = cv.CoreViewRequest(request_id='cv_00000000release', tool='viewer_version', input={})\n"
+    "with tempfile.TemporaryDirectory() as state:\n"
+    "    answer = asyncio.run(cv.answer_read(request, source, paths, state_root=Path(state), timeout=120))\n"
+    "if not isinstance(answer, dict) or answer.get('isError'):\n"
+    "    raise SystemExit('the viewer did not answer viewer_version')\n"
+    "print('PM Center opens:', sorted(paths))\n"
+)
 VERSION_ROOTS = (
     "packages/app-foundation",
     "packages/service-foundation",
@@ -434,12 +464,49 @@ def gate(root: Path, version: str, python: str, scratch: Path) -> list[str]:
             printed = run([smoke / "pb", "--version"], env=clean_env(), capture=True).stdout.strip()
             if printed != f"problem-board {canonical(version)}":
                 raise ReleaseError(f"pb --version printed {printed!r}")
+            report.append(f"project-board wheel smoke: {check_pm_center_opens(smoke)}")
         report.append(f"{package.name}: {'tests passed, ' if package.tested else ''}build, twine check and wheel smoke passed")
     # The distributions go with the scratch folder; their hashes stay in the report.
     for package in SET:
         for artifact in sorted((dist / package.name).iterdir()):
             report.append(f"sha256 {hashlib.sha256(artifact.read_bytes()).hexdigest()}  {artifact.name}")
     return report
+
+
+def pm_center_pin(root: Path = REPOSITORY) -> str:
+    """The pm-center version project-board pins, or a refusal when it pins none."""
+
+    text = (root / "products/project-board/packages/project-board/pyproject.toml").read_text(encoding="utf-8")
+    found = PM_CENTER_PIN.findall(text)
+    if len(found) != 1:
+        raise ReleaseError("project-board must pin exactly one pm-center==<YYYY.MM.DD.HHMM>; PM Center comes with pb (W1147)")
+    return found[0]
+
+
+def require_pm_center_published(root: Path = REPOSITORY) -> str:
+    """PM Center first: the pinned pm-center must already be on PyPI, or no fresh machine can install the set."""
+
+    pinned = pm_center_pin(root)
+    if not on_pypi(PM_CENTER, pinned):
+        raise ReleaseError(
+            f"{PM_CENTER}=={canonical(pinned)} is not on PyPI. Publish it first from applications (the "
+            f"pm-center-wheels workflow, version {pinned}, publish=true on main), then run this step again.")
+    say(f"{PM_CENTER}=={canonical(pinned)} is on PyPI")
+    return canonical(pinned)
+
+
+def pm_center_platform() -> bool:
+    machine = os.uname().machine if hasattr(os, "uname") else ""
+    return any(sys.platform.startswith(prefix) and machine == arch for prefix, arch in PM_CENTER_PLATFORMS)
+
+
+def check_pm_center_opens(bin_dir: Path) -> str:
+    """On a pm-center platform, the clean install opens PM Center; elsewhere this is said, never silently skipped."""
+
+    if not pm_center_platform():
+        return f"PM Center open check not run: {sys.platform}/{os.uname().machine} has no pm-center wheel"
+    printed = run([bin_dir / "python", "-c", PM_CENTER_OPENS], env=clean_env(), capture=True).stdout.strip()
+    return printed or "PM Center opens"
 
 
 def require_clean(root: Path = REPOSITORY) -> None:
@@ -497,6 +564,7 @@ def prepare(args: argparse.Namespace) -> int:
     check_new_version(current, args.version)
     if tag_exists(args.version):
         raise ReleaseError(f"tag {args.version} already exists on origin")
+    require_pm_center_published()
     python = pick_python(args.python)
     root = REPOSITORY
     built_before = ignored_paths(root)
@@ -601,6 +669,7 @@ def publish(args: argparse.Namespace) -> int:
         raise ReleaseError(f"tag {args.version} already exists on origin; run verify, or cut a new version")
     commit = release_commit(args.version)
     say(f"release commit {commit[:12]} on origin/main")
+    require_pm_center_published()
     if args.dry_run:
         say(f"dry run: would tag {args.version} at {commit[:12]}, dispatch {WORKFLOW} package={SET_INPUT}, wait, then verify")
         return 0
@@ -647,6 +716,9 @@ def verify(args: argparse.Namespace) -> int:
             if f"{package.name}=={canonical(version)}" not in frozen:
                 raise ReleaseError(f"a clean install resolved another {package.name}:\n{frozen}")
         say(f"a clean install of project-board=={version} resolves the set and prints {printed!r}")
+        if pm_center_platform() and f"{PM_CENTER}==" not in frozen:
+            raise ReleaseError(f"a clean install on this platform brought no {PM_CENTER}:\n{frozen}")
+        say(check_pm_center_opens(bin_dir))
     finally:
         drop_scratch(scratch, getattr(args, "keep_scratch", False))
     print(f"\nHosts move to it with:\n\n  pb source use-release --expect-version {version}\n")

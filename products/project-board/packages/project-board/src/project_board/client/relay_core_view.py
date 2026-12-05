@@ -7,9 +7,11 @@ for that one read and hands the MCP ``tools/call`` result back unchanged with
 ``project.core.view.publish``, or a code and a safe reason with
 ``project.core.view.fail``. The board stores neither (W1054).
 
-- **Package.** Project Core is the ``pm-center`` wheel (PM Center), installed in the
-  relay's interpreter. ``pm_center.paths()`` names the programs and the
-  package folder. Without it every read fails ``core_view_package_missing``.
+- **Package.** PM Center is the ``pm-center`` wheel, a dependency of pb on the
+  platforms it has wheels for, imported as ``pm_center``. ``pm_center.paths()``
+  names the programs and the package folder. Without it every read fails
+  ``core_view_package_missing``, and the person reads one plain sentence
+  (:data:`UPDATE_REASON`); the code names what is wrong.
 - **Where the Core is.** The card's knowledge location, resolved for this agent
   exactly as ``pb worker knowledge-projects`` does (``knowledge_location``). A
   ``git:`` location is read from this agent's clone; ``host:`` from the folder
@@ -26,16 +28,7 @@ for that one read and hands the MCP ``tools/call`` result back unchanged with
   present, else the package's own knowledge base, marked ``demo``.
 - **Reads only.** The tool must be one of :data:`CORE_VIEW_TOOLS`, checked here
   whatever the board checked; a write tool is refused and never started.
-- **A warm viewer per (project, commit)** (W1136): the first read starts ``project_viewer`` and keeps it; later
-  reads at the same commit reuse it as further MCP ``tools/call`` on the same session, one at a time. At most
-  :data:`VIEWER_MAX_PER_HOST` stay warm on this machine (the oldest idle one is closed first); one is closed after
-  :data:`VIEWER_IDLE_SECONDS` without a read, when its project's commit moves, or when it fails. A read that gets
-  no answer within :data:`CORE_VIEW_TIMEOUT_SECONDS` kills its viewer; the next read starts a new one. Every
-  start, reuse, close and failure is logged with its code.
-- **The committed index.** The package's viewer reads the index committed at the commit and never builds one. A
-  missing or stale index is refused on every call as ``core_index_missing`` or ``core_index_stale`` with the
-  out-of-date files; the relay fails the read with that code and names the files, and never retries it as a
-  timeout.
+- **One process per read**, killed after :data:`CORE_VIEW_TIMEOUT_SECONDS`.
 - **Logs** name the code, step, project, tool, request and commit, never an
   answer, an input or a local path; a failure reason never carries a path.
 """
@@ -43,7 +36,6 @@ for that one read and hands the MCP ``tools/call`` result back unchanged with
 from __future__ import annotations
 
 import asyncio
-import collections
 import contextlib
 import fcntl
 import hashlib
@@ -54,7 +46,6 @@ import logging
 import os
 import re
 import shutil
-import signal
 import stat
 import tarfile
 import tempfile
@@ -75,14 +66,7 @@ CORE_VIEW_KIND = "core.view"
 CORE_VIEW_CAPABILITY = "core-view"
 PUBLISH_ACTION = "project.core.view.publish"
 FAIL_ACTION = "project.core.view.fail"
-# W1136: a cold viewer at one commit took about 20 s on a live board (the viewer built its index at start); the
-# answer itself takes milliseconds. 90 s covers a start plus its first read; a warm viewer answers far inside it.
-CORE_VIEW_TIMEOUT_SECONDS = 90
-VIEWER_IDLE_SECONDS = 600
-VIEWER_MAX_PER_HOST = 4
-VIEWER_SWEEP_SECONDS = 60
-CORE_INDEX_CODES = frozenset({"core_index_stale", "core_index_missing"})
-INDEX_FILES_NAMED = 10
+CORE_VIEW_TIMEOUT_SECONDS = 30
 GIT_TIMEOUT_SECONDS = 60
 # The board refuses an answer above 1 MiB; one above that is not sent.
 CORE_VIEW_MAX_ANSWER_BYTES = 1_048_576
@@ -193,33 +177,6 @@ def control_age_ms(created_at: Any, *, now: datetime | None = None) -> int | Non
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
     return max(0, int(((now or datetime.now(timezone.utc)) - created).total_seconds() * 1000))
-
-
-def log_not_consented(exc: Exception, *, project: str, request: str) -> None:
-    """Name the operation a Card was never consented for, and the recovery, when the board refuses that way.
-
-    A console answer or failure travels on the project's Card. When that Card does not cover
-    ``project.core.view.publish`` or ``project.core.view.fail``, the board can't be told through it, so the
-    relay's log is where the reason shows: the operation Hub names, and the consent that extends the Card.
-    Codes and operation names only, never Hub's free text.
-    """
-
-    if getattr(exc, "code", "") != "delegated_capability_not_granted":
-        return
-    details = getattr(exc, "details", None)
-    ret = details.get("ret") if isinstance(details, Mapping) else None
-    wanted = ret.get("requested_capability") if isinstance(ret, Mapping) else None
-    operation = ""
-    if isinstance(wanted, Mapping):
-        operation = str(wanted.get("outer_operation") or wanted.get("operation") or "")
-    if not re.fullmatch(r"[a-z][a-z0-9_.]{0,79}", operation):
-        operation = "-"
-    LOGGER.warning(
-        "Problem Board core view card_not_consented operation=%s project=%s request=%s next=extend_card "
-        "(extend this Card: pb worker authorize <the project's profile> --device, or for a resident "
-        "pb host resident authorize --project-ref <ref> --device; never a new or replaced Card)",
-        operation, project or "-", request or "-",
-    )
 
 
 # --- the request ---------------------------------------------------------------------------------------------------
@@ -459,49 +416,35 @@ def tool_arguments(request: CoreViewRequest) -> dict[str, Any]:
 
 # The package's console fixture (Project Core 0.2.2, W1103): the built-in content, and the sign a package serves.
 CONSOLE_FIXTURE = Path("fixtures") / "console"
-
-
-# The package's one name on this side (the operator, 4 Dec: "pm-center yes"): the distribution ``pm-center`` imported
-# as ``pm_center``, from release 0.2.4, its first publication. There is no fallback to an earlier name.
+# PM Center's programs: the ``pm-center`` distribution, imported as ``pm_center`` (renamed from pb-project-core).
 PACKAGE_MODULE = "pm_center"
-PACKAGE_DISTRIBUTION = "pm-center"
-PACKAGE_MIN_RELEASE = "0.2.4"
-PACKAGE_INSTALL = f"{PACKAGE_DISTRIBUTION} {PACKAGE_MIN_RELEASE} or later"
+# What a person reads when this machine's pb cannot serve PM Center (the package missing, incomplete or too old):
+# one plain sentence with one action, per the operator's 4 Dec rule ("the whole user experience muse be very clear
+# and should not require the technical skill"). The code says which, for the logs and Details.
+UPDATE_REASON = "This machine needs an update to show PM Center. Update pb on it, then try again."
 
 
 def package_paths() -> dict[str, str]:
-    """``pm_center.paths()``, or ``core_view_package_missing`` naming what to install."""
+    """``pm_center.paths()``, or a ``core_view_package_*`` refusal whose reason is :data:`UPDATE_REASON`."""
 
     try:
         module = importlib.import_module(PACKAGE_MODULE)
     except ImportError as exc:
-        raise CoreViewError(
-            "core_view_package_missing",
-            f"PM Center (the {PACKAGE_DISTRIBUTION} package) is not installed in this machine's pb; install "
-            f"{PACKAGE_INSTALL} into the interpreter pb runs from and restart the relay.",
-            step="package",
-        ) from exc
+        raise CoreViewError("core_view_package_missing", UPDATE_REASON, step="package") from exc
     try:
         found = module.paths()
     except Exception as exc:  # noqa: BLE001 - KnowledgeUnavailable carries the code; anything else is the package's
         detail = str(getattr(exc, "code", "") or type(exc).__name__)[:80]
-        raise CoreViewError(
-            "core_view_package_incomplete",
-            f"The PM Center install on this machine is incomplete ({detail}); reinstall {PACKAGE_DISTRIBUTION}.",
-            step="package",
-        ) from exc
+        LOGGER.warning("Problem Board PM Center package outcome=refused code=core_view_package_incomplete "
+                       "step=package detail=%s", detail)
+        raise CoreViewError("core_view_package_incomplete", UPDATE_REASON, step="package") from exc
     if not found.get("project_viewer") or not found.get("package_root"):
-        raise CoreViewError("core_view_package_incomplete", "The Project Core install names no viewer.", step="package")
+        raise CoreViewError("core_view_package_incomplete", UPDATE_REASON, step="package")
     if _console_fixture(Path(found["package_root"])) is None:
         # W1068 (found on a live host, 3 Dec): Project Core 0.2.1 ships no console fixture, and its viewer refuses
         # the package itself as a project (unsafe_path). So this relay requires a readable console fixture
         # (0.2.2 or later) before it advertises core-view.
-        raise CoreViewError(
-            "core_view_package_too_old",
-            "This machine's Project Core cannot serve the console (it ships no console fixture); install "
-            f"{PACKAGE_INSTALL} into the interpreter pb runs from and restart the relay.",
-            step="package",
-        )
+        raise CoreViewError("core_view_package_too_old", UPDATE_REASON, step="package")
     return dict(found)
 
 
@@ -1109,11 +1052,7 @@ def builtin_source(package_root: Path) -> CoreSource:
     fixture = package_root / CONSOLE_FIXTURE
     shipped = _console_fixture(package_root)
     if shipped is None:
-        raise CoreViewError(
-            "core_view_package_too_old",
-            f"This machine's PM Center ships no readable console fixture; install {PACKAGE_INSTALL}.",
-            step="package",
-        )
+        raise CoreViewError("core_view_package_too_old", UPDATE_REASON, step="package")
     base = {key: value for key, value in shipped.items() if key not in {"package_root", "project_root", "native"}}
     return CoreSource(project_root=fixture, source_commit="", builtin=True, config_base={**base, "demo": True})
 
@@ -1123,29 +1062,14 @@ def builtin_source(package_root: Path) -> CoreSource:
 VIEWER_PIN_KEYS = ("core", "results")
 
 
-def viewer_config(source: CoreSource, package_root: Path, ui_root: Path | None = None) -> dict[str, Any]:
-    """The viewer's configuration: the package, the project, and the package's built console when it ships apart.
-
-    The wheel ships the built console beside the package folder (``paths()["ui_root"]``); without ``ui_root``
-    the viewer looks for it inside the package and ``viewer_version`` answers ``asset_unavailable``.
-    """
-
+def viewer_config(source: CoreSource, package_root: Path) -> dict[str, Any]:
     config = {**dict(source.config_base), "package_root": str(package_root), "project_root": str(source.project_root)}
-    if ui_root is not None:
-        config["ui_root"] = str(ui_root)
     if source.source_pins:
         pins = {key: dict(value) for key, value in dict(source.source_pins).items()
                 if key in VIEWER_PIN_KEYS and isinstance(value, Mapping)}
         config.update(source_pins=pins, repositories=dict(source.repositories or {}),
                       snapshot_root=source.snapshot_root)
     return config
-
-
-def _ui_root(paths: Mapping[str, str]) -> Path | None:
-    """The package's built console folder, when ``paths()`` names one (every wheel since 0.2.1 does)."""
-
-    value = str(paths.get("ui_root") or "")
-    return Path(value) if value else None
 
 
 # --- the viewer ----------------------------------------------------------------------------------------------------
@@ -1168,445 +1092,65 @@ async def _read_response(stdout: asyncio.StreamReader, wanted: int) -> dict[str,
             return dict(message)
 
 
-def log_viewer(event: str, code: str, *, project: str, commit: str, reason: str = "", viewers: int = 0) -> None:
-    """One line per warm-viewer event (W1136): start, reuse, close or failure, with its code. Ids only."""
-
-    (LOGGER.info if event in {"start", "reuse", "close"} else LOGGER.warning)(
-        "Problem Board core view viewer event=%s code=%s project=%s commit=%s reason=%s viewers=%d",
-        event, code or "-", project or "-", (commit or "-")[:12], reason or "-", int(viewers),
-    )
-
-
-def _config_digest(executable: str, config: Mapping[str, Any]) -> str:
-    text = json.dumps({"executable": executable, "config": config}, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
-
-
-def _jsonrpc_error(response: Mapping[str, Any]) -> CoreViewError:
-    error = response["error"] if isinstance(response.get("error"), Mapping) else {}
-    return CoreViewError("core_view_viewer_error",
-                         f"The Project Core viewer refused the read (JSON-RPC error {error.get('code')}).", step="viewer")
-
-
-def _safe_relative(value: Any) -> str:
-    text = str(value or "").strip()
-    if not text or text.startswith(("/", "\\")) or ".." in PurePosixPath(text).parts or re.match(r"^[A-Za-z]:", text):
-        return ""
-    return text[:200]
-
-
-def index_refusal(result: Mapping[str, Any]) -> CoreViewError | None:
-    """The viewer's refusal of a missing or stale committed index (agreed with the package author, W1136), else None.
-
-    ``{"isError": true, "structuredContent": {"code": "core_index_stale", "files": [...], "more": n}}``; until the
-    package names it in ``structuredContent``, the bare code in the text is recognised too."""
-
-    if result.get("isError") is not True:
-        return None
-    structured = result.get("structuredContent") if isinstance(result.get("structuredContent"), Mapping) else {}
-    code = str(structured.get("code") or "")
-    if code not in CORE_INDEX_CODES:
-        text = " ".join(str(part.get("text") or "") for part in result.get("content") or () if isinstance(part, Mapping))
-        found = re.search(r"\b(core_index_stale|core_index_missing)\b", text)
-        if not found:
-            return None
-        code, structured = found.group(1), {}
-    if code == "core_index_missing":
-        return CoreViewError(code, "This project's Core has no committed index: build it and commit it.", step="index")
-    files = [name for name in (_safe_relative(item) for item in structured.get("files") or ()) if name]
-    try:
-        more = max(0, int(structured.get("more") or 0))
-    except (TypeError, ValueError):
-        more = 0
-    more += max(0, len(files) - INDEX_FILES_NAMED)
-    named = ", ".join(files[:INDEX_FILES_NAMED])
-    if str(structured.get("reason") or "") == "format":
-        reason = "This project's committed index is in an older format: rebuild it and commit it."
-    else:
-        reason = "This project's committed index is out of date: rebuild it and commit it."
-    if named:
-        reason += f" Out of date: {named}" + (f" and {more} more." if more else ".")
-    return CoreViewError(code, reason, step="index")
-
-
-_REFUSAL_CODE = re.compile(r"^[a-z][a-z0-9_]{2,79}$")
-_REFUSAL_TEXT = re.compile(r"valid result: ([a-z][a-z0-9_]{2,79}): ")
-
-
-def refusal_code(result: Mapping[str, Any]) -> str:
-    """The code of a viewer's tool refusal (``isError``), for the log and the page; ``viewer_refused`` without one.
-
-    The package's refusal names it in ``structuredContent.code``; an older viewer only in its text, as
-    ``Tool could not produce a valid result: <code>: <message>`` (a package failure prints ``code: message``)."""
-
-    structured = result.get("structuredContent") if isinstance(result.get("structuredContent"), Mapping) else {}
-    code = str(structured.get("code") or "")
-    if _REFUSAL_CODE.fullmatch(code):
-        return code
-    for part in result.get("content") or ():
-        if isinstance(part, Mapping):
-            found = _REFUSAL_TEXT.search(str(part.get("text") or ""))
-            if found:
-                return found.group(1)
-    return "viewer_refused"
-
-
-STDERR_TAIL_LINES = 8
-STDERR_LINE_MAX = 300
-# A viewer's stderr is its own diagnostics (codes, paths, timings); anything shaped like a credential is masked
-# before a line is kept for the log.
-_SECRETISH = re.compile(r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?i:bearer)\s+\S+|"
-                        r"(?i:token|password|secret)[=:]\s*\S+|https?://[^\s/@]+@)")
-
-
-def _stderr_line(raw: bytes) -> str:
-    text = raw.decode("utf-8", errors="replace").rstrip()
-    return _SECRETISH.sub("[masked]", text)[:STDERR_LINE_MAX]
-
-
-async def _drain_stderr(stream: Any, tail: "collections.deque[str]") -> None:
-    """Read a viewer's stderr to its end, keeping its last lines; a full pipe never blocks the viewer."""
-
-    if stream is None:
-        return
-    with contextlib.suppress(Exception):
-        while True:
-            line = await stream.readline()
-            if not line:
-                return
-            text = _stderr_line(line)
-            if text:
-                tail.append(text)
-
-
-class _Viewer:
-    """One warm ``project_viewer``: an initialized MCP stdio session, its config file, and one read at a time."""
-
-    def __init__(self, *, key: tuple[str, str, str], project: str, commit: str, process: Any, config_path: Path,
-                 loop: asyncio.AbstractEventLoop, now: float) -> None:
-        self.key, self.project, self.commit = key, project, commit
-        self.process, self.config_path, self.loop = process, config_path, loop
-        self.lock = asyncio.Lock()
-        self.stderr_tail: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL_LINES)
-        self.stderr_drain: asyncio.Future[Any] | None = None
-        self.next_id = 2
-        self.last_used = now
-        self.closed = False
-
-    def usable(self) -> bool:
-        try:
-            current = asyncio.get_running_loop()
-        except RuntimeError:
-            current = None
-        return not self.closed and self.process.returncode is None and current is self.loop
-
-    def send(self, message: Mapping[str, Any]) -> None:
-        self.process.stdin.write((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"))
-
-    def close(self) -> None:
-        """Close stdin, kill and reap in the background; never raises."""
-
-        if self.closed:
-            return
-        self.closed = True
-        if self.loop.is_closed():
-            # Its event loop has ended (a relay restart inside one process, or a test): end it by its exact pid.
-            pid = getattr(self.process, "pid", None)
-            if pid and self.process.returncode is None:
-                with contextlib.suppress(ProcessLookupError, ChildProcessError, OSError):
-                    os.kill(pid, signal.SIGKILL)
-                    os.waitpid(pid, 0)
-            self.config_path.unlink(missing_ok=True)
-            return
-        with contextlib.suppress(Exception):
-            if self.process.stdin is not None:
-                self.process.stdin.close()
-        if self.process.returncode is None:
-            with contextlib.suppress(ProcessLookupError, OSError):
-                self.process.kill()
-        with contextlib.suppress(RuntimeError):
-            if asyncio.get_running_loop() is self.loop:
-                self._reaper = self.loop.create_task(self._reap())
-        self.config_path.unlink(missing_ok=True)
-
-    async def _reap(self) -> None:
-        """Wait for the process and read its stdout to the end, so its pipes close on this loop."""
-
-        async def finish() -> None:
-            if self.process.stdout is not None:
-                await self.process.stdout.read()
-            await self.process.wait()
-            if self.stderr_drain is not None:
-                await self.stderr_drain
-
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(finish(), 5)
-
-    async def aclose(self) -> None:
-        self.close()
-        reaper = getattr(self, "_reaper", None)
-        with contextlib.suppress(Exception):
-            if asyncio.get_running_loop() is self.loop:
-                await (reaper if reaper is not None else self._reap())
-
-
-class ViewerPool:
-    """The warm viewers of this machine (W1136), keyed by (project, commit, config digest)."""
-
-    def __init__(self, *, max_viewers: int | None = None, idle_seconds: float | None = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
-        self._max = max_viewers
-        self._idle = idle_seconds
-        self._clock = clock
-        self._viewers: dict[tuple[str, str, str], _Viewer] = {}
-        self._sweeper: asyncio.TimerHandle | None = None
-        self._guards: dict[int, Any] = {}
-
-    async def _loop_guard(self) -> Any:
-        """An async generator the running loop tracks: its loop's shutdown (``asyncio.run``'s end, or the relay's)
-        finalizes it, and its viewers are closed and reaped on that loop before the loop closes."""
-
-        loop = asyncio.get_running_loop()
-        try:
-            yield
-        finally:
-            self._guards.pop(id(loop), None)
-            for viewer in [v for v in self._viewers.values() if v.loop is loop]:
-                self._drop(viewer, "loop_shutdown")
-                await viewer.aclose()
-
-    async def _guard_loop(self) -> None:
-        loop = asyncio.get_running_loop()
-        if id(loop) in self._guards:
-            return
-        guard = self._loop_guard()
-        await guard.__anext__()
-        self._guards[id(loop)] = guard
-
-    @property
-    def max_viewers(self) -> int:
-        return VIEWER_MAX_PER_HOST if self._max is None else self._max
-
-    @property
-    def idle_seconds(self) -> float:
-        return VIEWER_IDLE_SECONDS if self._idle is None else self._idle
-
-    def __len__(self) -> int:
-        return len(self._viewers)
-
-    def _drop(self, viewer: _Viewer, reason: str, *, code: str = "") -> None:
-        if self._viewers.get(viewer.key) is viewer:
-            del self._viewers[viewer.key]
-        viewer.close()
-        log_viewer("close" if not code else "failed", code or "core_view_viewer_closed", project=viewer.project,
-                   commit=viewer.commit, reason=reason, viewers=len(self._viewers))
-
-    def sweep(self) -> None:
-        """Close idle, ended and foreign-loop viewers."""
-
-        now = self._clock()
-        for viewer in list(self._viewers.values()):
-            if viewer.lock.locked():
-                continue
-            if viewer.closed or viewer.process.returncode is not None:
-                self._drop(viewer, "exited", code="core_view_viewer_exited")
-            elif not viewer.usable():
-                self._drop(viewer, "loop_ended")
-            elif now - viewer.last_used >= self.idle_seconds:
-                self._drop(viewer, "idle")
-
-    def _arm(self) -> None:
-        if self._sweeper is not None or not self._viewers:
-            return
-        loop = asyncio.get_running_loop()
-
-        def tick() -> None:
-            self._sweeper = None
-            self.sweep()
-            if self._viewers:
-                with contextlib.suppress(RuntimeError):
-                    self._arm()
-
-        self._sweeper = loop.call_later(VIEWER_SWEEP_SECONDS, tick)
-
-    def close_all(self, reason: str = "shutdown") -> None:
-        if self._sweeper is not None:
-            self._sweeper.cancel()
-            self._sweeper = None
-        for viewer in list(self._viewers.values()):
-            self._drop(viewer, reason)
-
-    async def aclose_all(self, reason: str = "shutdown") -> None:
-        """Close every viewer and wait for each to end (on its own event loop)."""
-
-        viewers = list(self._viewers.values())
-        self.close_all(reason)
-        for viewer in viewers:
-            await viewer.aclose()
-
-    def _make_room(self, project: str, commit: str) -> None:
-        for viewer in list(self._viewers.values()):
-            if viewer.project == project and commit and viewer.commit and viewer.commit != commit \
-                    and not viewer.lock.locked():
-                self._drop(viewer, "commit_moved")
-        while len(self._viewers) >= self.max_viewers:
-            idle = [v for v in self._viewers.values() if not v.lock.locked()]
-            if not idle:
-                return  # every warm viewer is answering: this read starts one more and the cap applies next time
-            self._drop(min(idle, key=lambda v: v.last_used), "host_cap")
-
-    async def _start(self, key: tuple[str, str, str], *, executable: str, config: Mapping[str, Any], project: str,
-                     commit: str, cwd: Path, deadline: float) -> _Viewer:
-        cwd.mkdir(parents=True, exist_ok=True)
-        handle, name = tempfile.mkstemp(prefix=f"viewer-{key[2]}.", suffix=".json", dir=cwd)
-        config_path = Path(name)
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(dict(config), stream)
-        try:
-            process = await asyncio.create_subprocess_exec(
-                executable, "--config", str(config_path), cwd=str(cwd), env=_viewer_env(),
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                limit=MCP_LINE_LIMIT,
-            )
-        except OSError as exc:
-            config_path.unlink(missing_ok=True)
-            log_viewer("failed", "core_view_viewer_start_failed", project=project, commit=commit, reason="spawn",
-                       viewers=len(self._viewers))
-            raise CoreViewError("core_view_viewer_start_failed", "The Project Core viewer could not be started.",
-                                step="viewer") from exc
-        viewer = _Viewer(key=key, project=project, commit=commit, process=process, config_path=config_path,
-                         loop=asyncio.get_running_loop(), now=self._clock())
-        viewer.stderr_drain = asyncio.ensure_future(_drain_stderr(process.stderr, viewer.stderr_tail))
-        await self._guard_loop()
-        try:
-            viewer.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {},
-                "clientInfo": {"name": "problem-board-relay", "version": "1"}}})
-            await process.stdin.drain()
-            initialized = await asyncio.wait_for(_read_response(process.stdout, 1), max(0.1, deadline - time.monotonic()))
-            if "error" in initialized:
-                raise CoreViewError("core_view_viewer_error", "The Project Core viewer refused to start the session.",
-                                    step="viewer")
-            viewer.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        except BaseException as exc:
-            await viewer.aclose()
-            code = exc.code if isinstance(exc, CoreViewError) else (
-                "core_view_timeout" if isinstance(exc, asyncio.TimeoutError) else "core_view_viewer_exited")
-            log_viewer("failed", code, project=project, commit=commit, reason="initialize", viewers=len(self._viewers))
-            # Why it ended, from the viewer itself: its exit status and its last stderr lines (masked, bounded).
-            LOGGER.warning("Problem Board core view viewer stderr project=%s commit=%s exit=%s error=%s lines=%s",
-                           project or "-", (commit or "-")[:12], process.returncode, type(exc).__name__,
-                           " | ".join(viewer.stderr_tail) or "-")
-            if isinstance(exc, asyncio.TimeoutError):
-                raise CoreViewError("core_view_timeout", f"The Project Core viewer did not answer within "
-                                    f"{int(CORE_VIEW_TIMEOUT_SECONDS)} s.", step="viewer") from exc
-            if isinstance(exc, (BrokenPipeError, ConnectionResetError, asyncio.LimitOverrunError, ValueError)):
-                raise CoreViewError("core_view_viewer_exited", "The Project Core viewer ended before it answered.",
-                                    step="viewer") from exc
-            raise
-        self._viewers[key] = viewer
-        log_viewer("start", "", project=project, commit=commit, viewers=len(self._viewers))
-        self._arm()
-        return viewer
-
-    async def call(self, *, executable: str, config: Mapping[str, Any], project: str, commit: str, cwd: Path,
-                   tool: str, arguments: Mapping[str, Any], timeout: float | None = None) -> dict[str, Any]:
-        """One read: a warm viewer's ``tools/call`` result, unchanged; a stale index is a :class:`CoreViewError`."""
-
-        timeout = CORE_VIEW_TIMEOUT_SECONDS if timeout is None else timeout
-        deadline = time.monotonic() + timeout
-        self.sweep()
-        key = (project, commit, _config_digest(executable, config))
-        viewer = self._viewers.get(key)
-        if viewer is not None and not viewer.usable():
-            self._drop(viewer, "exited", code="core_view_viewer_exited")
-            viewer = None
-        if viewer is None:
-            self._make_room(project, commit)
-            viewer = await self._start(key, executable=executable, config=config, project=project, commit=commit,
-                                       cwd=cwd, deadline=deadline)
-        else:
-            log_viewer("reuse", "", project=project, commit=commit, viewers=len(self._viewers))
-        try:
-            await asyncio.wait_for(viewer.lock.acquire(), max(0.1, deadline - time.monotonic()))
-        except asyncio.TimeoutError as exc:
-            # Another read holds this viewer for the whole window: this read times out, the viewer stays warm.
-            log_viewer("failed", "core_view_timeout", project=project, commit=commit, reason="busy",
-                       viewers=len(self._viewers))
-            raise CoreViewError("core_view_timeout", f"The Project Core viewer did not answer within {int(timeout)} s.",
-                                step="viewer") from exc
-        try:
-            if not viewer.usable():
-                self._drop(viewer, "exited", code="core_view_viewer_exited")
-                raise CoreViewError("core_view_viewer_exited", "The Project Core viewer ended before it answered.",
-                                    step="viewer")
-            wanted = viewer.next_id
-            viewer.next_id += 1
-            viewer.send({"jsonrpc": "2.0", "id": wanted, "method": "tools/call",
-                         "params": {"name": tool, "arguments": dict(arguments)}})
-            await viewer.process.stdin.drain()
-            response = await asyncio.wait_for(_read_response(viewer.process.stdout, wanted),
-                                              max(0.1, deadline - time.monotonic()))
-        except asyncio.TimeoutError as exc:
-            self._drop(viewer, "timeout", code="core_view_timeout")
-            await viewer.aclose()
-            raise CoreViewError("core_view_timeout", f"The Project Core viewer did not answer within {int(timeout)} s.",
-                                step="viewer") from exc
-        except CoreViewError as exc:
-            self._drop(viewer, "exited", code=exc.code)
-            await viewer.aclose()
-            raise
-        except (BrokenPipeError, ConnectionResetError, asyncio.LimitOverrunError, ValueError) as exc:
-            self._drop(viewer, "exited", code="core_view_viewer_exited")
-            await viewer.aclose()
-            raise CoreViewError("core_view_viewer_exited", "The Project Core viewer ended before it answered.",
-                                step="viewer") from exc
-        except BaseException:
-            # Cancelled mid-read: the session's next answer would be this one, so the viewer cannot be reused.
-            self._drop(viewer, "cancelled", code="core_view_viewer_cancelled")
-            raise
-        finally:
-            if viewer.lock.locked():
-                viewer.lock.release()
-        viewer.last_used = self._clock()
-        if "error" in response:
-            raise _jsonrpc_error(response)
-        result = response.get("result")
-        if not isinstance(result, Mapping):
-            raise CoreViewError("core_view_viewer_error", "The Project Core viewer's answer is not an MCP result.",
-                                step="viewer")
-        refusal = index_refusal(result)
-        if refusal is not None:
-            # The viewer stays warm: its index is per commit, and a fixing commit starts a new viewer.
-            log_viewer("refused", refusal.code, project=project, commit=commit, reason="index",
-                       viewers=len(self._viewers))
-            raise refusal
-        if result.get("isError") is True:
-            # Any other refusal is the viewer's own answer, published unchanged; its code is logged here and named
-            # for the page in ``_meta.refusal_code`` (W1082: the page and the log show the same code).
-            code = refusal_code(result)
-            log_viewer("refused", code, project=project, commit=commit, reason="tool", viewers=len(self._viewers))
-            meta = dict(result["_meta"]) if isinstance(result.get("_meta"), Mapping) else {}
-            return {**dict(result), "_meta": {**meta, "refusal_code": code}}
-        return dict(result)
-
-
-VIEWERS = ViewerPool()
-
-
 async def call_viewer(executable: str, config_path: Path, tool: str, arguments: Mapping[str, Any], *,
                       cwd: Path, timeout: float | None = None) -> dict[str, Any]:
-    """One ``tools/call`` on a fresh viewer that is closed afterwards (kept for callers outside the warm pool)."""
+    """One ``tools/call`` over MCP stdio; the result object unchanged. The process is killed on timeout."""
 
-    config = json.loads(Path(config_path).read_text(encoding="utf-8"))
-    pool = ViewerPool(max_viewers=1)
+    timeout = CORE_VIEW_TIMEOUT_SECONDS if timeout is None else timeout
+
     try:
-        return await pool.call(executable=executable, config=config, project="", commit="", cwd=cwd, tool=tool,
-                               arguments=arguments, timeout=timeout)
+        process = await asyncio.create_subprocess_exec(
+            executable, "--config", str(config_path), cwd=str(cwd), env=_viewer_env(),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            limit=MCP_LINE_LIMIT,
+        )
+    except OSError as exc:
+        raise CoreViewError("core_view_viewer_start_failed", "The Project Core viewer could not be started.",
+                            step="viewer") from exc
+    assert process.stdin is not None and process.stdout is not None
+
+    def send(message: Mapping[str, Any]) -> None:
+        process.stdin.write((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"))  # type: ignore[union-attr]
+
+    async def exchange() -> dict[str, Any]:
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {},
+            "clientInfo": {"name": "problem-board-relay", "version": "1"}}})
+        await process.stdin.drain()  # type: ignore[union-attr]
+        initialized = await _read_response(process.stdout, 1)  # type: ignore[arg-type]
+        if "error" in initialized:
+            raise CoreViewError("core_view_viewer_error", "The Project Core viewer refused to start the session.",
+                                step="viewer")
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": dict(arguments)}})
+        await process.stdin.drain()  # type: ignore[union-attr]
+        return await _read_response(process.stdout, 2)  # type: ignore[arg-type]
+
+    try:
+        response = await asyncio.wait_for(exchange(), timeout)
+    except asyncio.TimeoutError as exc:
+        raise CoreViewError("core_view_timeout", f"The Project Core viewer did not answer within {int(timeout)} s.",
+                            step="viewer") from exc
+    except (BrokenPipeError, ConnectionResetError, asyncio.LimitOverrunError, ValueError) as exc:
+        raise CoreViewError("core_view_viewer_exited", "The Project Core viewer ended before it answered.",
+                            step="viewer") from exc
     finally:
-        for viewer in list(pool._viewers.values()):  # noqa: SLF001
-            await viewer.aclose()
-        pool.close_all("one_shot")
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        await process.wait()
+    if "error" in response:
+        error = response["error"] if isinstance(response["error"], Mapping) else {}
+        number = error.get("code")
+        raise CoreViewError("core_view_viewer_error",
+                            f"The Project Core viewer refused the read (JSON-RPC error {number}).", step="viewer")
+    result = response.get("result")
+    if not isinstance(result, Mapping):
+        raise CoreViewError("core_view_viewer_error", "The Project Core viewer's answer is not an MCP result.",
+                            step="viewer")
+    return dict(result)
 
 
 def answer_bytes(answer: Mapping[str, Any]) -> int:
@@ -1614,15 +1158,20 @@ def answer_bytes(answer: Mapping[str, Any]) -> int:
 
 
 async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mapping[str, str], *, state_root: Path,
-                      timeout: float | None = None, project: str = "") -> dict[str, Any]:
-    """Answer one read against ``source`` from the warm viewer for its (project, commit); checked for size."""
+                      timeout: float | None = None) -> dict[str, Any]:
+    """Run the viewer for one read against ``source``; the MCP result, checked for size."""
 
     package_root = Path(paths["package_root"])
     state_root.mkdir(parents=True, exist_ok=True)
-    answer = await VIEWERS.call(executable=paths["project_viewer"],
-                                config=viewer_config(source, package_root, _ui_root(paths)),
-                                project=project or str(source.project_root), commit=source.source_commit,
-                                cwd=state_root, tool=request.tool, arguments=tool_arguments(request), timeout=timeout)
+    handle, name = tempfile.mkstemp(prefix=f"viewer-{request.request_id}.", suffix=".json", dir=state_root)
+    config_path = Path(name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(viewer_config(source, package_root), stream)
+        answer = await call_viewer(paths["project_viewer"], config_path, request.tool, tool_arguments(request),
+                                   cwd=state_root, timeout=timeout)
+    finally:
+        config_path.unlink(missing_ok=True)
     if answer_bytes(answer) > CORE_VIEW_MAX_ANSWER_BYTES:
         raise CoreViewError("core_view_answer_too_large",
                             "This page of the console is larger than the board passes; ask for a smaller page.",
@@ -1631,8 +1180,7 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 
 
 __all__ = [
-    "CORE_INDEX_CODES", "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS",
-    "FAIL_ACTION", "VIEWERS", "VIEWER_IDLE_SECONDS", "VIEWER_MAX_PER_HOST", "ViewerPool", "index_refusal", "log_viewer", "refusal_code",
+    "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
     "PUBLISH_ACTION", "CoreContext", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
     "context_lock", "context_snapshot", "directory_lock", "core_location", "protect_context", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
     "project_config", "serves_some_core", "tool_arguments", "with_input",

@@ -72,8 +72,7 @@ account on it, from the person who runs that board.
 
 ## What gets installed
 
-`pip install project-board` installs the client and its supporting libraries.
-These four App Ecosystem distributions ship at the same version:
+`pip install project-board` installs four packages, all at the same version:
 
 - `project-board`: the `pb` command, the machine relay, and the Project Board
   skill for Claude Code and Codex.
@@ -82,21 +81,13 @@ These four App Ecosystem distributions ship at the same version:
   machine's password store, never in the agent's process.
 - `app-foundation` and `service-foundation`: the shared foundations both use.
 
-On macOS ARM64, Linux x86_64, and Linux ARM64, the client also installs
-`pm-center==0.2.4` with the PM Center programs and console.
-PM Center has its own release version. A regular install or client update
-resolves the dependency.
+On macOS ARM64, Linux x86_64 and Linux ARM64, it also installs `pm-center`,
+PM Center's programs and console, at its own release. A machine needs it to
+serve PM Center for a project; elsewhere `pb` still works, and PM Center says
+that machine needs an update.
 
-### Start using Project Core 0.2.3
-
-Update pb through the regular install procedure below. On an enrolled
-machine, select the released client in the host's coordinated update window.
-Set the project's Core location and release `0.2.3` on its Card. Run
-`pb worker knowledge-migrate --project-ref <project-ref>` to check the release
-and preview the move. Review the plan before applying it.
-
-The Board runs in a KDCube deployment with Connection Hub. The local pb
-client connects to that deployment.
+No KDCube package is installed on the machine. The board itself runs in a
+KDCube deployment with Connection Hub, and `pb` connects to it.
 
 ## Set up a new machine
 
