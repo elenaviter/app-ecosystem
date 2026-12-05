@@ -119,6 +119,41 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    # W1147: a project admin connects a machine, with a new agent or with none, by one copied line; the machine
+    # reports its device prompt with no Card, the person approves it on the board, and the Card that approval made
+    # answers the join.
+    "project.join.create": {
+        "description": (
+            "A project admin gets a single-use join id for the copy line, bound to them and this project: "
+            "kind worker adds a new agent, kind resident connects a machine with no agent."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "project.join.get": {
+        "description": (
+            "The caller's own joins in this project as they stand, each with its approval link while it "
+            "waits; a pure read."
+        ),
+        "grants": ("work:observe",),
+    },
+    "project.join.approve": {
+        "description": (
+            "The person who minted a join approves it once the machine completed: a new agent is added to "
+            "the project as them, a machine with no agent reads connected."
+        ),
+        "grants": ("work:coordinate",),
+    },
+    "project.join.decline": {
+        "description": "The person who minted a join declines the machine's request; it closes for good.",
+        "grants": ("work:coordinate",),
+    },
+    "project.join.complete": {
+        "description": (
+            "The Card the approval made answers its join: an agent's Card for a worker join, the machine's "
+            "resident Card, naming its host, for a resident join."
+        ),
+        "grants": ("work:coordinate",),
+    },
     # W1091 (slice 3): a person's machines and their settings (name, transcribe), set from the board as a
     # request to that machine's own relay, which applies it to its host config and reports a receipt.
     "project.machines.list": {
@@ -737,6 +772,7 @@ READ_OPERATIONS = frozenset(
         "project.control.get",
         "project.coordinator.get",
         "project.worker.card_link.get",
+        "project.join.get",
         "project.plan.embedding_status",
         "project.plan.history",
         "project.plan.index",
@@ -778,6 +814,11 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.worker.card_link.get",
         "project.worker.card_link.cancel",
         "project.worker.card_link.report",
+        "project.join.create",
+        "project.join.get",
+        "project.join.decline",
+        "project.join.approve",
+        "project.join.complete",
         "project.machines.list",
         "project.machine.settings.set",
         "project.machine.settings.report",
