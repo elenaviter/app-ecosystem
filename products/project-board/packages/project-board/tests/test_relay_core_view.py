@@ -1134,3 +1134,18 @@ def test_a_refusal_about_the_copy_itself_is_never_masked_by_a_kept_commit(tmp_pa
     with pytest.raises(cv.CoreViewError) as refused:
         asyncio.run(cv._fetch_newest_for_reads(**args))  # noqa: SLF001
     assert refused.value.code == "core_view_origin_mismatch"
+
+
+def test_the_viewer_gets_only_the_pins_it_takes(tmp_path):
+    """The viewer decodes its configuration strictly and its pins are core and results only: a linked repository's
+    pin ended it at start ("unknown field") and every PM Center read failed (seen 5 Dec 2026)."""
+
+    source = cv.CoreSource(project_root=tmp_path, source_commit="c" * 40, builtin=False, config_base={},
+                           source_pins={"core": {"repository": "core", "commit": "c" * 40, "path": "pm"},
+                                        "results": {"repository": "core", "commit": "c" * 40, "path": "results"},
+                                        "linked": {"repository": "linked", "commit": "d" * 40, "path": ""}},
+                           repositories={"core": "/clones/core", "linked": "/clones/linked"},
+                           snapshot_root=str(tmp_path / "pins"))
+    config = cv.viewer_config(source, tmp_path / "package")
+    assert set(config["source_pins"]) == {"core", "results"}
+    assert config["repositories"] == {"core": "/clones/core", "linked": "/clones/linked"}

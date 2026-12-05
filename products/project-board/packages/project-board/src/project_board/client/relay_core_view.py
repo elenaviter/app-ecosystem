@@ -1055,10 +1055,17 @@ def builtin_source(package_root: Path) -> CoreSource:
     return CoreSource(project_root=fixture, source_commit="", builtin=True, config_base={**base, "demo": True})
 
 
+# The pins the viewer takes (its ``SourcePins``: core and results). It decodes its configuration strictly, so any
+# other key ends it at start ("unknown field"); a linked repository is read from ``repositories`` instead.
+VIEWER_PIN_KEYS = ("core", "results")
+
+
 def viewer_config(source: CoreSource, package_root: Path) -> dict[str, Any]:
     config = {**dict(source.config_base), "package_root": str(package_root), "project_root": str(source.project_root)}
     if source.source_pins:
-        config.update(source_pins=dict(source.source_pins), repositories=dict(source.repositories or {}),
+        pins = {key: dict(value) for key, value in dict(source.source_pins).items()
+                if key in VIEWER_PIN_KEYS and isinstance(value, Mapping)}
+        config.update(source_pins=pins, repositories=dict(source.repositories or {}),
                       snapshot_root=source.snapshot_root)
     return config
 

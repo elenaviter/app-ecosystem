@@ -489,7 +489,9 @@ def test_a_read_is_answered_from_the_residents_own_clones(tmp_path, remotes, pac
     assert structured["wiki"] == "first\n"
     assert structured["source_pins"]["core"] == {"repository": "core", "commit": remotes["core"].commit,
                                                  "path": "pm"}
-    assert structured["source_pins"]["linked"]["commit"] == remotes["linked"].commit
+    # The viewer takes only core and results pins (it refuses any other key at start); a linked repository is read
+    # from its clone in ``repositories``.
+    assert set(structured["source_pins"]) == {"core"}
     clones = tmp_path / "state" / PROJECT_ID / "clones"
     assert structured["repositories"] == {"core": str((clones / "core").resolve()),
                                           "linked": str((clones / "linked").resolve())}
