@@ -238,6 +238,16 @@ The resident does five things:
   card location (`step=location`, `outcome=kept` with both commits); a
   read never waits for a viewer to start. A changed card location is
   never answered from the old one.
+  Each clone also gets a repository-local commit identity after its
+  fetch: the name `<machine label> resident` and the commit email the
+  resident Card's GitHub key carries, set in the clone's own config, never
+  the user's global one. The viewer commits a Lab run's records in the
+  results repository's clone with it. Until a key has been issued the
+  email is unknown: the
+  read is still answered, and the resident logs `step=identity` with
+  `code=resident_commit_identity_unknown` once per clone, then
+  `outcome=set` when a later fetch sets it (`outcome=failed` and its code
+  if git refuses). The log names the label, never the email.
   Before a clone's first fetch the resident
   reads the repository's size from GitHub with the same key and checks free
   disk, so an oversized repository (`core_view_clone_too_large`) or a disk

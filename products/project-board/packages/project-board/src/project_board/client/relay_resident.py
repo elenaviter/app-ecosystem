@@ -375,6 +375,7 @@ class ResidentClones:
         self._min_interval = float(min_interval)
         self._fetched: dict[tuple[str, str, str], _Fetched] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._identified: dict[str, str] = {}   # label -> the commit email set in its clone ("" logged as unknown)
 
     def path(self, label: str) -> Path:
         if not _LABEL.fullmatch(label or ""):
@@ -406,7 +407,8 @@ class ResidentClones:
         return clone
 
     async def fetch(self, *, label: str, repository: str, core_path: str, project_id: str,
-                    token: Callable[[], Awaitable[str]] | None) -> tuple[Path, str]:
+                    token: Callable[[], Awaitable[str]] | None,
+                    identity: Callable[[], tuple[str, str]] | None = None) -> tuple[Path, str]:
         """(clone, commit): the label's clone at the newest commit fetched; only the first fetch is waited for."""
 
         if not _REPOSITORY.fullmatch(repository or ""):
@@ -420,7 +422,7 @@ class ResidentClones:
         if cached is not None:
             # The folder went away (the size cap, or removed from outside): read as a first fetch, never from memory.
             self._forget(label)
-        return await self._fetch_now(key, project_id, token)
+        return await self._fetch_now(key, project_id, token, identity)
 
     def _record_path(self, label: str) -> Path:
         return self.path(label) / ".git" / RECORD_NAME
@@ -453,7 +455,7 @@ class ResidentClones:
             temporary.write_text(json.dumps({"repository": repository, "commits": commits}), encoding="utf-8")
             os.replace(temporary, path)
 
-    async def sync(self, project_id: str, token_for: TokenFor) -> None:
+    async def sync(self, project_id: str, token_for: TokenFor, identity_for: IdentityFor | None = None) -> None:
         """Refresh every clone this resident has read, each at most once a minute, a few at a time.
 
         The resident's loop runs it in the background; a failure keeps the last commit and logs its code.
@@ -466,7 +468,8 @@ class ResidentClones:
             label = key[0]
             async with gate:
                 try:
-                    _clone, commit = await self._fetch_now(key, project_id, token_for(key[1]))
+                    _clone, commit = await self._fetch_now(key, project_id, token_for(key[1]),
+                                                           _identity_of(identity_for, key[1]))
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - reads keep the last commit; the next sync retries
@@ -479,7 +482,8 @@ class ResidentClones:
         await asyncio.gather(*(one(key) for key in due))
 
     async def _fetch_now(self, key: tuple[str, str, str], project_id: str,
-                         token: Callable[[], Awaitable[str]] | None) -> tuple[Path, str]:
+                         token: Callable[[], Awaitable[str]] | None,
+                         identity: Callable[[], tuple[str, str]] | None = None) -> tuple[Path, str]:
         label, repository, core_path = key
         lock = self._locks.setdefault(label, asyncio.Lock())
         async with lock:
@@ -504,7 +508,39 @@ class ResidentClones:
                 self._fetched.pop(other, None)
             self._fetched[key] = _Fetched(commit=commit, at=self._clock())
             await asyncio.to_thread(self._write_record, key, commit)
+            await self._identify(label, clone, identity)
             return clone, commit
+
+    async def _identify(self, label: str, clone: Path, identity: Callable[[], tuple[str, str]] | None) -> None:
+        """Give the clone a repository-local commit identity: the resident's name and its Card's commit email.
+
+        The viewer commits a Lab run's records in the results repository's clone; without a local identity that
+        commit fails ("Author identity unknown", dry run 2 of 5 Dec 2026). The email comes with the GitHub key the
+        Card issues for the fetch, so it is known once a fetch has run; it is set in the clone's own config, never
+        the user's global one, and checked again after every fetch so a changed Card email follows. A read never
+        fails for it: a missing or refused identity is logged and the next fetch tries again.
+        """
+
+        if identity is None:
+            return
+        name, email = identity()
+        if not name or not email:
+            if self._identified.get(label) != "":
+                self._identified[label] = ""
+                LOGGER.warning("Problem Board resident outcome=skipped code=resident_commit_identity_unknown "
+                               "step=identity label=%s", label)
+            return
+        if self._identified.get(label) == email:
+            return
+        try:
+            for setting, value in (("user.name", name), ("user.email", email)):
+                await relay_core_view._git(["config", "--local", setting, value], cwd=clone, output=False)
+        except Exception as exc:  # noqa: BLE001 - logged by code; reads go on without it
+            LOGGER.warning("Problem Board resident outcome=failed code=%s step=identity label=%s",
+                           getattr(exc, "code", "") or type(exc).__name__, label)
+            return
+        self._identified[label] = email
+        LOGGER.info("Problem Board resident outcome=set code=- step=identity label=%s", label)
 
     async def _refuse_before_first_fetch(self, label: str, repository: str, clone: Path,
                                          token: Callable[[], Awaitable[str]] | None) -> None:
@@ -561,6 +597,14 @@ def prune_pins(snapshot_root: Path, keep: int = PINS_KEEP) -> None:
 
 Call = Callable[[str, Mapping[str, Any]], Awaitable[Any]]
 TokenFor = Callable[[str], "Callable[[], Awaitable[str]] | None"]
+# For one ``owner/repo``: the commit identity (name, email) a clone of it gets, ("", "") until a key was issued.
+IdentityFor = Callable[[str], tuple[str, str]]
+
+
+def _identity_of(identity_for: IdentityFor | None, repository: str) -> Callable[[], tuple[str, str]] | None:
+    if identity_for is None or not repository:
+        return None
+    return lambda: identity_for(repository)
 
 
 def _cancelled_from_outside() -> bool:
@@ -588,6 +632,8 @@ class ResidentServer:
     state_root: Path
     relay_label: str = "resident"
     allowed_roots: tuple[str, ...] = ()
+    # The commit identity each clone gets (name, Card commit email), so the viewer can commit a run's records.
+    identity_for: IdentityFor | None = None
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     lease: ResidentLease | None = None
     last_code: str = ""
@@ -772,7 +818,7 @@ class ResidentServer:
         self._sync = asyncio.ensure_future(self._sync_and_warm())
 
     async def _sync_and_warm(self) -> None:
-        await self._clones.sync(self.project_id, self.token_for)
+        await self._clones.sync(self.project_id, self.token_for, self.identity_for)
         await self.warm()
 
     def _location_key(self) -> str:
@@ -1116,7 +1162,8 @@ class ResidentServer:
                       or str(knowledge.get("repository") or "").lower() or self._repository_for(alias))
         assert self._clones is not None
         clone, commit = await self._clones.fetch(label=alias, repository=repository, core_path=core_path,
-                                                 project_id=self.project_id, token=self.token_for(repository))
+                                                 project_id=self.project_id, token=self.token_for(repository),
+                                                 identity=_identity_of(self.identity_for, repository))
         repositories = {alias: str(clone.resolve())}
         pins: dict[str, Any] = {"core": {"repository": alias, "commit": commit, "path": core_path}}
         wanted: list[tuple[str, str]] = []
@@ -1136,7 +1183,7 @@ class ResidentServer:
                 try:
                     linked_clone, linked_commit = await self._clones.fetch(
                         label=label, repository=linked, core_path="", project_id=self.project_id,
-                        token=self.token_for(linked))
+                        token=self.token_for(linked), identity=_identity_of(self.identity_for, linked))
                 except relay_core_view.CoreViewError as exc:
                     # A linked repository this machine cannot read marks only its nodes (v3 point 5).
                     LOGGER.warning("Problem Board resident outcome=skipped code=%s step=linked project=%s label=%s "
@@ -1270,6 +1317,9 @@ class ResidentRunner:
             try:
                 async with self._connector(host, channel, replacement_epoch=epoch) as client:
                     issuer = getattr(client, "github_key", None)
+                    # The Card's commit email, per repository, from the key it issued: the clones' commit identity.
+                    emails: dict[str, str] = {}
+                    resident_name = f"{getattr(host, 'host_label', '') or host.host_id} resident"
 
                     def token_for(repository: str, _issuer: Any = issuer) -> Callable[[], Awaitable[str]] | None:
                         if not repository or _issuer is None:
@@ -1285,6 +1335,7 @@ class ResidentRunner:
                                     "Connection Hub gave this machine's resident no GitHub key for "
                                     f"{repository}: {getattr(exc, 'code', '') or type(exc).__name__}.",
                                     step="snapshot") from exc
+                            emails[repository] = str(getattr(issued, "commit_email", "") or "")
                             return str(getattr(issued, "token", "") or "")
 
                         return token
@@ -1297,6 +1348,7 @@ class ResidentRunner:
 
                     server = ResidentServer(
                         project_ref=resident.project_ref, host_id=str(host.host_id), call=call, token_for=token_for,
+                        identity_for=lambda repository: (resident_name, emails.get(repository, "")),
                         state_root=state_root, relay_label=channel.worker_name,
                         allowed_roots=tuple(getattr(host, "allowed_roots", ()) or ()))
                     self.servers[resident.project_ref] = server
