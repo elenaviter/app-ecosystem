@@ -190,7 +190,7 @@ def test_a_closed_session_refuses_with_a_code():
 
 
 def test_a_timed_out_call_drops_the_session_so_a_stall_costs_one_answer(caplog):
-    """claude-e-main's review: the resident's own time limit cancels a stalled call; the next call must not reuse the
+    """Review: the resident's own time limit cancels a stalled call; the next call must not reuse the
     stalled session (before the kept session, a stall cost one answer, not every answer for 5 minutes)."""
 
     caplog.set_level(logging.INFO)
