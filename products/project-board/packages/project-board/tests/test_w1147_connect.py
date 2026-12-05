@@ -141,3 +141,114 @@ def test_the_report_goes_to_the_public_operation_and_a_refusal_keeps_its_code():
     with pytest.raises(DomainError) as refused:
         run(connect.report_call(line, post=refusing)(payload))
     assert refused.value.code == "work_join_already_prompted"
+
+
+# --- the worker step ---------------------------------------------------------------------------------------------
+
+class FakeMachine:
+    """Records what the worker step runs; the board refuses complete until the relay 'attaches'."""
+
+    def __init__(self, *, targets=(), session=True, relay_installed=True, attach_after=0, complete_error=None):
+        self.ran, self.slept, self.completes = [], [], []
+        self._targets, self._session, self._installed = list(targets), session, relay_installed
+        self._attach_after, self._complete_error = attach_after, complete_error
+
+    def pb(self, *args):
+        self.ran.append(args)
+        if args[0] == "setup":
+            return {"config": "/cfg/new/relay.json"}
+        if args[:2] == ("relay-service", "status"):
+            return {"installed": self._installed}
+        return {}
+
+    def session(self):
+        if not self._session:
+            raise DomainError("field_agent_session_identity_required", "no session")
+        return object()
+
+    async def complete(self, config, profile, project_ref, payload):
+        self.completes.append((config, profile, project_ref, dict(payload)))
+        if self._complete_error:
+            raise self._complete_error
+        if len(self.completes) <= self._attach_after:
+            raise DomainError("work_join_mismatch", "not yet")
+        return {"state": "confirmed"}
+
+    async def authorize(self, config, **kw):
+        self.authorized = (config, kw)
+        await kw["report"]({"join_id": kw["join_id"], "machine_label": kw["machine_label"], "os_user": "ana",
+                            "user_code": "ABCD", "verification_uri": "https://hub.example.test/device",
+                            "expires_at": "2026-12-05T11:00:00Z"})
+        await kw["before_complete"]()
+        await kw["complete"]({"join_id": kw["join_id"]})
+        return {"joined": True, "join": "h"}
+
+    async def sleep(self, seconds):
+        self.slept.append(seconds)
+
+    def machine(self):
+        return connect.Machine(pb=self.pb, targets=lambda: self._targets, channel_profile=lambda _c: "prof-1",
+                               authorize=self.authorize, complete=self.complete, session=self.session,
+                               hostname=lambda: "Mint Box", sleep=self.sleep)
+
+
+WORKER_INFO = {"ok": True, "state": "open", "kind": "worker", "project_ref": PROJECT}
+
+
+def run_worker(fake, board=None):
+    board = board or Board({"project_join_info": WORKER_INFO, "project_join_report": {"ok": True, "state": "prompted"}})
+    said = []
+    result = run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={"worker": connect.worker_step(
+        fake.machine(), post=board)}, say=said.append, post=board))
+    return result, said, board
+
+
+def test_worker_reuses_the_machines_setup_and_joins_after_the_relay_attaches():
+    fake = FakeMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}],
+                       attach_after=2)
+    result, said, board = run_worker(fake)
+    assert ("setup",) not in [args[:1] for args in fake.ran]
+    assert fake.ran[0] == ("worker", "listen", "--config", "/cfg/old/relay.json")
+    assert ("relay-service", "install", "--config", "/cfg/old/relay.json") not in fake.ran
+    config, kw = fake.authorized
+    assert (config, kw["profile_name"], kw["kind"], kw["project_ref"], kw["machine_label"]) == \
+        ("/cfg/old/relay.json", "prof-1", "worker", PROJECT, "Mint Box")
+    assert [c[3] for c in fake.completes] == [{"join_id": JOIN}] * 4   # two refused, the attach, the flow's own
+    assert fake.slept == [connect.ATTACH_RETRY_SECONDS] * 2
+    assert [call[0].rsplit("/", 1)[-1] for call in board.calls] == ["project_join_info", "project_join_report"]
+    assert result["joined"] is True and JOIN not in str(result)
+    assert said[-1] == "Approved. This agent joins the project now."
+    assert all(JOIN not in line and "work_" not in line for line in said)
+
+
+def test_worker_on_a_new_machine_sets_up_and_installs_the_relay():
+    fake = FakeMachine(relay_installed=False)
+    run_worker(fake)
+    setup = fake.ran[0]
+    assert setup[:3] == ("setup", "--endpoint", ENDPOINT)
+    assert dict(zip(setup[3::2], setup[4::2])) == {"--target-id": "board-example-test", "--host-id": "mint-box",
+                                                   "--host-label": "Mint Box", "--allow-root": connect.WORKSPACES}
+    assert ("relay-service", "install", "--config", "/cfg/new/relay.json") in fake.ran
+
+
+def test_worker_without_an_agent_session_stops_before_anything_runs():
+    fake = FakeMachine(session=False)
+    with pytest.raises(DomainError) as refused:
+        run_worker(fake)
+    assert refused.value.code == "work_connect_agent_session_required"
+    assert "agent" in str(refused.value) and fake.ran == [] and not hasattr(fake, "authorized")
+
+
+def test_worker_whose_relay_never_attaches_stops_within_the_grace(caplog):
+    fake = FakeMachine(attach_after=10_000)
+    with pytest.raises(DomainError) as refused:
+        run_worker(fake)
+    assert refused.value.code == "work_join_attach_timeout"
+    assert sum(fake.slept) <= connect.ATTACH_WAIT_SECONDS
+
+
+def test_worker_complete_refused_for_another_reason_is_not_retried():
+    fake = FakeMachine(complete_error=DomainError("work_join_expired", "This join request was used or has lapsed."))
+    with pytest.raises(DomainError) as refused:
+        run_worker(fake)
+    assert refused.value.code == "work_join_expired" and len(fake.completes) == 1 and fake.slept == []

@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping
@@ -150,4 +151,105 @@ def report_call(line: Line, *, post: PostJson = post_json) -> Callable[[Mapping[
     return report
 
 
-__all__ = ["Line", "connect", "post_json", "public_call", "read_line", "report_call"]
+# --- the worker step: an agent session on this machine joins the project ---------------------------------------
+
+WORKSPACES = "~/.kdcube/pb/workspaces"
+NO_AGENT = "Paste this line to the agent you want on this board, so it runs the line in its own session."
+ATTACH_WAIT_SECONDS = 180.0   # well under the board's 5-minute grace after the Hub's device expiry
+ATTACH_RETRY_SECONDS = 10.0
+ATTACH_TIMEOUT = ("This machine was approved but did not reach the board in time. Run the line again from a new "
+                  "copy on the board.")
+
+
+def _slug(text: str, fallback: str) -> str:
+    value = re.sub(r"[^a-z0-9-]+", "-", str(text or "").lower()).strip("-")[:40]
+    return value or fallback
+
+
+@dataclass
+class Machine:
+    """What the worker step does on this machine, each part replaceable in tests.
+
+    ``pb`` runs one pb command and returns its result (raising its refusal); setup and enrollment go through the same
+    commands a person or agent would run (`pb setup`, `pb worker listen`, `pb relay-service`), so their rules stay in
+    one place. ``authorize`` is `join.authorize_with_join`; ``complete`` makes the governed direct call with the
+    channel's Card.
+    """
+
+    pb: Callable[..., Mapping[str, Any]]
+    targets: Callable[[], list[Mapping[str, Any]]]
+    channel_profile: Callable[[str], str]
+    authorize: Callable[..., Awaitable[Mapping[str, Any]]]
+    complete: Callable[..., Awaitable[Any]]
+    session: Callable[[], Any]
+    hostname: Callable[[], str]
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    workspaces: str = WORKSPACES
+
+
+def _config_for(line: Line, machine: Machine, say: Callable[[str], None]) -> str:
+    """This machine's relay config for the board in the line: the one already there, else a new setup."""
+
+    for target in machine.targets():
+        if target.get("readable") and str(target.get("endpoint") or "").rstrip("/") == line.endpoint:
+            _log("reused", "", line.join, step="setup")
+            return str(target["config"])
+    say("Connecting this machine to the board…")
+    host = machine.hostname()
+    board = urllib.parse.urlsplit(line.endpoint).hostname or "board"
+    result = machine.pb("setup", "--endpoint", line.endpoint, "--target-id", _slug(board, "board"),
+                        "--host-id", _slug(host, "machine"), "--host-label", host or "This machine",
+                        "--allow-root", machine.workspaces)
+    _log("set_up", "", line.join, step="setup")
+    return str(result["config"])
+
+
+def worker_step(machine: Machine, *, post: PostJson = post_json) -> Step:
+    """The `worker` kind: this agent session enrolls, its approval goes to the board, and it joins once attached."""
+
+    async def step(line: Line, info: Mapping[str, Any], say: Callable[[str], None]) -> Mapping[str, Any]:
+        try:
+            machine.session()
+        except DomainError:
+            _log("refused", "work_connect_agent_session_required", line.join, step="session")
+            raise DomainError("work_connect_agent_session_required", NO_AGENT, status=409) from None
+        config = _config_for(line, machine, say)
+        machine.pb("worker", "listen", "--config", config)
+        profile = machine.channel_profile(config)
+        project_ref = str(info["project_ref"])
+        status = machine.pb("relay-service", "status", "--config", config)
+        if not status.get("installed"):
+            machine.pb("relay-service", "install", "--config", config)
+            _log("relay_installed", "", line.join, step="relay")
+
+        async def attached() -> None:
+            # The board knows this agent only once the relay attaches with the new Card (its worker.publish), so
+            # complete is retried on work_join_mismatch until then, within the board's grace. The board answers a
+            # repeat of a confirmed join the same, so the flow's own complete after this is harmless.
+            waited = 0.0
+            while True:
+                try:
+                    await machine.complete(config, profile, project_ref, {"join_id": line.join_id})
+                    return
+                except DomainError as exc:
+                    if exc.code != "work_join_mismatch":
+                        raise
+                if waited >= ATTACH_WAIT_SECONDS:
+                    _log("refused", "work_join_attach_timeout", line.join, step="attach", waited=int(waited))
+                    raise DomainError("work_join_attach_timeout", ATTACH_TIMEOUT, status=504)
+                await machine.sleep(ATTACH_RETRY_SECONDS)
+                waited += ATTACH_RETRY_SECONDS
+
+        say("Asking the board to approve this machine…")
+        result = await machine.authorize(
+            config, profile_name=profile, join_id=line.join_id, machine_label=machine.hostname(),
+            report=report_call(line, post=post), kind="worker", project_ref=project_ref,
+            complete=lambda payload: machine.complete(config, profile, project_ref, payload),
+            before_complete=attached)
+        say("Approved. This agent joins the project now.")
+        return {"joined": bool(result.get("joined")), "config": config}
+
+    return step
+
+
+__all__ = ["Line", "Machine", "connect", "post_json", "public_call", "read_line", "report_call", "worker_step"]
