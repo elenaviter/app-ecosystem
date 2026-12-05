@@ -369,6 +369,12 @@ class ResidentClones:
                                                 step="snapshot")
         return self.root / label
 
+    def _forget(self, label: str) -> None:
+        """Drop every commit known for ``label``: its folder was removed, so no read may answer from it (#1139)."""
+
+        for key in [k for k in self._fetched if k[0] == label]:
+            self._fetched.pop(key, None)
+
     async def _ensure(self, label: str, repository: str) -> Path:
         clone = self.path(label)
         origin = f"https://github.com/{repository}.git"
@@ -379,6 +385,7 @@ class ResidentClones:
                 return clone
             # The card now lists another repository under this label: the old clone is not reused.
             await asyncio.to_thread(shutil.rmtree, clone, True)
+            self._forget(label)
         clone.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
         await relay_core_view._git(["init", "--quiet"], cwd=clone)
@@ -395,8 +402,11 @@ class ResidentClones:
                                                 step="snapshot")
         key = (label, repository.lower(), core_path)
         cached = self._fetched.get(key) or self._recorded(key)
-        if cached is not None:
+        if cached is not None and (self.path(label) / ".git").is_dir():
             return self.path(label), cached.commit
+        if cached is not None:
+            # The folder went away (the size cap, or removed from outside): read as a first fetch, never from memory.
+            self._forget(label)
         return await self._fetch_now(key, project_id, token)
 
     def _record_path(self, label: str) -> Path:
@@ -472,7 +482,7 @@ class ResidentClones:
             size = await asyncio.to_thread(_tree_bytes, clone)
             if size > self._max_bytes:
                 await asyncio.to_thread(shutil.rmtree, clone, True)
-                self._fetched.pop(key, None)
+                self._forget(label)
                 raise relay_core_view.CoreViewError(
                     "core_view_clone_too_large",
                     f"The {label} repository is larger than this machine serves (2 GiB).", step="snapshot")
@@ -495,12 +505,14 @@ class ResidentClones:
                 expected = await asyncio.to_thread(self._measure, repository, key)
         if expected is not None and expected > self._max_bytes:
             await asyncio.to_thread(shutil.rmtree, clone, True)
+            self._forget(label)
             raise relay_core_view.CoreViewError(
                 "core_view_clone_too_large",
                 f"The {label} repository is larger than this machine serves (2 GiB).", step="snapshot")
         need = expected if expected is not None else self._max_bytes
         if await asyncio.to_thread(self._free_bytes, self.root) < need:
             await asyncio.to_thread(shutil.rmtree, clone, True)
+            self._forget(label)
             raise relay_core_view.CoreViewError(
                 "core_view_disk_low",
                 f"This machine has too little free disk to hold the {label} repository.", step="snapshot")

@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -998,3 +999,37 @@ def test_a_governed_call_that_never_answers_is_a_named_failure(tmp_path, monkeyp
     with pytest.raises(cv.CoreViewError) as failed:
         asyncio.run(server._governed(cv.PUBLISH_ACTION, {"request_id": REQUEST_ID}, "publish"))
     assert failed.value.code == "core_view_call_timeout" and failed.value.step == "publish"
+
+
+def test_a_clone_removed_at_the_cap_by_the_sync_is_never_read_from_memory(tmp_path, remotes, package, caplog):
+    # Review of #1139: the sync removed a clone that grew past the cap but its commit stayed known, so reads answered
+    # from a deleted folder. Now the label is forgotten with its folder and the next read gets the cap's own code.
+    board = Board()
+    clock = [1000.0]
+    server = _server(tmp_path, board)
+    server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+
+    async def walk() -> tuple[bool, str]:
+        await server.register()
+        assert await server.serve(rr.parse_input(_push())) == (True, "")
+        server._clones._max_bytes = 1                              # the repository has grown past the cap
+        clock[0] += 61
+        await server._clones.sync(server.project_id, server.token_for)
+        return await server.serve(rr.parse_input(_push()))
+
+    assert asyncio.run(walk()) == (False, "core_view_clone_too_large")
+    assert board.calls[-1][0] == cv.FAIL_ACTION and board.calls[-1][1]["code"] == "core_view_clone_too_large"
+    assert "outcome=failed code=core_view_clone_too_large step=refresh label=core" in caplog.text
+    assert not (server.state_root / "clones" / "core").exists()
+
+
+def test_a_clone_folder_removed_from_outside_is_read_as_a_first_fetch(tmp_path, remotes, package):
+    board = Board()
+    server = _server(tmp_path, board)
+    asyncio.run(server.register())
+    asyncio.run(server.serve(rr.parse_input(_push())))
+    shutil.rmtree(server.state_root / "clones" / "core")
+    newer = _commit(remotes["core"].seed, {"pm/data/wiki/start.md": "second\n"}, "second")
+    assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    assert board.calls[-1][1]["source_commit"] == newer
