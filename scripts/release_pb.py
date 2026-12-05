@@ -101,7 +101,7 @@ CLI_PYPROJECT = "products/connection-hub/packages/connection-hub-cli/pyproject.t
 PM_CENTER = "pm-center"
 # The pin names one release exactly. pm-center is versioned like the set, by date and time (YYYY.MM.DD.HHMM,
 # Berlin); a rebuild is a new release with a new version.
-PM_CENTER_PIN = re.compile(r"""['"]pm-center==(\d{4}\.\d{1,2}\.\d{1,2}\.\d{1,4})\s*;""")
+PM_CENTER_PIN = re.compile(r"""['"]pm-center==(\d{4}\.\d{2}\.\d{2}\.\d{4})\s*;""")
 PM_CENTER_PLATFORMS = (("darwin", "arm64"), ("linux", "x86_64"), ("linux", "aarch64"))
 # Run in the clean environment: the relay finds PM Center and its viewer answers one read of the built-in content.
 PM_CENTER_OPENS = (
