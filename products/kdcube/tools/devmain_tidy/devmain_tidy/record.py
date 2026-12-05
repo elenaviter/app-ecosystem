@@ -193,11 +193,16 @@ def growth(first: dict, last: dict) -> list[tuple[int, str, Optional[int], Optio
     main way the disk fills), "unknown" when either record could not measure it (never counted), else "".
     """
     before, after = first.get("folders_kib", {}), last.get("folders_kib", {})
+    # A root that could not be listed is recorded as one unknown line instead of its children: its children are then
+    # absent from that record, and absent must not read as "gone" (or "new"), so they are unknown too.
+    unlisted = [name for name in set(before) | set(after) if (name in before and before[name] is None)
+                or (name in after and after[name] is None)]
     changes = []
     for name in sorted(set(before) | set(after)):
         old_absent, new_absent = name not in before, name not in after
         old, new = before.get(name), after.get(name)
-        if (not old_absent and old is None) or (not new_absent and new is None):
+        under_unlisted = any(name.startswith(root + "/") for root in unlisted)
+        if under_unlisted or (not old_absent and old is None) or (not new_absent and new is None):
             changes.append((0, name, old, new, "unknown"))
             continue
         kind = "new" if old_absent else "gone" if new_absent else ""

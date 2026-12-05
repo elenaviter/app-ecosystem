@@ -119,6 +119,19 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(entry["folders_kib"][".codex"], 7)
         self.assertTrue((self.store / record.RECORD_FILE).is_file())
 
+    def test_children_of_a_root_unlisted_in_one_record_are_unknown_not_gone(self):
+        first = {"folders_kib": {"ws/agent-a": 100, "ws/agent-b": 200, "scratch/w1": 5, "other": 1}}
+        last = {"folders_kib": {"ws": None, "scratch": None, "other": 1}}
+        changes = record.growth(first, last)
+        kinds = {name: kind for _delta, name, _old, _new, kind in changes}
+        self.assertEqual(kinds["ws/agent-a"], "unknown")
+        self.assertEqual(kinds["scratch/w1"], "unknown")
+        self.assertEqual(kinds["ws"], "unknown")
+        self.assertEqual(kinds["other"], "")
+        self.assertNotIn("gone", kinds.values())
+        # the reverse: unlisted first, listed later, never reads as "new"
+        self.assertNotIn("new", {kind for *_rest, kind in record.growth(last, first)})
+
     def test_report_with_one_record_says_so(self):
         record.record(self.store, self.host(FakeRun({})))
         self.assertIn("Fewer than two records", record.report(self.store, now=AT))
