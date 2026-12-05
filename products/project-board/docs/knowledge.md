@@ -162,7 +162,7 @@ A link for another machine is refused (`work_relay_card_link_other_host`).
 Resident links are kept apart from every agent's links, in
 `card-links/resident.json`, and a restart reports those it left waiting.
 
-The resident does four things:
+The resident does five things:
 
 - **Registers and renews:** it calls `project.core.serving.register` with
   the host id, gets a 90 s lease, and renews it every 30 s with the last
@@ -180,6 +180,17 @@ The resident does four things:
   `core_view_resident_timeout` and the step it stood at, and the board is
   told. Its publish or fail call, and a GitHub key for its fetch, each get
   30 s (`core_view_call_timeout`).
+  The `answered` and `refused` lines carry each step's milliseconds
+  (`steps=queue:…,request:…,lease:…,package:…,location:…,viewer:…,publish:…`), so a slow read
+  shows where its time went.
+- **Keeps one governed session:** its register, renew, publish and fail calls
+  go down one MCP session for its Card, opened on first use and reused (a
+  new session per answer cost about a second). Several calls may use it at
+  once. The board's own refusal keeps it; any other failure, or a call cut off by its time limit, drops it, is
+  logged (`Problem Board kept session outcome=dropped` with its code), and
+  the next call opens a fresh one. A failed call is never resent. A session
+  is retired after 5 minutes, once its calls in flight end, and the session
+  closes with the resident's Card session.
   A machine the board moved PM Center away from hears
   `work_core_view_serving_host_mismatch` until its release reaches it, and
   the release waits for an agent on that machine. After three mismatches in
