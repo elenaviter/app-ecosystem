@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -509,19 +510,129 @@ def test_a_newer_card_revision_renews_before_reading(tmp_path, remotes, package)
     assert server.lease.card_revision == 4
 
 
-def test_fetch_is_throttled_to_once_a_minute(tmp_path, remotes, package):
+def _no_network(**_kwargs):
+    raise AssertionError("a read made a network call")
+
+
+def test_a_read_never_fetches_once_a_clone_has_commits_and_the_sync_refreshes_it(tmp_path, remotes, package, caplog):
+    # P1, 5 Dec 2026: the first read after a quiet minute waited for the project's and every linked repository's
+    # fetch (9 to 15 s). Now a read never fetches a clone fetched before; the resident's loop refreshes it.
     board = Board()
     clock = [1000.0]
     server = _server(tmp_path, board)
     server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+
+    async def walk() -> list[str]:
+        await server.register()
+        await server.serve(rr.parse_input(_push()))                # the first read clones and waits: the only one
+        commits = [board.calls[-1][1]["source_commit"]]
+        newer = _commit(remotes["core"].seed, {"pm/data/wiki/start.md": "second\n"}, "second")
+        clock[0] += 3600
+        real = rr.relay_core_view._fetch_newest
+        rr.relay_core_view._fetch_newest = _no_network
+        try:
+            await asyncio.gather(server.serve(rr.parse_input(_push())), server.serve(rr.parse_input(_push())))
+            commits += [board.calls[-2][1]["source_commit"], board.calls[-1][1]["source_commit"]]
+        finally:
+            rr.relay_core_view._fetch_newest = real
+        server.sync_soon()
+        running = server._sync
+        server.sync_soon()                                          # one sync at a time
+        assert server._sync is running
+        await running
+        rr.relay_core_view._fetch_newest = _no_network
+        try:
+            await server.serve(rr.parse_input(_push()))
+            commits.append(board.calls[-1][1]["source_commit"])
+        finally:
+            rr.relay_core_view._fetch_newest = real
+        return commits + [newer]
+
+    *commits, newer = asyncio.run(walk())
+    first = remotes["core"].commit
+    assert commits == [first, first, first, newer]
+    assert "outcome=refreshed code=- step=refresh label=core" in caplog.text
+    assert "outcome=refreshed code=- step=refresh label=linked" in caplog.text
+
+
+def test_the_sync_fetches_each_clone_at_most_once_a_minute(tmp_path, remotes, package):
+    board = Board()
+    clock = [1000.0]
+    server = _server(tmp_path, board)
+    server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
+    fetched: list[str] = []
+
+    async def walk() -> None:
+        await server.register()
+        await server.serve(rr.parse_input(_push()))
+        real = rr.relay_core_view._fetch_newest
+
+        async def counted(**kwargs):
+            fetched.append(kwargs["expected_repository"])
+            return await real(**kwargs)
+
+        rr.relay_core_view._fetch_newest = counted
+        try:
+            await server._clones.sync(server.project_id, server.token_for)   # within the minute: nothing due
+            assert fetched == []
+            clock[0] += 61
+            await server._clones.sync(server.project_id, server.token_for)
+        finally:
+            rr.relay_core_view._fetch_newest = real
+
+    asyncio.run(walk())
+    assert len(fetched) == 2 and len(set(fetched)) == 2, fetched   # the Core's repository and the linked one, once
+
+
+def test_a_restarted_resident_reads_its_clones_without_fetching(tmp_path, remotes, package):
+    board = Board()
+    server = _server(tmp_path, board)
     asyncio.run(server.register())
     asyncio.run(server.serve(rr.parse_input(_push())))
-    newer = _commit(remotes["core"].seed, {"pm/data/wiki/start.md": "second\n"}, "second")
-    asyncio.run(server.serve(rr.parse_input(_push())))
-    assert board.calls[-1][1]["source_commit"] == remotes["core"].commit   # within the minute: no fetch
-    clock[0] += 61
-    asyncio.run(server.serve(rr.parse_input(_push())))
-    assert board.calls[-1][1]["source_commit"] == newer
+    first = board.calls[-1][1]["source_commit"]
+    _commit(remotes["core"].seed, {"pm/data/wiki/start.md": "second\n"}, "second")
+    again = _server(tmp_path, board)                                # a new resident on the same state: a restart
+    real = rr.relay_core_view._fetch_newest
+    rr.relay_core_view._fetch_newest = _no_network
+    try:
+        asyncio.run(again.register())
+        assert asyncio.run(again.serve(rr.parse_input(_push()))) == (True, "")
+    finally:
+        rr.relay_core_view._fetch_newest = real
+    assert board.calls[-1][1]["source_commit"] == first
+
+
+def test_a_failed_sync_is_logged_and_reads_keep_the_last_commit(tmp_path, remotes, package, caplog):
+    board = Board()
+    clock = [1000.0]
+    server = _server(tmp_path, board)
+    server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+
+    async def walk() -> tuple[bool, str]:
+        await server.register()
+        await server.serve(rr.parse_input(_push()))
+        clock[0] += 61
+        real = rr.relay_core_view._fetch_newest
+
+        async def refused(**_kwargs):
+            raise cv.CoreViewError("core_view_fetch_failed", "no network", step="snapshot")
+
+        rr.relay_core_view._fetch_newest = refused
+        try:
+            await server._clones.sync(server.project_id, server.token_for)
+        finally:
+            rr.relay_core_view._fetch_newest = real
+        rr.relay_core_view._fetch_newest = _no_network
+        try:
+            return await server.serve(rr.parse_input(_push()))
+        finally:
+            rr.relay_core_view._fetch_newest = real
+
+    assert asyncio.run(walk()) == (True, "")
+    assert board.calls[-1][1]["source_commit"] == remotes["core"].commit
+    assert "outcome=failed code=core_view_fetch_failed step=refresh label=core" in caplog.text
 
 
 def test_an_unreachable_linked_repository_marks_only_itself(tmp_path, remotes, package, caplog):
@@ -888,3 +999,37 @@ def test_a_governed_call_that_never_answers_is_a_named_failure(tmp_path, monkeyp
     with pytest.raises(cv.CoreViewError) as failed:
         asyncio.run(server._governed(cv.PUBLISH_ACTION, {"request_id": REQUEST_ID}, "publish"))
     assert failed.value.code == "core_view_call_timeout" and failed.value.step == "publish"
+
+
+def test_a_clone_removed_at_the_cap_by_the_sync_is_never_read_from_memory(tmp_path, remotes, package, caplog):
+    # Review of #1139: the sync removed a clone that grew past the cap but its commit stayed known, so reads answered
+    # from a deleted folder. Now the label is forgotten with its folder and the next read gets the cap's own code.
+    board = Board()
+    clock = [1000.0]
+    server = _server(tmp_path, board)
+    server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+
+    async def walk() -> tuple[bool, str]:
+        await server.register()
+        assert await server.serve(rr.parse_input(_push())) == (True, "")
+        server._clones._max_bytes = 1                              # the repository has grown past the cap
+        clock[0] += 61
+        await server._clones.sync(server.project_id, server.token_for)
+        return await server.serve(rr.parse_input(_push()))
+
+    assert asyncio.run(walk()) == (False, "core_view_clone_too_large")
+    assert board.calls[-1][0] == cv.FAIL_ACTION and board.calls[-1][1]["code"] == "core_view_clone_too_large"
+    assert "outcome=failed code=core_view_clone_too_large step=refresh label=core" in caplog.text
+    assert not (server.state_root / "clones" / "core").exists()
+
+
+def test_a_clone_folder_removed_from_outside_is_read_as_a_first_fetch(tmp_path, remotes, package):
+    board = Board()
+    server = _server(tmp_path, board)
+    asyncio.run(server.register())
+    asyncio.run(server.serve(rr.parse_input(_push())))
+    shutil.rmtree(server.state_root / "clones" / "core")
+    newer = _commit(remotes["core"].seed, {"pm/data/wiki/start.md": "second\n"}, "second")
+    assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    assert board.calls[-1][1]["source_commit"] == newer
