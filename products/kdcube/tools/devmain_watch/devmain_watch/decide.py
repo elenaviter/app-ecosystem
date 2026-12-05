@@ -176,7 +176,7 @@ def _no_action_reason(problems: list[str], consecutive: dict, c: Checks) -> str:
         pending = _PENDING_ACTIONS.get(problem)
         if problem == "docker_unreachable" and c.memory_pressure is not False:
             # Under memory pressure (or with memory unread) the restart never comes: say so, don't count toward it.
-            none.append(problem + " (no Docker restart under memory pressure)")
+            none.append(problem + " (no Docker restart while memory is under pressure or unread)")
             continue
         if pending and consecutive.get(problem, 0) < pending[1]:
             waiting.append(f"{problem} pass {consecutive.get(problem, 0)} of {pending[1]} before {pending[0]}")

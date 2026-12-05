@@ -149,7 +149,7 @@ class NoActionReasonTest(unittest.TestCase):
                        memory_readings=("swap_percent=95",))
         first = run([hung])[0]
         self.assertNotIn("before docker_restart", first.reason)
-        self.assertIn("docker_unreachable (no Docker restart under memory pressure)", first.reason)
+        self.assertIn("docker_unreachable (no Docker restart while memory is under pressure or unread)", first.reason)
         unread = run([replace(hung, memory_pressure=None, memory_readings=())])[0]
         self.assertNotIn("before docker_restart", unread.reason)
 
