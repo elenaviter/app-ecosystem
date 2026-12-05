@@ -47,6 +47,7 @@ INPUT_HOOK_PREFIX = "problem-board.resident-input:"
 # it serves or stands by, and is answered with the same publish/fail as a console read (the board binds the answer to
 # its stored request and this resident's principal), so a resident Card needs no new operation.
 MACHINE_FOLDERS_TOOL = "machine_folders"
+MAX_FOLDER_REQUESTS = 4   # at once; a burst beyond is refused busy, off the thread pool
 
 DEFAULT_RENEW_AFTER_SECONDS = 30.0
 RETRY_SECONDS = 30.0
@@ -591,6 +592,7 @@ class ResidentServer:
     _clones: ResidentClones | None = None
     _woken: asyncio.Event = field(default_factory=asyncio.Event)
     _sync: asyncio.Task[None] | None = None
+    _folder_requests: int = 0
 
     def __post_init__(self) -> None:
         if not _PROJECT_REF.fullmatch(self.project_ref):
@@ -758,6 +760,11 @@ class ResidentServer:
                     "relay=%s", self.project_ref, parsed.request_id, parsed.tool, self.relay_label)
         if parsed.tool == MACHINE_FOLDERS_TOOL:
             # Not a console read: no serving lease is needed, only this machine's resident Card on the project.
+            if self._folder_requests >= MAX_FOLDER_REQUESTS:
+                self._spawn(self._fail(parsed, "core_view_resident_busy",
+                                       "This machine is answering other folder requests; try again in a moment.",
+                                       "folders", time.monotonic()))
+                return True
             self._spawn(self.folders(parsed))
             return True
         if len(self._reads) >= MAX_CONCURRENT_READS + MAX_QUEUED_READS:
@@ -880,6 +887,13 @@ class ResidentServer:
         go only into the answer, for the location the person saves; the log carries codes and counts.
         """
 
+        self._folder_requests += 1
+        try:
+            return await self._folders(read)
+        finally:
+            self._folder_requests -= 1
+
+    async def _folders(self, read: ResidentInput) -> tuple[bool, str]:
         started = time.monotonic()
         op = str(read.input.get("op") or "")
         try:

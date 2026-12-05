@@ -523,6 +523,9 @@ def test_the_hook_starts_a_folder_request_outside_the_read_queue(tmp_path):
     server._spawn = lambda coroutine: (started.append(coroutine.__qualname__), coroutine.close())  # type: ignore[method-assign]
     assert server.on_input(_push(rr.MACHINE_FOLDERS_TOOL, {"op": "list"})) is True
     assert started == ["ResidentServer.folders"]
+    server._folder_requests = rr.MAX_FOLDER_REQUESTS
+    assert server.on_input(_push(rr.MACHINE_FOLDERS_TOOL, {"op": "list"})) is True
+    assert started[-1] == "ResidentServer._fail"   # a burst beyond the cap is refused busy
 
 
 # --- one read, end to end --------------------------------------------------------------------------------------
