@@ -653,7 +653,7 @@ def test_linked_repositories_fetch_side_by_side_at_most_two_at_a_time(tmp_path, 
     assert running["most"] == rr.LINKED_FETCH_CONCURRENCY
 
 
-@pytest.mark.parametrize("envelope", ["object", "result", "replay"])
+@pytest.mark.parametrize("envelope", ["object", "result", "replay", "relayed"])
 def test_the_register_answer_is_read_from_the_boards_real_envelopes(envelope):
     """Live, 5 Dec 00:51Z: the board's MCP surface answers {"ok", "operation", "object"}, and the client read only
     "result", so every register was refused as work_resident_register_answer_invalid and no lease was kept."""
@@ -662,6 +662,8 @@ def test_the_register_answer_is_read_from_the_boards_real_envelopes(envelope):
         answer = {"ok": True, "operation": rr.REGISTER_ACTION, "object": body}
     elif envelope == "result":
         answer = {"ok": True, "operation": rr.REGISTER_ACTION, "result": body}
+    elif envelope == "relayed":  # the board's envelope inside a relay's own result
+        answer = {"ok": True, "result": {"ok": True, "operation": rr.REGISTER_ACTION, "object": body}}
     else:  # a replayed request: the stored outcome plus its receipt, still under "object"
         answer = {"ok": True, "operation": rr.REGISTER_ACTION,
                   "object": {**body, "receipt_replay": {"state": "applied", "settled_at": ""}}}
