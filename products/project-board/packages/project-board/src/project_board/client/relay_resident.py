@@ -917,10 +917,18 @@ class ResidentServer:
                 return
             request = relay_core_view.CoreViewRequest(request_id=f"warm-{uuid.uuid4().hex[:12]}",
                                                       tool="viewer_bootstrap", input={})
-            await relay_core_view.answer_read(request, source, relay_core_view.package_paths(),
-                                              state_root=self.state_root)
-            if source.snapshot_root:
+            answer = await relay_core_view.answer_read(request, source, relay_core_view.package_paths(),
+                                                       state_root=self.state_root)
+            if answer.get("isError"):
+                # A viewer that served a refusal (a stale index, say) prepared nothing: the warm failed, with the
+                # viewer's own code, so reads show that reason, never "getting ready" (review of #1166).
+                content = answer.get("structuredContent")
+                code = content.get("code") if isinstance(content, Mapping) else ""
+                raise relay_core_view.CoreViewError(str(code or "core_view_warm_refused"), "The warm was refused.",
+                                                    step="warm")
+            if source.snapshot_root and not relay_core_view.reuse_only_supported():
                 # As after a person's read: the pins of older commits go, so a quiet project's pins never pile up.
+                # A viewer that keeps its own snapshots (reuse-only) prunes them itself, honouring holds.
                 await asyncio.to_thread(prune_pins, Path(source.snapshot_root))
         except asyncio.CancelledError:
             raise
@@ -1085,7 +1093,7 @@ class ResidentServer:
             if relay_core_view.snapshot_not_ready(answer):
                 self.warm_soon()
             size = relay_core_view.answer_bytes(answer)
-            if source.snapshot_root:
+            if source.snapshot_root and not relay_core_view.reuse_only_supported():
                 await asyncio.to_thread(prune_pins, Path(source.snapshot_root))
             step = at("publish")
             await self._governed(relay_core_view.PUBLISH_ACTION,

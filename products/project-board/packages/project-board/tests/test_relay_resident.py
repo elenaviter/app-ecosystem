@@ -1605,3 +1605,37 @@ def test_while_the_warm_fails_a_read_is_not_told_it_is_getting_ready(tmp_path, r
     asyncio.run(walk())
     assert reads == [True, False]
     assert server._warm_failed == "core_index_stale"
+
+
+def test_a_warm_answered_with_a_refusal_is_a_failed_warm(tmp_path, remotes, package):
+    # Review of #1166: a viewer that serves a refusal (a stale committed index) answers isError without raising. That
+    # warm prepared nothing, so it must count as failed: reads then show the viewer's own reason, not "getting ready".
+    board = Board()
+    server = _server(tmp_path, board)
+    reads: list[bool] = []
+    stale = {"isError": True, "content": [{"type": "text", "text": "The committed index needs updating."}],
+             "structuredContent": {"code": "core_index_stale", "reason": "stale"}}
+    real_answer, real_supported = rr.relay_core_view.answer_read, rr.relay_core_view.reuse_only_supported
+
+    async def viewer(request, source, paths, **kwargs):
+        if not request.request_id.startswith("warm-"):
+            reads.append(bool(kwargs.get("reuse_only")))
+        return dict(stale)
+
+    async def walk() -> None:
+        await server.register()
+        rr.relay_core_view.answer_read = viewer
+        rr.relay_core_view.reuse_only_supported = lambda: True
+        try:
+            await server.warm()
+            await server.serve(rr.parse_input(_push()))
+        finally:
+            rr.relay_core_view.answer_read = real_answer
+            rr.relay_core_view.reuse_only_supported = real_supported
+
+    asyncio.run(walk())
+    assert server._warm_failed == "core_index_stale"
+    assert server._warmed == ""                       # nothing counts as warmed
+    assert reads == [False]                           # the read goes without the flag
+    published = [call[1]["answer"] for call in board.calls if call[0] == rr.relay_core_view.PUBLISH_ACTION]
+    assert published and published[-1]["structuredContent"]["code"] == "core_index_stale"
