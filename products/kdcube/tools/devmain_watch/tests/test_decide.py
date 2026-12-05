@@ -143,6 +143,16 @@ class NoActionReasonTest(unittest.TestCase):
         self.assertIn("stack_down pass 2 of 3 before kdcube_start", second.reason)
         self.assertIn("no safe action for board_down; a person decides", second.reason)
 
+    def test_under_memory_pressure_no_docker_restart_is_promised(self):
+        """Passes 1 and 2 under memory pressure must not read "before docker_restart": the restart never comes."""
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False, memory_pressure=True,
+                       memory_readings=("swap_percent=95",))
+        first = run([hung])[0]
+        self.assertNotIn("before docker_restart", first.reason)
+        self.assertIn("docker_unreachable (no Docker restart under memory pressure)", first.reason)
+        unread = run([replace(hung, memory_pressure=None, memory_readings=())])[0]
+        self.assertNotIn("before docker_restart", unread.reason)
+
     def test_a_problem_without_a_safe_action_still_goes_to_a_person(self):
         d = decide(replace(HEALTHY, board_answers=False), State())
         self.assertEqual(d.reason, "no safe action for board_down; a person decides")
