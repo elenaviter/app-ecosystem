@@ -1,6 +1,6 @@
 """Where this machine's PB Knowledge programs are, and whether they are the project's release.
 
-The ``pb-knowledge-base`` package ships the built ``project-viewer``,
+The ``pm-center`` package ships the built ``project-viewer``,
 ``knowledge`` and ``experiment`` programs, the package folder they read at run
 time and the built console. This module finds them, names any missing piece,
 and checks the installed package release against the release a project pins
@@ -28,8 +28,8 @@ from typing import Any, Callable
 from ..contract.errors import DomainError
 from .url_redaction import redact
 
-PACKAGE = "pb_knowledge_base"
-# The platforms pb-knowledge-base has wheels for: (sys.platform prefix, machine).
+PACKAGE = "pm_center"
+# The platforms pm-center has wheels for: (sys.platform prefix, machine).
 SUPPORTED = (("darwin", "arm64"), ("linux", "x86_64"), ("linux", "aarch64"))
 _RELEASE = re.compile(r"^(\d+(?:\.\d+)*)(?:\.post\d+)?$")  # installed: <release>[.postN]
 _PIN = re.compile(r"^\d+(?:\.\d+)*$")  # pinned: the bare release (bundle.ref), as the board accepts it
@@ -76,7 +76,7 @@ def resolve(
     except ImportError:
         raise DomainError(
             "knowledge_not_installed",
-            "The pb-knowledge-base package is not installed with this pb; reinstall pb on a supported platform.",
+            "The pm-center package is not installed with this pb; reinstall pb on a supported platform.",
             status=409,
         ) from None
     try:

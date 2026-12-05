@@ -81,6 +81,11 @@ account on it, from the person who runs that board.
   machine's password store, never in the agent's process.
 - `app-foundation` and `service-foundation`: the shared foundations both use.
 
+On macOS ARM64, Linux x86_64 and Linux ARM64, it also installs `pm-center`,
+PM Center's programs and console, at its own release. A machine needs it to
+serve PM Center for a project; elsewhere `pb` still works, and PM Center says
+that machine needs an update.
+
 No KDCube package is installed on the machine. The board itself runs in a
 KDCube deployment with Connection Hub, and `pb` connects to it.
 

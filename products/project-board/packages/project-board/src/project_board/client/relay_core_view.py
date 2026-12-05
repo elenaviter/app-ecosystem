@@ -7,9 +7,11 @@ for that one read and hands the MCP ``tools/call`` result back unchanged with
 ``project.core.view.publish``, or a code and a safe reason with
 ``project.core.view.fail``. The board stores neither (W1054).
 
-- **Package.** Project Core is the ``pb-project-core`` wheel, installed in the
-  relay's interpreter. ``pb_project_core.paths()`` names the programs and the
-  package folder. Without it every read fails ``core_view_package_missing``.
+- **Package.** PM Center is the ``pm-center`` wheel, a dependency of pb on the
+  platforms it has wheels for, imported as ``pm_center``. ``pm_center.paths()``
+  names the programs and the package folder. Without it every read fails
+  ``core_view_package_missing``, and the person reads one plain sentence
+  (:data:`UPDATE_REASON`); the code names what is wrong.
 - **Where the Core is.** The card's knowledge location, resolved for this agent
   exactly as ``pb worker knowledge-projects`` does (``knowledge_location``). A
   ``git:`` location is read from this agent's clone; ``host:`` from the folder
@@ -414,41 +416,35 @@ def tool_arguments(request: CoreViewRequest) -> dict[str, Any]:
 
 # The package's console fixture (Project Core 0.2.2, W1103): the built-in content, and the sign a package serves.
 CONSOLE_FIXTURE = Path("fixtures") / "console"
+# PM Center's programs: the ``pm-center`` distribution, imported as ``pm_center`` (renamed from pb-project-core).
+PACKAGE_MODULE = "pm_center"
+# What a person reads when this machine's pb cannot serve PM Center (the package missing, incomplete or too old):
+# one plain sentence with one action, per the operator's 4 Dec rule ("the whole user experience muse be very clear
+# and should not require the technical skill"). The code says which, for the logs and Details.
+UPDATE_REASON = "This machine needs an update to show PM Center. Update pb on it, then try again."
 
 
 def package_paths() -> dict[str, str]:
-    """``pb_project_core.paths()``, or ``core_view_package_missing`` naming what to install."""
+    """``pm_center.paths()``, or a ``core_view_package_*`` refusal whose reason is :data:`UPDATE_REASON`."""
 
     try:
-        module = importlib.import_module("pb_project_core")
+        module = importlib.import_module(PACKAGE_MODULE)
     except ImportError as exc:
-        raise CoreViewError(
-            "core_view_package_missing",
-            "Project Core (the pb-project-core package) is not installed in this machine's pb; install it into the "
-            "interpreter pb runs from and restart the relay.",
-            step="package",
-        ) from exc
+        raise CoreViewError("core_view_package_missing", UPDATE_REASON, step="package") from exc
     try:
         found = module.paths()
     except Exception as exc:  # noqa: BLE001 - KnowledgeUnavailable carries the code; anything else is the package's
         detail = str(getattr(exc, "code", "") or type(exc).__name__)[:80]
-        raise CoreViewError(
-            "core_view_package_incomplete",
-            f"The Project Core install on this machine is incomplete ({detail}); reinstall pb-project-core.",
-            step="package",
-        ) from exc
+        LOGGER.warning("Problem Board PM Center package outcome=refused code=core_view_package_incomplete "
+                       "step=package detail=%s", detail)
+        raise CoreViewError("core_view_package_incomplete", UPDATE_REASON, step="package") from exc
     if not found.get("project_viewer") or not found.get("package_root"):
-        raise CoreViewError("core_view_package_incomplete", "The Project Core install names no viewer.", step="package")
+        raise CoreViewError("core_view_package_incomplete", UPDATE_REASON, step="package")
     if _console_fixture(Path(found["package_root"])) is None:
         # W1068 (found on a live host, 3 Dec): Project Core 0.2.1 ships no console fixture, and its viewer refuses
         # the package itself as a project (unsafe_path). So this relay requires a readable console fixture
         # (0.2.2 or later) before it advertises core-view.
-        raise CoreViewError(
-            "core_view_package_too_old",
-            "This machine's Project Core cannot serve the console (it ships no console fixture); install "
-            "pb-project-core 0.2.3 or later into the interpreter pb runs from and restart the relay.",
-            step="package",
-        )
+        raise CoreViewError("core_view_package_too_old", UPDATE_REASON, step="package")
     return dict(found)
 
 
@@ -1002,7 +998,7 @@ def pins_supported() -> bool:
     """
 
     try:
-        module = importlib.import_module("pb_project_core")
+        module = importlib.import_module(PACKAGE_MODULE)
         return "source_pins" in tuple(getattr(module, "capabilities", lambda: ())())
     except Exception:  # noqa: BLE001 - an unreadable probe is the older route, never a failed read
         return False
@@ -1056,11 +1052,7 @@ def builtin_source(package_root: Path) -> CoreSource:
     fixture = package_root / CONSOLE_FIXTURE
     shipped = _console_fixture(package_root)
     if shipped is None:
-        raise CoreViewError(
-            "core_view_package_too_old",
-            "This machine's Project Core ships no readable console fixture; install pb-project-core 0.2.3 or later.",
-            step="package",
-        )
+        raise CoreViewError("core_view_package_too_old", UPDATE_REASON, step="package")
     base = {key: value for key, value in shipped.items() if key not in {"package_root", "project_root", "native"}}
     return CoreSource(project_root=fixture, source_commit="", builtin=True, config_base={**base, "demo": True})
 
