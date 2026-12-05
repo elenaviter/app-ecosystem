@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, AsyncIterator, Callable, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
 
 from ..contract.errors import DomainError, permanent_credential_refusal
@@ -2865,20 +2865,12 @@ def _host_command(args: Any) -> dict[str, Any]:
     raise ValueError(f"unsupported host command: {args.host_command}")
 
 
-async def _coordinate_direct(
-    *,
-    config: HostRelayConfig,
-    channel: Any,
-    action: str,
-    object_ref: str,
-    payload: Mapping[str, Any],
-    transport_request_id: str = "",
-) -> dict[str, Any]:
-    """Use the original in-process path where native credentials are readable.
+@asynccontextmanager
+async def _direct_client(*, config: HostRelayConfig, channel: Any) -> AsyncIterator[Any]:
+    """The direct governed MCP client for ``channel``'s Card, open for the context's lifetime.
 
-    With ``transport_request_id`` the call keeps one Data Bus identity across attempts, so a resend after an
-    unknown outcome replays the board's stored answer instead of acting again (W1083 review).
-    """
+    One call opens and closes it (``_coordinate_direct``); a machine's resident keeps one open across its answers
+    (``kept_session``)."""
 
     from connection_hub.caller.paths import StatePaths
     from connection_hub.caller.profile_connection import connect_profile_tools
@@ -2901,7 +2893,25 @@ async def _coordinate_direct(
     ) as (remote, _client):
         endpoint = str(getattr(profile, "endpoint", "") or "")
         governed_endpoint_identity(endpoint)
-        client = ProblemBoardMcpClient(remote)
+        yield ProblemBoardMcpClient(remote)
+
+
+async def _coordinate_direct(
+    *,
+    config: HostRelayConfig,
+    channel: Any,
+    action: str,
+    object_ref: str,
+    payload: Mapping[str, Any],
+    transport_request_id: str = "",
+) -> dict[str, Any]:
+    """Use the original in-process path where native credentials are readable.
+
+    With ``transport_request_id`` the call keeps one Data Bus identity across attempts, so a resend after an
+    unknown outcome replays the board's stored answer instead of acting again (W1083 review).
+    """
+
+    async with _direct_client(config=config, channel=channel) as client:
         # The MCP client has no transport identity (only the Data Bus client does): W1083 live, 2 Dec, every card link
         # report raised AttributeError here before any tool call. Use it only where the client offers it.
         with_identity = getattr(client, "action_with_transport_identity", None)
