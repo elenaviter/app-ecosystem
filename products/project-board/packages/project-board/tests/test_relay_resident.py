@@ -99,7 +99,7 @@ class Board:
         self.calls.append((action, dict(payload)))
         if action == rr.REGISTER_ACTION:
             answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
-            if isinstance(answer, Exception):
+            if isinstance(answer, BaseException):
                 raise answer
             return answer
         return {"ok": True, "operation": action, "object": {"state": "answered"}}
@@ -192,6 +192,99 @@ def test_run_renews_on_its_own_loop_and_survives_failures(tmp_path):
     assert len(registers) == 4
     assert all(30.0 <= wait <= 31.0 for wait in waits)
     assert server.lease.renew_token == "t3"
+
+
+def test_a_renew_that_never_answers_is_abandoned_logged_and_retried(tmp_path, monkeypatch, caplog):
+    """Seen 5 Dec 2026: a renew during a board reload never answered and the resident went silent with no lease
+    until the relay was restarted. Now a register or renew that does not answer in time fails with its own code, is
+    logged each time, and the loop renews again."""
+
+    monkeypatch.setattr(rr, "REGISTER_TIMEOUT_SECONDS", 0.05)
+    hung = asyncio.Event()
+
+    class Hanging(Board):
+        async def __call__(self, action, payload):
+            if action == rr.REGISTER_ACTION and len(self.calls) in (1, 2):
+                self.calls.append((action, dict(payload)))
+                await hung.wait()   # never set: the board does not answer
+            return await super().__call__(action, payload)
+
+    board = Hanging([_answer(token="t1"), _answer(token="t2")])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 4:
+            raise asyncio.CancelledError
+
+    caplog.set_level(logging.WARNING, logger="project_board.relay.resident")
+    server = _server(tmp_path, board, sleep=sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    registers = [payload for action, payload in board.calls if action == rr.REGISTER_ACTION]
+    assert len(registers) == 4
+    assert [payload.get("renew_token") for payload in registers] == [None, "t1", "t1", "t1"]
+    assert server.lease.renew_token == "t2" and server.last_code == ""
+    timeouts = [r.getMessage() for r in caplog.records if rr.REGISTER_TIMEOUT_CODE in r.getMessage()]
+    assert len(timeouts) == 2 and all("outcome=failed" in line and "step=register" in line for line in timeouts)
+    assert all(30.0 <= wait <= 31.0 for wait in waits)
+
+
+def test_a_renew_failing_upstream_then_answering_registers_again_without_a_restart(tmp_path, caplog):
+    """The reported case: the board was reloading, so the renew failed with an upstream error; the next renew
+    answers and the lease is current again, with the failure logged."""
+
+    from connection_hub.caller.errors import UpstreamError
+
+    board = Board([_answer(token="t1"), UpstreamError("upstream_unavailable", "board reloading"), _answer(token="t2")])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 3:
+            raise asyncio.CancelledError
+
+    caplog.set_level(logging.WARNING, logger="project_board.relay.resident")
+    server = _server(tmp_path, board, sleep=sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    assert len([1 for action, _ in board.calls if action == rr.REGISTER_ACTION]) == 3
+    assert server.lease.renew_token == "t2"
+    assert any("code=work_resident_register_unavailable" in r.getMessage() and "error=UpstreamError" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_a_stray_cancellation_from_a_call_is_a_failure_not_the_end_of_the_loop(tmp_path, caplog):
+    """A transport's own cancel scope leaking a CancelledError out of a call must not end the resident quietly; a
+    real Task.cancel still stops it."""
+
+    board = Board([_answer(token="t1"), asyncio.CancelledError(), _answer(token="t2")])
+    waits: list[float] = []
+    stopped = asyncio.Event()
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 3:
+            stopped.set()
+            await asyncio.Event().wait()   # the test cancels the task here
+
+    async def scenario():
+        caplog.set_level(logging.WARNING, logger="project_board.relay.resident")
+        server = _server(tmp_path, board, sleep=sleep)
+        task = asyncio.ensure_future(server.run())
+        await asyncio.wait_for(stopped.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return server
+
+    import sys
+    server = asyncio.run(scenario())
+    if sys.version_info < (3, 11):
+        pytest.skip("before 3.11 a stray cancellation cannot be told from Task.cancel")
+    assert len([1 for action, _ in board.calls if action == rr.REGISTER_ACTION]) == 3
+    assert server.lease.renew_token == "t2"
+    assert any("error=CancelledError" in r.getMessage() for r in caplog.records)
 
 
 def test_repeated_serving_host_mismatch_backs_off_to_ten_minutes_and_resets(tmp_path, caplog):

@@ -44,6 +44,10 @@ INPUT_HOOK_PREFIX = "problem-board.resident-input:"
 
 DEFAULT_RENEW_AFTER_SECONDS = 30.0
 RETRY_SECONDS = 30.0
+# A register or renew that has not answered in this time is abandoned and retried (seen 5 Dec 2026: a renew
+# during a board reload never answered, and the resident sat silent with no lease until the relay was restarted).
+REGISTER_TIMEOUT_SECONDS = 60.0
+REGISTER_TIMEOUT_CODE = "work_resident_register_timeout"
 # W1082: a machine the board moved PM Center away from keeps hearing "serving host mismatch" until its release arrives
 # (the release waits for an agent on that machine). After a few in a row it asks every 10 minutes instead of every 30 s,
 # so a machine with no agent left does not log a refusal twice a minute forever; any other answer resets the count.
@@ -448,6 +452,15 @@ Call = Callable[[str, Mapping[str, Any]], Awaitable[Any]]
 TokenFor = Callable[[str], "Callable[[], Awaitable[str]] | None"]
 
 
+def _cancelled_from_outside() -> bool:
+    """True when the running task was asked to stop (``Task.cancel``). Before Python 3.11 the request cannot be told
+    apart from a stray cancellation, so every one counts as a request, as it did before."""
+
+    task = asyncio.current_task()
+    cancelling = getattr(task, "cancelling", None)
+    return task is None or not callable(cancelling) or cancelling() > 0
+
+
 @dataclass
 class ResidentServer:
     """One project's resident: the lease loop, the push hook and the reads.
@@ -500,7 +513,13 @@ class ResidentServer:
             if self.lease is not None:
                 payload["renew_token"] = self.lease.renew_token
             try:
-                answer = await self.call(REGISTER_ACTION, payload)
+                try:
+                    answer = await asyncio.wait_for(self.call(REGISTER_ACTION, payload),
+                                                    timeout=REGISTER_TIMEOUT_SECONDS)
+                except asyncio.TimeoutError as exc:
+                    raise DomainError(REGISTER_TIMEOUT_CODE,
+                                      "The board did not answer this machine's registration in time.",
+                                      status=504) from exc
                 lease = ResidentLease.from_answer(answer if isinstance(answer, Mapping) else {})
             except DomainError as exc:
                 if exc.code in {"work_core_view_resident_conflict", "work_core_view_serving_host_mismatch", STANDBY_CODE,
@@ -509,8 +528,9 @@ class ResidentServer:
                     # A refusal is the board's answer about this machine: no lease is kept, the next try starts over.
                     self.lease = None
                 self.last_code = exc.code
-                LOGGER.warning("Problem Board resident outcome=refused code=%s step=register project=%s relay=%s",
-                               exc.code, self.project_ref, self.relay_label)
+                LOGGER.warning("Problem Board resident outcome=%s code=%s step=register project=%s relay=%s",
+                               "failed" if exc.code == REGISTER_TIMEOUT_CODE else "refused", exc.code,
+                               self.project_ref, self.relay_label)
                 raise
             changed = self.lease is None or self.lease.card_revision != lease.card_revision
             self.lease = lease
@@ -533,7 +553,16 @@ class ResidentServer:
                                 "from=standby", self.project_ref, self.relay_label)
                 delay = lease.renew_after_seconds
             except asyncio.CancelledError:
-                raise
+                if _cancelled_from_outside():
+                    raise
+                # A cancellation nobody asked of this task (a transport's own cancel scope leaking out of a call)
+                # would end the loop with no log line and no lease; it is a failed registration like any other.
+                self.mismatches = 0
+                self.last_code = "work_resident_register_unavailable"
+                LOGGER.warning("Problem Board resident outcome=failed code=work_resident_register_unavailable "
+                               "step=register project=%s relay=%s error=CancelledError", self.project_ref,
+                               self.relay_label)
+                delay = RETRY_SECONDS
             except DomainError as exc:
                 self.mismatches = self.mismatches + 1 if exc.code == MISMATCH_CODE else 0
                 delay = RETRY_SECONDS

@@ -169,6 +169,10 @@ The resident does four things:
   renew token from its own loop, independent of coding sessions. A refusal
   keeps its code (for example `work_core_view_resident_conflict` while
   another machine's lease lives) and the resident tries again 30 s later.
+  A register or renew that gets no answer within 60 s is abandoned with
+  `work_resident_register_timeout`, and a failed call (for example while
+  the board reloads) is logged as `outcome=failed` with its code. Both are
+  retried 30 s later, so the resident never stops renewing quietly.
   A machine the board moved PM Center away from hears
   `work_core_view_serving_host_mismatch` until its release reaches it, and
   the release waits for an agent on that machine. After three mismatches in
