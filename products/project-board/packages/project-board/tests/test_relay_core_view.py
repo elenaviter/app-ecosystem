@@ -523,7 +523,17 @@ def test_the_read_list_is_exactly_the_boards():
         "viewer_version", "viewer_bootstrap", "knowledge_snapshot", "knowledge_browse", "knowledge_search",
         "knowledge_read", "knowledge_neighbours", "test_read", "test_history", "experiments_list", "experiment_view",
         "run_view", "artifact_read", "viewer_artifact_chunk",
+        # Journals in PM Center (5 Dec 2026), as the board's list names them (applications #1612).
+        "journal_search", "journal_read",
     })
+
+
+def test_a_journal_read_reaches_the_viewer_with_its_arguments_unchanged(tmp_path, package, core_clone):
+    """Journals in PM Center: a page of entries by node and page number goes to the viewer as the console asked."""
+    asked = {"node": "knowledge:ontology:product-tree/problem-board", "page": 2, "limit": 20}
+    board = _run(tmp_path, core_clone.workspace, _control("journal_search", asked))
+    [publish] = board.named("project.core.view.publish")
+    assert publish["payload"]["answer"]["structuredContent"]["arguments"] == asked
 
 
 

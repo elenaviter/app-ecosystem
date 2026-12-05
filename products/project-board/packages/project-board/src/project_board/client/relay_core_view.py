@@ -106,7 +106,10 @@ NATIVE_TOOLS = frozenset({
     "knowledge_snapshot", "knowledge_browse", "knowledge_search", "knowledge_read", "knowledge_neighbours",
     "viewer_artifact_chunk",
 })
-CORE_VIEW_TOOLS = OP_TOOLS | EMPTY_TOOLS | NATIVE_TOOLS
+# Journals in PM Center (operator, 5 Dec 2026: "simply do this directly in the knowledge base tree"): the viewer's
+# journal reads, a page of entries and one entry. Their arguments go through unchanged, as a native tool's do.
+JOURNAL_TOOLS = frozenset({"journal_search", "journal_read"})
+CORE_VIEW_TOOLS = OP_TOOLS | EMPTY_TOOLS | NATIVE_TOOLS | JOURNAL_TOOLS
 
 _REQUEST_ID = re.compile(r"^cv_[0-9a-f]{8,64}$")
 _PROJECT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")

@@ -157,5 +157,34 @@ def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
         acted = replace(base, attempts=s.attempts + 1, last_action=action, last_action_at=c.observed_at)
         return Decision("incident", tuple(problems), tuple(warnings), action, f"{problem} -> {action}", acted)
 
-    return Decision("incident", tuple(problems), tuple(warnings), None,
-                    "no safe action for " + ", ".join(problems) + "; a person decides", base)
+    return Decision("incident", tuple(problems), tuple(warnings), None, _no_action_reason(problems, consecutive, c), base)
+
+
+# The safe action each problem may get, and how many consecutive passes it needs first.
+_PENDING_ACTIONS = {
+    "stack_down": ("kdcube_start", STACK_DOWN_PASSES),
+    "docker_unreachable": ("docker_restart", DOCKER_DOWN_PASSES),
+}
+
+
+def _no_action_reason(problems: list[str], consecutive: dict, c: Checks) -> str:
+    """Why no action ran this pass, per problem. A problem with a safe action that has not yet had its run of
+    passes is waiting, not without an action: "no safe action" there read as a dead end in the 4 Dec record
+    (one docker_unreachable pass between two window locks)."""
+    waiting, none = [], []
+    for problem in problems:
+        pending = _PENDING_ACTIONS.get(problem)
+        if problem == "docker_unreachable" and c.memory_pressure is not False:
+            # Under memory pressure (or with memory unread) the restart never comes: say so, don't count toward it.
+            none.append(problem + " (no Docker restart while memory is under pressure or unread)")
+            continue
+        if pending and consecutive.get(problem, 0) < pending[1]:
+            waiting.append(f"{problem} pass {consecutive.get(problem, 0)} of {pending[1]} before {pending[0]}")
+        else:
+            none.append(problem)
+    parts = []
+    if waiting:
+        parts.append("waiting: " + ", ".join(waiting))
+    if none:
+        parts.append("no safe action for " + ", ".join(none) + "; a person decides")
+    return "; ".join(parts)

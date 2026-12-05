@@ -270,6 +270,21 @@ objects even though each object's connection generation starts again at one.
 Channel health is therefore established from the active channel identities;
 historical refusal-line counts are diagnostic evidence, not a health metric.
 
+The gateway records the expiry of the bearer a socket was admitted with, and
+refuses every publish after it as `delegated_card_expired`, even while the
+Card is active. So a channel renews its own socket session before that expiry
+(W1140). The credential names the bearer's expiry, which the OAuth profile
+session reads (`access_token_expiry`, the time only, never the token). About
+two minutes before it, plus a spread so that sockets admitted together don't
+renew together, the client replaces its transport the way it replaces a silent
+one. The reconnect handshake then presents a bearer minted through the Card.
+The relay's ten-second reconnect grace covers the gap, and waiting outcomes
+resolve on the renewed session. A renewal that cannot get a newer bearer is
+tried again at least 30 seconds later, and stops once less than that remains.
+Lifecycle records: `session_renewal_scheduled`, `session_renewal`,
+`session_renewed` and `session_renewal_skipped`. A static bearer names no
+expiry and is never renewed ahead.
+
 ## Relay And Agent Heartbeats
 
 ```text

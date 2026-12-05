@@ -19,9 +19,11 @@ import getpass
 import os
 import platform
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
+import time
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -94,6 +96,8 @@ class Probes:
     keyring_state: Callable[[], tuple[bool, str]] = lambda: _keyring_state()
     uid: Callable[[], int] = lambda: os.getuid()
     hashlib_state: Callable[[], tuple[bool, str]] = lambda: hashlib_state()
+    home: Callable[[], Path] = Path.home
+    now: Callable[[], float] = time.time
 
 
 def _read(path: Path) -> str:
@@ -407,6 +411,75 @@ def _keyring(probes: Probes, family: str, *, mac: bool) -> dict[str, Any]:
     )
 
 
+CERT_WARN_DAYS = 30
+RENEW_COMMAND = "kdcube secrets backend host-vault renew"
+
+
+def _certificate_days_left(path: Path, now: float) -> float | None:
+    """Days until the certificate at ``path`` expires, or None when it is absent or unreadable."""
+    try:
+        # ssl._ssl._test_decode_cert is a private stdlib API (no public PEM decoder without a dependency); a Python
+        # upgrade could remove it, and then this item reports "not readable" rather than failing pb status.
+        decoded = ssl._ssl._test_decode_cert(str(path))  # noqa: SLF001 - stdlib PEM decoder; no key is read
+        return (ssl.cert_time_to_seconds(decoded["notAfter"]) - now) / 86400
+    except (OSError, KeyError, ValueError, ssl.SSLError):
+        return None
+
+
+def _host_vault_certificates(probes: Probes) -> dict[str, Any] | None:
+    """The KDCube host-vault certificates of this machine's runtimes, read from the files only.
+
+    Both expired on one day on a maintainer's host and the platform went down after a restart. Shown only when a
+    runtime under ~/.kdcube/kdcube-runtime configures the host vault; never blocks (recommended)."""
+    try:
+        import yaml  # noqa: PLC0415 - a dependency of the client
+    except ImportError:
+        return None
+    root = probes.home() / ".kdcube" / "kdcube-runtime"
+    try:
+        assemblies = sorted(root.glob("*/config/assembly.yaml"))
+    except OSError:
+        return None
+    now = probes.now()
+    lines: list[str] = []
+    due: list[str] = []
+    for assembly in assemblies:
+        try:
+            data = yaml.safe_load(assembly.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError):
+            continue
+        vault = (((data.get("secrets") or {}).get("service") or {}).get("host_vault") or {}) if isinstance(data, dict) else {}
+        if not isinstance(vault, dict) or not vault.get("identity_dir"):
+            continue
+        runtime = assembly.parent.parent
+        certificates = [("client", Path(str(vault["identity_dir"])).expanduser() / "host-vault-client.crt")]
+        home = (vault.get("local_service") or {}).get("home") if isinstance(vault.get("local_service"), dict) else None
+        if home:
+            certificates.append(("server", Path(str(home)).expanduser() / "tls" / "server.crt"))
+        for name, path in certificates:
+            days = _certificate_days_left(path, now)
+            if days is None:
+                lines.append(f"{runtime.name} {name}: not readable at {path}")
+                due.append(str(runtime))
+            elif days <= CERT_WARN_DAYS:
+                lines.append(f"{runtime.name} {name}: {'expired' if days < 0 else f'expires in {days:.0f} days'}")
+                due.append(str(runtime))
+            else:
+                lines.append(f"{runtime.name} {name}: {days:.0f} days left")
+    if not lines:
+        return None
+    workdirs = sorted(set(due))
+    return _item(
+        "kdcube host-vault certificates", not workdirs,
+        why="KDCube's host vault and the deployment trust each other by certificate; an expired one takes the "
+            "secrets backend, and the platform with it, down at the next restart.",
+        fix="; ".join(f"{RENEW_COMMAND} --workdir {w}" for w in workdirs),
+        detail="; ".join(lines),
+        recommended=True,
+        without="The runtime keeps working until a certificate expires; then its secrets backend is unavailable.",
+    )
+
+
 def check_prerequisites(probes: Probes | None = None) -> dict[str, Any]:
     """Every prerequisite for this operating system, the missing ones first named."""
 
@@ -437,6 +510,9 @@ def check_prerequisites(probes: Probes | None = None) -> dict[str, Any]:
     else:
         return {"schema": SCHEMA, "os": system, "ok": False, "missing": [], "checked": [],
                 "note": f"{system} is not a supported worker host; use Linux or macOS."}
+    vault_certificates = _host_vault_certificates(probes)
+    if vault_certificates is not None:
+        checked.append(vault_certificates)
     missing = [item["name"] for item in checked if not item["found"] and not item.get("recommended")]
     return {
         "schema": SCHEMA,

@@ -207,6 +207,11 @@ Execute the action the table names for the tree, at the commit the ref names:
 - **The platform:** `kdcube refresh --path <clean git worktree of the KDCube
   commit the ref names> --build`, with the package selectors above, each
   selector's SOURCE a clean export of the App Ecosystem commit the ref names.
+  The runtime's `config/install-meta.json` `repo_root` must name that worktree,
+  because `kdcube info` attests the running images against it. From the host
+  CLI release that contains kdcube #520 on, the refresh records it once the
+  images are built; with an older host CLI, set it by hand after the refresh.
+  Either way the worktree stays in place, since later commands read it.
 - **The Project Board client** on the same host: select only the approved
   App Ecosystem commit, under the host agreement in the worker procedure's
   [client source selection](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/runtime-actions.md#client-source-selection):
@@ -363,6 +368,29 @@ coordinator's list.
 
 ## Incidents this profile carries
 
+- **2026-12-03 23:53Z, both host-vault certificates expired.** The vault's
+  server certificate and the deployment's client certificate had the same
+  90-day life and lapsed together; after the next restart the secrets backend
+  was unavailable and the board went down. Recovery now:
+  1. **Check:** `kdcube info --workdir <workdir>` ("Host Vault Certificates"),
+     `kdcube secrets backend host-vault renew --dry-run`, or the broker's
+     `/health` detail (`server_certificate_expired`,
+     `client_certificate_expired`).
+  2. **Renew:** `kdcube secrets backend host-vault renew --yes --workdir
+     <workdir>`. It renews both certificates from the same CA, keeps the old
+     files, restarts the vault it started itself, and keeps the old client
+     certificate valid until the new one is installed.
+  3. **Restart:** `kdcube stop` then `kdcube start` (a runtime window on a
+     shared host), so the secrets container presents the new client
+     certificate.
+  4. **Verify:** `kdcube info` and `/health` show both certificates `ok`.
+
+  Early warning: `kdcube start`, `refresh` and `init` warn within 30 days;
+  `pb status` names the certificates ("kdcube host-vault certificates"); the
+  dev-main watch records `vault_cert_expiring`. The command and its options
+  are owned by the host-vault README (kdcube
+  `app/ai-app/docs/service/secrets/host-vault-README.md`, "Renew the
+  certificates").
 - **2026-09-22 23:52Z, a rebuild without announcement.** The coordinator
   merged KDCube #261 and ran `kdcube refresh --build` straight after, because
   the operator was waiting; three workers were mid-flight and two lost their

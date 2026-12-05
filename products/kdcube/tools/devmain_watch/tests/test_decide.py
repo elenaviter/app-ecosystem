@@ -125,6 +125,39 @@ class TodaysOutagesTest(unittest.TestCase):
         self.assertEqual(d.verdict, "incident")
 
 
+class NoActionReasonTest(unittest.TestCase):
+    """A pass with no action says, per problem, whether a safe action is still counting passes or none exists. The
+    4 Dec record read "no safe action for docker_unreachable; a person decides" for one pass between two window
+    locks, although a Docker restart would follow on the third pass."""
+
+    def test_a_problem_still_counting_passes_is_waiting_not_without_an_action(self):
+        hung = replace(HEALTHY, engine_answers=False, vm_network_hung=True, board_answers=False)
+        first = run([hung])[0]
+        self.assertIsNone(first.action)
+        self.assertIn("waiting: docker_unreachable pass 1 of 3 before docker_restart", first.reason)
+        self.assertNotIn("no safe action for docker_unreachable", first.reason)
+
+    def test_stack_down_says_how_many_passes_remain(self):
+        down = replace(HEALTHY, app_containers_running=False, board_answers=False)
+        second = run([down] * 2)[1]
+        self.assertIn("stack_down pass 2 of 3 before kdcube_start", second.reason)
+        self.assertIn("no safe action for board_down; a person decides", second.reason)
+
+    def test_under_memory_pressure_no_docker_restart_is_promised(self):
+        """Passes 1 and 2 under memory pressure must not read "before docker_restart": the restart never comes."""
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False, memory_pressure=True,
+                       memory_readings=("swap_percent=95",))
+        first = run([hung])[0]
+        self.assertNotIn("before docker_restart", first.reason)
+        self.assertIn("docker_unreachable (no Docker restart while memory is under pressure or unread)", first.reason)
+        unread = run([replace(hung, memory_pressure=None, memory_readings=())])[0]
+        self.assertNotIn("before docker_restart", unread.reason)
+
+    def test_a_problem_without_a_safe_action_still_goes_to_a_person(self):
+        d = decide(replace(HEALTHY, board_answers=False), State())
+        self.assertEqual(d.reason, "no safe action for board_down; a person decides")
+
+
 class LimitsTest(unittest.TestCase):
     def test_redis_pool_exhaustion_only_alerts(self):
         bad = replace(HEALTHY, pool_exhaustion=True)

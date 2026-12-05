@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+import random
 import re
 import time
 import uuid
@@ -32,11 +33,15 @@ class HandshakeAttempt:
     the previous handshake of this episode (``code`` and ``message`` as
     ``_refusal_payload`` shapes them), or None when that handshake failed
     before the server answered, or when this is the episode's first.
+    ``renewal`` is True when the client itself replaced the transport to renew
+    a session about to lapse (W1140): the source should present a credential
+    newer than the one the session was admitted with.
     """
 
     connection_generation: int
     attempt: int
     previous_refusal: dict[str, Any] | None = None
+    renewal: bool = False
 
 
 CredentialSource = Callable[
@@ -332,6 +337,14 @@ _TRANSPORT_RECOVERY_WINDOW_SECONDS = 60.0
 # this many transports retiring at once, a new one is released at once.
 _RETIRE_TRANSPORT_GRACE_SECONDS = 5.0
 _MAX_RETIRING_TRANSPORTS = 4
+# W1140: a session whose credential names when the gateway stops honouring it
+# (``session_expires_at``) is renewed this long before, plus a spread of up to
+# a quarter of it so sockets admitted together do not all renew at once (every
+# relay restart reconnects every socket in the same second). Renewals are at
+# least this far apart, so a source that cannot give a newer credential is
+# asked again a bounded number of times before the session lapses.
+_SESSION_RENEWAL_MARGIN_SECONDS = 120.0
+_SESSION_RENEWAL_MIN_SECONDS = 30.0
 
 
 class FederatedDataBusClient:
@@ -367,6 +380,7 @@ class FederatedDataBusClient:
         lifecycle_labels: Mapping[str, str | int | bool] | None = None,
         refusal_classifier: Callable[[BaseException], bool] | None = None,
         on_terminal_refusal: Callable[[Mapping[str, Any]], None] | None = None,
+        session_renewal_margin_seconds: float = _SESSION_RENEWAL_MARGIN_SECONDS,
     ) -> None:
         self.platform_url = str(platform_url or "").rstrip("/")
         if not self.platform_url:
@@ -412,6 +426,15 @@ class FederatedDataBusClient:
         self._closed = False
         self._reconnect_task: asyncio.Task[None] | None = None
         self._reconnect_delay_seconds = _RECONNECT_DELAY_SECONDS
+        # W1140: the gateway refuses a socket once the bearer it was admitted
+        # with lapses, even for an active Card. The client renews the session
+        # before that, through the same replacement a silent transport gets.
+        self.session_renewal_margin_seconds = max(0.0, float(session_renewal_margin_seconds))
+        self._session_renewal_min_seconds = _SESSION_RENEWAL_MIN_SECONDS
+        self._renewal_task: asyncio.Task[None] | None = None
+        # True from a renewal's drop until the next connect: the reconnect
+        # handshakes of that episode tell the source it is a renewal.
+        self._renewing = False
         # W573: the owner may say which connect failures are permanent. Such
         # a refusal ends this client's own reconnect in a named terminal state
         # instead of being retried on the capped delay forever; the client
@@ -601,7 +624,13 @@ class FederatedDataBusClient:
             silent_seconds,
             self._lifecycle_log_suffix(),
         )
-        await self._on_disconnect(socket, token, "silent transport")
+        await self._drop_and_retire(socket, token, "silent transport")
+        return True
+
+    async def _drop_and_retire(self, socket: Any, token: object, reason: str) -> None:
+        """Drop the active transport the way Engine.IO would, then close it beside the reconnect."""
+
+        await self._on_disconnect(socket, token, reason)
         graceful = len(self._retiring_transports) < _MAX_RETIRING_TRANSPORTS
         retiring = asyncio.ensure_future(
             self._retire_transport(socket, graceful=graceful)
@@ -610,7 +639,80 @@ class FederatedDataBusClient:
         retiring.add_done_callback(
             lambda task: self._retiring_transports.pop(task, None)
         )
-        return True
+
+    def _session_expiry(self) -> int:
+        """When the gateway stops honouring this session's credential (epoch seconds), or 0."""
+
+        try:
+            return int(getattr(self.credential, "session_expires_at", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def _cancel_session_renewal(self) -> None:
+        task = self._renewal_task
+        self._renewal_task = None
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+
+    def _schedule_session_renewal(self, socket: Any, token: object) -> None:
+        """Plan the renewal of the session just admitted, when its credential says it lapses (W1140).
+
+        The gateway stores the admitted bearer's expiry and refuses every
+        publish after it, naming it ``delegated_card_expired`` although the
+        Card is active. A relay restart reconnects every socket at once, so
+        without this every channel lost its socket one bearer lifetime later.
+        Only a client that owns its reconnect renews: the renewal is a planned
+        transport drop, and the reconnect handshake asks the credential source
+        for a newer credential.
+        """
+
+        self._cancel_session_renewal()
+        expiry = self._session_expiry()
+        if not expiry or not self._owns_reconnect or self._closed:
+            return
+        remaining = expiry - float(self._clock())
+        margin = self.session_renewal_margin_seconds
+        floor = self._session_renewal_min_seconds
+        delay = remaining - margin - random.uniform(0.0, margin / 4.0)
+        if delay < floor:
+            if remaining <= floor:
+                logger.warning(
+                    "Data Bus socket lifecycle event=session_renewal_skipped "
+                    "connection_generation=%d socket_id=%s remaining_seconds=%.0f%s",
+                    self._connection_generation,
+                    self._socket_id or "unassigned",
+                    remaining,
+                    self._lifecycle_log_suffix(),
+                )
+                return
+            delay = floor
+        logger.info(
+            "Data Bus socket lifecycle event=session_renewal_scheduled "
+            "connection_generation=%d socket_id=%s in_seconds=%.0f remaining_seconds=%.0f%s",
+            self._connection_generation,
+            self._socket_id or "unassigned",
+            delay,
+            remaining,
+            self._lifecycle_log_suffix(),
+        )
+        self._renewal_task = asyncio.create_task(
+            self._renew_session(socket, token, delay)
+        )
+
+    async def _renew_session(self, socket: Any, token: object, delay: float) -> None:
+        await asyncio.sleep(delay)
+        if self._closed or not self._socket_is_active(socket, token) or not self.connected:
+            return
+        logger.info(
+            "Data Bus socket lifecycle event=session_renewal connection_generation=%d "
+            "socket_id=%s remaining_seconds=%.0f%s",
+            self._connection_generation,
+            self._socket_id or "unassigned",
+            self._session_expiry() - float(self._clock()),
+            self._lifecycle_log_suffix(),
+        )
+        self._renewing = True
+        await self._drop_and_retire(socket, token, "session renewal")
 
     async def _retire_transport(self, socket: Any, *, graceful: bool) -> None:
         """Close a replaced transport, and release its resources whatever happens.
@@ -849,6 +951,8 @@ class FederatedDataBusClient:
         self._episode_refusal = None
         self._episode_refused = False
         self._disconnected_at = None
+        renewed = self._renewing
+        self._renewing = False
         self._note_inbound(token)
         self._connected.set()
         outcome = self._namespace_outcome
@@ -857,13 +961,16 @@ class FederatedDataBusClient:
         logger.info(
             "Data Bus socket lifecycle event=%s connection_generation=%d "
             "socket_id=%s previous_generation=%d previous_socket_id=%s%s",
-            "reconnected" if previous_generation else "connected",
+            "session_renewed" if renewed else (
+                "reconnected" if previous_generation else "connected"
+            ),
             self._connection_generation,
             self._socket_id or "unassigned",
             previous_generation,
             previous_socket_id or "none",
             self._lifecycle_log_suffix(),
         )
+        self._schedule_session_renewal(socket, token)
 
     async def _on_connect_error(
         self, socket: Any, token: object, data: Any = None
@@ -908,6 +1015,7 @@ class FederatedDataBusClient:
             )
             return
         self._connected.clear()
+        self._cancel_session_renewal()
         self._disconnect_count += 1
         self._disconnected_at = time.monotonic()
         reason = _connection_reason(args[0] if args else None)
@@ -1254,6 +1362,7 @@ class FederatedDataBusClient:
             previous_refusal=(
                 dict(self._episode_refusal) if self._episode_refusal else None
             ),
+            renewal=self._renewing,
         )
         # The value describes only the immediately preceding handshake. A
         # refusal from this attempt will set it again in _on_connect_error;
@@ -1344,6 +1453,11 @@ class FederatedDataBusClient:
                 return
             self._closed = True
             self._connected.clear()
+            renewal_task = self._renewal_task
+            self._renewal_task = None
+            if renewal_task is not None and renewal_task is not asyncio.current_task():
+                renewal_task.cancel()
+                await asyncio.gather(renewal_task, return_exceptions=True)
             reconnect_task = self._reconnect_task
             if reconnect_task is not None and reconnect_task is not asyncio.current_task():
                 reconnect_task.cancel()
