@@ -9529,7 +9529,11 @@ async def _relay(args: Any) -> Any:
         channel_lifecycle_labels,
         transient_failure,
     )
-    from .relay_admission import open_with_one_refresh, reconnect_credential_source
+    from .relay_admission import (
+        credential_for_bearer,
+        open_with_one_refresh,
+        reconnect_credential_source,
+    )
     from .relay_failures import descriptor_limit_label, staged_failure
     from .relay_service import CLIENT_SOURCE_PATHS, STARTUP_RECORD_NAME
     from .relay_source import describe_source, source_line, write_startup_record
@@ -9588,13 +9592,16 @@ async def _relay(args: Any) -> Any:
             )
             platform_url = urlunsplit((endpoint.scheme, endpoint.netloc, "", "", ""))
 
-            def card_credential(current_bearer: str) -> DelegatedCardCredential:
+            def card_credential(
+                current_bearer: str, session_expires_at: int = 0
+            ) -> DelegatedCardCredential:
                 return DelegatedCardCredential(
                     tenant=host_config.tenant,
                     project=host_config.platform_project,
                     bundle_id=bundle_id,
                     resource=card_resource,
                     bearer_token=current_bearer,
+                    session_expires_at=session_expires_at,
                 )
 
             async def current_bearer() -> str:
@@ -9618,10 +9625,25 @@ async def _relay(args: Any) -> Any:
                 async def refresh_bearer() -> str:
                     return await sessions.refresh_access_token(channel.profile)
 
+            # W1140: when the bearer presented to the Data Bus lapses, so the
+            # socket renews its session before the gateway refuses it. Only an
+            # OAuth profile can tell, and only a profile that can refresh can
+            # renew; a static bearer keeps no time.
+            bearer_expiry = None
+            if refresh_bearer is not None and callable(
+                getattr(services.oauth_profile_sessions, "access_token_expiry", None)
+            ):
+                expiry_sessions = services.oauth_profile_sessions
+
+                async def bearer_expiry(presented: str) -> int:
+                    return await expiry_sessions.access_token_expiry(channel.profile, presented)
+
             async def open_bus(bearer_now: str) -> FederatedDataBusClient:
                 bus = FederatedDataBusClient(
                     platform_url=platform_url,
-                    credential=card_credential(bearer_now),
+                    credential=await credential_for_bearer(
+                        card_credential, bearer_now, bearer_expiry, channel.profile
+                    ),
                     # The socket reconnects on its own after a transport drop,
                     # and each reconnect handshake presents the bearer valid at
                     # that moment, not the one captured here (relay_admission).
@@ -9630,6 +9652,7 @@ async def _relay(args: Any) -> Any:
                         refresh_bearer=refresh_bearer,
                         credential=card_credential,
                         profile=channel.profile,
+                        bearer_expiry=bearer_expiry,
                     ),
                     lifecycle_labels=channel_lifecycle_labels(
                         channel, replacement_epoch

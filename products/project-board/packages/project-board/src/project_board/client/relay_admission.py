@@ -240,12 +240,39 @@ async def open_with_one_refresh(
             raise
 
 
+async def credential_for_bearer(
+    credential: Callable[..., Any],
+    bearer: str,
+    bearer_expiry: Optional[Callable[[str], Awaitable[int]]],
+    profile: str,
+) -> Any:
+    """The credential for ``bearer``, saying when it lapses where ``bearer_expiry`` can tell (W1140).
+
+    An unknown time is 0: the session is then not renewed ahead, and a socket
+    whose bearer lapsed reconnects when the gateway refuses it.
+    """
+
+    if bearer_expiry is None:
+        return credential(bearer)
+    try:
+        expires = int(await bearer_expiry(bearer) or 0)
+    except Exception as exc:  # noqa: BLE001 - an unknown time only means no renewal
+        logger.warning(
+            "[relay.admission] bearer expiry unknown profile=%s error=%s: the session is not renewed ahead",
+            profile,
+            type(exc).__name__,
+        )
+        expires = 0
+    return credential(bearer, session_expires_at=expires)
+
+
 def reconnect_credential_source(
     *,
     resolve_bearer: Callable[[], Awaitable[str]],
     refresh_bearer: Optional[Callable[[], Awaitable[str]]],
-    credential: Callable[[str], Any],
+    credential: Callable[..., Any],
     profile: str,
+    bearer_expiry: Optional[Callable[[str], Awaitable[int]]] = None,
 ) -> Callable[[Any], Awaitable[Any]]:
     """The credential a reconnect handshake presents: the one valid at that moment.
 
@@ -264,9 +291,19 @@ def reconnect_credential_source(
     second refusal in the same episode presents the clock's bearer again and
     leaves the classification to the cycle. ``credential`` builds the
     credential the client presents from a bearer.
+
+    W1140: with ``bearer_expiry``, the credential also says when that bearer
+    lapses (``credential(bearer, session_expires_at=...)``), and the client
+    renews its session shortly before: the gateway refuses a socket whose
+    admitted bearer lapsed, although the Card is active. A renewal handshake
+    mints a new bearer through the card once per renewal, because the clock's
+    bearer is still the one about to lapse.
     """
 
     refreshed_for: dict[str, int] = {}
+
+    async def build(bearer: str) -> Any:
+        return await credential_for_bearer(credential, bearer, bearer_expiry, profile)
 
     async def source(attempt: Any) -> Any:
         generation = int(getattr(attempt, "connection_generation", 0) or 0)
@@ -282,7 +319,18 @@ def reconnect_credential_source(
                 profile,
                 str((previous_refusal or {}).get("code") or "") or "unnamed",
             )
-            return credential(await refresh_bearer())
-        return credential(await resolve_bearer())
+            return await build(await refresh_bearer())
+        if (
+            getattr(attempt, "renewal", False)
+            and refresh_bearer is not None
+            and refreshed_for.get("renewal") != generation
+        ):
+            refreshed_for["renewal"] = generation
+            logger.info(
+                "[relay.admission] renewing the Card session before it lapses profile=%s",
+                profile,
+            )
+            return await build(await refresh_bearer())
+        return await build(await resolve_bearer())
 
     return source
