@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import os
 import random
@@ -73,6 +74,9 @@ CALL_TIMEOUT_SECONDS = 30.0
 MAX_QUEUED_READS = 16
 PINS_KEEP = 2
 LINKED_FETCH_CONCURRENCY = 2
+# The commit a clone was last fetched at, kept in the clone so a restarted resident reads without fetching.
+RECORD_NAME = "pb-resident-fetched.json"
+_COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 _PROJECT_REF = re.compile(r"^work:project:[A-Za-z0-9_-]{1,128}$")
 _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -334,6 +338,13 @@ class ResidentClones:
     shared verified fetch (``relay_core_view._fetch_newest``: HTTPS only, origin bound to the listed repository),
     at most once a minute, and refused above :data:`CLONE_MAX_BYTES` (``core_view_clone_too_large``).
 
+    A read never fetches a clone that has been fetched before: it is answered at the newest commit fetched, which a
+    record in the clone keeps across a restart. The resident's own loop refreshes its clones in the background
+    (:meth:`sync`, at most once a minute each), so the copy stays current without a read waiting. Only a repository
+    never cloned on this machine makes its first read wait. Before this, the first read after a quiet minute waited
+    for the project's and every linked repository's fetch (9 to 15 s on the serving machine, 5 Dec 2026), and so
+    did every read queued behind it. Every refresh logs its outcome and code.
+
     Full objects, not a blobless partial clone: the viewer reads Git objects itself, and a lazy blob fetch from a
     promisor remote would need the GitHub key inside the viewer's process. The project repositories measured on
     4 Dec 2026 are at most a few hundred MB; the size cap bounds the rest.
@@ -349,7 +360,7 @@ class ResidentClones:
         self._clock = clock
         self._max_bytes = int(max_bytes)
         self._min_interval = float(min_interval)
-        self._fetched: dict[tuple[str, str], _Fetched] = {}
+        self._fetched: dict[tuple[str, str, str], _Fetched] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
     def path(self, label: str) -> Path:
@@ -357,6 +368,12 @@ class ResidentClones:
             raise relay_core_view.CoreViewError("core_view_location_invalid", "A repository label is not plain.",
                                                 step="snapshot")
         return self.root / label
+
+    def _forget(self, label: str) -> None:
+        """Drop every commit known for ``label``: its folder was removed, so no read may answer from it (#1139)."""
+
+        for key in [k for k in self._fetched if k[0] == label]:
+            self._fetched.pop(key, None)
 
     async def _ensure(self, label: str, repository: str) -> Path:
         clone = self.path(label)
@@ -368,6 +385,7 @@ class ResidentClones:
                 return clone
             # The card now lists another repository under this label: the old clone is not reused.
             await asyncio.to_thread(shutil.rmtree, clone, True)
+            self._forget(label)
         clone.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
         await relay_core_view._git(["init", "--quiet"], cwd=clone)
@@ -376,32 +394,103 @@ class ResidentClones:
 
     async def fetch(self, *, label: str, repository: str, core_path: str, project_id: str,
                     token: Callable[[], Awaitable[str]] | None) -> tuple[Path, str]:
-        """(clone, commit): the label's clone at its default branch's newest commit, fetched at most once a minute."""
+        """(clone, commit): the label's clone at the newest commit fetched; only the first fetch is waited for."""
 
         if not _REPOSITORY.fullmatch(repository or ""):
             raise relay_core_view.CoreViewError("core_view_repository_unlisted",
                                                 f"The project lists no GitHub repository for {label}.",
                                                 step="snapshot")
+        key = (label, repository.lower(), core_path)
+        cached = self._fetched.get(key) or self._recorded(key)
+        if cached is not None and (self.path(label) / ".git").is_dir():
+            return self.path(label), cached.commit
+        if cached is not None:
+            # The folder went away (the size cap, or removed from outside): read as a first fetch, never from memory.
+            self._forget(label)
+        return await self._fetch_now(key, project_id, token)
+
+    def _record_path(self, label: str) -> Path:
+        return self.path(label) / ".git" / RECORD_NAME
+
+    def _recorded(self, key: tuple[str, str, str]) -> _Fetched | None:
+        """The commit fetched before this resident started, from the clone's record (never a fetch)."""
+
+        label, repository, core_path = key
+        try:
+            record = json.loads(self._record_path(label).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(record, dict) or record.get("repository") != repository:
+            return None
+        commits = record.get("commits")
+        commit = commits.get(core_path) if isinstance(commits, dict) else None
+        if not isinstance(commit, str) or not _COMMIT_ID.fullmatch(commit) or not (self.path(label) / ".git").is_dir():
+            return None
+        # Known, but not fetched by this resident: the next sync refreshes it.
+        fetched = self._fetched[key] = _Fetched(commit=commit, at=float("-inf"))
+        return fetched
+
+    def _write_record(self, key: tuple[str, str, str], commit: str) -> None:
+        label, repository, core_path = key
+        commits = {k[2]: f.commit for k, f in self._fetched.items() if k[0] == label and k[1] == repository}
+        commits[core_path] = commit
+        path = self._record_path(label)
+        temporary = path.with_suffix(".tmp")
+        with contextlib.suppress(OSError):
+            temporary.write_text(json.dumps({"repository": repository, "commits": commits}), encoding="utf-8")
+            os.replace(temporary, path)
+
+    async def sync(self, project_id: str, token_for: TokenFor) -> None:
+        """Refresh every clone this resident has read, each at most once a minute, a few at a time.
+
+        The resident's loop runs it in the background; a failure keeps the last commit and logs its code.
+        """
+
+        due = [key for key, fetched in list(self._fetched.items()) if self._clock() - fetched.at >= self._min_interval]
+        gate = asyncio.Semaphore(LINKED_FETCH_CONCURRENCY)
+
+        async def one(key: tuple[str, str, str]) -> None:
+            label = key[0]
+            async with gate:
+                try:
+                    _clone, commit = await self._fetch_now(key, project_id, token_for(key[1]))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - reads keep the last commit; the next sync retries
+                    LOGGER.warning("Problem Board resident outcome=failed code=%s step=refresh label=%s",
+                                   getattr(exc, "code", "") or type(exc).__name__, label)
+                    return
+            LOGGER.info("Problem Board resident outcome=refreshed code=- step=refresh label=%s commit=%s",
+                        label, commit[:12])
+
+        await asyncio.gather(*(one(key) for key in due))
+
+    async def _fetch_now(self, key: tuple[str, str, str], project_id: str,
+                         token: Callable[[], Awaitable[str]] | None) -> tuple[Path, str]:
+        label, repository, core_path = key
         lock = self._locks.setdefault(label, asyncio.Lock())
         async with lock:
-            clone = await self._ensure(label, repository.lower())
-            key = (label, core_path)
+            clone = await self._ensure(label, repository)
             cached = self._fetched.get(key)
             if cached is not None and self._clock() - cached.at < self._min_interval:
                 return clone, cached.commit
             if not await asyncio.to_thread(_has_commits, clone):
-                await self._refuse_before_first_fetch(label, repository.lower(), clone, token)
+                await self._refuse_before_first_fetch(label, repository, clone, token)
             commit, _branch = await relay_core_view._fetch_newest(
                 clone=clone, core_path=core_path, state_root=self.root.parent, project_id=project_id,
-                token=token, expected_repository=repository.lower())
+                token=token, expected_repository=repository)
             size = await asyncio.to_thread(_tree_bytes, clone)
             if size > self._max_bytes:
                 await asyncio.to_thread(shutil.rmtree, clone, True)
-                self._fetched.pop(key, None)
+                self._forget(label)
                 raise relay_core_view.CoreViewError(
                     "core_view_clone_too_large",
                     f"The {label} repository is larger than this machine serves (2 GiB).", step="snapshot")
+            # One folder per label: a commit fetched for another repository under this label no longer describes it.
+            for other in [k for k in self._fetched if k[0] == label and k[1] != repository]:
+                self._fetched.pop(other, None)
             self._fetched[key] = _Fetched(commit=commit, at=self._clock())
+            await asyncio.to_thread(self._write_record, key, commit)
             return clone, commit
 
     async def _refuse_before_first_fetch(self, label: str, repository: str, clone: Path,
@@ -416,12 +505,14 @@ class ResidentClones:
                 expected = await asyncio.to_thread(self._measure, repository, key)
         if expected is not None and expected > self._max_bytes:
             await asyncio.to_thread(shutil.rmtree, clone, True)
+            self._forget(label)
             raise relay_core_view.CoreViewError(
                 "core_view_clone_too_large",
                 f"The {label} repository is larger than this machine serves (2 GiB).", step="snapshot")
         need = expected if expected is not None else self._max_bytes
         if await asyncio.to_thread(self._free_bytes, self.root) < need:
             await asyncio.to_thread(shutil.rmtree, clone, True)
+            self._forget(label)
             raise relay_core_view.CoreViewError(
                 "core_view_disk_low",
                 f"This machine has too little free disk to hold the {label} repository.", step="snapshot")
@@ -494,6 +585,7 @@ class ResidentServer:
     _slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_READS))
     _clones: ResidentClones | None = None
     _woken: asyncio.Event = field(default_factory=asyncio.Event)
+    _sync: asyncio.Task[None] | None = None
 
     def __post_init__(self) -> None:
         if not _PROJECT_REF.fullmatch(self.project_ref):
@@ -554,6 +646,7 @@ class ResidentServer:
             try:
                 lease = await self.register()
                 self.mismatches = 0
+                self.sync_soon()
                 if self.standby:
                     self.standby = False
                     LOGGER.info("Problem Board resident outcome=serving code=- step=register project=%s relay=%s "
@@ -561,6 +654,8 @@ class ResidentServer:
                 delay = lease.renew_after_seconds
             except asyncio.CancelledError:
                 if _cancelled_from_outside():
+                    if self._sync is not None:
+                        self._sync.cancel()
                     raise
                 # A cancellation nobody asked of this task (a transport's own cancel scope leaking out of a call)
                 # would end the loop with no log line and no lease; it is a failed registration like any other.
@@ -596,6 +691,17 @@ class ResidentServer:
                                type(exc).__name__)
                 delay = RETRY_SECONDS
             await self._pause(delay + random.uniform(0.0, 1.0))
+
+    def sync_soon(self) -> None:
+        """Refresh the clones in the background (each at most once a minute); never more than one sync at a time.
+
+        The operator (5 Dec 2026): "this can be done periodically on the host which serves PM Cener now". A read never
+        waits for it.
+        """
+
+        if self._clones is None or (self._sync is not None and not self._sync.done()):
+            return
+        self._sync = asyncio.ensure_future(self._clones.sync(self.project_id, self.token_for))
 
     def wake(self) -> None:
         """Register now (W1082): a project admin just approved this machine in the Project dialog, so the board's

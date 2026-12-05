@@ -164,7 +164,8 @@ test('an exact Control Card reuses the Card editor without joining the agent-car
   assert.match(panel, /projectPersonControl: projectPersonControl \|\| undefined/)
   // The badge names the kind: an operator Card or a Control Card (controlCardKind.ts).
   assert.match(panel, /if \(item\.source === 'control'\) return controlCardLabel\(item\)/)
-  assert.match(panel, /item\.source === 'control' \? 'credentialless'/)
+  // W1150 part 2: 'credentialless' left the face for the card's Details (cardFace.ts).
+  assert.match(source('src/features/delegatedAccess/cardFace.ts'), /\{ label: 'credential', value: 'credentialless' \}/)
   assert.match(panel, /aria-label="Control Card composition"/)
   assert.match(panel, /<Field label="Combines with linked cards" wide>/)
   assert.match(panel, /<CopyButton value=\{record\.issuer_ref\} label="Copy issuer reference" \/>/)

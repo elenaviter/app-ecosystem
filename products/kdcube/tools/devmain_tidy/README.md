@@ -21,7 +21,8 @@ compares the records and names what grew most. Removal comes in phase 2, by rule
 A person's own checkouts and documents are not listed, so they are never read. A folder that cannot be measured or
 listed in time is recorded as unknown, never as zero, and the record is still written. In `report` a folder that
 appeared counts its whole size (`new`), one that disappeared its loss (`gone`), and an unknown one is listed apart and
-never counted. Every outcome is logged on stderr as
+never counted. A folder that could not be listed makes every folder under it unknown in that comparison, never `gone`
+or `new`. Every outcome is logged on stderr as
 `devmain_tidy.<step> outcome=<code>`, with paths only, never contents.
 
 ## Use

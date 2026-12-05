@@ -80,7 +80,7 @@ test('a card\'s ids and addresses sit in one closed Details, not on its face', (
   }
   const details = panel.slice(panel.indexOf('function CardDetails('), panel.indexOf('function CountFold('))
   assert.match(details, /<details className="card-id-details">\s*<summary>Details<\/summary>/)
-  assert.match(details, /if \(!shownIds\.length && !shownDoors\.length\) return null;/)
+  assert.match(details, /if \(!shownIds\.length && !shownDoors\.length && !shownFacts\.length\) return null;/)
 })
 
 test('the detailed view decides Edit through detailedCardOffersEdit, for the linked Card too', () => {
@@ -94,9 +94,9 @@ test('the detailed view decides Edit through detailedCardOffersEdit, for the lin
   assert.match(panel, /cardReadOnlyReason\(item, focusedViewer\) \? null : \(\s*<button className="btn" type="button" disabled=\{busy\} onClick=\{\(\) => \{ void beginEdit\(item\); \}\}>/)
 })
 
-test('a plain open (no tab, no keys) ends a card focus an earlier link left, without changing the tab', () => {
+test('a plain open (no tab, no keys but the project names) ends a card focus an earlier link left, without changing the tab', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
-  const plain = app.slice(app.indexOf("} else if (!tab && !Object.keys(params).length) {"), app.indexOf('if (tab) changeTab(tab);'))
+  const plain = app.slice(app.indexOf("} else if (!tab && !Object.keys(params).some((key) => key !== 'project_names')) {"), app.indexOf('if (tab) changeTab(tab);'))
   assert.ok(plain.length > 0, 'the plain-open branch exists')
   assert.match(plain, /FOCUS_PARAM_KEYS\.forEach\(\(key\) => url\.searchParams\.delete\(key\)\);/)
   assert.match(plain, /if \(delegatedAccessOpenParamsRef\.current !== null \|\| focusInAddress\) \{\s+setDelegatedAccessOpenParams\(null\);\s+setDelegatedAccessSummonNonce\(Date\.now\(\)\);/)

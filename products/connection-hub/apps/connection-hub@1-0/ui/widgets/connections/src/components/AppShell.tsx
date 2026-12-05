@@ -95,11 +95,13 @@ export function AppShell({
             </span>
           ) : null}
           {userId ? (
-            <span className="whose-list" title="Your platform user id: the owner of everything on every tab, and what a script names as the grantor.">
+            // W1150 part 2: the platform user id is for scripts, not the face; it waits in Details.
+            <details className="whose-list whose-list-details" title="Your platform user id: the owner of everything on every tab, and what a script names as the grantor.">
+              <summary>Details</summary>
               <span className="whose-list-label">your user id</span>
               <code className="whose-list-id">{userId}</code>
               <CopyButton value={userId} label="Copy your user id" />
-            </span>
+            </details>
           ) : null}
           <button className="btn btn-ghost" onClick={onRefresh} disabled={refreshing}>
             {refreshing ? 'Refreshing…' : '↻ Refresh'}
@@ -124,7 +126,7 @@ export function AppShell({
           className={`tab ${activeTab === 'providerConnections' ? 'active' : ''}`}
           onClick={() => onTabChange('providerConnections')}
         >
-          Provider connections
+          Providers
         </button>
         <button
           type="button"

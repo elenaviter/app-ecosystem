@@ -217,7 +217,13 @@ The resident does five things:
   state's `core-view/residents/<project>/clones/<label>`, never an agent's
   working tree. Each clone is fetched over HTTPS with the resident Card's
   GitHub key, at most once a minute, and refused above 2 GiB
-  (`core_view_clone_too_large`). Before a clone's first fetch the resident
+  (`core_view_clone_too_large`). A read never fetches a clone fetched
+  before. It is answered at the newest commit fetched, which a record in
+  the clone keeps across a restart. The resident's own loop refreshes its
+  clones in the background, each at most once a minute, two at a time. Only
+  a repository never cloned on the machine makes its first read wait. Each
+  refresh logs `step=refresh` with `outcome=refreshed`, or `outcome=failed`
+  and its code; after a failure, reads keep the last commit. Before a clone's first fetch the resident
   reads the repository's size from GitHub with the same key and checks free
   disk, so an oversized repository (`core_view_clone_too_large`) or a disk
   that cannot hold it (`core_view_disk_low`) is refused before anything is
