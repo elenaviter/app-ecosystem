@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import stat
 
 import pytest
 
@@ -43,12 +45,19 @@ def test_read_line_derives_the_public_base_from_the_board_endpoint():
 @pytest.mark.parametrize("endpoint", [
     "", "board.example.test", "ftp://board.example.test/api/integrations/bundles/t/p/b/public/mcp/problem_board",
     BASE, BASE + "/mcp/other_widget", ENDPOINT + "?x=1", ENDPOINT.replace("/public/", "/private/"),
+    ENDPOINT.replace("https://", "http://"),   # the join id would travel in clear
 ])
 def test_a_malformed_endpoint_is_refused_before_any_call(endpoint):
     with pytest.raises(DomainError) as refused:
         connect.read_line(endpoint, JOIN)
     assert refused.value.code == "work_connect_endpoint_invalid"
     assert "Copy the whole line" in str(refused.value)
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "localhost:5173"])
+def test_plain_http_is_accepted_only_for_this_machine(host):
+    line = connect.read_line(ENDPOINT.replace("https://board.example.test", f"http://{host}"), JOIN)
+    assert line.public_base.startswith(f"http://{host}/")
 
 
 def test_a_malformed_join_id_is_refused():
@@ -148,17 +157,22 @@ def test_the_report_goes_to_the_public_operation_and_a_refusal_keeps_its_code():
 class FakeMachine:
     """Records what the worker step runs; the board refuses complete until the relay 'attaches'."""
 
-    def __init__(self, *, targets=(), session=True, relay_installed=True, attach_after=0, complete_error=None):
+    def __init__(self, *, targets=(), session=True, relay_installed=True, relay_running=True, attach_after=0,
+                 complete_error=None, workspaces=None):
         self.ran, self.slept, self.completes = [], [], []
         self._targets, self._session, self._installed = list(targets), session, relay_installed
+        self._running, self.workspaces, self.root_at_setup = relay_running, workspaces, None
         self._attach_after, self._complete_error = attach_after, complete_error
 
     def pb(self, *args):
         self.ran.append(args)
         if args[0] == "setup":
+            # the real `pb setup` refuses an approved root that does not exist (work_allowed_root_missing)
+            root = dict(zip(args[1::2], args[2::2]))["--allow-root"]
+            self.root_at_setup = (root, os.path.isdir(root))
             return {"config": "/cfg/new/relay.json"}
         if args[:2] == ("relay-service", "status"):
-            return {"installed": self._installed}
+            return {"installed": self._installed, "running": self._installed and self._running}
         return {}
 
     def session(self):
@@ -189,7 +203,8 @@ class FakeMachine:
     def machine(self):
         return connect.Machine(pb=self.pb, targets=lambda: self._targets, channel_profile=lambda _c: "prof-1",
                                authorize=self.authorize, complete=self.complete, session=self.session,
-                               hostname=lambda: "Mint Box", sleep=self.sleep)
+                               hostname=lambda: "Mint Box", sleep=self.sleep,
+                               workspaces=str(self.workspaces or connect.WORKSPACES))
 
 
 WORKER_INFO = {"ok": True, "state": "open", "kind": "worker", "project_ref": PROJECT}
@@ -221,14 +236,27 @@ def test_worker_reuses_the_machines_setup_and_joins_after_the_relay_attaches():
     assert all(JOIN not in line and "work_" not in line for line in said)
 
 
-def test_worker_on_a_new_machine_sets_up_and_installs_the_relay():
-    fake = FakeMachine(relay_installed=False)
+def test_worker_on_a_new_machine_makes_the_workspaces_folder_sets_up_and_installs_the_relay(tmp_path):
+    root = tmp_path / "home" / ".kdcube" / "pb" / "workspaces"
+    fake = FakeMachine(relay_installed=False, workspaces=root)
     run_worker(fake)
     setup = fake.ran[0]
     assert setup[:3] == ("setup", "--endpoint", ENDPOINT)
     assert dict(zip(setup[3::2], setup[4::2])) == {"--target-id": "board-example-test", "--host-id": "mint-box",
-                                                   "--host-label": "Mint Box", "--allow-root": connect.WORKSPACES}
+                                                   "--host-label": "Mint Box", "--allow-root": str(root)}
+    assert fake.root_at_setup == (str(root), True)          # made before setup, which refuses a missing root
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
     assert ("relay-service", "install", "--config", "/cfg/new/relay.json") in fake.ran
+
+
+def test_an_installed_but_stopped_relay_is_started_and_a_running_one_left_alone():
+    stopped = FakeMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/c"}], relay_running=False)
+    run_worker(stopped)
+    assert ("relay-service", "start", "--config", "/c") in stopped.ran
+    assert not any(args[:2] == ("relay-service", "install") for args in stopped.ran)
+    running = FakeMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/c"}])
+    run_worker(running)
+    assert [args[:2] for args in running.ran if args[0] == "relay-service"] == [("relay-service", "status")]
 
 
 def test_worker_without_an_agent_session_stops_before_anything_runs():
@@ -278,7 +306,8 @@ def test_resident_takes_the_machines_card_and_completes_without_an_attach_wait()
     assert "before_complete" not in seen and fake.slept == []
     assert fake.completes == [("/cfg/old/relay.json", f"resident-{PROJECT}", PROJECT,
                                {"join_id": JOIN, "host_id": "mint-box"})]
-    assert fake.ran == []   # no listen, no relay step: a resident is the machine itself
+    # no listen (a resident is the machine itself), but its Card is served by the relay: it must run
+    assert fake.ran == [("relay-service", "status", "--config", "/cfg/old/relay.json")]
     assert result["kind"] == "resident" and said[-1] == "Approved. This machine is connected."
 
 
