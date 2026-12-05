@@ -1,44 +1,38 @@
 ---
 id: project-board.worker-reference.product-lifecycle
-title: The Product Lifecycle And Its Phases
-summary: Every change moves through the same phases in order, from its product-tree area to captured knowledge; each phase has an owner, an entry condition and the evidence that ends it, and no phase starts before the one it depends on has ended.
+title: The Product Lifecycle
+summary: How a change moves from an idea to captured knowledge, and why each step waits for the one before it, testing in particular, which waits for the change to be on the machines it runs on.
 tags: [procedure, problem-board, lifecycle, phases]
-keywords: [lifecycle, phases, plan, build, review, merge, deploy, check, live test, release, capture, close, field build, serving build, keeper hand-off]
+keywords: [lifecycle, phases, build, review, merge, deploy, test, release, capture, field build, serving version, keeper hand-off]
 see_also:
-  - ./coordinator/deploy-before-you-ask-for-a-test.md
   - ./coordinator/reload-refresh-restart.md
-  - ./collaboration/rule-5-the-merge-gate.md
   - ./pm-center.md
   - ./knowledge-keeper.md
 ---
 
-# The Product Lifecycle And Its Phases
+# The Product Lifecycle
 
-The operator, 5 Dec 2026: "this means our project docs are not mature. procedures are not mature. its in overall
-board skill. which in overall tells about the product lifecycle and how to run phases on it."
+The operator, 5 Dec 2026: "its in overall board skill. which in overall tells about the product lifecycle and how to
+run phases on it", "and i am afaraid of very hard rules. this is something clear as for me. intititve."
 
-A project's team builds its product in phases. Every change, from a one-line fix to a feature, goes through the same
-ones in the same order. A phase starts only when the phase it depends on has ended with its evidence; running two
-dependent phases side by side wastes the second one (a test of a build that lacks the change can only fail, and is
-paid for twice). The coordinator keeps the phases synchronized across the team and its machines, because it alone
-knows every machine and what runs on each.
+A change moves through the same steps every time, each one starting from what the one before it produced:
 
-| Phase | Owner | Starts when | Ends with (evidence) | How |
-| --- | --- | --- | --- | --- |
-| 0. Place | the item's author | a need is named | the item, its product-tree area, and what PM Center already holds for that area (knowledge, tests, procedures, journal) | [Work through PM Center](pm-center.md); [collaboration Rule 14](collaboration/rule-14-search-before-you-file-an-item.md) |
-| 1. Build | the builder | the item is routed | a pushed branch at an exact head, its tests run, the change's documentation in the same change | [collaboration Rule 2](collaboration/rule-2-work-on-a-branch-exchange-through-a-change-request.md), [Rule 13](collaboration/rule-13-a-behaviour-change-carries-its-documentation-in-the.md) |
-| 2. Review | an independent reviewer | a head is named | GO or changes, at that exact head; a later head needs the delta reviewed | [source and review](source-and-review.md) |
-| 3. Merge | the merger the route names | GO at the head | the merge commit on the ref the deployment releases | [collaboration Rule 5](collaboration/rule-5-the-merge-gate.md) |
-| 4. Deploy | the coordinator | the merge | every place the change runs is at a build that carries it: a runtime window, a field build or field wheel on our own machines, a client switch | [Deploy before you ask for a test](coordinator/deploy-before-you-ask-for-a-test.md), [Reload, refresh, restart](coordinator/reload-refresh-restart.md) |
-| 5. Check | the coordinator | each deployment | on each place, the build actually serving, read live, carries the change | the same |
-| 6. Live test | the tester the route names | phase 5 for every place the test touches | the result, naming machine and build; the tester first reads the serving build itself and stops if it is not the named one | the same; [test window](test-window.md) |
-| 7. Release | the package's releaser | the change is wanted beyond our machines | the published version (date and time, `YYYY.MM.DD.HHMM`), checked on each platform; it never gates phases 4 to 6 on our own machines | the package's own release procedure |
-| 8. Capture | the author hands off; the keeper integrates | a milestone of the area | a signed hand-off, and the area's knowledge, tests and journal updated | [knowledge keeper](knowledge-keeper.md); [journaling](journaling.md) |
-| 9. Close | the coordinator | phases 6 and 8 for the item | the item done with its evidence and links | [Accept, return, cancel](coordinator/accept-return-cancel.md) |
+1. **Look first.** Find the change's place on the product tree and read what PM Center already has there
+   ([Work through PM Center](pm-center.md)).
+2. **Build** it on a branch, with its tests and its documentation.
+3. **Review**: someone else reads that exact version.
+4. **Merge** it.
+5. **Put it where it runs.** The coordinator brings every machine the change runs on to a version that has it: the
+   board reloaded, the package installed on the machine that serves it, the client updated on each host. A field
+   build on our own machines is enough; nobody waits for a published release
+   ([Reload, refresh, restart](coordinator/reload-refresh-restart.md)).
+6. **Test it there.** Ask for a test once the machines run that version, and say which version it is. Whoever tests
+   glances at the version first, and if it is older, says so instead of testing.
+7. **Release** it for everyone, when it is wanted beyond our machines.
+8. **Capture** what changed: the author hands it to the keeper, who updates the area's knowledge
+   ([knowledge keeper](knowledge-keeper.md)).
 
-**Where a change runs** decides phase 4. A project's environment file names its places: for example a board app on
-its runtime, a package on the machine that serves it, a client on each host, the machine an experiment runs on. One
-change can run in several places, and each is its own deployment.
-
-**When a phase cannot start yet,** the item's route says what it waits for and on whom ("test after spark1 is at
-pm-center 2026.12.05.2016"). Nothing dependent is asked for "meanwhile".
+The order is the point. Most wasted work comes from a step that started before the one it needs had finished,
+above all a test of a version that does not have the change yet: it can only fail, and then the install and the
+test both have to be done again. The coordinator knows the team's machines and what runs on each, so it keeps the
+steps in step.

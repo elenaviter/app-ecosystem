@@ -26,7 +26,7 @@ revision (W449).
 | decide on a submission | [Accept, return, cancel](coordinator/accept-return-cancel.md) |
 | merge or ship a batch | [Merge](coordinator/accept-return-cancel.md#merge) |
 | run a reload, refresh or client switch | [Reload, refresh, restart](coordinator/reload-refresh-restart.md) |
-| ask anyone for a live test or check | [Deploy before you ask for a test](coordinator/deploy-before-you-ask-for-a-test.md) |
+| ask anyone for a live test or check | [The product lifecycle](product-lifecycle.md), step 5 then step 6 |
 | restart a machine | [A machine restart freezes every agent on it](runtime-actions.md#a-machine-restart-freezes-every-agent-on-it) |
 | handle a failing channel, relay or delivery | [What the coordinator is for](coordinator/what-the-coordinator-is-for.md), its "Communication comes first" block |
 | take stock of the team (a relevant wake, or the cadence while a batch is active) | [Reconcile the work, not the inbox](coordinator/reconcile-the-work-not-the-inbox.md) |
@@ -66,6 +66,5 @@ This reference is split into modules (W563): read the module whose act you are d
 | [Hand the coordinator role over](coordinator/hand-the-coordinator-role-over-and-take-it-back.md) | The role is held by one agent at a time, the holder. |
 | [Route](coordinator/route.md) | 0. Read the candidates' info lines before routing: the `info_text` of each member in `pb worker context`, the first line on each card. |
 | [Put what a worker must read where that worker can read it](coordinator/put-what-a-worker-must-read-where-that-worker-can-read-it.md) | A route that points at something the assigned worker cannot open is not a route. |
-| [Deploy before you ask for a test](coordinator/deploy-before-you-ask-for-a-test.md) | A live test follows the deployment of the change to every place it runs, checked there; the request names machine and build, and the tester checks first. |
 | [Reload, refresh, restart](coordinator/reload-refresh-restart.md) | Every activation is addressed to a commit: a runtime action releases the commit its ref names, and a client switch is `pb source use-code --expect`. |
 | [Research Is Coordinated Progressively](coordinator/research-is-coordinated-progressively.md) | The coordinator names one researcher for a question and tells the other workers who owns it; others continue their assigned work. |
