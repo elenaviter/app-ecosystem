@@ -223,7 +223,11 @@ The resident does five things:
   clones in the background, each at most once a minute, two at a time. Only
   a repository never cloned on the machine makes its first read wait. Each
   refresh logs `step=refresh` with `outcome=refreshed`, or `outcome=failed`
-  and its code; after a failure, reads keep the last commit. Before a clone's first fetch the resident
+  and its code; after a failure, reads keep the last commit. After each
+  refresh, and once after registration, the resident reads once itself at a
+  commit no read has used yet (`step=warm`, `outcome=warmed` with `took_ms`,
+  or `outcome=failed` and its code), so a person's first read there doesn't
+  wait for the viewer to build that commit's snapshot. Before a clone's first fetch the resident
   reads the repository's size from GitHub with the same key and checks free
   disk, so an oversized repository (`core_view_clone_too_large`) or a disk
   that cannot hold it (`core_view_disk_low`) is refused before anything is

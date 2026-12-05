@@ -26,6 +26,7 @@ import random
 import re
 import shutil
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Awaitable, Callable, Mapping
@@ -593,6 +594,7 @@ class ResidentServer:
     _woken: asyncio.Event = field(default_factory=asyncio.Event)
     _sync: asyncio.Task[None] | None = None
     _folder_requests: int = 0
+    _warmed: str = ""
 
     def __post_init__(self) -> None:
         if not _PROJECT_REF.fullmatch(self.project_ref):
@@ -708,7 +710,43 @@ class ResidentServer:
 
         if self._clones is None or (self._sync is not None and not self._sync.done()):
             return
-        self._sync = asyncio.ensure_future(self._clones.sync(self.project_id, self.token_for))
+        self._sync = asyncio.ensure_future(self._sync_and_warm())
+
+    async def _sync_and_warm(self) -> None:
+        await self._clones.sync(self.project_id, self.token_for)
+        await self.warm()
+
+    async def warm(self) -> None:
+        """Read once at a commit no read has used yet, so no person waits for the viewer's first start there.
+
+        The first read at a new commit builds that commit's snapshot (13 s on 5 Dec 2026, a Lab P1); the reads after
+        it reuse it. The resident's loop does it here, in the background, after each sync and after registration.
+        A failure is logged with its code and the next pass tries again; a person's read never waits for it.
+        """
+
+        if self.lease is None:
+            return
+        started = time.monotonic()
+        commit = ""
+        try:
+            source = await self.source()
+            commit = source.source_commit
+            if not commit or commit == self._warmed:
+                return
+            request = relay_core_view.CoreViewRequest(request_id=f"warm-{uuid.uuid4().hex[:12]}",
+                                                      tool="viewer_bootstrap", input={})
+            await relay_core_view.answer_read(request, source, relay_core_view.package_paths(),
+                                              state_root=self.state_root)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a person's read still works, only slower; the next pass retries
+            LOGGER.warning("Problem Board resident outcome=failed code=%s step=warm project=%s relay=%s commit=%s",
+                           getattr(exc, "code", "") or type(exc).__name__, self.project_ref, self.relay_label,
+                           commit[:12] or "-")
+            return
+        self._warmed = commit
+        LOGGER.info("Problem Board resident outcome=warmed code=- step=warm project=%s relay=%s commit=%s took_ms=%d",
+                    self.project_ref, self.relay_label, commit[:12], int((time.monotonic() - started) * 1000))
 
     def wake(self) -> None:
         """Register now (W1082): a project admin just approved this machine in the Project dialog, so the board's
