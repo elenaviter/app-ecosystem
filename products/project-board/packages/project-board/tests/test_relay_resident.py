@@ -554,6 +554,80 @@ def test_a_read_is_answered_from_the_residents_own_clones(tmp_path, remotes, pac
     assert structured["tests_visible"] is True
 
 
+def _local(clone, key):
+    out = subprocess.run(["git", "config", "--local", "--get", key], cwd=clone, capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def test_each_clone_gets_the_residents_commit_identity_so_a_run_can_commit(tmp_path, remotes, package, caplog):
+    # Dry run 2 (5 Dec 2026): the viewer's commit in the results clone failed with "Author identity unknown".
+    board = Board()
+    email = "1+bot@users.noreply.github.com"
+    server = _server(tmp_path, board, identity_for=lambda repository: ("machine resident", email))
+    asyncio.run(server.register())
+    with caplog.at_level(logging.INFO, logger=rr.LOGGER.name):
+        assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    clones = tmp_path / "state" / PROJECT_ID / "clones"
+    for label in ("core", "linked"):
+        assert (_local(clones / label, "user.name"), _local(clones / label, "user.email")) == \
+            ("machine resident", email)
+    assert "outcome=set code=- step=identity label=core" in caplog.text
+    assert email not in caplog.text   # codes and labels in the log, never the email
+
+
+def test_a_clone_without_a_known_identity_still_serves_and_says_so(tmp_path, remotes, package, caplog):
+    board = Board()
+    server = _server(tmp_path, board, identity_for=lambda repository: ("machine resident", ""))
+    asyncio.run(server.register())
+    with caplog.at_level(logging.INFO, logger=rr.LOGGER.name):
+        assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    assert _local(tmp_path / "state" / PROJECT_ID / "clones" / "core", "user.email") == ""
+    assert "code=resident_commit_identity_unknown step=identity label=core" in caplog.text
+
+
+def test_a_re_created_clone_gets_its_identity_again(tmp_path, remotes, package):
+    # Review of #1157: _forget drops the label's identity record too, so a fresh clone is not left without one.
+    email = "1+bot@users.noreply.github.com"
+    server = _server(tmp_path, Board(), identity_for=lambda repository: ("machine resident", email))
+    asyncio.run(server.register())
+    assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    core = tmp_path / "state" / PROJECT_ID / "clones" / "core"
+    shutil.rmtree(core)   # as the size cap or a removal from outside does
+    server._clones._forget("core")
+    assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    assert (core / ".git").is_dir() and _local(core, "user.email") == email
+
+
+def test_a_local_results_home_is_made_once_with_the_identity(tmp_path, remotes, package, caplog):
+    # The project names its results home as a label no card repository has (the Lab's lab-results): the serving
+    # machine keeps it in a local git folder of its own, never fetched, and it gets the identity too.
+    _commit(remotes["core"].seed, {"pm/data/project.yaml": "name: qs\nviewer:\n  tests_visible: true\n"
+                                   "experiments:\n  results:\n    repository: lab-results\n    path: qs\n"}, "results")
+    email = "1+bot@users.noreply.github.com"
+    board = Board()
+    server = _server(tmp_path, board, identity_for=lambda repository: ("machine resident", email))
+    asyncio.run(server.register())
+    with caplog.at_level(logging.INFO, logger=rr.LOGGER.name):
+        assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+        assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    home = tmp_path / "state" / PROJECT_ID / "results" / "lab-results"
+    assert (home / ".git").is_dir()
+    assert _local(home, "remote.origin.url") == ""   # local only: no remote, never fetched
+    assert (_local(home, "user.name"), _local(home, "user.email")) == ("machine resident", email)
+    assert caplog.text.count("outcome=created code=- step=results") == 1
+    structured = board.calls[-1][1]["answer"]["structuredContent"]
+    assert structured["repositories"]["lab-results"] == str(home.resolve())   # handed to the viewer by its label
+    assert email not in caplog.text
+
+
+def test_a_results_label_a_card_repository_has_is_its_clone_not_a_local_folder():
+    settings = {"experiments": {"results": {"repository": "linked", "path": "qs"}}}
+    assert rr._local_results_label(settings, {"core", "linked"}) == ""
+    assert rr._local_results_label(settings, {"core"}) == "linked"
+    assert rr._local_results_label({"experiments": {"results": {"repository": "../x"}}}, set()) == ""
+    assert rr._local_results_label({}, set()) == ""
+
+
 def test_a_newer_card_revision_renews_before_reading(tmp_path, remotes, package):
     board = Board([_answer(revision=3), _answer(revision=4, token="t2")])
     server = _server(tmp_path, board)
@@ -753,6 +827,50 @@ def test_logs_carry_codes_never_inputs_or_answers(tmp_path, remotes, package, ca
 
 
 # --- the supervisor's part --------------------------------------------------------------------------------------
+
+def test_runner_names_the_clones_identity_from_the_key_the_card_issues(tmp_path, remotes, package):
+    config = tmp_path / "relay.json"
+    config.write_text("{}", encoding="utf-8")
+    rr.set_resident(config, project_ref=PROJECT_REF, profile="problem-board-resident-aaaa")
+    board = Board()
+    hooks: dict[str, Any] = {}
+    email = "2+bot@users.noreply.github.com"
+
+    class Client:
+        async def github_key(self, project_ref, repository):
+            assert project_ref == PROJECT_REF
+            return SimpleNamespace(token="", commit_email=email)   # the test remotes need no key
+
+        def set_event_hook(self, key, hook):
+            if hook is not None:
+                hooks[key] = hook
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        yield Client()
+
+    async def direct(host, channel, action, project_ref, payload):
+        return await board(action, payload)
+
+    async def scenario():
+        runner = rr.ResidentRunner(connector=connector, direct=direct, sleep=lambda _d: asyncio.sleep(0))
+        runner.reconcile(SimpleNamespace(host_id=HOST, host_label="Workshop", allowed_roots=()), config,
+                         tmp_path / "state")
+        for _ in range(200):
+            if hooks:
+                break
+            await asyncio.sleep(0.01)
+        assert hooks[f"{rr.INPUT_HOOK_PREFIX}{PROJECT_REF}"](_push()) is True
+        for _ in range(500):
+            if any(action == cv.PUBLISH_ACTION for action, _ in board.calls):
+                break
+            await asyncio.sleep(0.01)
+        await runner.aclose()
+
+    asyncio.run(scenario())
+    core = tmp_path / "state" / PROJECT_ID / "clones" / "core"
+    assert (_local(core, "user.name"), _local(core, "user.email")) == ("Workshop resident", email)
+
 
 def test_runner_serves_with_zero_agent_sessions_and_after_a_restart(tmp_path, remotes, package):
     """The added v3 proof, in process: a resident with no worker registers, serves a pushed read, and after its
