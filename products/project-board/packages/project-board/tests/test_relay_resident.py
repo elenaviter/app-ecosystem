@@ -1,4 +1,4 @@
-"""W1082 serving design v3: the resident answers Project Core console reads with no agent session.
+"""W1082 serving design v3: the resident answers PM Center console reads with no agent session.
 
 The board is a fake ``call``; the viewer is the fake MCP server and ``pm_center`` the stub package from the
 core-view tests. github.com is played by a local bare repository through a global ``url.insteadOf`` (a file

@@ -142,7 +142,7 @@ FILE_VIEW_KIND = "project.file.read"
 FILE_VIEW_MAX_BYTES = 256 * 1024
 DEFAULT_CONTROL_KINDS = (
     "assign",
-    # W1068: one Project Core console read (relay_core_view).
+    # W1068: one PM Center console read (relay_core_view).
     "core.view",
     "journal.catalog",
     "journal.read",
@@ -1624,7 +1624,7 @@ class ProblemBoardHostRelayAdapter:
             set_event_hook("problem-board.controls:direct", self._on_direct_push_event)
         elif callable(set_event_hook) and config.project_id:
             set_event_hook(f"problem-board.controls:{config.project_id}", self._on_push_event)
-            # W1068: a Project Core console read's input arrives on the live channel only, never in its control.
+            # W1068: a PM Center console read's input arrives on the live channel only, never in its control.
             set_event_hook(f"{relay_core_view.INPUT_HOOK_PREFIX}work:project:{config.project_id}",
                            self._on_core_view_input)
         # Files cross the network by signed HTTP links, never inside a
@@ -2340,7 +2340,7 @@ class ProblemBoardHostRelayAdapter:
         # W370: a project-file view is a read-only view of a file the board
         # lists, like a journal view, so a host that allows journal views
         # allows it without editing its stored policy.
-        # W1068: a Project Core console read is read-only too, and is allowed the same way.
+        # W1068: a PM Center console read is read-only too, and is allowed the same way.
         allowed = kind in self.config.allowed_control_kinds or (
             kind in {FILE_VIEW_KIND, relay_core_view.CORE_VIEW_KIND}
             and "journal.read" in self.config.allowed_control_kinds
@@ -2758,7 +2758,7 @@ class ProblemBoardHostRelayAdapter:
         capabilities.add("file-view")
         if self._extra_capabilities is not None:
             capabilities.update(str(item) for item in self._extra_capabilities() if str(item))
-        # W1068: this relay serves the Project Core console when the package is installed here and one attended
+        # W1068: this relay serves the PM Center console when the package is installed here and one attended
         # project's Core is on this machine.
         if await asyncio.to_thread(self._serves_core_view):
             capabilities.add(relay_core_view.CORE_VIEW_CAPABILITY)
@@ -3643,7 +3643,7 @@ class ProblemBoardHostRelayAdapter:
             item["attachment_local_paths"] = local_paths
             item["attachment_local_files"] = local_files
 
-    # --- W1068: Project Core console reads ------------------------------------------------------------------------
+    # --- W1068: PM Center console reads ------------------------------------------------------------------------
 
     def _core_view_per_project(self, project_ref: str) -> bool:
         """Whether ``project_ref``'s clones are in ``<workspace>/<project id>/`` (``uses_project_folder``, W1060)."""
@@ -3656,7 +3656,7 @@ class ProblemBoardHostRelayAdapter:
         )
 
     def _serves_core_view(self) -> bool:
-        """The ``core-view`` capability: Project Core installed here and one attended project's Core readable here."""
+        """The ``core-view`` capability: PM Center installed here and one attended project's PM Center readable here."""
 
         if not relay_core_view.package_available():
             return False
@@ -3733,7 +3733,7 @@ class ProblemBoardHostRelayAdapter:
         if state != "present":
             raise relay_core_view.CoreViewError(
                 "core_view_core_unavailable",
-                f"This machine cannot read the project's Project Core (its location here is {state}); run "
+                f"This machine cannot read the project's PM Center (its location here is {state}); run "
                 "pb worker knowledge-projects on this machine to see why.",
                 step="location",
             )
@@ -3756,7 +3756,7 @@ class ProblemBoardHostRelayAdapter:
                           if str(row.get("alias") or "") == alias), ""))
         repository = github_repository(listed)
         if relay_core_view.pins_supported():
-            # Project Core 0.2.2: the viewer reads the fetched commit itself; the relay extracts nothing.
+            # PM Center 0.2.2: the viewer reads the fetched commit itself; the relay extracts nothing.
             return await relay_core_view.git_pin(
                 clone=clone, core_path=str(location.get("knowledge_path") or ""),
                 state_root=self._core_view_state_root(), project_id=project_id, label=alias,
@@ -3850,7 +3850,7 @@ class ProblemBoardHostRelayAdapter:
             relay_core_view.log_outcome("refused", exc.code, step, project=project_ref, tool=tool, request=request_id,
                                         commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000),
                                         **self._core_view_timing_fields())
-            return False, f"Project Core view refused by the board: {exc.code}", exc.code
+            return False, f"PM Center view refused by the board: {exc.code}", exc.code
         except Exception as exc:  # noqa: BLE001 - every outcome is told and logged, never a silent branch
             # Review of #1051: fixed safe metadata only, never a traceback (it can carry input or answer text).
             logger.warning("Problem Board core view unexpected failure code=core_view_relay_error step=%s request=%s "
@@ -3862,7 +3862,7 @@ class ProblemBoardHostRelayAdapter:
                                     commit=commit, answer_size=size,
                                     elapsed_ms=int((time.monotonic() - started) * 1000),
                                     **self._core_view_timing_fields())
-        return True, "Project Core view answered.", ""
+        return True, "PM Center view answered.", ""
 
     async def _core_view_failed(self, project_ref: str, request_id: str, tool: str, code: str, reason: str,
                                 step: str, commit: str, started: float) -> tuple[bool, str, str]:
@@ -3877,7 +3877,7 @@ class ProblemBoardHostRelayAdapter:
         relay_core_view.log_outcome(f"failed:{told}", code, step, project=project_ref, tool=tool, request=request_id,
                                     commit=commit, elapsed_ms=int((time.monotonic() - started) * 1000),
                                     **self._core_view_timing_fields())
-        return False, f"Project Core view failed: {code}", code
+        return False, f"PM Center view failed: {code}", code
 
     def _core_view_timing_fields(self) -> dict[str, Any]:
         """The serving worker, each step's milliseconds and the control's age, for the read being logged."""

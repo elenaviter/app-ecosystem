@@ -426,7 +426,7 @@ def test_a_host_that_allows_journal_views_allows_file_views(tmp_path, monkeypatc
     closed = dataclasses.replace(config, allowed_control_kinds=("mail", "ping"))
     assert relay.ProblemBoardHostRelayAdapter(config=closed, field=field, client=board)._receiver_refusal(control) == "receiver_policy_control_kind_denied"  # noqa: SLF001
     assert "project.file.read" in relay.DEFAULT_CONTROL_KINDS
-    # W1068: a Project Core console read is allowed by default too (test_relay_core_view).
+    # W1068: a PM Center console read is allowed by default too (test_relay_core_view).
     assert "core.view" in relay.DEFAULT_CONTROL_KINDS
 
 

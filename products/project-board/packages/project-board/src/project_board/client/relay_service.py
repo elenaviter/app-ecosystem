@@ -282,7 +282,7 @@ class RelayService:
                     "StandardOutPath": os.devnull,
                     "StandardErrorPath": str(self.crash_log_path),
                     # Standard, not Background: macOS clamps a Background job's CPU and disk I/O, and every
-                    # process it starts inherits that, so each Project Core viewer the relay ran took about four
+                    # process it starts inherits that, so each PM Center viewer the relay ran took about four
                     # times longer (a PM Center read 37 s on dev-main, 6.4 s unclamped; W1166, 5 Dec 2026).
                     "ProcessType": "Standard",
                     "SoftResourceLimits": {"NumberOfFiles": RELAY_FILE_DESCRIPTOR_LIMIT},

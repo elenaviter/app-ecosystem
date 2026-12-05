@@ -1,4 +1,4 @@
-"""W1068: a Project Core console read's input rides the worker's live push (pub/sub), never a stored row."""
+"""W1068: a PM Center console read's input rides the worker's live push (pub/sub), never a stored row."""
 from __future__ import annotations
 
 import asyncio

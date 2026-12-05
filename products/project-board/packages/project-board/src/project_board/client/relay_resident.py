@@ -1,4 +1,4 @@
-"""The project's serving machine: a resident that answers Project Core console reads with no agent session.
+"""The project's serving machine: a resident that answers PM Center console reads with no agent session.
 
 W1082 serving design v3 (accepted 4 Dec 2026). The login relay service holds one resident Card per project it
 serves: an OAuth automation Card in native custody, scope ``work:profile:resident``, approved by a project admin.
