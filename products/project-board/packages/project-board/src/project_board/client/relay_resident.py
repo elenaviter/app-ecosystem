@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import os
 import random
@@ -73,6 +74,9 @@ CALL_TIMEOUT_SECONDS = 30.0
 MAX_QUEUED_READS = 16
 PINS_KEEP = 2
 LINKED_FETCH_CONCURRENCY = 2
+# The commit a clone was last fetched at, kept in the clone so a restarted resident reads without fetching.
+RECORD_NAME = "pb-resident-fetched.json"
+_COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 _PROJECT_REF = re.compile(r"^work:project:[A-Za-z0-9_-]{1,128}$")
 _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -334,10 +338,12 @@ class ResidentClones:
     shared verified fetch (``relay_core_view._fetch_newest``: HTTPS only, origin bound to the listed repository),
     at most once a minute, and refused above :data:`CLONE_MAX_BYTES` (``core_view_clone_too_large``).
 
-    Only the first fetch of a clone is on a read's path. After it, a read is answered at the newest commit already
-    fetched, and a fetch older than the interval is refreshed in the background, one at a time per clone, so the
-    next read sees it. Before this, the first read after a quiet minute waited for the whole fetch (9 to 12 s on the
-    serving machine, 5 Dec 2026), and so did every read queued behind it. Every refresh logs its outcome and code.
+    A read never fetches a clone that has been fetched before: it is answered at the newest commit fetched, which a
+    record in the clone keeps across a restart. The resident's own loop refreshes its clones in the background
+    (:meth:`sync`, at most once a minute each), so the copy stays current without a read waiting. Only a repository
+    never cloned on this machine makes its first read wait. Before this, the first read after a quiet minute waited
+    for the project's and every linked repository's fetch (9 to 15 s on the serving machine, 5 Dec 2026), and so
+    did every read queued behind it. Every refresh logs its outcome and code.
 
     Full objects, not a blobless partial clone: the viewer reads Git objects itself, and a lazy blob fetch from a
     promisor remote would need the GitHub key inside the viewer's process. The project repositories measured on
@@ -356,7 +362,6 @@ class ResidentClones:
         self._min_interval = float(min_interval)
         self._fetched: dict[tuple[str, str, str], _Fetched] = {}
         self._locks: dict[str, asyncio.Lock] = {}
-        self._refreshing: dict[tuple[str, str, str], asyncio.Task[None]] = {}
 
     def path(self, label: str) -> Path:
         if not _LABEL.fullmatch(label or ""):
@@ -389,40 +394,66 @@ class ResidentClones:
                                                 f"The project lists no GitHub repository for {label}.",
                                                 step="snapshot")
         key = (label, repository.lower(), core_path)
-        cached = self._fetched.get(key)
-        if cached is not None and (self.root / label / ".git").is_dir():
-            if self._clock() - cached.at >= self._min_interval:
-                self._refresh_later(key, project_id, token)
+        cached = self._fetched.get(key) or self._recorded(key)
+        if cached is not None:
             return self.path(label), cached.commit
         return await self._fetch_now(key, project_id, token)
 
-    def _refresh_later(self, key: tuple[str, str, str], project_id: str,
-                       token: Callable[[], Awaitable[str]] | None) -> None:
-        running = self._refreshing.get(key)
-        if running is not None and not running.done():
-            return
+    def _record_path(self, label: str) -> Path:
+        return self.path(label) / ".git" / RECORD_NAME
 
-        async def refresh() -> None:
+    def _recorded(self, key: tuple[str, str, str]) -> _Fetched | None:
+        """The commit fetched before this resident started, from the clone's record (never a fetch)."""
+
+        label, repository, core_path = key
+        try:
+            record = json.loads(self._record_path(label).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(record, dict) or record.get("repository") != repository:
+            return None
+        commits = record.get("commits")
+        commit = commits.get(core_path) if isinstance(commits, dict) else None
+        if not isinstance(commit, str) or not _COMMIT_ID.fullmatch(commit) or not (self.path(label) / ".git").is_dir():
+            return None
+        # Known, but not fetched by this resident: the next sync refreshes it.
+        fetched = self._fetched[key] = _Fetched(commit=commit, at=float("-inf"))
+        return fetched
+
+    def _write_record(self, key: tuple[str, str, str], commit: str) -> None:
+        label, repository, core_path = key
+        commits = {k[2]: f.commit for k, f in self._fetched.items() if k[0] == label and k[1] == repository}
+        commits[core_path] = commit
+        path = self._record_path(label)
+        temporary = path.with_suffix(".tmp")
+        with contextlib.suppress(OSError):
+            temporary.write_text(json.dumps({"repository": repository, "commits": commits}), encoding="utf-8")
+            os.replace(temporary, path)
+
+    async def sync(self, project_id: str, token_for: TokenFor) -> None:
+        """Refresh every clone this resident has read, each at most once a minute, a few at a time.
+
+        The resident's loop runs it in the background; a failure keeps the last commit and logs its code.
+        """
+
+        due = [key for key, fetched in list(self._fetched.items()) if self._clock() - fetched.at >= self._min_interval]
+        gate = asyncio.Semaphore(LINKED_FETCH_CONCURRENCY)
+
+        async def one(key: tuple[str, str, str]) -> None:
             label = key[0]
-            try:
-                _clone, commit = await self._fetch_now(key, project_id, token)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - the read already answered; the next read retries the fetch
-                LOGGER.warning("Problem Board resident outcome=failed code=%s step=refresh label=%s",
-                               getattr(exc, "code", "") or type(exc).__name__, label)
-                return
+            async with gate:
+                try:
+                    _clone, commit = await self._fetch_now(key, project_id, token_for(key[1]))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - reads keep the last commit; the next sync retries
+                    LOGGER.warning("Problem Board resident outcome=failed code=%s step=refresh label=%s",
+                                   getattr(exc, "code", "") or type(exc).__name__, label)
+                    return
             LOGGER.info("Problem Board resident outcome=refreshed code=- step=refresh label=%s commit=%s",
                         label, commit[:12])
 
-        self._refreshing[key] = asyncio.ensure_future(refresh())
-
-    async def refreshed(self) -> None:
-        """Wait for the background refreshes in flight (tests, and a resident that stops)."""
-
-        running = [task for task in self._refreshing.values() if not task.done()]
-        if running:
-            await asyncio.gather(*running, return_exceptions=True)
+        await asyncio.gather(*(one(key) for key in due))
 
     async def _fetch_now(self, key: tuple[str, str, str], project_id: str,
                          token: Callable[[], Awaitable[str]] | None) -> tuple[Path, str]:
@@ -449,6 +480,7 @@ class ResidentClones:
             for other in [k for k in self._fetched if k[0] == label and k[1] != repository]:
                 self._fetched.pop(other, None)
             self._fetched[key] = _Fetched(commit=commit, at=self._clock())
+            await asyncio.to_thread(self._write_record, key, commit)
             return clone, commit
 
     async def _refuse_before_first_fetch(self, label: str, repository: str, clone: Path,
@@ -541,6 +573,7 @@ class ResidentServer:
     _slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_READS))
     _clones: ResidentClones | None = None
     _woken: asyncio.Event = field(default_factory=asyncio.Event)
+    _sync: asyncio.Task[None] | None = None
 
     def __post_init__(self) -> None:
         if not _PROJECT_REF.fullmatch(self.project_ref):
@@ -601,6 +634,7 @@ class ResidentServer:
             try:
                 lease = await self.register()
                 self.mismatches = 0
+                self.sync_soon()
                 if self.standby:
                     self.standby = False
                     LOGGER.info("Problem Board resident outcome=serving code=- step=register project=%s relay=%s "
@@ -608,6 +642,8 @@ class ResidentServer:
                 delay = lease.renew_after_seconds
             except asyncio.CancelledError:
                 if _cancelled_from_outside():
+                    if self._sync is not None:
+                        self._sync.cancel()
                     raise
                 # A cancellation nobody asked of this task (a transport's own cancel scope leaking out of a call)
                 # would end the loop with no log line and no lease; it is a failed registration like any other.
@@ -643,6 +679,17 @@ class ResidentServer:
                                type(exc).__name__)
                 delay = RETRY_SECONDS
             await self._pause(delay + random.uniform(0.0, 1.0))
+
+    def sync_soon(self) -> None:
+        """Refresh the clones in the background (each at most once a minute); never more than one sync at a time.
+
+        The operator (5 Dec 2026): "this can be done periodically on the host which serves PM Cener now". A read never
+        waits for it.
+        """
+
+        if self._clones is None or (self._sync is not None and not self._sync.done()):
+            return
+        self._sync = asyncio.ensure_future(self._clones.sync(self.project_id, self.token_for))
 
     def wake(self) -> None:
         """Register now (W1082): a project admin just approved this machine in the Project dialog, so the board's
