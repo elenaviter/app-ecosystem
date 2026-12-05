@@ -166,6 +166,7 @@ def test_package_manifest_ships_every_reference_the_skill_opens() -> None:
         "references/project-report.md",
         "references/runtime-actions.md",
         "references/coordinator.md",
+        "references/product-lifecycle.md",
         "references/test-window.md",
         "references/first-run.md",
         "references/shared-runtime-state.md",
