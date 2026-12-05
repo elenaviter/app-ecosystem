@@ -74,6 +74,11 @@ STANDBY_SECONDS = 300.0
 CLONE_MAX_BYTES = 2 * 1024 ** 3
 FETCH_MIN_INTERVAL_SECONDS = 60.0
 RESULTS_DIRNAME = "results"   # core-view/residents/<project>/results/<label>: a machine-local results home
+# Where the resident keeps what it last handed the viewer as the project's results home, for ``pb host resident
+# results-home``: the folder an agent passes to ``run-live --repository <label>=<folder>`` for a Lab Run (route A of
+# W1123: a Run goes to the Lab agent; the serving machine's viewer stays read-only).
+RESULTS_RECORD = "results-home.json"
+RESULTS_RECORD_SCHEMA = "problem-board.resident-results-home.v1"
 # Reads that run the viewer at the same time (operator, 5 Dec 2026: "make sure that client servs this all async. and
 # that multiple users can send request and be served"). A slot is
 # held only around the viewer call, never through the lease check, the source or the publish.
@@ -604,13 +609,26 @@ TokenFor = Callable[[str], "Callable[[], Awaitable[str]] | None"]
 IdentityFor = Callable[[str], tuple[str, str]]
 
 
-def _local_results_label(settings: Mapping[str, Any], card_labels: set[str]) -> str:
-    """The results label the project's settings name when no card repository has it (a machine-local folder)."""
+def _results_setting(settings: Mapping[str, Any]) -> tuple[str, str, str]:
+    """The project's results home as its settings name it: (label, path in it, branch); empty when unset or unsafe."""
 
     experiments = settings.get("experiments") if isinstance(settings.get("experiments"), Mapping) else {}
     results = experiments.get("results") if isinstance(experiments.get("results"), Mapping) else {}
     label = str(results.get("repository") or "")
-    return label if _LABEL.fullmatch(label) and label not in card_labels else ""
+    if not _LABEL.fullmatch(label):
+        return "", "", ""
+    raw = str(results.get("path") or ".")
+    path = PurePosixPath(raw)
+    if path.is_absolute() or ".." in path.parts:
+        return "", "", ""
+    return label, str(path), str(results.get("branch") or "")
+
+
+def _local_results_label(settings: Mapping[str, Any], card_labels: set[str]) -> str:
+    """The results label the project's settings name when no card repository has it (a machine-local folder)."""
+
+    label = _results_setting(settings)[0]
+    return label if label and label not in card_labels else ""
 
 
 def _identity_of(identity_for: IdentityFor | None, repository: str) -> Callable[[], tuple[str, str]] | None:
@@ -1213,13 +1231,64 @@ class ResidentServer:
         results_label = _local_results_label(settings, {alias, *(label for label, _ in wanted)})
         if results_label:
             repositories[results_label] = str((await self._results_home(results_label, repository)).resolve())
+        config_base = relay_core_view._config_from_settings(settings)
+        await self._show_results(settings, repositories, pins, config_base, local=results_label)
         snapshot_root = self.state_root / "pins"
         snapshot_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(snapshot_root, 0o700)
         return relay_core_view.CoreSource(
             project_root=(clone / Path(*PurePosixPath(core_path).parts)).resolve(), source_commit=commit,
-            builtin=False, config_base=relay_core_view._config_from_settings(settings), source_pins=pins,
+            builtin=False, config_base=config_base, source_pins=pins,
             repositories=repositories, snapshot_root=str(snapshot_root.resolve()))
+
+    async def _show_results(self, settings: Mapping[str, Any], repositories: Mapping[str, str],
+                            pins: dict[str, Any], config_base: dict[str, Any], *, local: str) -> None:
+        """Let the read-only viewer show the experiment's runs and results (W1123 gap 2), and record the results home.
+
+        The viewer reads results from a pinned tree of their own (its ``source_pins.results``, with a matching
+        ``results``: "The configured results home needs its own source pin"). The pin is the results folder's newest
+        commit; the viewer stays read-only, so a Run there is refused (``viewer_read_only``) and nothing is written.
+        A results folder with no commit yet, or none holding the results path, is pinned to nothing: the Lab shows no
+        runs, a plain state, never an error. Every outcome is logged with its code.
+        """
+
+        label, path, branch = _results_setting(settings)
+        checkout = str(repositories.get(label) or "") if label else ""
+        commit, code = "", "core_view_results_unset"
+        if checkout:
+            code = "core_view_results_empty"
+            try:
+                # A card repository's clone is read at the commit fetched for it; the local folder at its HEAD.
+                fetched = pins.get(label) if isinstance(pins.get(label), Mapping) else {}
+                head = str(fetched.get("commit") or "") or (await relay_core_view._git(
+                    ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd=Path(checkout))).decode(
+                    "ascii", errors="replace").strip()
+                if _COMMIT_ID.fullmatch(head):
+                    await relay_core_view._git(["cat-file", "-e", f"{head}:{path}" if path != "." else head],
+                                               cwd=Path(checkout), output=False)
+                    commit, code = head, "-"
+            except relay_core_view.CoreViewError:
+                pass
+        elif label:
+            code = "core_view_results_unavailable"   # a card repository this machine could not fetch
+        if commit:
+            pins["results"] = {"repository": label, "commit": commit, "path": path}
+            results: dict[str, Any] = {"checkout": checkout, "path": path, "push": False}
+            if branch:
+                results["branch"] = branch
+            config_base["results"] = results
+        outcome = "pinned" if commit else "none"
+        LOGGER.info("Problem Board resident outcome=%s code=%s step=results project=%s label=%s commit=%s relay=%s",
+                    outcome, code, self.project_ref, label or "-", commit[:12] or "-", self.relay_label)
+        identified = getattr(self._clones, "_identified", {})
+        identity_key = f"{RESULTS_DIRNAME}:{label}" if local else label
+        record = {"schema": RESULTS_RECORD_SCHEMA, "project_ref": self.project_ref, "label": label,
+                  "folder": checkout, "path": path if label else "", "kind": "local" if local else (
+                      "repository" if label else "unset"), "commit": commit, "code": code,
+                  "identity": bool(identified.get(identity_key))}
+        target = self.state_root / RESULTS_RECORD
+        if read_json(target, required=False) != record:
+            await asyncio.to_thread(atomic_write_json, target, record)
 
     async def _results_home(self, label: str, core_repository: str) -> Path:
         """The machine's own results folder for a results label no card repository has (the Lab's local results).
@@ -1283,6 +1352,54 @@ class ResidentServer:
 
 
 # --- the supervisor's part ------------------------------------------------------------------------------------------
+
+def results_home(config_path: str | Path, field_root: str | Path, project_ref: str) -> dict[str, Any]:
+    """The results home this machine's resident uses for one project, for ``pb host resident results-home``.
+
+    An agent running a Lab Run on the serving machine passes ``run-live --repository <label>=<folder>`` (route A of
+    W1123): the Run commits each landed unit in that folder with the folder's own commit identity, and the serving
+    machine's read-only viewer then shows it. The resident writes what it last handed the viewer at every read and
+    background refresh; this only reads that record and checks the folder. Every refusal has a code and a plain
+    sentence, and the outcome is logged with its code, never the commit email.
+    """
+
+    def refuse(code: str, message: str, status: int = 409) -> DomainError:
+        LOGGER.warning("Problem Board resident outcome=refused code=%s step=results-home project=%s", code,
+                       project_ref)
+        return DomainError(code, message, status=status)
+
+    if not _PROJECT_REF.fullmatch(project_ref or ""):
+        raise refuse("work_resident_project_invalid", "Name the project as work:project:<id>.", 400)
+    if not any(row.project_ref == project_ref for row in load_residents(config_path)):
+        raise refuse("resident_results_home_not_served",
+                     "This machine does not serve PM Center for that project, so it keeps no results home for it.")
+    project_id = project_ref.split(":", 2)[2]
+    record = read_json(Path(field_root).parent / "core-view" / "residents" / project_id / RESULTS_RECORD,
+                       required=False)
+    if record.get("schema") != RESULTS_RECORD_SCHEMA:
+        raise refuse("resident_results_home_not_ready",
+                     "PM Center has not been read on this machine yet. Open it once, then try again.")
+    label, folder = str(record.get("label") or ""), str(record.get("folder") or "")
+    if not label:
+        raise refuse("resident_results_home_unset",
+                     "The project's settings name no results home, so a Run has nowhere to keep its results.")
+    if not folder or not (Path(folder) / ".git").exists():
+        raise refuse("resident_results_home_unavailable",
+                     "This machine could not prepare the project's results folder. Open PM Center once, then try "
+                     "again; if it stays, check the machine's access to the project's repositories.")
+    if not record.get("identity"):
+        raise refuse("resident_results_home_identity_unknown",
+                     "The results folder has no commit identity yet, so a Run could not save its results. Open PM "
+                     "Center once so this machine sets it, then try again.")
+    LOGGER.info("Problem Board resident outcome=answered code=- step=results-home project=%s label=%s", project_ref,
+                label)
+    return {"schema": RESULTS_RECORD_SCHEMA, "project_ref": project_ref, "label": label, "folder": folder,
+            "path": str(record.get("path") or "."), "kind": str(record.get("kind") or ""),
+            "runs": "yes" if record.get("commit") else "none yet",
+            "run_live_argument": f"--repository {label}={folder}",
+            "rule": "Pass run_live_argument to run-live for a Lab Run on this machine; the board's Lab shows its "
+                    "results after the Run commits them."}
+
 
 @dataclass(frozen=True)
 class ResidentChannel:
@@ -1424,6 +1541,6 @@ class ResidentRunner:
 __all__ = [
     "ResidentChannel", "ResidentRunner", "resident_channel",
     "INPUT_HOOK_PREFIX", "REGISTER_ACTION", "RESIDENT_SCOPE", "ResidentClones", "ResidentConfig", "ResidentInput",
-    "ResidentLease", "ResidentServer", "load_residents", "parse_input", "prune_pins", "remove_resident",
+    "ResidentLease", "ResidentServer", "results_home", "load_residents", "parse_input", "prune_pins", "remove_resident",
     "resident_client_metadata", "resident_client_name", "resident_profile_name", "residents_path", "set_resident",
 ]

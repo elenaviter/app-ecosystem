@@ -72,6 +72,7 @@ for line in sys.stdin:
                                   "repositories": config.get("repositories"),
                                   "demo": config.get("demo", False), "sources": config.get("sources"),
                                   "tests_visible": config.get("tests_visible"),
+                                  "results": config.get("results"),
                                   "project_root": config["project_root"], "package_root": config["package_root"]},
             "_meta": {"project": "fake"}}})
 '''

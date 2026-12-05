@@ -259,6 +259,39 @@ The resident does these things:
   carries), and is handed to the viewer under its label with the other
   repositories, so a run's records can commit in it. A label a card
   repository has is that repository's clone instead.
+- **Shows the Lab's results, read-only:** the viewer reads the results from
+  a pinned tree of their own. At each read the resident pins the results
+  folder's newest commit (a card repository's clone at its fetched commit)
+  as the viewer's `source_pins.results`, with the matching `results` home
+  (`push` off), so the board's Lab lists the runs and their results. The
+  viewer stays read-only: a Run sent to it is refused with
+  `viewer_read_only` and nothing is written. A results folder with no
+  commit yet, or none holding the results path, is pinned to nothing and
+  the Lab shows no runs; that is a plain state, not an error. The resident
+  logs `step=results` with `outcome=pinned` and the commit, or
+  `outcome=none` with `code=core_view_results_empty`,
+  `core_view_results_unset` (the settings name no results home) or
+  `core_view_results_unavailable` (a card repository it could not fetch).
+- **Names its results home for a Run:** a Lab Run goes to the agent doing
+  it on the serving machine, never to the serving viewer. That agent asks
+  the machine where the results go and passes the answer to PM Center's
+  `run-live`:
+
+  ```bash
+  pb host resident results-home --project-ref <project>
+  # run_live_argument: --repository <label>=<folder>
+  ```
+
+  The Run commits each landed unit in that folder with the folder's own
+  identity, and the board's Lab shows it at the next read. The command
+  only reads what the resident last handed the viewer; it refuses plainly
+  with `resident_results_home_not_served` (this machine serves PM Center
+  for another project or none), `resident_results_home_not_ready` (PM
+  Center has not been read here yet: open it once),
+  `resident_results_home_unset` (no results home in the settings),
+  `resident_results_home_unavailable` or
+  `resident_results_home_identity_unknown` (the folder has no commit
+  identity yet, so a Run could not save). It never prints the commit email.
   Before a clone's first fetch the resident
   reads the repository's size from GitHub with the same key and checks free
   disk, so an oversized repository (`core_view_clone_too_large`) or a disk
