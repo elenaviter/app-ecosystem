@@ -21,6 +21,9 @@ from project_board.client.procedures import INSTALLED_BY, install_agent_procedur
 MINT = 'NAME="Linux Mint"\nID=linuxmint\nID_LIKE="ubuntu debian"\n'
 
 
+# A home with no KDCube runtimes: the checks must not read the real one.
+NO_HOME = Path("/nonexistent-pb-test-home")
+
 def _done(stdout: str = "", code: int = 0):
     return subprocess.CompletedProcess(["probe"], code, stdout, "")
 
@@ -43,6 +46,7 @@ def _linux(*, tools=("python3", "git", "tmux"), linger="yes", systemd=True, keyr
         os_release=lambda: MINT,
         keyring_state=lambda: keyring,
         hashlib_state=lambda: (True, "blake2b and blake2s load"),
+        home=lambda: NO_HOME,
     )
 
 
@@ -85,6 +89,7 @@ def test_a_fedora_host_gets_dnf_lines_and_a_mac_its_own_set():
         run=lambda command: _done("3.11\n"), user=lambda: "elena", os_release=lambda: "",
         keyring_state=lambda: (True, "keyring.backends.macOS.Keyring"),
         hashlib_state=lambda: (True, "blake2b and blake2s load"),
+        home=lambda: NO_HOME,
     )
     result = check_prerequisites(mac)
     # W304 finding 24: at a Mac a terminal tab is enough, so tmux is recommended, not missing.
