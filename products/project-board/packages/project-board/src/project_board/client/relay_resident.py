@@ -683,6 +683,7 @@ class ResidentServer:
     _served_key: str = ""
     _warm_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _warming: asyncio.Task[None] | None = None
+    _warm_again: bool = False
     _failing: str = ""
 
     def __post_init__(self) -> None:
@@ -873,10 +874,21 @@ class ResidentServer:
         return served
 
     def warm_soon(self) -> None:
-        """Warm the newest commit in the background, once at a time."""
+        """Warm the newest commit in the background, once at a time. Asked again while one runs, it runs once more
+        when that one ends, at the newest state then: never a queue (the operator, 5 Dec 2026: "this is mad even to
+        pile those updates requests")."""
 
         if self._warming is None or self._warming.done():
-            self._warming = asyncio.ensure_future(self.warm())
+            self._warming = asyncio.ensure_future(self._warm_coalesced())
+        else:
+            self._warm_again = True
+
+    async def _warm_coalesced(self) -> None:
+        while True:
+            self._warm_again = False
+            await self.warm()
+            if not self._warm_again:
+                return
 
     async def warm(self) -> None:
         """Read once at a commit no read has used yet, so no person waits for the viewer's first start there.
@@ -1060,7 +1072,13 @@ class ResidentServer:
             step = at("slot")
             async with self._slots:
                 step = at("viewer")
-                answer = await relay_core_view.answer_read(request, source, paths, state_root=self.state_root)
+                # A person's read only reads (the operator, 5 Dec 2026: "the read must always only read."): it never
+                # builds. A tree not prepared yet answers so, and the one background build is started; three such
+                # reads start one build, not three ("3 jobs spawned to do this? mad!").
+                answer = await relay_core_view.answer_read(request, source, paths, state_root=self.state_root,
+                                                           reuse_only=relay_core_view.reuse_only_supported())
+            if relay_core_view.snapshot_not_ready(answer):
+                self.warm_soon()
             size = relay_core_view.answer_bytes(answer)
             if source.snapshot_root:
                 await asyncio.to_thread(prune_pins, Path(source.snapshot_root))

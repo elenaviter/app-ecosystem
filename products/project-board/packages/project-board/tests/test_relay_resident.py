@@ -1533,3 +1533,44 @@ def test_a_results_label_a_card_repository_has_is_pinned_at_its_fetched_commit()
     assert rr._results_setting({"experiments": {"results": {"repository": "linked", "path": "../x"}}}) == ("", "", "")
     assert rr._results_setting({"experiments": {"results": {"repository": "lab-results"}}}) == (
         "lab-results", ".", "")
+
+
+def test_three_reads_at_an_unprepared_commit_build_nothing_and_start_one_warm(tmp_path, remotes, package):
+    # The operator, 5 Dec 2026: "the read must always only read."; "suppose 3 reads landed and each found out update
+    # is needed. 3 jobs spawned to do this? mad!" (W1166). Each read asks the viewer to read only; none builds; the
+    # three not-ready answers start one background build between them.
+    board = Board()
+    server = _server(tmp_path, board)
+    reads: list[bool] = []
+    warms: list[str] = []
+    real_answer, real_supported = rr.relay_core_view.answer_read, rr.relay_core_view.reuse_only_supported
+    not_ready = {"isError": True, "content": [{"type": "text", "text": "PM Center is getting ready."}],
+                 "structuredContent": {"code": "core_view_snapshot_not_ready", "reason": "PM Center is getting ready."}}
+
+    async def viewer(request, source, paths, **kwargs):
+        if request.request_id.startswith("warm-"):
+            warms.append(source.source_commit)
+            await asyncio.sleep(0.05)   # the one build takes a while; the reads land meanwhile
+            return {"content": [], "structuredContent": {"ok": True}}
+        reads.append(bool(kwargs.get("reuse_only")))
+        return dict(not_ready)
+
+    async def walk() -> list[tuple[bool, str]]:
+        await server.register()
+        rr.relay_core_view.answer_read = viewer
+        rr.relay_core_view.reuse_only_supported = lambda: True
+        try:
+            results = await asyncio.gather(*(server.serve(rr.parse_input(_push())) for _ in range(3)))
+            while server._warming is not None and not server._warming.done():
+                await server._warming
+            return list(results)
+        finally:
+            rr.relay_core_view.answer_read = real_answer
+            rr.relay_core_view.reuse_only_supported = real_supported
+
+    results = asyncio.run(walk())
+    assert reads == [True, True, True]               # every person's read only reads
+    assert len(warms) == 1                           # one build for the three, at the newest commit
+    assert all(ok for ok, _ in results)              # each read was answered (with the not-ready sentence)
+    assert all(call[1]["answer"]["structuredContent"]["code"] == "core_view_snapshot_not_ready"
+               for call in board.calls if call[0] == rr.relay_core_view.PUBLISH_ACTION)
