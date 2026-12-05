@@ -130,8 +130,18 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "grants": ("work:coordinate",),
     },
     "project.join.get": {
-        "description": "The caller's own joins in this project, each with its approval link while it waits.",
+        "description": (
+            "The caller's own joins in this project as they stand, each with its approval link while it "
+            "waits; a pure read."
+        ),
         "grants": ("work:observe",),
+    },
+    "project.join.approve": {
+        "description": (
+            "The person who minted a join approves it once the machine completed: a new agent is added to "
+            "the project as them, a machine with no agent reads connected."
+        ),
+        "grants": ("work:coordinate",),
     },
     "project.join.decline": {
         "description": "The person who minted a join declines the machine's request; it closes for good.",
@@ -807,6 +817,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.join.create",
         "project.join.get",
         "project.join.decline",
+        "project.join.approve",
         "project.join.complete",
         "project.machines.list",
         "project.machine.settings.set",
