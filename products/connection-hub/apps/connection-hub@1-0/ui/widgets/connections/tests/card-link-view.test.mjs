@@ -93,3 +93,12 @@ test('the detailed view decides Edit through detailedCardOffersEdit, for the lin
   // editButton still hides itself for a viewer who may only read.
   assert.match(panel, /cardReadOnlyReason\(item, focusedViewer\) \? null : \(\s*<button className="btn" type="button" disabled=\{busy\} onClick=\{\(\) => \{ void beginEdit\(item\); \}\}>/)
 })
+
+test('a plain open (no tab, no keys) ends a card focus an earlier link left, without changing the tab', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const plain = app.slice(app.indexOf("} else if (!tab && !Object.keys(params).length) {"), app.indexOf('if (tab) changeTab(tab);'))
+  assert.ok(plain.length > 0, 'the plain-open branch exists')
+  assert.match(plain, /FOCUS_PARAM_KEYS\.forEach\(\(key\) => url\.searchParams\.delete\(key\)\);/)
+  assert.match(plain, /if \(delegatedAccessOpenParamsRef\.current !== null \|\| focusInAddress\) \{\s+setDelegatedAccessOpenParams\(null\);\s+setDelegatedAccessSummonNonce\(Date\.now\(\)\);/)
+  assert.doesNotMatch(plain, /changeTab\(/)
+})
