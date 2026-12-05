@@ -227,7 +227,12 @@ The resident does five things:
   refresh, and once after registration, the resident reads once itself at a
   commit no read has used yet (`step=warm`, `outcome=warmed` with `took_ms`,
   or `outcome=failed` and its code), so a person's first read there doesn't
-  wait for the viewer to build that commit's snapshot. Before a clone's first fetch the resident
+  wait for the viewer to build that commit's snapshot. Until that warm
+  finishes, reads keep answering at the commit warmed last for the same
+  card location (`step=location`, `outcome=kept` with both commits); a
+  read never waits for a viewer to start. A changed card location is
+  never answered from the old one.
+  Before a clone's first fetch the resident
   reads the repository's size from GitHub with the same key and checks free
   disk, so an oversized repository (`core_view_clone_too_large`) or a disk
   that cannot hold it (`core_view_disk_low`) is refused before anything is
@@ -235,6 +240,12 @@ The resident does five things:
   read is left out, so only the nodes that need it are marked; the read
   still answers. A `host:` Core is read in place, only inside the host's
   approved roots (`core_view_location_outside_roots`).
+- **Serves several people at once.** Up to 8 reads run the viewer at the
+  same time; a read holds its slot only around the viewer, never through
+  the lease check, the clone or the publish, so one slow read holds up no
+  one else. Up to 16 more wait, and each read ends at its 85 s deadline
+  with `core_view_resident_timeout` and the step it was waiting at
+  (`step=slot` while it waits for the viewer).
 
 A person picks that folder from the screen (W1154): the board sends the
 machine's resident a `machine_folders` request, served or standing by, with
