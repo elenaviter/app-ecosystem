@@ -564,28 +564,38 @@ def test_a_release_leaves_the_procedure_package_and_its_digest_alone(tmp_path: P
 def test_project_board_pins_one_pm_center_and_the_script_reads_it() -> None:
     # W1147: PM Center comes with a regular install, at the exact version applications published.
     pinned = release_pb.pm_center_pin(REPOSITORY_ROOT)
-    assert re.fullmatch(r"\d+\.\d+\.\d+(\.post\d+)?", pinned)
+    # Date and time, like the set (operator, 5 Dec 2026: "this is NOT teh versioning we do!"); never 0.x.y.
+    assert re.fullmatch(r"\d{4}\.\d{1,2}\.\d{1,2}\.\d{1,4}", pinned)
 
 
 def test_a_set_whose_pm_center_is_not_on_pypi_is_refused_before_anything(monkeypatch) -> None:
-    pinned = release_pb.pm_center_pin(REPOSITORY_ROOT)
-    monkeypatch.setattr(release_pb, "pypi_releases", lambda name: ["0.2.3", f"{pinned}rc1", f"{pinned}1"])
+    asked: list[tuple[str, str]] = []
+    monkeypatch.setattr(release_pb, "on_pypi", lambda name, version: asked.append((name, version)) or False)
     with pytest.raises(release_pb.ReleaseError, match="pm-center-wheels"):
         release_pb.require_pm_center_published(REPOSITORY_ROOT)
+    assert asked == [("pm-center", release_pb.pm_center_pin(REPOSITORY_ROOT))]
 
 
-def test_the_release_or_a_rebuild_of_it_on_pypi_lets_the_set_go(monkeypatch) -> None:
+def test_the_pinned_release_on_pypi_lets_the_set_go(monkeypatch) -> None:
     pinned = release_pb.pm_center_pin(REPOSITORY_ROOT)
-    monkeypatch.setattr(release_pb, "pypi_releases", lambda name: ["0.2.3", f"{pinned}.post3", f"{pinned}.post1"])
-    assert release_pb.require_pm_center_published(REPOSITORY_ROOT) == f"{pinned}.post3"
+    monkeypatch.setattr(release_pb, "on_pypi", lambda name, version: version == pinned)
+    assert release_pb.require_pm_center_published(REPOSITORY_ROOT) == release_pb.canonical(pinned)
+
+
+def test_a_semantic_or_wildcard_pm_center_pin_is_refused(tmp_path: Path) -> None:
+    pyproject = tmp_path / "products/project-board/packages/project-board/pyproject.toml"
+    pyproject.parent.mkdir(parents=True)
+    for pin in ("pm-center==0.2.4", "pm-center==0.2.4.*", "pm-center==2026.12.05.1710.*"):
+        pyproject.write_text(f'dependencies = [\'{pin}; sys_platform == "linux"\']\n', encoding="utf-8")
+        with pytest.raises(release_pb.ReleaseError, match="YYYY.MM.DD.HHMM"):
+            release_pb.pm_center_pin(tmp_path)
 
 
 def test_a_project_board_without_a_pm_center_pin_is_refused(tmp_path: Path) -> None:
     pyproject = tmp_path / "products/project-board/packages/project-board/pyproject.toml"
     pyproject.parent.mkdir(parents=True)
-    pyproject.write_text('dependencies = ["mcp==2.0.0", \'pm-center==0.2.4; sys_platform == "linux"\']\n',
-                         encoding="utf-8")   # an exact pin would refuse the release's rebuilds
-    with pytest.raises(release_pb.ReleaseError, match="exactly one pm-center==<release>"):
+    pyproject.write_text('dependencies = ["mcp==2.0.0"]\n', encoding="utf-8")
+    with pytest.raises(release_pb.ReleaseError, match="exactly one pm-center=="):
         release_pb.pm_center_pin(tmp_path)
 
 

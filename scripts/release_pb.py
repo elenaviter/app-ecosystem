@@ -99,8 +99,9 @@ CLI_PYPROJECT = "products/connection-hub/packages/connection-hub-cli/pyproject.t
 
 # PM Center (W1147): published before the set, by applications' pm-center-wheels workflow; project-board pins it.
 PM_CENTER = "pm-center"
-# The pin names a release and accepts its rebuilds: pm-center==<release>.* matches <release> and <release>.postN.
-PM_CENTER_PIN = re.compile(r"""['"]pm-center==([0-9]+(?:\.[0-9]+)*)\.\*\s*;""")
+# The pin names one release exactly. pm-center is versioned like the set, by date and time (YYYY.MM.DD.HHMM,
+# Berlin); a rebuild is a new release with a new version.
+PM_CENTER_PIN = re.compile(r"""['"]pm-center==(\d{4}\.\d{1,2}\.\d{1,2}\.\d{1,4})\s*;""")
 PM_CENTER_PLATFORMS = (("darwin", "arm64"), ("linux", "x86_64"), ("linux", "aarch64"))
 # Run in the clean environment: the relay finds PM Center and its viewer answers one read of the built-in content.
 PM_CENTER_OPENS = (
@@ -478,7 +479,7 @@ def pm_center_pin(root: Path = REPOSITORY) -> str:
     text = (root / "products/project-board/packages/project-board/pyproject.toml").read_text(encoding="utf-8")
     found = PM_CENTER_PIN.findall(text)
     if len(found) != 1:
-        raise ReleaseError("project-board must pin exactly one pm-center==<release>.*; PM Center comes with pb (W1147)")
+        raise ReleaseError("project-board must pin exactly one pm-center==<YYYY.MM.DD.HHMM>; PM Center comes with pb (W1147)")
     return found[0]
 
 
@@ -486,25 +487,12 @@ def require_pm_center_published(root: Path = REPOSITORY) -> str:
     """PM Center first: the pinned pm-center must already be on PyPI, or no fresh machine can install the set."""
 
     pinned = pm_center_pin(root)
-    found = pypi_releases(PM_CENTER)
-    matching = sorted(v for v in found if v == pinned or re.fullmatch(re.escape(pinned) + r"\.post\d+", v))
-    if not matching:
+    if not on_pypi(PM_CENTER, pinned):
         raise ReleaseError(
-            f"{PM_CENTER} {pinned} is not on PyPI. Publish it first from applications (the pm-center-wheels "
-            f"workflow, version {pinned} or {pinned}.postN, publish=true on main), then run this step again.")
-    say(f"{PM_CENTER} on PyPI: {', '.join(matching)}")
-    return matching[-1]
-
-
-def pypi_releases(name: str) -> list[str]:
-    """The versions PyPI lists for ``name`` with at least one file; [] when it has none or cannot be read."""
-
-    try:
-        with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/json", timeout=30) as reply:
-            releases = json.load(reply).get("releases") or {}
-    except (urllib.error.URLError, KeyError, ValueError):
-        return []
-    return [version for version, files in releases.items() if files]
+            f"{PM_CENTER}=={canonical(pinned)} is not on PyPI. Publish it first from applications (the "
+            f"pm-center-wheels workflow, version {pinned}, publish=true on main), then run this step again.")
+    say(f"{PM_CENTER}=={canonical(pinned)} is on PyPI")
+    return canonical(pinned)
 
 
 def pm_center_platform() -> bool:
