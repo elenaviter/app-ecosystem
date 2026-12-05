@@ -38,11 +38,16 @@ decides this. As of 4 December 2026:
 - **Reads come from a machine, never an agent.** Every PM Center read is
   answered by the project's **serving machine** (journal reads still go through
   each agent's relay today and move there next), a resident on a
-  host with its own Card. The first host serves until a knowledge keeper is
-  assigned, then the keeper's host. Which machine serves is a PM Center setting
-  a person can change. **Take over while it's offline** is a switch, off by
-  default. An agent is never a fallback for reads. With no serving machine, PM
-  Center shows one sentence and the setup button.
+  host with its own Card. PM Center never depends on a knowledge keeper: any
+  machine the person chooses serves it. Where the project has a keeper, the
+  keeper's machine is the efficient default, since the keeper writes most of
+  the content (journals aside); recommend it, never require it. Which machine
+  serves is a PM Center setting
+  a project admin changes in the Project dialog, under PM Center (Set up or
+  Change, with the approval in the same view); a switch to let another machine
+  take over while it is off comes next. An agent is
+  never a fallback for reads. With no serving machine, the read is refused in
+  one sentence that says where to choose one.
 - **The serving machine serves committed upstream only** and keeps its clone in
   sync by itself. It never serves an agent's working tree.
 - **Only the keeper writes** the knowledge base. A **Lab Run** starts an agent.

@@ -99,7 +99,7 @@ class Board:
         self.calls.append((action, dict(payload)))
         if action == rr.REGISTER_ACTION:
             answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
-            if isinstance(answer, Exception):
+            if isinstance(answer, BaseException):
                 raise answer
             return answer
         return {"ok": True, "operation": action, "object": {"state": "answered"}}
@@ -194,6 +194,99 @@ def test_run_renews_on_its_own_loop_and_survives_failures(tmp_path):
     assert server.lease.renew_token == "t3"
 
 
+def test_a_renew_that_never_answers_is_abandoned_logged_and_retried(tmp_path, monkeypatch, caplog):
+    """Seen 5 Dec 2026: a renew during a board reload never answered and the resident went silent with no lease
+    until the relay was restarted. Now a register or renew that does not answer in time fails with its own code, is
+    logged each time, and the loop renews again."""
+
+    monkeypatch.setattr(rr, "REGISTER_TIMEOUT_SECONDS", 0.05)
+    hung = asyncio.Event()
+
+    class Hanging(Board):
+        async def __call__(self, action, payload):
+            if action == rr.REGISTER_ACTION and len(self.calls) in (1, 2):
+                self.calls.append((action, dict(payload)))
+                await hung.wait()   # never set: the board does not answer
+            return await super().__call__(action, payload)
+
+    board = Hanging([_answer(token="t1"), _answer(token="t2")])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 4:
+            raise asyncio.CancelledError
+
+    caplog.set_level(logging.WARNING, logger="project_board.relay.resident")
+    server = _server(tmp_path, board, sleep=sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    registers = [payload for action, payload in board.calls if action == rr.REGISTER_ACTION]
+    assert len(registers) == 4
+    assert [payload.get("renew_token") for payload in registers] == [None, "t1", "t1", "t1"]
+    assert server.lease.renew_token == "t2" and server.last_code == ""
+    timeouts = [r.getMessage() for r in caplog.records if rr.REGISTER_TIMEOUT_CODE in r.getMessage()]
+    assert len(timeouts) == 2 and all("outcome=failed" in line and "step=register" in line for line in timeouts)
+    assert all(30.0 <= wait <= 31.0 for wait in waits)
+
+
+def test_a_renew_failing_upstream_then_answering_registers_again_without_a_restart(tmp_path, caplog):
+    """The reported case: the board was reloading, so the renew failed with an upstream error; the next renew
+    answers and the lease is current again, with the failure logged."""
+
+    from connection_hub.caller.errors import UpstreamError
+
+    board = Board([_answer(token="t1"), UpstreamError("upstream_unavailable", "board reloading"), _answer(token="t2")])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 3:
+            raise asyncio.CancelledError
+
+    caplog.set_level(logging.WARNING, logger="project_board.relay.resident")
+    server = _server(tmp_path, board, sleep=sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    assert len([1 for action, _ in board.calls if action == rr.REGISTER_ACTION]) == 3
+    assert server.lease.renew_token == "t2"
+    assert any("code=work_resident_register_unavailable" in r.getMessage() and "error=UpstreamError" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_a_stray_cancellation_from_a_call_is_a_failure_not_the_end_of_the_loop(tmp_path, caplog):
+    """A transport's own cancel scope leaking a CancelledError out of a call must not end the resident quietly; a
+    real Task.cancel still stops it."""
+
+    board = Board([_answer(token="t1"), asyncio.CancelledError(), _answer(token="t2")])
+    waits: list[float] = []
+    stopped = asyncio.Event()
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 3:
+            stopped.set()
+            await asyncio.Event().wait()   # the test cancels the task here
+
+    async def scenario():
+        caplog.set_level(logging.WARNING, logger="project_board.relay.resident")
+        server = _server(tmp_path, board, sleep=sleep)
+        task = asyncio.ensure_future(server.run())
+        await asyncio.wait_for(stopped.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return server
+
+    import sys
+    server = asyncio.run(scenario())
+    if sys.version_info < (3, 11):
+        pytest.skip("before 3.11 a stray cancellation cannot be told from Task.cancel")
+    assert len([1 for action, _ in board.calls if action == rr.REGISTER_ACTION]) == 3
+    assert server.lease.renew_token == "t2"
+    assert any("error=CancelledError" in r.getMessage() for r in caplog.records)
+
+
 def test_repeated_serving_host_mismatch_backs_off_to_ten_minutes_and_resets(tmp_path, caplog):
     """W1082: a machine PM Center moved away from asks every 10 minutes after three mismatches in a row, logs the
     back-off once, and returns to 30 s as soon as the board answers anything else."""
@@ -217,6 +310,64 @@ def test_repeated_serving_host_mismatch_backs_off_to_ten_minutes_and_resets(tmp_
     assert f"code={rr.MISMATCH_CODE}" in caplog.text and "retry_s=600" in caplog.text
 
 
+def test_an_approval_wakes_a_resident_out_of_its_mismatch_back_off(tmp_path):
+    """W1082: when a project admin approves this machine, the relay wakes its resident, which registers at once and
+    takes serving, instead of waiting out the ten-minute back-off."""
+    mismatch = lambda: DomainError(rr.MISMATCH_CODE, "Another machine serves it.", status=409)  # noqa: E731
+    board = Board([mismatch(), mismatch(), mismatch(), _answer(token="t1")])
+    waits: list[float] = []
+    asleep = []
+
+    async def scenario():
+        long_wait = asyncio.Event()
+
+        async def sleep(delay):
+            waits.append(delay)
+            if delay >= rr.MISMATCH_BACKOFF_SECONDS:
+                long_wait.set()
+                await asyncio.sleep(3600)   # only a wake ends this one
+            elif len(waits) > 3:
+                raise asyncio.CancelledError
+
+        server = _server(tmp_path, board, sleep=sleep)
+        runner = asyncio.ensure_future(server.run())
+        await asyncio.wait_for(long_wait.wait(), 5)
+        asleep.append(server.mismatches)
+        server.wake()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(runner, 5)
+        return server
+
+    server = asyncio.run(scenario())
+    assert asleep == [3] and [int(wait) for wait in waits][:3] == [30, 30, 600]
+    assert server.lease.renew_token == "t1" and server.mismatches == 0
+    assert len([1 for action, _ in board.calls if action == rr.REGISTER_ACTION]) == 4
+
+
+def test_a_wake_during_a_registration_is_kept_for_the_next_pause(tmp_path):
+    board = Board([_answer(token="t1"), _answer(token="t2")])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        raise asyncio.CancelledError
+
+    server = _server(tmp_path, board, sleep=sleep)
+    server.wake()   # arrived while the first registration ran: the pause is skipped once
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    assert len([1 for action, _ in board.calls if action == rr.REGISTER_ACTION]) == 2 and len(waits) == 1
+
+
+def test_the_runner_wakes_only_a_resident_it_runs(tmp_path):
+    runner = rr.ResidentRunner(connector=None, direct=None)
+    assert runner.wake("work:project:demo-0a1b2c3d") is False
+    server = _server(tmp_path, Board([]))
+    runner.servers[server.project_ref] = server
+    server.mismatches = 5
+    assert runner.wake(server.project_ref) is True and server.mismatches == 0
+
+
 def test_another_refusal_resets_the_mismatch_count(tmp_path):
     mismatch = lambda: DomainError(rr.MISMATCH_CODE, "Another machine serves it.", status=409)  # noqa: E731
     conflict = DomainError("work_core_view_resident_conflict", "Another machine serves it.", status=409)
@@ -232,6 +383,53 @@ def test_another_refusal_resets_the_mismatch_count(tmp_path):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(server.run())
     assert [int(wait) for wait in waits] == [30, 30, 30, 30, 30]
+
+
+def test_a_standby_machine_waits_quietly_keeps_no_lease_and_serves_when_the_board_admits_it(tmp_path):
+    """W1146: "serving standby" is a quiet five-minute wait, never counted as a mismatch, and it drops the lease (a
+    stand-in handed back stops serving). When the board admits it, the resident serves again."""
+
+    standby = lambda: DomainError(rr.STANDBY_CODE, "The chosen machine serves.", status=409)  # noqa: E731
+    board = Board([_answer(token="t1"), standby(), standby(), standby(), standby(), _answer(token="t2")])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 6:
+            raise asyncio.CancelledError
+
+    server = _server(tmp_path, board, sleep=sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    assert [int(wait) for wait in waits][1:5] == [300, 300, 300, 300]
+    assert server.mismatches == 0 and server.standby is False and server.lease.renew_token == "t2"
+
+
+def test_a_standby_refusal_drops_the_lease_it_held(tmp_path):
+    server = _server(tmp_path, Board([_answer(token="t1"),
+                                      DomainError(rr.STANDBY_CODE, "The chosen machine serves.", status=409)]))
+    asyncio.run(server.register())
+    assert server.lease is not None
+    with pytest.raises(DomainError):
+        asyncio.run(server.register())
+    assert server.lease is None and server.last_code == rr.STANDBY_CODE
+
+
+def test_each_stand_by_period_logs_once_even_after_another_refusal(tmp_path, caplog):
+    standby = lambda: DomainError(rr.STANDBY_CODE, "The chosen machine serves.", status=409)  # noqa: E731
+    conflict = DomainError("work_core_view_resident_conflict", "Another machine serves it.", status=409)
+    board = Board([standby(), standby(), conflict, standby()])
+    waits: list[float] = []
+
+    async def sleep(delay):
+        waits.append(delay)
+        if len(waits) >= 4:
+            raise asyncio.CancelledError
+
+    server = _server(tmp_path, board, sleep=sleep)
+    with caplog.at_level("INFO"), pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.run())
+    assert caplog.text.count("outcome=standby") == 2 and [int(w) for w in waits] == [300, 300, 30, 300]
 
 
 def test_register_answer_without_token_is_refused(tmp_path):
@@ -548,7 +746,7 @@ def test_linked_repositories_fetch_side_by_side_at_most_two_at_a_time(tmp_path, 
     assert running["most"] == rr.LINKED_FETCH_CONCURRENCY
 
 
-@pytest.mark.parametrize("envelope", ["object", "result", "replay"])
+@pytest.mark.parametrize("envelope", ["object", "result", "replay", "relayed"])
 def test_the_register_answer_is_read_from_the_boards_real_envelopes(envelope):
     """Live, 5 Dec 00:51Z: the board's MCP surface answers {"ok", "operation", "object"}, and the client read only
     "result", so every register was refused as work_resident_register_answer_invalid and no lease was kept."""
@@ -557,6 +755,8 @@ def test_the_register_answer_is_read_from_the_boards_real_envelopes(envelope):
         answer = {"ok": True, "operation": rr.REGISTER_ACTION, "object": body}
     elif envelope == "result":
         answer = {"ok": True, "operation": rr.REGISTER_ACTION, "result": body}
+    elif envelope == "relayed":  # the board's envelope inside a relay's own result
+        answer = {"ok": True, "result": {"ok": True, "operation": rr.REGISTER_ACTION, "object": body}}
     else:  # a replayed request: the stored outcome plus its receipt, still under "object"
         answer = {"ok": True, "operation": rr.REGISTER_ACTION,
                   "object": {**body, "receipt_replay": {"state": "applied", "settled_at": ""}}}

@@ -44,12 +44,22 @@ INPUT_HOOK_PREFIX = "problem-board.resident-input:"
 
 DEFAULT_RENEW_AFTER_SECONDS = 30.0
 RETRY_SECONDS = 30.0
+# A register or renew that has not answered in this time is abandoned and retried (seen 5 Dec 2026: a renew
+# during a board reload never answered, and the resident sat silent with no lease until the relay was restarted).
+REGISTER_TIMEOUT_SECONDS = 60.0
+REGISTER_TIMEOUT_CODE = "work_resident_register_timeout"
 # W1082: a machine the board moved PM Center away from keeps hearing "serving host mismatch" until its release arrives
 # (the release waits for an agent on that machine). After a few in a row it asks every 10 minutes instead of every 30 s,
 # so a machine with no agent left does not log a refusal twice a minute forever; any other answer resets the count.
 MISMATCH_CODE = "work_core_view_serving_host_mismatch"
 MISMATCH_BACKOFF_AFTER = 3
 MISMATCH_BACKOFF_SECONDS = 600.0
+# W1146: an approved stand-by machine (the person allowed another to take over while the chosen one is off) hears
+# "serving standby" while the chosen machine serves. It keeps its resident and Card, serves nothing, and asks again
+# every 5 minutes; the board wakes it at once (``stand_in``) when the chosen machine is off. The stand-in is handed
+# back the same way: its next renew is refused with this code, never by a release (which disconnects the Card).
+STANDBY_CODE = "work_core_view_serving_standby"
+STANDBY_SECONDS = 300.0
 CLONE_MAX_BYTES = 2 * 1024 ** 3
 FETCH_MIN_INTERVAL_SECONDS = 60.0
 MAX_CONCURRENT_READS = 2
@@ -442,6 +452,15 @@ Call = Callable[[str, Mapping[str, Any]], Awaitable[Any]]
 TokenFor = Callable[[str], "Callable[[], Awaitable[str]] | None"]
 
 
+def _cancelled_from_outside() -> bool:
+    """True when the running task was asked to stop (``Task.cancel``). Before Python 3.11 the request cannot be told
+    apart from a stray cancellation, so every one counts as a request, as it did before."""
+
+    task = asyncio.current_task()
+    cancelling = getattr(task, "cancelling", None)
+    return task is None or not callable(cancelling) or cancelling() > 0
+
+
 @dataclass
 class ResidentServer:
     """One project's resident: the lease loop, the push hook and the reads.
@@ -462,10 +481,12 @@ class ResidentServer:
     lease: ResidentLease | None = None
     last_code: str = ""
     mismatches: int = 0
+    standby: bool = False
     _register_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _reads: set[asyncio.Task[Any]] = field(default_factory=set)
     _slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_READS))
     _clones: ResidentClones | None = None
+    _woken: asyncio.Event = field(default_factory=asyncio.Event)
 
     def __post_init__(self) -> None:
         if not _PROJECT_REF.fullmatch(self.project_ref):
@@ -492,17 +513,24 @@ class ResidentServer:
             if self.lease is not None:
                 payload["renew_token"] = self.lease.renew_token
             try:
-                answer = await self.call(REGISTER_ACTION, payload)
+                try:
+                    answer = await asyncio.wait_for(self.call(REGISTER_ACTION, payload),
+                                                    timeout=REGISTER_TIMEOUT_SECONDS)
+                except asyncio.TimeoutError as exc:
+                    raise DomainError(REGISTER_TIMEOUT_CODE,
+                                      "The board did not answer this machine's registration in time.",
+                                      status=504) from exc
                 lease = ResidentLease.from_answer(answer if isinstance(answer, Mapping) else {})
             except DomainError as exc:
-                if exc.code in {"work_core_view_resident_conflict", "work_core_view_serving_host_mismatch",
+                if exc.code in {"work_core_view_resident_conflict", "work_core_view_serving_host_mismatch", STANDBY_CODE,
                                 "work_core_view_no_serving_host", "work_core_view_resident_card_required",
                                 "work_core_view_resident_operation_missing", "work_core_view_serving_host_invalid"}:
                     # A refusal is the board's answer about this machine: no lease is kept, the next try starts over.
                     self.lease = None
                 self.last_code = exc.code
-                LOGGER.warning("Problem Board resident outcome=refused code=%s step=register project=%s relay=%s",
-                               exc.code, self.project_ref, self.relay_label)
+                LOGGER.warning("Problem Board resident outcome=%s code=%s step=register project=%s relay=%s",
+                               "failed" if exc.code == REGISTER_TIMEOUT_CODE else "refused", exc.code,
+                               self.project_ref, self.relay_label)
                 raise
             changed = self.lease is None or self.lease.card_revision != lease.card_revision
             self.lease = lease
@@ -519,12 +547,34 @@ class ResidentServer:
             try:
                 lease = await self.register()
                 self.mismatches = 0
+                if self.standby:
+                    self.standby = False
+                    LOGGER.info("Problem Board resident outcome=serving code=- step=register project=%s relay=%s "
+                                "from=standby", self.project_ref, self.relay_label)
                 delay = lease.renew_after_seconds
             except asyncio.CancelledError:
-                raise
+                if _cancelled_from_outside():
+                    raise
+                # A cancellation nobody asked of this task (a transport's own cancel scope leaking out of a call)
+                # would end the loop with no log line and no lease; it is a failed registration like any other.
+                self.mismatches = 0
+                self.last_code = "work_resident_register_unavailable"
+                LOGGER.warning("Problem Board resident outcome=failed code=work_resident_register_unavailable "
+                               "step=register project=%s relay=%s error=CancelledError", self.project_ref,
+                               self.relay_label)
+                delay = RETRY_SECONDS
             except DomainError as exc:
                 self.mismatches = self.mismatches + 1 if exc.code == MISMATCH_CODE else 0
                 delay = RETRY_SECONDS
+                if exc.code != STANDBY_CODE:
+                    self.standby = False   # a stand-by period ends with any other answer; the next one logs again
+                if exc.code == STANDBY_CODE:
+                    delay = STANDBY_SECONDS
+                    if not self.standby:
+                        self.standby = True
+                        LOGGER.info("Problem Board resident outcome=standby code=%s step=register project=%s "
+                                    "relay=%s retry_s=%d", STANDBY_CODE, self.project_ref, self.relay_label,
+                                    int(STANDBY_SECONDS))
                 if self.mismatches >= MISMATCH_BACKOFF_AFTER:
                     delay = MISMATCH_BACKOFF_SECONDS
                     if self.mismatches == MISMATCH_BACKOFF_AFTER:
@@ -538,7 +588,36 @@ class ResidentServer:
                                "step=register project=%s relay=%s error=%s", self.project_ref, self.relay_label,
                                type(exc).__name__)
                 delay = RETRY_SECONDS
-            await self.sleep(delay + random.uniform(0.0, 1.0))
+            await self._pause(delay + random.uniform(0.0, 1.0))
+
+    def wake(self) -> None:
+        """Register now (W1082): a project admin just approved this machine in the Project dialog, so the board's
+        answer is about to change. Ends a mismatch back-off at once instead of after up to ten minutes."""
+
+        self.mismatches = 0
+        self._woken.set()
+
+    async def _pause(self, seconds: float) -> None:
+        """Wait ``seconds``, or less when woken; a wake that arrived during a registration is not lost."""
+
+        if self._woken.is_set():
+            self._woken.clear()
+            return
+        sleeper = asyncio.ensure_future(self.sleep(seconds))
+        waker = asyncio.ensure_future(self._woken.wait())
+        try:
+            done, _pending = await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (sleeper, waker):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(sleeper, waker, return_exceptions=True)
+        if sleeper in done and not self._woken.is_set():
+            sleeper.result()   # the sleep's own end, a cancellation included, is the loop's
+        if self._woken.is_set():
+            self._woken.clear()
+            LOGGER.info("Problem Board resident outcome=woken code=- step=register project=%s relay=%s",
+                        self.project_ref, self.relay_label)
 
     # -- the push --
 
@@ -794,6 +873,16 @@ class ResidentRunner:
         self._sleep = sleep
         self._tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
         self.servers: dict[str, ResidentServer] = {}
+
+    def wake(self, project_ref: str) -> bool:
+        """Have ``project_ref``'s resident register now (a project admin approved this machine). False when this
+        relay runs none for it yet: ``reconcile`` then starts one, which registers at once anyway."""
+
+        server = self.servers.get(project_ref)
+        if server is None:
+            return False
+        server.wake()
+        return True
 
     def reconcile(self, host: Any, config_path: str | Path, state_root: Path) -> None:
         """Start a task for each resident in ``residents.json``; stop the ones no longer named there."""

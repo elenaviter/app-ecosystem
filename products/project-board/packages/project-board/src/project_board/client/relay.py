@@ -8959,12 +8959,24 @@ class ProblemBoardRelaySupervisor:
     def _resident_link_notice(self, host: HostRelayConfig, channel: WorkerChannelConfig,
                               link: Any) -> tuple[bool, str, str]:
         """W1082: the board asks this machine to serve a project's PM Center (authorize), stop asking (cancel), or
-        stop serving it (release). The link's reports go out on the receiving worker's own Card."""
+        stop serving it (release); W1146: register now as a stand-in (stand_in). The link's reports go out on the
+        receiving worker's own Card."""
 
         if link.host_id != host.host_id:
             logger.warning("Problem Board resident link refused link=%s code=work_relay_card_link_other_host",
                            link.link_id)
             return False, "resident link refused: another machine's", "work_relay_card_link_other_host"
+        if link.action == "stand_in":
+            # W1146: the chosen machine is off and the person allowed another to take over. A stand-by resident
+            # registers now instead of after its stand-by interval; the board decides whether it may serve.
+            woken = self._residents.wake(link.project_ref)
+            code = "" if woken else "work_relay_resident_not_running"
+            (logger.info if woken else logger.warning)(
+                "Problem Board resident stand-in outcome=%s code=%s link=%s project=%s",
+                "woken" if woken else "not_running", code or "-", link.link_id, link.project_ref)
+            if not woken:
+                return True, "resident stand-in: no resident here", code
+            return True, "resident stand-in: woken", ""
         report = self._card_link_report(host, channel, link.project_ref)
         if link.action == "release":
             task = asyncio.get_running_loop().create_task(self._release_resident(host, link, report))
@@ -8984,8 +8996,11 @@ class ProblemBoardRelaySupervisor:
             await report({"link_id": card_link_id, "state": "confirmed", "access_id": access_id})
             # A Card this machine already held is not this link's: a later cancel never disconnects it.
             fresh = str(result.get("action") or "") != "already_authorized"
-            logger.info("Problem Board resident link confirmed link=%s project=%s fresh=%s", card_link_id,
-                        project_ref, fresh)
+            # The admin's approval changes the board's answer: a resident backing off after "serving host
+            # mismatch" registers now, not after up to ten minutes (MISMATCH_BACKOFF_SECONDS).
+            woken = self._residents.wake(project_ref)
+            logger.info("Problem Board resident link confirmed link=%s project=%s fresh=%s woken=%s", card_link_id,
+                        project_ref, fresh, woken)
             return {"project_card": {"access_id": access_id if fresh else ""}}
 
         state = self._resident_links_for(host).start(link, authorize=authorize, report=report,

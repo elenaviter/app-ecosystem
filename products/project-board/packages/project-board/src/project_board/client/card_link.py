@@ -42,9 +42,10 @@ BOARD_SENDER_NAMES = frozenset({"", "control-plane"})
 REPORT_ACTION = "project.worker.card_link.report"
 ACTIONS = ("authorize", "cancel")
 # W1082: the board starts a machine's PM Center resident the same way; ``release`` ends serving on a host the board
-# moved PM Center away from. A resident link names the host, never a worker.
+# moved PM Center away from. ``stand_in`` (W1146) asks an approved stand-by machine to register now, because the chosen
+# machine is off and the person allowed another to take over. A resident link names the host, never a worker.
 KINDS = ("agent", "resident")
-RESIDENT_ACTIONS = ("authorize", "cancel", "release")
+RESIDENT_ACTIONS = ("authorize", "cancel", "release", "stand_in")
 _HOST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 EXPIRED_CODES = frozenset({"oauth_device_expired"})
 _LINK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}\Z")
@@ -120,8 +121,8 @@ def notice(item: Mapping[str, Any]) -> CardLinkNotice | None:
     if kind == "resident":
         host_id = str(raw.get("host_id") or "")
         if action not in RESIDENT_ACTIONS:
-            raise DomainError("work_relay_card_link_invalid", "A resident link's action is authorize, cancel or "
-                              "release.", status=422, details={"action": action[:40]})
+            raise DomainError("work_relay_card_link_invalid", "A resident link's action is authorize, cancel, "
+                              "release or stand_in.", status=422, details={"action": action[:40]})
         if not _HOST_ID.match(host_id):
             raise DomainError("work_relay_card_link_invalid", "A resident link names no valid host.", status=422)
         return CardLinkNotice(link_id=link_id, project_ref=project_ref, action=action, kind=kind, host_id=host_id)

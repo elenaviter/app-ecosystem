@@ -71,6 +71,23 @@ class TodaysOutagesTest(unittest.TestCase):
         self.assertEqual([d.action for d in run([hung] * 4, window_open=True)], [None] * 4)
         self.assertEqual([d.action for d in run([replace(hung, window_process=True)] * 4)], [None] * 4)
 
+    def test_passes_under_a_window_never_count_toward_an_action(self):
+        """4 Dec, 21:46Z to 22:01Z: eight window passes with Docker down, then one pass between Quickstart's two locks.
+        That pass must alert, never restart; the restart needs three passes outside any window."""
+        hung = replace(HEALTHY, engine_answers=False, board_answers=False)
+        state = State()
+        for i in range(8):
+            d = decide(replace(hung, observed_at=T0 + 60 * i), state, window_open=True)
+            state = d.state
+        self.assertEqual(state.consecutive, {})
+        after = run([hung] * 3, state=state)
+        self.assertEqual([d.action for d in after], [None, None, "docker_restart"])
+        stack = replace(HEALTHY, app_containers_running=False)
+        state = run([stack] * 5, window_open=True)[-1].state
+        self.assertEqual([d.action for d in run([stack] * 3, state=state)], [None, None, "kdcube_start"])
+        state = run([replace(hung, window_process=True)] * 5)[-1].state
+        self.assertEqual(run([hung], state=state)[-1].action, None)
+
     def test_a_docker_restart_keeps_the_cooldown_and_the_attempt_limit(self):
         hung = replace(HEALTHY, engine_answers=False, board_answers=False)
         decisions = run([hung] * 6)                                   # passes 3 to 6 fall inside 15 minutes
