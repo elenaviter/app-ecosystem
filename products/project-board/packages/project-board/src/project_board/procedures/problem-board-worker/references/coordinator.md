@@ -26,6 +26,7 @@ revision (W449).
 | decide on a submission | [Accept, return, cancel](coordinator/accept-return-cancel.md) |
 | merge or ship a batch | [Merge](coordinator/accept-return-cancel.md#merge) |
 | run a reload, refresh or client switch | [Reload, refresh, restart](coordinator/reload-refresh-restart.md) |
+| ask anyone for a live test or check | [The product lifecycle](product-lifecycle.md), step 5 then step 6 |
 | restart a machine | [A machine restart freezes every agent on it](runtime-actions.md#a-machine-restart-freezes-every-agent-on-it) |
 | handle a failing channel, relay or delivery | [What the coordinator is for](coordinator/what-the-coordinator-is-for.md), its "Communication comes first" block |
 | take stock of the team (a relevant wake, or the cadence while a batch is active) | [Reconcile the work, not the inbox](coordinator/reconcile-the-work-not-the-inbox.md) |

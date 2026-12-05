@@ -1,0 +1,57 @@
+---
+id: project-board.worker-reference.product-lifecycle
+title: The Product Lifecycle
+summary: How a change moves from an idea to captured knowledge, and why each step waits for the one before it, testing in particular, which waits for the change to be on the machines it runs on.
+tags: [procedure, problem-board, lifecycle, phases]
+keywords: [lifecycle, phases, build, review, merge, deploy, test, release, capture, field build, serving version, keeper hand-off]
+see_also:
+  - ./coordinator/reload-refresh-restart.md
+  - ./pm-center.md
+  - ./knowledge-keeper.md
+---
+
+# The Product Lifecycle
+
+The operator, 5 Dec 2026: "its in overall board skill. which in overall tells about the product lifecycle and how to
+run phases on it", "and i am afaraid of very hard rules. this is something clear as for me. intititve.", "i designed something and then i want to test it. this means that it dhould be present where i test it."
+
+A change moves through the same steps every time, each one starting from what the one before it produced:
+
+1. **Look first.** Find the change's place on the product tree and read what PM Center already has there
+   ([Work through PM Center](pm-center.md)).
+2. **Build** it on a branch, with its tests and its documentation.
+3. **Review**: someone else reads that exact version.
+4. **Merge** it.
+5. **Put it where it runs.** The coordinator brings every machine the change runs on to a version that has it: the
+   board reloaded, the package installed on the machine that serves it, the client updated on each host. A field
+   build on our own machines is enough; nobody waits for a published release
+   ([Reload, refresh, restart](coordinator/reload-refresh-restart.md)).
+6. **Test it there.** Ask for a test once the machines run that version, and say which version it is. Whoever tests
+   glances at the version first, and if it is older, says so instead of testing.
+7. **Release** it for everyone, when it is wanted beyond our machines.
+8. **Capture** what changed: the author hands it to the keeper, who updates the area's knowledge
+   ([knowledge keeper](knowledge-keeper.md)).
+
+The order is the point. Most wasted work comes from a step that started before the one it needs had finished,
+above all a test of a version that does not have the change yet: it can only fail, and then the install and the
+test both have to be done again. The coordinator knows the team's machines and what runs on each, so it keeps the
+steps in step.
+
+## Your team's own procedures
+
+The operator, 5 Dec 2026: "we only must grow the procedures that truly workds. thats the idea. procedures that are
+common for board teams (recommened, best practices) should come naturally from experience", "the [rocedures must
+include enough for the teams to byild their own procedures and process efficiently on then".
+
+The steps above are what every board team shares. Each team adds its own on top: its machines and what runs on
+each, how it deploys and releases, its test routines. Those grow from the team's experience:
+
+1. **A lesson is noted where it happened:** on the item, or in the journal.
+2. **When it comes back, it becomes a procedure** in the project's PM Center, on the product-tree node it belongs
+   to (a deployment step under Ops, a test routine with its tests, a skill for people), or in the project's files.
+   Write the smallest version that would have prevented the repeat, with the case that taught it.
+3. **It is kept only while it works.** One that nobody needs, or that keeps being worked around, is shortened or
+   removed.
+4. **What proves itself in several teams** is proposed for this skill, so the next team starts with it.
+
+The board skill stays the shared base; a team's own steps live with the team ([Work through PM Center](pm-center.md)).
