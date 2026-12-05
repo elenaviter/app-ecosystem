@@ -162,7 +162,7 @@ A link for another machine is refused (`work_relay_card_link_other_host`).
 Resident links are kept apart from every agent's links, in
 `card-links/resident.json`, and a restart reports those it left waiting.
 
-The resident does five things:
+The resident does these things:
 
 - **Registers and renews:** it calls `project.core.serving.register` with
   the host id, gets a 90 s lease, and renews it every 30 s with the last
@@ -238,6 +238,27 @@ The resident does five things:
   card location (`step=location`, `outcome=kept` with both commits); a
   read never waits for a viewer to start. A changed card location is
   never answered from the old one.
+  Each clone also gets a repository-local commit identity after its
+  fetch: the name `<machine label> resident` and the commit email the
+  resident Card's GitHub key carries, set in the clone's own config, never
+  the user's global one. The viewer commits a Lab run's records in the
+  results repository's clone with it. Until a key has been issued the
+  email is unknown: the
+  read is still answered, and the resident logs `step=identity` with
+  `code=resident_commit_identity_unknown` once per clone, then
+  `outcome=set` when a later fetch sets it (`outcome=failed` and its code
+  if git refuses). The log names the label, never the email. A clone that
+  is removed and fetched again gets it again.
+- **Keeps a local results home:** when the project's settings name their
+  results home (`experiments.results.repository`) with a label no card
+  repository has, the serving machine keeps it in a git folder of its own,
+  `core-view/residents/<project>/results/<label>`. It has no remote, so it
+  is never fetched or pushed from here. It is made once with `git init`
+  (`step=results`, `outcome=created`), gets the same repository-local
+  identity as the clones (its email is the one the key for the Core's fetch
+  carries), and is handed to the viewer under its label with the other
+  repositories, so a run's records can commit in it. A label a card
+  repository has is that repository's clone instead.
   Before a clone's first fetch the resident
   reads the repository's size from GitHub with the same key and checks free
   disk, so an oversized repository (`core_view_clone_too_large`) or a disk
