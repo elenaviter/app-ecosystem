@@ -630,6 +630,25 @@ class OAuthProfileSessionService:
                 return token.access_token
             return await self._refresh_unsplit(profile_name, force=False)
 
+    async def access_token_expiry(self, profile_name: str, access_token: str) -> int:
+        """When ``access_token`` lapses (epoch seconds), or 0 when that is not known here.
+
+        A transport that holds a session admitted with this bearer (the Data
+        Bus socket) is refused once it lapses, although the Card is active.
+        Its owner renews the session shortly before (W1140). The time is the
+        stored token's, and only when the stored token is the one given: one
+        another process refreshed meanwhile is a different bearer, whose time
+        says nothing about this one. The token itself is never returned.
+        """
+
+        with request_records.correlate(profile_name):
+            _, token = await self._read_token(profile_name)
+        if not access_token or not secrets.compare_digest(
+            token.access_token.encode("utf-8"), access_token.encode("utf-8")
+        ):
+            return 0
+        return max(0, int(token.expires_at or 0))
+
     async def refresh_access_token(self, profile_name: str) -> str:
         """Mint a new access token now, whatever the local expiry says.
 

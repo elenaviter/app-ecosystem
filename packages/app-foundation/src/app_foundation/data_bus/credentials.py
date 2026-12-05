@@ -52,6 +52,11 @@ class DelegatedCardCredential:
     bearer_token: str = field(repr=False)
     # A card is resolved live server-side, so this side has no expiry to check.
     expires_at: int = 0
+    # When the gateway stops honouring a socket admitted with this bearer
+    # (epoch seconds; 0 when unknown). It stores the bearer's expiry at connect
+    # and refuses every publish after it, although the Card is active, so the
+    # client renews the session shortly before (W1140). Never presented.
+    session_expires_at: int = 0
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "DelegatedCardCredential":
