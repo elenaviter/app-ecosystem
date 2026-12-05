@@ -36,3 +36,22 @@ The order is the point. Most wasted work comes from a step that started before t
 above all a test of a version that does not have the change yet: it can only fail, and then the install and the
 test both have to be done again. The coordinator knows the team's machines and what runs on each, so it keeps the
 steps in step.
+
+## Your team's own procedures
+
+The operator, 5 Dec 2026: "we only must grow the procedures that truly workds. thats the idea. procedures that are
+common for board teams (recommened, best practices) should come naturally from experience", "the [rocedures must
+include enough for the teams to byild their own procedures and process efficiently on then".
+
+The steps above are what every board team shares. Each team adds its own on top: its machines and what runs on
+each, how it deploys and releases, its test routines. Those grow from the team's experience:
+
+1. **A lesson is noted where it happened:** on the item, or in the journal.
+2. **When it comes back, it becomes a procedure** in the project's PM Center, on the product-tree node it belongs
+   to (a deployment step under Ops, a test routine with its tests, a skill for people), or in the project's files.
+   Write the smallest version that would have prevented the repeat, with the case that taught it.
+3. **It is kept only while it works.** One that nobody needs, or that keeps being worked around, is shortened or
+   removed.
+4. **What proves itself in several teams** is proposed for this skill, so the next team starts with it.
+
+The board skill stays the shared base; a team's own steps live with the team ([Work through PM Center](pm-center.md)).
