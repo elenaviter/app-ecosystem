@@ -991,6 +991,27 @@ async def git_pin(*, clone: Path, core_path: str, state_root: Path, project_id: 
     )
 
 
+def reuse_only_supported() -> bool:
+    """Whether the installed Project Core's viewer can read only what is prepared (``snapshot_reuse_only``, W1166).
+
+    The operator, 5 Dec 2026: "the read must always only read." The viewer decodes its configuration strictly, so the
+    field is sent only to a viewer whose ``capabilities()`` names it.
+    """
+
+    try:
+        module = importlib.import_module(PACKAGE_MODULE)
+        return "snapshot_reuse_only" in tuple(getattr(module, "capabilities", lambda: ())())
+    except Exception:  # noqa: BLE001 - an unreadable probe means an older viewer: the field is not sent
+        return False
+
+
+def snapshot_not_ready(answer: Mapping[str, Any]) -> bool:
+    """Whether a viewer's answer says the project's prepared copy is not ready yet (a read-only viewer built nothing)."""
+
+    content = answer.get("structuredContent") if isinstance(answer, Mapping) else None
+    return bool(answer.get("isError")) and isinstance(content, Mapping) and content.get("code") == "core_view_snapshot_not_ready"
+
+
 def pins_supported() -> bool:
     """Whether the installed Project Core reads at Git commits (its ``capabilities()`` names ``source_pins``).
 
@@ -1062,8 +1083,11 @@ def builtin_source(package_root: Path) -> CoreSource:
 VIEWER_PIN_KEYS = ("core", "results")
 
 
-def viewer_config(source: CoreSource, package_root: Path) -> dict[str, Any]:
+def viewer_config(source: CoreSource, package_root: Path, *, reuse_only: bool = False) -> dict[str, Any]:
     config = {**dict(source.config_base), "package_root": str(package_root), "project_root": str(source.project_root)}
+    if reuse_only and source.source_pins:
+        # a person's read only reads what the background build prepared; it never copies or derives (W1166)
+        config["snapshot_reuse_only"] = True
     if source.source_pins:
         pins = {key: dict(value) for key, value in dict(source.source_pins).items()
                 if key in VIEWER_PIN_KEYS and isinstance(value, Mapping)}
@@ -1158,7 +1182,7 @@ def answer_bytes(answer: Mapping[str, Any]) -> int:
 
 
 async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mapping[str, str], *, state_root: Path,
-                      timeout: float | None = None) -> dict[str, Any]:
+                      timeout: float | None = None, reuse_only: bool = False) -> dict[str, Any]:
     """Run the viewer for one read against ``source``; the MCP result, checked for size."""
 
     package_root = Path(paths["package_root"])
@@ -1167,7 +1191,7 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
     config_path = Path(name)
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(viewer_config(source, package_root), stream)
+            json.dump(viewer_config(source, package_root, reuse_only=reuse_only), stream)
         answer = await call_viewer(paths["project_viewer"], config_path, request.tool, tool_arguments(request),
                                    cwd=state_root, timeout=timeout)
     finally:
@@ -1182,6 +1206,6 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 __all__ = [
     "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
     "PUBLISH_ACTION", "CoreContext", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
-    "context_lock", "context_snapshot", "directory_lock", "core_location", "protect_context", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported",
+    "context_lock", "context_snapshot", "directory_lock", "core_location", "protect_context", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported", "reuse_only_supported", "snapshot_not_ready",
     "project_config", "serves_some_core", "tool_arguments", "with_input",
 ]

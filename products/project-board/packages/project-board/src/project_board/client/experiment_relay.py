@@ -1,6 +1,6 @@
 """The experiment relay: an experiment's requests to ops agents as board mail, and their replies written back (W1067, PR b).
 
-The Project Core package (pm-center) writes each request to an experiment host's ops agent (PROVISION, EXTEND, RELEASE) into
+The PM Center package (pm-center) writes each request to an experiment host's ops agent (PROVISION, EXTEND, RELEASE) into
 the run's store; ``experiment provisions`` lists the ones still open. The package has no board identity (W1067
 design, ask 6), so the agent running the experiment carries them (design note point 3, amendment 1):
 
