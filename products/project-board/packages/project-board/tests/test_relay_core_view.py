@@ -277,7 +277,7 @@ def test_an_allowed_read_is_answered_unchanged_at_the_remote_default_branchs_new
     snapshot = Path(structured["project_root"])
     assert core_clone.workspace not in snapshot.parents and core_clone.newest in snapshot.parts
     [settle] = board.named("control.acknowledge")
-    assert settle["payload"]["result_summary"] == "Project Core view answered."
+    assert settle["payload"]["result_summary"] == "PM Center view answered."
     assert not board.named("project.core.view.fail")
     [line] = [r.getMessage() for r in caplog.records if "core view outcome=" in r.getMessage()]
     assert "outcome=answered" in line and f"request={REQUEST_ID}" in line and f"commit={core_clone.newest}" in line
