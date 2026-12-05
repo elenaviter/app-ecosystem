@@ -437,6 +437,8 @@ export default function App() {
           <DelegatedAccessPanel
             key={delegatedAccessSummonNonce}
             openParams={delegatedAccessOpenParams ?? undefined}
+            // W1150: once the person leaves the card it was opened on, the request is dropped, not replayed.
+            onFocusDone={() => setDelegatedAccessOpenParams(null)}
           />
         )
       ) : null}

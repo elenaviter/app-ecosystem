@@ -42,7 +42,45 @@ test('Save and Cancel return to the linked Card; All cards leaves it', () => {
   const clear = panel.slice(panel.indexOf('const clearEditState = () => {'), panel.indexOf('};', panel.indexOf('const clearEditState = () => {')))
   assert.doesNotMatch(clear, /setViewAccessId/)
   assert.match(panel, /onClick=\{\(\) => \{\s+setViewAccessId\(null\);\s+if \(editDirty\) setPendingLeave\(\{ kind: 'leave' \}\);\s+else clearEditState\(\);/)
-  assert.match(panel, /onClick=\{\(\) => setViewAccessId\(null\)\}>\s+All cards/)
+  assert.match(panel, /onClick=\{leaveFocusedCard\}[^>]*>\s+‹ All cards/)
+})
+
+// W1150 (the operator, 5 Dec 2026, with the panel opened from a project: "it remembers something and there's no any
+// way to get to the list of entities on this screen").
+test('the linked card view leads with the way back, and leaving drops the request everywhere', () => {
+  const view = panel.slice(panel.indexOf('aria-label="Linked card"'), panel.indexOf('{!editingRecord && !viewRecord && compactList'))
+  assert.ok(view.indexOf('‹ All cards') < view.indexOf('renderDetailedAgentCard(viewRecord)'), 'the back control comes before the card')
+  assert.match(view, /aria-label=\{`Back to all cards \(\$\{items\.length\}\)`\}/)
+  const leave = panel.slice(panel.indexOf('const leaveFocusedCard = () => {'), panel.indexOf('const viewRecord = viewAccessId'))
+  assert.match(leave, /setViewAccessId\(null\);/)
+  assert.match(leave, /FOCUS_PARAM_KEYS\.forEach\(\(key\) => url\.searchParams\.delete\(key\)\);/)
+  assert.match(leave, /onFocusDone\?\.\(\);/)
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  assert.match(app, /onFocusDone=\{\(\) => setDelegatedAccessOpenParams\(null\)\}/)
+})
+
+test('every key a focus reads is one the leave removes', async () => {
+  const { FOCUS_PARAM_KEYS } = await import('../src/features/delegatedAccess/accessCardFocus.ts')
+  const read = []
+  accessCardFocusFromParams((key) => { read.push(key); return '' })
+  for (const key of read) assert.ok(FOCUS_PARAM_KEYS.includes(key), key)
+})
+
+test('Show more belongs to the list: it is not offered under the linked card', () => {
+  assert.match(panel, /\{!editingRecord && !viewRecord && !compactList && hiddenGrantCount \+ hiddenAgentCount > 0 \? \(/)
+})
+
+test('a card\'s ids and addresses sit in one closed Details, not on its face', () => {
+  const agent = panel.slice(panel.indexOf('const renderDetailedAgentCard'), panel.indexOf('const renderDetailedOtherCard'))
+  const other = panel.slice(panel.indexOf('const renderDetailedOtherCard'), panel.indexOf('aria-label="Linked card"'))
+  for (const face of [agent, other]) {
+    assert.doesNotMatch(face, /<ClientIdRef /, 'no id on the face')
+    assert.doesNotMatch(face, /<DoorRef /, 'no address on the face')
+    assert.match(face, /<CardDetails\s/)
+  }
+  const details = panel.slice(panel.indexOf('function CardDetails('), panel.indexOf('function CountFold('))
+  assert.match(details, /<details className="card-id-details">\s*<summary>Details<\/summary>/)
+  assert.match(details, /if \(!shownIds\.length && !shownDoors\.length\) return null;/)
 })
 
 test('the detailed view decides Edit through detailedCardOffersEdit, for the linked Card too', () => {
