@@ -416,7 +416,8 @@ async def authorize_worker_profile(
     if not project:
         return await _authorize_worker_profile(
             config_path, profile_name=profile_name, wait_seconds=wait_seconds, no_open=no_open,
-            callback_port=callback_port, device=device, replace_card=replace_card, coordinator=coordinator)
+            callback_port=callback_port, device=device, replace_card=replace_card, coordinator=coordinator,
+            device_presenter=device_presenter)
     if coordinator:
         raise DomainError(
             "work_relay_project_profile_coordinator",
