@@ -1250,3 +1250,63 @@ def test_a_new_card_location_is_never_answered_from_the_old_one(tmp_path, remote
         assert server._settled(new) is old          # same location: the warmed commit until the new one is warm
 
     asyncio.run(walk())
+
+
+def test_a_renewal_whose_call_ignores_its_cancel_still_times_out_and_the_loop_retries(tmp_path, monkeypatch, caplog):
+    # dev-main, 5 Dec 2026: a renewal failed and nothing retried for 2.5 minutes. A transport that does not let go of
+    # its call when cancelled must not hold the loop past the register timeout.
+    monkeypatch.setattr(rr, "REGISTER_TIMEOUT_SECONDS", 0.05)
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    calls = [0]
+
+    async def stubborn(action, payload):
+        calls[0] += 1
+        if calls[0] == 1:
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                await asyncio.sleep(30)   # ignores the first cancel, as a shielded transport does
+        return _answer()
+
+    pauses: list[float] = []
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+        if len(pauses) >= 2:
+            raise asyncio.CancelledError
+        await asyncio.sleep(0)
+
+    server = _server(tmp_path, stubborn, sleep=sleep)
+
+    async def walk() -> None:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(server.run(), timeout=5)
+
+    asyncio.run(walk())
+    assert calls[0] == 2                       # the hung renewal was left behind and the loop tried again
+    assert "code=work_resident_register_timeout" in caplog.text
+    assert "outcome=recovered code=- step=register" in caplog.text
+    assert "after=work_resident_register_timeout" in caplog.text
+
+
+def test_a_restarted_relay_renews_its_own_lease_instead_of_waiting_it_out(tmp_path):
+    # dev-main, 5 Dec 2026: a restart registered only after a 90 s conflict with its own previous lease.
+    first = Board([_answer(token="t1")])
+    asyncio.run(_server(tmp_path, first).register())
+    lease_file = tmp_path / "state" / PROJECT_REF.split(":", 2)[2] / rr.LEASE_FILE
+    assert lease_file.exists() and oct(lease_file.stat().st_mode & 0o777) == "0o600"
+    again = Board([_answer(token="t2")])
+    asyncio.run(_server(tmp_path, again).register())     # a new process, the same relay state
+    [(_, payload)] = [call for call in again.calls if call[0] == rr.REGISTER_ACTION]
+    assert payload["renew_token"] == "t1"
+    assert "t2" in lease_file.read_text()
+
+
+def test_a_refused_registration_forgets_the_kept_token(tmp_path):
+    board = Board([_answer(token="t1")])
+    server = _server(tmp_path, board)
+    asyncio.run(server.register())
+    board.answers = [DomainError("work_core_view_resident_conflict", "held", status=409)]
+    with pytest.raises(DomainError):
+        asyncio.run(server.register())
+    assert not (tmp_path / "state" / PROJECT_REF.split(":", 2)[2] / rr.LEASE_FILE).exists()
