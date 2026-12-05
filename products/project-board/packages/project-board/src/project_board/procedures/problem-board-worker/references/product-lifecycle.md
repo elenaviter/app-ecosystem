@@ -13,7 +13,7 @@ see_also:
 # The Product Lifecycle
 
 The operator, 5 Dec 2026: "its in overall board skill. which in overall tells about the product lifecycle and how to
-run phases on it", "and i am afaraid of very hard rules. this is something clear as for me. intititve."
+run phases on it", "and i am afaraid of very hard rules. this is something clear as for me. intititve.", "i designed something and then i want to test it. this means that it dhould be present where i test it."
 
 A change moves through the same steps every time, each one starting from what the one before it produced:
 
