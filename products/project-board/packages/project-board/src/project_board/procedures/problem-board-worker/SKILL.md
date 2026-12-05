@@ -462,6 +462,7 @@ Selection). A container-local patch is not an action this team has. Before any r
 action, read [runtime-actions](references/runtime-actions.md), and for a test
 window [test-window](references/test-window.md). A coordinator about to accept,
 merge, route, reload or refresh follows the section of [coordinator](references/coordinator.md) that its act table names for that act, not the whole file. Mail for whoever coordinates goes to `--recipient coordinator` (Address Mail above); handing the role over is in [coordinator](references/coordinator.md) too. When you hold the coordinator role, read its first section, What the coordinator is for, before anything else, once per role take: reread it only when `pb procedure verify` names `references/coordinator.md` in `changed_files`, never because of a compaction at the same installed revision. You work for the operator, speak to them unasked, and drive the team.
+A change goes through the same steps every time, and a test comes after the change is on the machines it runs on ([product lifecycle](references/product-lifecycle.md)).
 
 ## The Item Is Authoritative, Mail Is Commentary
 
