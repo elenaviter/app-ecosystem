@@ -145,6 +145,9 @@ body {
   align-items: center;
   flex-wrap: nowrap;
   overflow-x: auto;
+  /* W1150 part 2: the strip stops on a tab's edge, so no label is ever cut in half at a narrow width. */
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 0;
   scrollbar-width: thin;
   gap: 4px;
   border-bottom: 1px solid var(--line-soft);
@@ -175,6 +178,7 @@ body {
 .tabs-wrap[data-fade-right]::after { opacity: 1; }
 
 .tab {
+  scroll-snap-align: start;
   appearance: none;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -4462,3 +4466,10 @@ fieldset.resource-edit-section__body { border: 0; margin: 0; min-width: 0; }
 .card-id-details[open] { display: flex; flex-direction: column; gap: 4px; }
 .card-link-view__head { justify-content: flex-start; }
 .card-link-back { font-weight: 600; }
+
+/* W1150 part 2: the user id and a provider account's raw identifiers wait behind a small Details. */
+.whose-list-details > summary,
+.provider-account-details > summary { cursor: pointer; font-size: 11px; color: var(--text-2); }
+.whose-list-details[open] { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.provider-account-details { display: grid; gap: 2px; margin-top: 2px; }
+.tab-guide-more { margin: 4px 0 0; color: var(--text-2); }

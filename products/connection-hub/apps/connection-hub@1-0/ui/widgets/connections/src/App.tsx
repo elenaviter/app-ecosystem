@@ -25,6 +25,7 @@ import { ProviderConnectionsPanel, type ProviderSummon } from './features/provid
 import { clearProviderConnectionsError, loadProviderConnections } from './features/providerConnections/providerConnectionsSlice';
 import { RemoteMcpPanel } from './features/remoteMcp/RemoteMcpPanel';
 import { FOCUS_PARAM_KEYS } from './features/delegatedAccess/accessCardFocus';
+import { rememberProjectNames } from './features/delegatedAccess/projectNames';
 import { clearRemoteMcpError, loadRemoteMcpConnectors } from './features/remoteMcp/remoteMcpSlice';
 import {
   ackConnectionsHubOpen,
@@ -80,8 +81,18 @@ function tabFromLocation(): ConnectionsTab {
   return tabFromValue(value) ?? 'delegatedToKdcube';
 }
 
+// W1150 part 2: a direct link (a standalone board's new tab) carries the same project names as an open message.
+function rememberProjectNamesFromLocation(): void {
+  try {
+    rememberProjectNames(new URLSearchParams(window.location.search).get('project_names'));
+  } catch {
+    // An unreadable address changes nothing: cards keep their plain titles.
+  }
+}
+
 export default function App() {
   const dispatch = useAppDispatch();
+  useState(rememberProjectNamesFromLocation);
   const [claimChallengeId] = useState(claimChallengeFromLocation);
   const [widgetMode] = useState(widgetModeFromLocation);
   const telegramMiniAppMode = widgetMode === 'telegram-miniapp' || widgetMode === 'telegram_miniapp';
@@ -307,6 +318,8 @@ export default function App() {
       if (!command) return;
       console.info('[consent-route] hub received', command.tab, JSON.stringify(command.params));
       const params = command.params;
+      // W1150 part 2: the board passes the person's own project names, so project access cards read by name.
+      rememberProjectNames(params.project_names);
       const tab = tabFromValue(command.tab)
         ?? ((params.pending_agent_grant || params.agent_client_id || params.manual_access_id || params.control_card_id || params.access_id || params.oauth_consent)
           ? 'delegatedAccess'
@@ -380,9 +393,9 @@ export default function App() {
           tiers: splitListParam(params.tiers || ''),
           accountId: params.account_id || '',
         });
-      } else if (!tab && !Object.keys(params).length) {
+      } else if (!tab && !Object.keys(params).some((key) => key !== 'project_names')) {
         // W1150 (the operator, 5 Dec: "it remembers something and there's no any way to get to the list"): a plain
-        // open, the host's panel opened by the person rather than by a link, ends a card focus an earlier link left,
+        // open (no parameters but the project names), the host's panel opened by the person rather than by a link, ends a card focus an earlier link left,
         // so Access cards shows every card again. The current tab stays as the person left it.
         let focusInAddress = false;
         try {

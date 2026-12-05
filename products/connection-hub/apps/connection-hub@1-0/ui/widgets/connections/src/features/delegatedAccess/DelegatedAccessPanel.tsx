@@ -205,6 +205,7 @@ import {
   notOfferedOnPersonCard, resourcesForPersonCard, resourcesForPersonMyCard,
   splitAgentOnly, visibleOperations,
 } from './personCardOperations';
+import { cardDetailFacts, cardFaceTitle, cardKindWord, type CardDetailFact } from './cardFace';
 import { callerEditNote, cardOwnerView, controlIssuerLabel, isPersonIssuer, personControlCardHolder, personControlCardTitle, providerAccountsSummary, readableCardLabel } from './cardLabels';
 import { detailedCardOffersEdit } from './cardActions';
 import {
@@ -489,10 +490,6 @@ function callerBadgeClass(item: DelegatedAccessRecord): string {
   return 'badge-neutral';
 }
 
-function reachLabel(item: DelegatedAccessRecord): string {
-  return credentialReach(item) === 'multi_resource' ? 'multi-resource' : 'single-resource';
-}
-
 /** Card resources with the client's door first, the rest in stored order. */
 function orderedDoors(item: DelegatedAccessRecord, clientDoor: string): string[] {
   const resources = Object.keys(item.resource_grants || {});
@@ -739,13 +736,25 @@ function ClientIdRef({ value, kind }: { value: string; kind: 'client' | 'access'
 
 /** W1150 (the operator, 5 Dec 2026, with the panel opened from a project): ids and addresses are for those who
  *  need them, not a card's face. A card carries them in one closed Details; nothing shows when it has none. */
-function CardDetails({ ids, doors }: { ids: { value: string; kind: 'client' | 'access' | 'card' }[]; doors: string[] }) {
+function CardDetails({ ids, doors, facts = [] }: {
+  ids: { value: string; kind: 'client' | 'access' | 'card' }[];
+  doors: string[];
+  /** W1150 part 2: what left the card's face (its reference, its reach, the runtime identity), labelled. */
+  facts?: CardDetailFact[];
+}) {
   const shownIds = ids.filter((id) => Boolean(id.value));
   const shownDoors = doors.filter((door) => Boolean(door) && door !== '*');
-  if (!shownIds.length && !shownDoors.length) return null;
+  const shownFacts = facts.filter((fact) => Boolean(fact.value));
+  if (!shownIds.length && !shownDoors.length && !shownFacts.length) return null;
   return (
     <details className="card-id-details">
       <summary>Details</summary>
+      {shownFacts.map((fact) => (
+        <span className="id-ref" key={`${fact.label}:${fact.value}`} title={`${fact.label}: ${fact.value}`}>
+          <span className="id-kind">{fact.label}</span>
+          <code className="id-value">{fact.value}</code>
+        </span>
+      ))}
       {shownIds.map((id) => <ClientIdRef key={`${id.kind}:${id.value}`} value={id.value} kind={id.kind} />)}
       {shownDoors.map((door) => <DoorRef key={door} value={door} />)}
     </details>
@@ -5061,24 +5070,25 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   // One title rule for every view: an agent card is named by its agent and
   // app, the others by their label. The door is a field, never the name.
   const cardTitle = (item: DelegatedAccessRecord): string => {
-    if (item.source === 'agent' && item.client_id) {
-      const who = parseAgentClientId(item.client_id);
-      const agentLabel = who ? `${who.agent} · ${who.app}` : item.client_id;
-      return correlatedCardLabel({ ...item, label: agentLabel });
-    }
     // W360: a person's Control Card is named by the person, never by account id.
     const personControl = projectPersonControlCoordinates(item);
     if (personControl?.kind === 'person') {
       return personControlCardTitle(item.label, personControl.targetSubject, issuerViewer);
     }
+    // W1150 part 2: a project's access card by the project's name, an agent's card by its alias and runtime.
+    const faceTitle = cardFaceTitle(item);
+    if (faceTitle) return faceTitle;
+    if (item.source === 'agent' && item.client_id) {
+      const who = parseAgentClientId(item.client_id);
+      const agentLabel = who ? `${who.agent} · ${who.app}` : item.client_id;
+      return correlatedCardLabel({ ...item, label: agentLabel });
+    }
     return correlatedCardLabel({ ...item, label: readableCardLabel(item.label) });
   };
+  // W1150 part 2: one plain kind word on the face, the board's own names; the reach words go into Details.
   const cardBadge = (item: DelegatedAccessRecord) => (
     <>
-      <span className={`badge ${callerBadgeClass(item)}`}>{callerLabel(item)}</span>
-      <span className="badge badge-reach">
-        {item.source === 'control' ? 'credentialless' : reachLabel(item)}
-      </span>
+      <span className={`badge ${callerBadgeClass(item)}`} title={callerLabel(item)}>{cardKindWord(item)}</span>
       {expiryBadge(item)}
     </>
   );
@@ -5573,6 +5583,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
               <div className="account-title">{cardTitle(record)} {cardBadge(record)}</div>
               <div className="card-editor__summary">{cardSummary(record)}</div>
               <CardDetails
+                facts={cardDetailFacts(record)}
                 ids={[
                   record.source === 'manual' || record.source === 'control'
                     ? { value: record.access_id, kind: 'access' as const }
@@ -5881,6 +5892,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                                 <CardRuntimeIdentityFields item={item} {...cardOwnerView(item.grantor_subject, platformUserId)} />
                               </div>
                               <CardDetails
+                                facts={cardDetailFacts(item)}
                                 ids={[
                                   { value: item.client_id || '', kind: 'client' },
                                   ...(lifecycle ? [{ value: item.access_id, kind: 'card' as const }] : []),
@@ -6045,6 +6057,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                         <CardRuntimeIdentityFields item={item} {...cardOwnerView(item.grantor_subject, platformUserId)} />
                       </div>
                       <CardDetails
+                        facts={cardDetailFacts(item)}
                         ids={[item.source === 'manual'
                           ? { value: item.access_id, kind: 'access' }
                           : { value: item.client_id && item.client_id !== item.label ? item.client_id : '', kind: 'client' }]}

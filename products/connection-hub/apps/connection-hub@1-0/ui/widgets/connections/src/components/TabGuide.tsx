@@ -13,6 +13,8 @@ interface GuideLink {
 
 interface Guide {
   summary: string;
+  /** Shown with the links when Learn more is open (W1150 part 2: the face keeps one sentence). */
+  more?: string;
   links: GuideLink[];
 }
 
@@ -107,9 +109,10 @@ const GUIDES: Record<ConnectionsTab, Guide> = {
     ],
   },
   delegatedAccess: {
-    summary:
-      'Access you granted, one card per caller: a hosted agent, a connected app, or a token for your own script. '
-      + 'Each caller gets exactly what its card says. Edit applies on the caller\'s next call; revoke stops it at once. '
+    // W1150 part 2: one sentence on the face; the rest is what Learn more opens.
+    summary: 'Each card is access you gave to an agent, app or script.',
+    more:
+      'Each caller gets exactly what its card says. Edit applies on the caller\'s next call; revoke stops it at once. '
       + 'An expired card keeps its grants: reissue a manual token, or prolong a connected app, and it works again.',
     links: [
       {
@@ -176,6 +179,7 @@ export function TabGuide({ tab }: { tab: ConnectionsTab }) {
           {open ? 'Less' : 'Learn more'}
         </button>
       </p>
+      {open && guide.more ? <p className="tab-guide-more">{guide.more}</p> : null}
       {open ? (
         <ul className="tab-guide-links">
           {guide.links.map((link) => (

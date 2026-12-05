@@ -1,4 +1,5 @@
 import type { DelegatedAccessRecord } from '../../api/types';
+import { vendorLabel } from './runtimeWords.ts';
 
 interface RuntimeAccountIdentity {
   vendor: string;
@@ -18,11 +19,6 @@ function publicText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function vendorLabel(value: string): string {
-  if (value === 'claude-code') return 'Claude Code';
-  if (value === 'codex') return 'Codex';
-  return value || 'Coding runtime';
-}
 
 function runtimeAccountIdentity(
   clientMetadata?: Record<string, unknown>,
@@ -51,13 +47,18 @@ function providerAccountValue(
   const identity = runtimeAccountIdentity(clientMetadata);
   const runtimeProvider = publicText((clientMetadata || {}).kdcube_agent_provider);
   if (identity) {
+    // W1150 part 2: the face names the provider and the account; the raw identifiers go into Details.
+    const accountIdShown = Boolean(identity.email && identity.email !== identity.accountId);
     return <>
       <strong>{identity.vendor} · {identity.email || identity.accountId}</strong>
-      {identity.email && identity.email !== identity.accountId
-        ? <code title="Vendor account ID">{identity.accountId}</code>
-        : null}
-      {identity.organization ? <span>{identity.organization}</span> : null}
-      <small>Reported by host · identification metadata</small>
+      {accountIdShown || identity.organization ? (
+        <details className="card-id-details provider-account-details">
+          <summary>Details</summary>
+          {accountIdShown ? <code title="Vendor account ID">{identity.accountId}</code> : null}
+          {identity.organization ? <code title="Organization">{identity.organization}</code> : null}
+          <small>Reported by the machine.</small>
+        </details>
+      ) : null}
     </>;
   }
   if (!runtimeProvider) return null;
