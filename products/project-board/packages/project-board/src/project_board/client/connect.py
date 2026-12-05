@@ -29,13 +29,10 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping
 
 from ..contract.errors import DomainError
-from .join import checked_join_id, join_fingerprint
+from .join import JOIN_INFO_ROUTE, JOIN_REPORT_ROUTE, checked_join_id, join_fingerprint, join_info, public_answer
 
 logger = logging.getLogger("project_board.relay.connect")
 
-KINDS = ("worker", "resident")
-INFO_OPERATION = "project_join_info"
-REPORT_OPERATION = "project_join_report"
 # KDCube serves a bundle's public operations at /bundles/{tenant}/{project}/{bundle}/public/{operation}, next to its
 # public MCP at .../public/mcp/<widget>. The board's endpoint in the copy line names both.
 _ENDPOINT = re.compile(
@@ -43,6 +40,12 @@ _ENDPOINT = re.compile(
 )
 LINE_INCOMPLETE = "This line is not complete. Copy the whole line from the board again."
 BOARD_UNREACHABLE = "The board did not answer. Check this machine's network and run the line again."
+
+# A refusal whose own sentence does not say what to do next gets this one (reviewer notes on #1123, 5 Dec 2026).
+NEXT_STEP = {
+    "work_join_not_prompted": "This machine is already connected; add it from Team on the board.",
+    "work_join_report_failed": "Copy the line from the board again and paste it.",
+}
 
 # (url, json body) -> the decoded JSON answer; raises OSError when the board cannot be reached.
 PostJson = Callable[[str, Mapping[str, Any]], Any]
@@ -96,22 +99,16 @@ def post_json(url: str, body: Mapping[str, Any]) -> Any:
             raise OSError(f"http {exc.code}") from None
 
 
-def public_call(line: Line, operation: str, payload: Mapping[str, Any], *, post: PostJson = post_json) -> dict[str, Any]:
-    """One call to the board's public operation, without a Card. A refusal is raised with the board's code."""
+def public_call(line: Line, operation: str, payload: Mapping[str, Any], *, post: PostJson = post_json) -> Any:
+    """One call to the board's public operation, without a Card: the answer's body, which the caller reads with
+    `join.public_answer` (a refusal comes back with HTTP 200, so only the body tells)."""
 
     try:
-        answer = post(f"{line.public_base}/{operation}", payload)
+        body = post(f"{line.public_base}/{operation}", payload)
     except (OSError, ValueError) as exc:
         _log("failed", "work_connect_board_unreachable", line.join, step=operation, error=type(exc).__name__)
         raise DomainError("work_connect_board_unreachable", BOARD_UNREACHABLE, status=503) from None
-    if not isinstance(answer, Mapping):
-        _log("failed", "work_connect_answer_invalid", line.join, step=operation)
-        raise DomainError("work_connect_answer_invalid", BOARD_UNREACHABLE, status=502)
-    if not answer.get("ok"):
-        code = str(answer.get("code") or "work_connect_refused")
-        _log("refused", code, line.join, step=operation)
-        raise DomainError(code, str(answer.get("message") or LINE_INCOMPLETE), status=int(answer.get("status") or 409))
-    return {key: value for key, value in answer.items() if key != "ok"}
+    return body
 
 
 # The step for one kind: (line, info, say) -> the step's result. `say` prints one progress line for the person.
@@ -128,17 +125,22 @@ async def connect(
     """Read what the line is for, then run the step for its kind. The join id never leaves in the result."""
 
     say("Checking the line from the board…")
-    info = await asyncio.to_thread(public_call, line, INFO_OPERATION, {"join_id": line.join_id}, post=post)
-    kind = str(info.get("kind") or "")
-    if kind not in KINDS or kind not in steps or not str(info.get("project_ref") or ""):
-        _log("refused", "work_connect_kind_unsupported", line.join, step="info", kind=kind or "-")
+    body = await asyncio.to_thread(public_call, line, JOIN_INFO_ROUTE, {"join_id": line.join_id}, post=post)
+    info = join_info(body, join=line.join)
+    kind = info.kind
+    if kind not in steps:
+        _log("refused", "work_connect_kind_unsupported", line.join, step="info", kind=kind)
         raise DomainError("work_connect_kind_unsupported",
                           "This version of pb can't use this line. Update pb and run the line again.", status=409)
-    _log("read", "", line.join, step="info", kind=kind)
-    result = dict(await steps[kind](line, info, say))
+    try:
+        result = dict(await steps[kind](line, {"kind": kind, "project_ref": info.project_ref}, say))
+    except DomainError as exc:
+        if exc.code in NEXT_STEP:
+            raise DomainError(exc.code, NEXT_STEP[exc.code], status=exc.status) from None
+        raise
     result.pop("join_id", None)
     _log("done", "", line.join, step=kind)
-    return {**result, "kind": kind, "project_ref": str(info.get("project_ref") or ""), "join": line.join}
+    return {**result, "kind": kind, "project_ref": info.project_ref, "join": line.join}
 
 
 def report_call(line: Line, *, post: PostJson = post_json) -> Callable[[Mapping[str, Any]], Awaitable[dict[str, Any]]]:
@@ -146,7 +148,8 @@ def report_call(line: Line, *, post: PostJson = post_json) -> Callable[[Mapping[
 
     async def report(payload: Mapping[str, Any]) -> dict[str, Any]:
         # Off the event loop: the device flow keeps polling the Hub while the board takes the report.
-        return await asyncio.to_thread(public_call, line, REPORT_OPERATION, payload, post=post)
+        body = await asyncio.to_thread(public_call, line, JOIN_REPORT_ROUTE, payload, post=post)
+        return public_answer(body, step="report", join=line.join)
 
     return report
 
@@ -183,6 +186,8 @@ class Machine:
     complete: Callable[..., Awaitable[Any]]
     session: Callable[[], Any]
     hostname: Callable[[], str]
+    # (config, project_ref) -> (host_id, the resident Card's profile name) for this machine and that project.
+    resident_profile: Callable[[str, str], tuple[str, str]] = lambda _config, _project: ("", "")
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     workspaces: str = WORKSPACES
 
@@ -252,4 +257,125 @@ def worker_step(machine: Machine, *, post: PostJson = post_json) -> Step:
     return step
 
 
-__all__ = ["Line", "Machine", "connect", "post_json", "public_call", "read_line", "report_call", "worker_step"]
+def resident_step(machine: Machine, *, post: PostJson = post_json) -> Step:
+    """The `resident` kind: this machine, with no agent, takes its resident Card for the project (to serve PM Center).
+    The board answers its completion by the Card alone, so no attach wait is needed."""
+
+    async def step(line: Line, info: Mapping[str, Any], say: Callable[[str], None]) -> Mapping[str, Any]:
+        config = _config_for(line, machine, say)
+        project_ref = str(info["project_ref"])
+        host_id, profile = machine.resident_profile(config, project_ref)
+        say("Asking the board to approve this machine…")
+        result = await machine.authorize(
+            config, join_id=line.join_id, machine_label=machine.hostname(), report=report_call(line, post=post),
+            kind="resident", project_ref=project_ref, host_id=host_id,
+            complete=lambda payload: machine.complete(config, profile, project_ref, payload))
+        say("Approved. This machine is connected.")
+        return {"joined": bool(result.get("joined")), "config": config}
+
+    return step
+
+
+# --- this machine ------------------------------------------------------------------------------------------------
+
+def _pb_command() -> list[str]:
+    """The pb that is running now, so setup and enrollment run in the same release as this command."""
+
+    import os
+    import shutil
+    import sys
+
+    invoked = sys.argv[0] if sys.argv and os.path.basename(sys.argv[0]) == "pb" else ""
+    return [invoked or shutil.which("pb") or "pb"]
+
+
+def run_pb(*args: str) -> Mapping[str, Any]:
+    """One pb command's result; its refusal raised with its own code and sentence."""
+
+    import subprocess
+
+    done = subprocess.run([*_pb_command(), "--format", "json", *args], capture_output=True, text=True, timeout=900)
+    # pb's JSON output: the success envelope on stdout, a refusal's on stderr.
+    for stream in (done.stdout, done.stderr):
+        try:
+            envelope = json.loads(stream or "null")
+        except ValueError:
+            continue
+        if isinstance(envelope, Mapping) and envelope.get("ok") is True:
+            return dict(envelope.get("result") or {})
+        if isinstance(envelope, Mapping) and isinstance(envelope.get("error"), Mapping):
+            error = envelope["error"]
+            raise DomainError(str(error.get("code") or "work_connect_step_failed"),
+                              str(error.get("message") or "A setup step on this machine failed."),
+                              status=int(error.get("status") or 409))
+    _log("failed", "work_connect_step_failed", "-", step=args[0] if args else "-", exit=done.returncode)
+    raise DomainError("work_connect_step_failed", "A setup step on this machine failed. Run the line again.",
+                      status=500)
+
+
+def local_machine() -> Machine:
+    import socket
+    from types import SimpleNamespace
+
+    from .agent_session import resolve_agent_session
+    from .first_run import configured_targets
+    from .host_config import HostRelayConfig
+    from .join import JOIN_COMPLETE_ACTION, authorize_with_join
+    from .relay_resident import resident_profile_name
+
+    def channel_profile(config: str) -> str:
+        identity = resolve_agent_session()
+        host = HostRelayConfig.load(config)
+        channel = next((item for item in host.workers if item.worker_name == identity.worker_name), None)
+        if channel is None:
+            raise DomainError("work_relay_worker_not_enrolled", "This agent session did not enroll on this machine.",
+                              status=409)
+        return str(channel.profile)
+
+    def resident_profile(config: str, project_ref: str) -> tuple[str, str]:
+        host = HostRelayConfig.load(config)
+        return str(host.host_id), resident_profile_name(host.host_id, host.profile_scope, project_ref)
+
+    async def complete(config: str, profile: str, project_ref: str, payload: Mapping[str, Any]) -> Any:
+        from .cli import _coordinate_direct  # lazy: cli imports this module
+
+        return await _coordinate_direct(config=HostRelayConfig.load(config), channel=SimpleNamespace(profile=profile),
+                                        action=JOIN_COMPLETE_ACTION, object_ref=project_ref, payload=dict(payload))
+
+    def hostname() -> str:
+        name = socket.gethostname()
+        return name[:-6] if name.endswith(".local") else name
+
+    return Machine(pb=run_pb, targets=configured_targets, channel_profile=channel_profile,
+                   authorize=authorize_with_join, complete=complete, session=resolve_agent_session,
+                   hostname=hostname, resident_profile=resident_profile)
+
+
+def connect_command(endpoint: str, join_id: str, *, machine: Machine | None = None, out: Any = None,
+                    post: PostJson = post_json) -> int:
+    """`pb connect`: plain progress lines for the person, then one sentence; exit 0 when joined."""
+
+    import sys
+
+    stream = out or sys.stderr
+
+    def say(text: str) -> None:
+        stream.write(text + "\n")
+        stream.flush()
+
+    try:
+        line = read_line(endpoint, join_id)
+        place = machine or local_machine()
+        steps = {"worker": worker_step(place, post=post), "resident": resident_step(place, post=post)}
+        asyncio.run(connect(line, steps=steps, say=say, post=post))
+    except DomainError as exc:
+        say(str(exc))
+        return 1
+    except KeyboardInterrupt:
+        say("Stopped. Nothing was joined; copy a new line from the board to try again.")
+        return 130
+    return 0
+
+
+__all__ = ["Line", "Machine", "connect", "connect_command", "local_machine", "post_json", "public_call", "read_line",
+           "report_call", "resident_step", "run_pb", "worker_step"]

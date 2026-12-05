@@ -94,12 +94,12 @@ def test_a_refused_line_raises_the_boards_code_and_sentence_and_runs_no_step():
     assert ran == []
 
 
-@pytest.mark.parametrize("info", [
-    {"ok": True, "kind": "printer", "project_ref": PROJECT},
-    {"ok": True, "kind": "resident", "project_ref": PROJECT},   # no resident step given
-    {"ok": True, "kind": "worker", "project_ref": ""},
+@pytest.mark.parametrize("info, code", [
+    ({"ok": True, "kind": "printer", "project_ref": PROJECT}, "work_join_info_invalid"),
+    ({"ok": True, "kind": "worker", "project_ref": ""}, "work_join_info_invalid"),
+    ({"ok": True, "kind": "resident", "project_ref": PROJECT}, "work_connect_kind_unsupported"),  # no resident step
 ])
-def test_an_unknown_or_unserved_kind_asks_for_a_newer_pb(info):
+def test_an_unknown_or_unserved_kind_is_refused(info, code):
     board = Board({"project_join_info": info})
 
     async def worker(line, info, say):
@@ -108,7 +108,7 @@ def test_an_unknown_or_unserved_kind_asks_for_a_newer_pb(info):
     with pytest.raises(DomainError) as refused:
         run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={"worker": worker}, say=lambda _t: None,
                             post=board))
-    assert refused.value.code == "work_connect_kind_unsupported"
+    assert refused.value.code == code
 
 
 @pytest.mark.parametrize("failure", [OSError("down"), ValueError("not json")])
@@ -124,7 +124,7 @@ def test_a_non_object_answer_is_refused():
     board = Board({"project_join_info": ["not", "an", "object"]})
     with pytest.raises(DomainError) as refused:
         run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={}, say=lambda _t: None, post=board))
-    assert refused.value.code == "work_connect_answer_invalid"
+    assert refused.value.code == "work_join_answer_invalid"
 
 
 def test_the_report_goes_to_the_public_operation_and_a_refusal_keeps_its_code():
@@ -252,3 +252,66 @@ def test_worker_complete_refused_for_another_reason_is_not_retried():
     with pytest.raises(DomainError) as refused:
         run_worker(fake)
     assert refused.value.code == "work_join_expired" and len(fake.completes) == 1 and fake.slept == []
+
+
+def test_resident_takes_the_machines_card_and_completes_without_an_attach_wait():
+    fake = FakeMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}])
+    seen = {}
+
+    async def authorize(config, **kw):
+        seen.update(config=config, **kw)
+        await kw["report"]({"join_id": kw["join_id"], "machine_label": kw["machine_label"], "os_user": "",
+                            "user_code": "ABCD", "verification_uri": "https://hub.example.test/device",
+                            "expires_at": "2026-12-05T11:00:00Z"})
+        await kw["complete"]({"join_id": kw["join_id"], "host_id": kw["host_id"]})
+        return {"joined": True}
+
+    machine = fake.machine()
+    machine.authorize = authorize
+    machine.resident_profile = lambda config, project: ("mint-box", f"resident-{project}")
+    board = Board({"project_join_info": {"ok": True, "kind": "resident", "project_ref": PROJECT},
+                   "project_join_report": {"ok": True, "state": "prompted"}})
+    said = []
+    result = run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={"resident": connect.resident_step(
+        machine, post=board)}, say=said.append, post=board))
+    assert (seen["kind"], seen["project_ref"], seen["host_id"]) == ("resident", PROJECT, "mint-box")
+    assert "before_complete" not in seen and fake.slept == []
+    assert fake.completes == [("/cfg/old/relay.json", f"resident-{PROJECT}", PROJECT,
+                               {"join_id": JOIN, "host_id": "mint-box"})]
+    assert fake.ran == []   # no listen, no relay step: a resident is the machine itself
+    assert result["kind"] == "resident" and said[-1] == "Approved. This machine is connected."
+
+
+@pytest.mark.parametrize("code, sentence", sorted(connect.NEXT_STEP.items()))
+def test_a_refusal_with_no_next_step_gets_one(code, sentence):
+    board = Board({"project_join_info": WORKER_INFO})
+
+    async def worker(line, info, say):
+        raise DomainError(code, "nothing to do here")
+
+    with pytest.raises(DomainError) as refused:
+        run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={"worker": worker}, say=lambda _t: None,
+                            post=board))
+    assert (refused.value.code, str(refused.value)) == (code, sentence)
+
+
+def test_connect_command_prints_plain_lines_and_exits_by_outcome():
+    import io
+
+    out = io.StringIO()
+    assert connect.connect_command("not a board", JOIN, machine=FakeMachine().machine(), out=out) == 1
+    assert out.getvalue().strip() == connect.LINE_INCOMPLETE
+
+    board = Board({"project_join_info": WORKER_INFO, "project_join_report": {"ok": True, "state": "prompted"}})
+    out = io.StringIO()
+    assert connect.connect_command(ENDPOINT, JOIN, machine=FakeMachine().machine(), out=out, post=board) == 0
+    lines = out.getvalue().splitlines()
+    assert lines[0] == "Checking the line from the board…" and lines[-1] == "Approved. This agent joins the project now."
+    assert all(JOIN not in line for line in lines)
+
+
+def test_the_cli_parses_pb_connect_with_two_positional_values():
+    from project_board.client.cli import build_parser
+
+    args = build_parser().parse_args(["connect", ENDPOINT, JOIN])
+    assert (args.command, args.endpoint, args.join_id) == ("connect", ENDPOINT, JOIN)
