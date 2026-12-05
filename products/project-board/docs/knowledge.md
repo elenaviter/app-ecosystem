@@ -172,7 +172,13 @@ The resident does five things:
   A register or renew that gets no answer within 60 s is abandoned with
   `work_resident_register_timeout`, and a failed call (for example while
   the board reloads) is logged as `outcome=failed` with its code. Both are
-  retried 30 s later, so the resident never stops renewing quietly.
+  retried 30 s later, so the resident never stops renewing quietly. The
+  timeout holds even when the transport ignores the cancel: the hung call
+  is left behind, not awaited. The first success after a failure logs
+  `outcome=recovered` with `after=<code>`. The last renew token is kept,
+  owner-only, in the relay state (`core-view/residents/<project>/lease.json`),
+  so a restarted relay renews its own lease at once instead of waiting it
+  out as a conflict; a refusal removes it.
 - **Logs every pushed read:** `outcome=received` with the request id and
   tool as it arrives (`outcome=ignored` for another project's read), then
   `answered` or `failed` with its code and step. A read ends within 85 s,
