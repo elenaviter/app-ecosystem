@@ -426,6 +426,7 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
             'reason': 'optional reason; required for cancelled',
             'review': {'look_at': 'required when entering review', 'could_not_verify': "required when entering review; 'None' if nothing"},
             'tags': 'optional string[]', 'keywords': 'optional string[]',
+            'remove_attachments': "optional string[]: 1 to 10 of the item's file refs, in a save of their own; an agent removes only files it attached, a person who may edit the item any",
             'idempotency_key': 'stable retry key',
         },
     },
@@ -1570,7 +1571,14 @@ def operation_call_problems(
                 parse_plan_node_ref(payload["work_ref"])
             except DomainError:
                 problems.append({"field": "work_ref", "problem": "wrong_kind", "message": "Use the canonical plan-node URI returned by a current item read."})
-        if operation == "work.item.save" and "status" not in payload and "assignee" not in payload:
+        if operation == "work.item.save" and "remove_attachments" in payload:
+            # W1153: removing files is a save of its own (the board refuses it combined: work_item_save_remove_alone).
+            refs = payload["remove_attachments"]
+            if not isinstance(refs, list) or not refs or not all(isinstance(ref, str) and ref for ref in refs):
+                problems.append({"field": "remove_attachments", "problem": "type", "message": "remove_attachments is a list of the item's file refs."})
+            if any(field in payload for field in ("status", "assignee", "review", "tags", "keywords")):
+                problems.append({"field": "remove_attachments", "problem": "combined", "message": "Remove files in a save of their own."})
+        elif operation == "work.item.save" and "status" not in payload and "assignee" not in payload:
             problems.append({"field": "status | assignee", "problem": "missing", "message": "Supply status, assignee, or both."})
         if "assignee" in payload and "expected_ownership_version" not in payload:
             problems.append({"field": "expected_ownership_version", "problem": "missing", "message": "A supplied assignee needs expected_ownership_version; zero when never assigned."})
