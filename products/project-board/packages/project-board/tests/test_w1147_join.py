@@ -11,7 +11,7 @@ import pytest
 from project_board.client import join
 from project_board.contract.errors import DomainError
 
-JOIN_ID = "jn_" + "a1B2c3D4e5F6g7H8"
+JOIN_ID = "jn_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5"   # 32 characters, as the board mints
 PROMPT = SimpleNamespace(verification_uri="https://hub.example/device", user_code="ABCD-1234",
                          verification_uri_complete="https://hub.example/device?c=ABCD-1234", expires_in=600,
                          device_code="secret-device-code")
@@ -125,7 +125,7 @@ def test_a_flow_that_asked_nothing_is_not_a_join():
     assert refused.value.code == "work_join_not_prompted" and board.reports == board.completes == []
 
 
-@pytest.mark.parametrize("value", ["", "short", "has space in it here", "x" * 200, "semi;colon-0123456789"])
+@pytest.mark.parametrize("value", ["", "short", "x" * 20, "has space in it here 0123456", "x" * 65, "semi;colon-0123456789abcdef"])
 def test_a_broken_line_is_refused_before_anything_runs(value, caplog):
     board, calls = Board(), []
     with caplog.at_level("INFO"), pytest.raises(DomainError) as refused:

@@ -32,7 +32,7 @@ logger = logging.getLogger("project_board.relay.join")
 
 JOIN_REPORT_ACTION = "project.join.report"
 JOIN_COMPLETE_ACTION = "project.join.complete"
-JOIN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+JOIN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{24,64}$")  # the board mints secrets.token_urlsafe(24): 32 characters
 WAITING_LINE = "Waiting for approval on the board…"
 
 Report = Callable[[dict[str, Any]], Awaitable[Any]]
