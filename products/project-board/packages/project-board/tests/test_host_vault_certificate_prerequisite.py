@@ -89,6 +89,16 @@ def test_an_expired_or_missing_certificate_is_named(tmp_path: Path):
     assert "nocert client: not readable at" in item["detail"]
 
 
+def test_a_missing_certificate_alone_is_named_and_not_found(tmp_path: Path):
+    """Only the unreadable branch: the server certificate is fine, the client one is missing."""
+    runtime = _runtime(tmp_path, "t__p", client=False)
+    item = _host_vault_certificates(_probes(tmp_path, 89.5))
+    assert item["found"] is False
+    assert "t__p client: not readable at" in item["detail"]
+    assert "t__p server:" in item["detail"] and "days left" in item["detail"]
+    assert item["fix"] == f"kdcube secrets backend host-vault renew --workdir {runtime}"
+
+
 def test_the_item_never_blocks_pb(tmp_path: Path):
     _runtime(tmp_path, "t__p")
     probes = replace(_probes(tmp_path, -5), system=lambda: "Darwin")
