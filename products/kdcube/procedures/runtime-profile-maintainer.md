@@ -207,6 +207,11 @@ Execute the action the table names for the tree, at the commit the ref names:
 - **The platform:** `kdcube refresh --path <clean git worktree of the KDCube
   commit the ref names> --build`, with the package selectors above, each
   selector's SOURCE a clean export of the App Ecosystem commit the ref names.
+  The runtime's `config/install-meta.json` `repo_root` must name that worktree,
+  because `kdcube info` attests the running images against it. From the host
+  CLI release that contains kdcube #520 on, the refresh records it once the
+  images are built; with an older host CLI, set it by hand after the refresh.
+  Either way the worktree stays in place, since later commands read it.
 - **The Project Board client** on the same host: select only the approved
   App Ecosystem commit, under the host agreement in the worker procedure's
   [client source selection](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/runtime-actions.md#client-source-selection):
