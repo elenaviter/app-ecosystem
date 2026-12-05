@@ -317,6 +317,12 @@ def test_an_operation_tool_gets_request_id_and_input_and_a_version_read_gets_emp
     [publish] = board.named("project.core.view.publish")
     assert publish["payload"]["answer"]["structuredContent"]["arguments"] == {"request_id": REQUEST_ID,
                                                                               "input": {"limit": 5}}
+    # The console page's own call, {request_id, input}, reaches the viewer unchanged, so the reply carries the page's
+    # request_id (5 Dec 2026: wrapped again under the board's id, every Lab reply "answers another request").
+    page = {"request_id": "rmf2k3x-4", "input": {"limit": 5}}
+    board = _run(tmp_path, core_clone.workspace, _control("experiments_list", page))
+    [publish] = board.named("project.core.view.publish")
+    assert publish["payload"]["answer"]["structuredContent"]["arguments"] == page
     # viewer_version takes no input: one that never arrived is not needed.
     board = _run(tmp_path, core_clone.workspace, _control("viewer_version"))
     [publish] = board.named("project.core.view.publish")

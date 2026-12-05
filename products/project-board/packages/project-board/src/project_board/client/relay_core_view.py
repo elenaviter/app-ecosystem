@@ -441,6 +441,13 @@ def tool_arguments(request: CoreViewRequest) -> dict[str, Any]:
     if request.tool in EMPTY_TOOLS:
         return {}
     if request.tool in OP_TOOLS:
+        # The console page sends the viewer's own call, {request_id, input} (transport.js viewer()), and checks the
+        # reply carries its request_id. Pass that call through unchanged: wrapping it again under the board's id
+        # made every Lab reply "answer another request" (5 Dec 2026). A bare input is wrapped as before.
+        page = request.input
+        if set(page) == {"request_id", "input"} and isinstance(page.get("request_id"), str) \
+                and isinstance(page.get("input"), Mapping):
+            return {"request_id": page["request_id"], "input": dict(page["input"])}
         return {"request_id": request.request_id, "input": dict(request.input)}
     return dict(request.input)
 
