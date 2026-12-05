@@ -334,6 +334,11 @@ class ResidentClones:
     shared verified fetch (``relay_core_view._fetch_newest``: HTTPS only, origin bound to the listed repository),
     at most once a minute, and refused above :data:`CLONE_MAX_BYTES` (``core_view_clone_too_large``).
 
+    Only the first fetch of a clone is on a read's path. After it, a read is answered at the newest commit already
+    fetched, and a fetch older than the interval is refreshed in the background, one at a time per clone, so the
+    next read sees it. Before this, the first read after a quiet minute waited for the whole fetch (9 to 12 s on the
+    serving machine, 5 Dec 2026), and so did every read queued behind it. Every refresh logs its outcome and code.
+
     Full objects, not a blobless partial clone: the viewer reads Git objects itself, and a lazy blob fetch from a
     promisor remote would need the GitHub key inside the viewer's process. The project repositories measured on
     4 Dec 2026 are at most a few hundred MB; the size cap bounds the rest.
@@ -349,8 +354,9 @@ class ResidentClones:
         self._clock = clock
         self._max_bytes = int(max_bytes)
         self._min_interval = float(min_interval)
-        self._fetched: dict[tuple[str, str], _Fetched] = {}
+        self._fetched: dict[tuple[str, str, str], _Fetched] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._refreshing: dict[tuple[str, str, str], asyncio.Task[None]] = {}
 
     def path(self, label: str) -> Path:
         if not _LABEL.fullmatch(label or ""):
@@ -376,24 +382,62 @@ class ResidentClones:
 
     async def fetch(self, *, label: str, repository: str, core_path: str, project_id: str,
                     token: Callable[[], Awaitable[str]] | None) -> tuple[Path, str]:
-        """(clone, commit): the label's clone at its default branch's newest commit, fetched at most once a minute."""
+        """(clone, commit): the label's clone at the newest commit fetched; only the first fetch is waited for."""
 
         if not _REPOSITORY.fullmatch(repository or ""):
             raise relay_core_view.CoreViewError("core_view_repository_unlisted",
                                                 f"The project lists no GitHub repository for {label}.",
                                                 step="snapshot")
+        key = (label, repository.lower(), core_path)
+        cached = self._fetched.get(key)
+        if cached is not None and (self.root / label / ".git").is_dir():
+            if self._clock() - cached.at >= self._min_interval:
+                self._refresh_later(key, project_id, token)
+            return self.path(label), cached.commit
+        return await self._fetch_now(key, project_id, token)
+
+    def _refresh_later(self, key: tuple[str, str, str], project_id: str,
+                       token: Callable[[], Awaitable[str]] | None) -> None:
+        running = self._refreshing.get(key)
+        if running is not None and not running.done():
+            return
+
+        async def refresh() -> None:
+            label = key[0]
+            try:
+                _clone, commit = await self._fetch_now(key, project_id, token)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the read already answered; the next read retries the fetch
+                LOGGER.warning("Problem Board resident outcome=failed code=%s step=refresh label=%s",
+                               getattr(exc, "code", "") or type(exc).__name__, label)
+                return
+            LOGGER.info("Problem Board resident outcome=refreshed code=- step=refresh label=%s commit=%s",
+                        label, commit[:12])
+
+        self._refreshing[key] = asyncio.ensure_future(refresh())
+
+    async def refreshed(self) -> None:
+        """Wait for the background refreshes in flight (tests, and a resident that stops)."""
+
+        running = [task for task in self._refreshing.values() if not task.done()]
+        if running:
+            await asyncio.gather(*running, return_exceptions=True)
+
+    async def _fetch_now(self, key: tuple[str, str, str], project_id: str,
+                         token: Callable[[], Awaitable[str]] | None) -> tuple[Path, str]:
+        label, repository, core_path = key
         lock = self._locks.setdefault(label, asyncio.Lock())
         async with lock:
-            clone = await self._ensure(label, repository.lower())
-            key = (label, core_path)
+            clone = await self._ensure(label, repository)
             cached = self._fetched.get(key)
             if cached is not None and self._clock() - cached.at < self._min_interval:
                 return clone, cached.commit
             if not await asyncio.to_thread(_has_commits, clone):
-                await self._refuse_before_first_fetch(label, repository.lower(), clone, token)
+                await self._refuse_before_first_fetch(label, repository, clone, token)
             commit, _branch = await relay_core_view._fetch_newest(
                 clone=clone, core_path=core_path, state_root=self.root.parent, project_id=project_id,
-                token=token, expected_repository=repository.lower())
+                token=token, expected_repository=repository)
             size = await asyncio.to_thread(_tree_bytes, clone)
             if size > self._max_bytes:
                 await asyncio.to_thread(shutil.rmtree, clone, True)
@@ -401,6 +445,9 @@ class ResidentClones:
                 raise relay_core_view.CoreViewError(
                     "core_view_clone_too_large",
                     f"The {label} repository is larger than this machine serves (2 GiB).", step="snapshot")
+            # One folder per label: a commit fetched for another repository under this label no longer describes it.
+            for other in [k for k in self._fetched if k[0] == label and k[1] != repository]:
+                self._fetched.pop(other, None)
             self._fetched[key] = _Fetched(commit=commit, at=self._clock())
             return clone, commit
 

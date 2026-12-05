@@ -509,19 +509,77 @@ def test_a_newer_card_revision_renews_before_reading(tmp_path, remotes, package)
     assert server.lease.card_revision == 4
 
 
-def test_fetch_is_throttled_to_once_a_minute(tmp_path, remotes, package):
+def test_fetch_is_throttled_to_once_a_minute_and_refreshed_off_the_read_path(tmp_path, remotes, package, caplog):
+    # P1, 5 Dec 2026: the first read after a quiet minute waited for the whole fetch (9 to 12 s), and so did every
+    # read queued behind it. Now only the first fetch is waited for; after the interval a read answers at the commit
+    # already fetched and the refresh runs in the background, so the next read sees the newer commit.
     board = Board()
     clock = [1000.0]
     server = _server(tmp_path, board)
     server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
-    asyncio.run(server.register())
-    asyncio.run(server.serve(rr.parse_input(_push())))
-    newer = _commit(remotes["core"].seed, {"pm/data/wiki/start.md": "second\n"}, "second")
-    asyncio.run(server.serve(rr.parse_input(_push())))
-    assert board.calls[-1][1]["source_commit"] == remotes["core"].commit   # within the minute: no fetch
-    clock[0] += 61
-    asyncio.run(server.serve(rr.parse_input(_push())))
-    assert board.calls[-1][1]["source_commit"] == newer
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+
+    async def walk() -> list[str]:
+        commits = []
+        await server.register()
+        await server.serve(rr.parse_input(_push()))
+        commits.append(board.calls[-1][1]["source_commit"])
+        newer = _commit(remotes["core"].seed, {"pm/data/wiki/start.md": "second\n"}, "second")
+        await server.serve(rr.parse_input(_push()))
+        commits.append(board.calls[-1][1]["source_commit"])        # within the minute: no fetch at all
+        clock[0] += 61
+        fetches = []
+        real = rr.relay_core_view._fetch_newest
+
+        async def counted(**kwargs):
+            fetches.append(kwargs["expected_repository"])
+            return await real(**kwargs)
+
+        rr.relay_core_view._fetch_newest = counted
+        try:
+            await asyncio.gather(server.serve(rr.parse_input(_push())), server.serve(rr.parse_input(_push())))
+            commits += [board.calls[-2][1]["source_commit"], board.calls[-1][1]["source_commit"]]
+            await server._clones.refreshed()
+            await server.serve(rr.parse_input(_push()))
+            commits.append(board.calls[-1][1]["source_commit"])
+        finally:
+            rr.relay_core_view._fetch_newest = real
+        assert sorted(fetches) == sorted(set(fetches)) and len(fetches) == 2, "two reads start one refresh per clone (core, linked)"
+        return commits + [newer]
+
+    *commits, newer = asyncio.run(walk())
+    first = remotes["core"].commit
+    assert commits == [first, first, first, first, newer]
+    assert "outcome=refreshed code=- step=refresh label=core" in caplog.text
+
+
+def test_a_failed_background_refresh_is_logged_and_the_read_still_answers(tmp_path, remotes, package, caplog):
+    board = Board()
+    clock = [1000.0]
+    server = _server(tmp_path, board)
+    server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+
+    async def walk() -> tuple[bool, str]:
+        await server.register()
+        await server.serve(rr.parse_input(_push()))
+        clock[0] += 61
+        real = rr.relay_core_view._fetch_newest
+
+        async def refused(**_kwargs):
+            raise cv.CoreViewError("core_view_fetch_failed", "no network", step="snapshot")
+
+        rr.relay_core_view._fetch_newest = refused
+        try:
+            outcome = await server.serve(rr.parse_input(_push()))
+            await server._clones.refreshed()
+        finally:
+            rr.relay_core_view._fetch_newest = real
+        return outcome
+
+    assert asyncio.run(walk()) == (True, "")
+    assert board.calls[-1][1]["source_commit"] == remotes["core"].commit
+    assert "outcome=failed code=core_view_fetch_failed step=refresh label=core" in caplog.text
 
 
 def test_an_unreachable_linked_repository_marks_only_itself(tmp_path, remotes, package, caplog):
