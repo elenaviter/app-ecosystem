@@ -585,6 +585,49 @@ def test_a_clone_without_a_known_identity_still_serves_and_says_so(tmp_path, rem
     assert "code=resident_commit_identity_unknown step=identity label=core" in caplog.text
 
 
+def test_a_re_created_clone_gets_its_identity_again(tmp_path, remotes, package):
+    # Review of #1157: _forget drops the label's identity record too, so a fresh clone is not left without one.
+    email = "1+bot@users.noreply.github.com"
+    server = _server(tmp_path, Board(), identity_for=lambda repository: ("machine resident", email))
+    asyncio.run(server.register())
+    assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    core = tmp_path / "state" / PROJECT_ID / "clones" / "core"
+    shutil.rmtree(core)   # as the size cap or a removal from outside does
+    server._clones._forget("core")
+    assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    assert (core / ".git").is_dir() and _local(core, "user.email") == email
+
+
+def test_a_local_results_home_is_made_once_with_the_identity(tmp_path, remotes, package, caplog):
+    # The project names its results home as a label no card repository has (the Lab's lab-results): the serving
+    # machine keeps it in a local git folder of its own, never fetched, and it gets the identity too.
+    _commit(remotes["core"].seed, {"pm/data/project.yaml": "name: qs\nviewer:\n  tests_visible: true\n"
+                                   "experiments:\n  results:\n    repository: lab-results\n    path: qs\n"}, "results")
+    email = "1+bot@users.noreply.github.com"
+    board = Board()
+    server = _server(tmp_path, board, identity_for=lambda repository: ("machine resident", email))
+    asyncio.run(server.register())
+    with caplog.at_level(logging.INFO, logger=rr.LOGGER.name):
+        assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+        assert asyncio.run(server.serve(rr.parse_input(_push()))) == (True, "")
+    home = tmp_path / "state" / PROJECT_ID / "results" / "lab-results"
+    assert (home / ".git").is_dir()
+    assert _local(home, "remote.origin.url") == ""   # local only: no remote, never fetched
+    assert (_local(home, "user.name"), _local(home, "user.email")) == ("machine resident", email)
+    assert caplog.text.count("outcome=created code=- step=results") == 1
+    structured = board.calls[-1][1]["answer"]["structuredContent"]
+    assert structured["repositories"]["lab-results"] == str(home.resolve())   # handed to the viewer by its label
+    assert email not in caplog.text
+
+
+def test_a_results_label_a_card_repository_has_is_its_clone_not_a_local_folder():
+    settings = {"experiments": {"results": {"repository": "linked", "path": "qs"}}}
+    assert rr._local_results_label(settings, {"core", "linked"}) == ""
+    assert rr._local_results_label(settings, {"core"}) == "linked"
+    assert rr._local_results_label({"experiments": {"results": {"repository": "../x"}}}, set()) == ""
+    assert rr._local_results_label({}, set()) == ""
+
+
 def test_a_newer_card_revision_renews_before_reading(tmp_path, remotes, package):
     board = Board([_answer(revision=3), _answer(revision=4, token="t2")])
     server = _server(tmp_path, board)

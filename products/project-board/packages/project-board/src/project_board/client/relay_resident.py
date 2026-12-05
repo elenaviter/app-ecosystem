@@ -73,6 +73,7 @@ STANDBY_CODE = "work_core_view_serving_standby"
 STANDBY_SECONDS = 300.0
 CLONE_MAX_BYTES = 2 * 1024 ** 3
 FETCH_MIN_INTERVAL_SECONDS = 60.0
+RESULTS_DIRNAME = "results"   # core-view/residents/<project>/results/<label>: a machine-local results home
 # Reads that run the viewer at the same time (operator, 5 Dec 2026: "make sure that client servs this all async. and
 # that multiple users can send request and be served"). A slot is
 # held only around the viewer call, never through the lease check, the source or the publish.
@@ -388,6 +389,8 @@ class ResidentClones:
 
         for key in [k for k in self._fetched if k[0] == label]:
             self._fetched.pop(key, None)
+        # A re-created clone has a fresh config: it must get its identity again (review of #1157).
+        self._identified.pop(label, None)
 
     async def _ensure(self, label: str, repository: str) -> Path:
         clone = self.path(label)
@@ -599,6 +602,15 @@ Call = Callable[[str, Mapping[str, Any]], Awaitable[Any]]
 TokenFor = Callable[[str], "Callable[[], Awaitable[str]] | None"]
 # For one ``owner/repo``: the commit identity (name, email) a clone of it gets, ("", "") until a key was issued.
 IdentityFor = Callable[[str], tuple[str, str]]
+
+
+def _local_results_label(settings: Mapping[str, Any], card_labels: set[str]) -> str:
+    """The results label the project's settings name when no card repository has it (a machine-local folder)."""
+
+    experiments = settings.get("experiments") if isinstance(settings.get("experiments"), Mapping) else {}
+    results = experiments.get("results") if isinstance(experiments.get("results"), Mapping) else {}
+    label = str(results.get("repository") or "")
+    return label if _LABEL.fullmatch(label) and label not in card_labels else ""
 
 
 def _identity_of(identity_for: IdentityFor | None, repository: str) -> Callable[[], tuple[str, str]] | None:
@@ -1198,6 +1210,9 @@ class ResidentServer:
             repositories[label] = str(linked_clone.resolve())
             pins[label] = {"repository": label, "commit": linked_commit, "path": ""}
         settings = await self._settings_at(clone, commit, core_path)
+        results_label = _local_results_label(settings, {alias, *(label for label, _ in wanted)})
+        if results_label:
+            repositories[results_label] = str((await self._results_home(results_label, repository)).resolve())
         snapshot_root = self.state_root / "pins"
         snapshot_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(snapshot_root, 0o700)
@@ -1205,6 +1220,28 @@ class ResidentServer:
             project_root=(clone / Path(*PurePosixPath(core_path).parts)).resolve(), source_commit=commit,
             builtin=False, config_base=relay_core_view._config_from_settings(settings), source_pins=pins,
             repositories=repositories, snapshot_root=str(snapshot_root.resolve()))
+
+    async def _results_home(self, label: str, core_repository: str) -> Path:
+        """The machine's own results folder for a results label no card repository has (the Lab's local results).
+
+        The project's settings name the results home as a repository label and a folder; when no card repository has
+        that label, the serving machine keeps it in a local git repository of its own, never fetched and never pushed
+        from here: ``core-view/residents/<project>/results/<label>``. It is made once with ``git init`` and gets the
+        same repository-local commit identity as the clones, the Card's commit email coming with the key issued for
+        the Core's fetch, so the viewer can commit a run's records in it.
+        """
+
+        assert self._clones is not None
+        folder = self.state_root / RESULTS_DIRNAME / label
+        if not (folder / ".git").is_dir():
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(folder.parent, 0o700)
+            await relay_core_view._git(["init", "--quiet"], cwd=folder, output=False)
+            LOGGER.info("Problem Board resident outcome=created code=- step=results project=%s label=%s relay=%s",
+                        self.project_ref, label, self.relay_label)
+        await self._clones._identify(f"{RESULTS_DIRNAME}:{label}", folder,
+                                     _identity_of(self.identity_for, core_repository))
+        return folder
 
     async def _settings_at(self, clone: Path, commit: str, core_path: str) -> dict[str, Any]:
         import yaml
