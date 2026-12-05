@@ -684,6 +684,9 @@ class ResidentServer:
     _warm_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _warming: asyncio.Task[None] | None = None
     _warm_again: bool = False
+    # The code of the last warm that failed, "" after one that succeeded: while the warm fails, a person's read is
+    # not told "getting ready" (that would never end); it reads as before and shows the real reason (review, #1684).
+    _warm_failed: str = ""
     _failing: str = ""
 
     def __post_init__(self) -> None:
@@ -922,10 +925,11 @@ class ResidentServer:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a person's read still works, only slower; the next pass retries
+            self._warm_failed = getattr(exc, "code", "") or type(exc).__name__
             LOGGER.warning("Problem Board resident outcome=failed code=%s step=warm project=%s relay=%s commit=%s",
-                           getattr(exc, "code", "") or type(exc).__name__, self.project_ref, self.relay_label,
-                           commit[:12] or "-")
+                           self._warm_failed, self.project_ref, self.relay_label, commit[:12] or "-")
             return
+        self._warm_failed = ""
         self._warmed = commit
         self._served, self._served_key = source, key
         LOGGER.info("Problem Board resident outcome=warmed code=- step=warm project=%s relay=%s commit=%s took_ms=%d",
@@ -1075,8 +1079,9 @@ class ResidentServer:
                 # A person's read only reads (the operator, 5 Dec 2026: "the read must always only read."): it never
                 # builds. A tree not prepared yet answers so, and the one background build is started; three such
                 # reads start one build, not three ("3 jobs spawned to do this? mad!").
-                answer = await relay_core_view.answer_read(request, source, paths, state_root=self.state_root,
-                                                           reuse_only=relay_core_view.reuse_only_supported())
+                answer = await relay_core_view.answer_read(
+                    request, source, paths, state_root=self.state_root,
+                    reuse_only=relay_core_view.reuse_only_supported() and not self._warm_failed)
             if relay_core_view.snapshot_not_ready(answer):
                 self.warm_soon()
             size = relay_core_view.answer_bytes(answer)

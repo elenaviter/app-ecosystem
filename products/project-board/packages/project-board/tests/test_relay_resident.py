@@ -1574,3 +1574,34 @@ def test_three_reads_at_an_unprepared_commit_build_nothing_and_start_one_warm(tm
     assert all(ok for ok, _ in results)              # each read was answered (with the not-ready sentence)
     assert all(call[1]["answer"]["structuredContent"]["code"] == "core_view_snapshot_not_ready"
                for call in board.calls if call[0] == rr.relay_core_view.PUBLISH_ACTION)
+
+
+def test_while_the_warm_fails_a_read_is_not_told_it_is_getting_ready(tmp_path, remotes, package):
+    # Review of #1684: a read-only read would answer "getting ready" for ever if the warm keeps failing (a stale
+    # index, say). While the last warm failed, a read goes without the flag and shows the real reason.
+    board = Board()
+    server = _server(tmp_path, board)
+    reads: list[bool] = []
+    real_answer, real_supported = rr.relay_core_view.answer_read, rr.relay_core_view.reuse_only_supported
+
+    async def viewer(request, source, paths, **kwargs):
+        if request.request_id.startswith("warm-"):
+            raise rr.relay_core_view.CoreViewError("core_index_stale", "The committed index is stale.", step="viewer")
+        reads.append(bool(kwargs.get("reuse_only")))
+        return {"content": [], "structuredContent": {"ok": True}}
+
+    async def walk() -> None:
+        await server.register()
+        rr.relay_core_view.answer_read = viewer
+        rr.relay_core_view.reuse_only_supported = lambda: True
+        try:
+            await server.serve(rr.parse_input(_push()))      # no warm has run: read only
+            await server.warm()                              # the warm fails
+            await server.serve(rr.parse_input(_push()))      # so the next read goes without the flag
+        finally:
+            rr.relay_core_view.answer_read = real_answer
+            rr.relay_core_view.reuse_only_supported = real_supported
+
+    asyncio.run(walk())
+    assert reads == [True, False]
+    assert server._warm_failed == "core_index_stale"
