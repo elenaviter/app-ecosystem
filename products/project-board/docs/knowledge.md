@@ -175,8 +175,8 @@ The resident does four things:
   retried 30 s later, so the resident never stops renewing quietly.
 - **Logs every pushed read:** `outcome=received` with the request id and
   tool as it arrives (`outcome=ignored` for another project's read), then
-  `answered` or `failed` with its code and step. A read ends within 100 s,
-  inside the board's 120 s request time: past that it fails with
+  `answered` or `failed` with its code and step. A read ends within 85 s,
+  so that with its fail call it stays inside the board's 120 s request time: past that it fails with
   `core_view_resident_timeout` and the step it stood at, and the board is
   told. Its publish or fail call, and a GitHub key for its fetch, each get
   30 s (`core_view_call_timeout`).

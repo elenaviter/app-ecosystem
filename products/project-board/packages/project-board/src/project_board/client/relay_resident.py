@@ -63,9 +63,10 @@ STANDBY_SECONDS = 300.0
 CLONE_MAX_BYTES = 2 * 1024 ** 3
 FETCH_MIN_INTERVAL_SECONDS = 60.0
 MAX_CONCURRENT_READS = 2
-# Every pushed read ends within this time, inside the board's 120 s request TTL, with an answer or a code: a read
-# that waited on a call with no answer was silent until the page's own deadline (seen 5 Dec 2026).
-READ_DEADLINE_SECONDS = 100.0
+# Every pushed read ends within this time, with an answer or a code; with the 30 s fail call after it, it stays
+# inside the board's 120 s request TTL. A read that waited on a call with no answer was silent until the page's own
+# deadline (seen 5 Dec 2026).
+READ_DEADLINE_SECONDS = 85.0
 READ_TIMEOUT_CODE = "core_view_resident_timeout"
 # One governed call (publish, fail) or one GitHub key issuance for a read.
 CALL_TIMEOUT_SECONDS = 30.0
