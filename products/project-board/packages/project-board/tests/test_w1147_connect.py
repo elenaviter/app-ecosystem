@@ -129,6 +129,35 @@ def test_an_unreachable_board_is_one_plain_sentence(failure, caplog):
     assert "down" not in str(refused.value) and "work_" not in str(refused.value)
 
 
+def test_the_platform_envelope_is_unwrapped_for_both_operations():
+    """The live board answers inside the platform's envelope, keyed by the operation (seen on 5 Dec 2026: every
+    `pb connect` stopped at `work_join_answer_invalid` because the client read `ok` from the envelope)."""
+
+    def wrapped(operation, answer):
+        return {"status": "ok", "tenant": "t1", "project": "p1", "bundle_id": "problem-board@1-0",
+                "conversation_id": None, operation: answer}
+
+    board = Board({"project_join_info": wrapped("project_join_info",
+                                                {"ok": True, "state": "open", "kind": "worker", "project_ref": PROJECT})})
+
+    async def worker(line, info, say):
+        return {"joined": True}
+
+    result = run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={"worker": worker}, say=lambda _t: None,
+                                 post=board))
+    assert result["kind"] == "worker" and result["project_ref"] == PROJECT
+
+    refusing = Board({"project_join_info": wrapped("project_join_info", {
+        "ok": False, "code": "work_join_not_found", "message": "This join request isn't known here.", "status": 404})})
+    with pytest.raises(DomainError) as refused:
+        run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={}, say=lambda _t: None, post=refusing))
+    assert refused.value.code == "work_join_not_found"
+
+    line = connect.read_line(ENDPOINT, JOIN)
+    reporting = Board({"project_join_report": wrapped("project_join_report", {"ok": True, "state": "prompted"})})
+    assert run(connect.report_call(line, post=reporting)({"join_id": JOIN})) == {"state": "prompted"}
+
+
 def test_a_non_object_answer_is_refused():
     board = Board({"project_join_info": ["not", "an", "object"]})
     with pytest.raises(DomainError) as refused:

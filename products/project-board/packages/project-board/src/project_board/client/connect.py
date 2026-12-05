@@ -105,14 +105,18 @@ def post_json(url: str, body: Mapping[str, Any]) -> Any:
 
 
 def public_call(line: Line, operation: str, payload: Mapping[str, Any], *, post: PostJson = post_json) -> Any:
-    """One call to the board's public operation, without a Card: the answer's body, which the caller reads with
-    `join.public_answer` (a refusal comes back with HTTP 200, so only the body tells)."""
+    """One call to the board's public operation, without a Card: the operation's answer, which the caller reads with
+    `join.public_answer` (a refusal comes back with HTTP 200, so only the body tells). The platform wraps it in an
+    envelope keyed by the operation's name (``{"status": "ok", ..., "<operation>": {...}}``); that inner object is the
+    answer. A body without the envelope is returned as it is."""
 
     try:
         body = post(f"{line.public_base}/{operation}", payload)
     except (OSError, ValueError) as exc:
         _log("failed", "work_connect_board_unreachable", line.join, step=operation, error=type(exc).__name__)
         raise DomainError("work_connect_board_unreachable", BOARD_UNREACHABLE, status=503) from None
+    if isinstance(body, dict) and isinstance(body.get(operation), dict):
+        return body[operation]
     return body
 
 
