@@ -324,6 +324,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="This agent session's native resumable id.",
     )
 
+    connect = sub.add_parser(
+        "connect",
+        help="Join a project from the board's copy line: this agent session, or this machine for PM Center.",
+    )
+    connect.add_argument("endpoint", help="The board address in the copy line.")
+    connect.add_argument("join_id", help="The join id in the copy line.")
+
     setup = sub.add_parser(
         "setup", help="Create one machine-scoped Project Board relay and local field."
     )
@@ -10023,6 +10030,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
     args = build_parser().parse_args(cleaned_argv)
+    if args.command == "connect":
+        # A person or agent pastes the board's line, often on a machine with nothing set up yet: plain progress lines,
+        # one sentence on a refusal, and no profile to select before the line itself names the board.
+        from .connect import connect_command
+
+        return connect_command(args.endpoint, args.join_id)
     try:
         _select_kdcube_profile(args)
     except DomainError as exc:
