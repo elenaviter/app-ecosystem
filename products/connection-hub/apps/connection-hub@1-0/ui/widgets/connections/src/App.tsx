@@ -24,6 +24,7 @@ import {
 import { ProviderConnectionsPanel, type ProviderSummon } from './features/providerConnections/ProviderConnectionsPanel';
 import { clearProviderConnectionsError, loadProviderConnections } from './features/providerConnections/providerConnectionsSlice';
 import { RemoteMcpPanel } from './features/remoteMcp/RemoteMcpPanel';
+import { FOCUS_PARAM_KEYS } from './features/delegatedAccess/accessCardFocus';
 import { clearRemoteMcpError, loadRemoteMcpConnectors } from './features/remoteMcp/remoteMcpSlice';
 import {
   ackConnectionsHubOpen,
@@ -97,6 +98,9 @@ export default function App() {
   const [delegatedAccessSummonNonce, setDelegatedAccessSummonNonce] = useState(0);
   const [delegatedAccessOpenParams, setDelegatedAccessOpenParams] =
     useState<Record<string, string> | null>(null);
+  // W1150: the summon listener reads the current request without re-subscribing on every change.
+  const delegatedAccessOpenParamsRef = useRef(delegatedAccessOpenParams);
+  delegatedAccessOpenParamsRef.current = delegatedAccessOpenParams;
   const [delegatedAccessSummonState, setDelegatedAccessSummonState] =
     useState<'ready' | 'loading' | 'failed'>('ready');
   const delegatedAccessSummonSerial = useRef(0);
@@ -376,6 +380,25 @@ export default function App() {
           tiers: splitListParam(params.tiers || ''),
           accountId: params.account_id || '',
         });
+      } else if (!tab && !Object.keys(params).length) {
+        // W1150 (the operator, 5 Dec: "it remembers something and there's no any way to get to the list"): a plain
+        // open, the host's panel opened by the person rather than by a link, ends a card focus an earlier link left,
+        // so Access cards shows every card again. The current tab stays as the person left it.
+        let focusInAddress = false;
+        try {
+          const url = new URL(window.location.href);
+          focusInAddress = FOCUS_PARAM_KEYS.some((key) => url.searchParams.has(key));
+          if (focusInAddress) {
+            FOCUS_PARAM_KEYS.forEach((key) => url.searchParams.delete(key));
+            window.history.replaceState({}, '', url.toString());
+          }
+        } catch {
+          // An embedded frame may not allow history changes; the panel's own copy is dropped below either way.
+        }
+        if (delegatedAccessOpenParamsRef.current !== null || focusInAddress) {
+          setDelegatedAccessOpenParams(null);
+          setDelegatedAccessSummonNonce(Date.now());
+        }
       }
       if (tab) changeTab(tab);
       ackConnectionsHubOpen(command, 'applied');
@@ -437,6 +460,8 @@ export default function App() {
           <DelegatedAccessPanel
             key={delegatedAccessSummonNonce}
             openParams={delegatedAccessOpenParams ?? undefined}
+            // W1150: once the person leaves the card it was opened on, the request is dropped, not replayed.
+            onFocusDone={() => setDelegatedAccessOpenParams(null)}
           />
         )
       ) : null}

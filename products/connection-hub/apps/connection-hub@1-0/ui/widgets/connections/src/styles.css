@@ -4454,3 +4454,11 @@ fieldset.resource-edit-section__body { border: 0; margin: 0; min-width: 0; }
 .operation-group:first-child > .operation-group__label {
   margin-top: 0;
 }
+
+/* W1150 (the operator, 5 Dec 2026): a card's ids and addresses sit in one closed Details, not on its face; the linked
+   card view leads with the way back to every card. */
+.card-id-details { margin-top: 6px; color: var(--muted); font-size: 12px; }
+.card-id-details > summary { cursor: pointer; width: fit-content; }
+.card-id-details[open] { display: flex; flex-direction: column; gap: 4px; }
+.card-link-view__head { justify-content: flex-start; }
+.card-link-back { font-weight: 600; }
