@@ -76,8 +76,9 @@ def test_removing_files_is_a_save_of_its_own():
     # W1153: remove_attachments needs plan.item.update and travels alone; the board refuses it combined too.
     base = {**BASE, "remove_attachments": ["pbfile:owner/w/a.png"]}
     assert operation_call_problems("work.item.save", PROJECT, base) == []
-    combined = operation_call_problems("work.item.save", PROJECT, {**base, "status": "done"})
-    assert [p["problem"] for p in combined] == ["combined"]
+    for extra in ({"status": "done"}, {"reason": "tidy up"}, {"expected_ownership_version": 0}):
+        combined = operation_call_problems("work.item.save", PROJECT, {**base, **extra})
+        assert [p["problem"] for p in combined] == ["combined"], extra
     for bad in ([], "pbfile:owner/w/a.png", [""], [3]):
         problems = operation_call_problems("work.item.save", PROJECT, {**BASE, "remove_attachments": bad})
         assert [p["problem"] for p in problems] == ["type"], bad

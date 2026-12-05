@@ -1578,7 +1578,8 @@ def operation_call_problems(
             refs = payload["remove_attachments"]
             if not isinstance(refs, list) or not refs or not all(isinstance(ref, str) and ref for ref in refs):
                 problems.append({"field": "remove_attachments", "problem": "type", "message": "remove_attachments is a list of the item's file refs."})
-            if any(field in payload for field in ("status", "assignee", "review", "tags", "keywords")):
+            if any(field in payload for field in ("status", "assignee", "review", "tags", "keywords",
+                                                  "expected_ownership_version")) or str(payload.get("reason") or "").strip():
                 problems.append({"field": "remove_attachments", "problem": "combined", "message": "Remove files in a save of their own."})
         elif operation == "work.item.save" and "status" not in payload and "assignee" not in payload:
             problems.append({"field": "status | assignee", "problem": "missing", "message": "Supply status, assignee, or both."})
