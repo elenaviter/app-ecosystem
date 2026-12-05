@@ -326,7 +326,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     connect = sub.add_parser(
         "connect",
-        help="Join a project from the board's copy line: this agent session, or this machine for PM Center (W1147).",
+        help="Join a project from the board's copy line: this agent session, or this machine for PM Center.",
     )
     connect.add_argument("endpoint", help="The board address in the copy line.")
     connect.add_argument("join_id", help="The join id in the copy line.")

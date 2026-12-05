@@ -26,6 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping
 
 from ..contract.errors import DomainError
@@ -38,6 +39,7 @@ logger = logging.getLogger("project_board.relay.connect")
 _ENDPOINT = re.compile(
     r"^(?P<base>https?://[^/?#]+/api/integrations/bundles/[^/]+/[^/]+/[^/]+/public)/mcp/problem_board/?$"
 )
+_LOOPBACK = ("localhost", "127.0.0.1", "::1")
 LINE_INCOMPLETE = "This line is not complete. Copy the whole line from the board again."
 BOARD_UNREACHABLE = "The board did not answer. Check this machine's network and run the line again."
 
@@ -75,6 +77,9 @@ def read_line(endpoint: str, join_id: str) -> Line:
 
     value = str(endpoint or "").strip()
     match = _ENDPOINT.fullmatch(value)
+    parts = urllib.parse.urlsplit(value) if match else None
+    if parts is not None and parts.scheme == "http" and parts.hostname not in _LOOPBACK:
+        match = None   # the join id would travel in clear: plain http only to this machine itself
     if match is None:
         _log("refused", "work_connect_endpoint_invalid", "-", step="line")
         raise DomainError("work_connect_endpoint_invalid", LINE_INCOMPLETE, status=400)
@@ -200,13 +205,35 @@ def _config_for(line: Line, machine: Machine, say: Callable[[str], None]) -> str
             _log("reused", "", line.join, step="setup")
             return str(target["config"])
     say("Connecting this machine to the board…")
+    # `pb setup` refuses an approved root that does not exist yet, and a new machine has none: make it, owner-only.
+    root = Path(machine.workspaces).expanduser()
+    if not root.is_dir():
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _log("created", "", line.join, step="workspaces")
     host = machine.hostname()
     board = urllib.parse.urlsplit(line.endpoint).hostname or "board"
     result = machine.pb("setup", "--endpoint", line.endpoint, "--target-id", _slug(board, "board"),
                         "--host-id", _slug(host, "machine"), "--host-label", host or "This machine",
-                        "--allow-root", machine.workspaces)
+                        "--allow-root", str(root))
     _log("set_up", "", line.join, step="setup")
     return str(result["config"])
+
+
+def _relay_running(line: Line, machine: Machine, config: str) -> None:
+    """The relay service carries this machine's Cards to the board: installed and running before the approval.
+
+    Installing it here is the person's own step: they pasted the board's line, and the line says it installs the
+    relay (docs/add-a-machine.md)."""
+
+    status = machine.pb("relay-service", "status", "--config", config)
+    if not status.get("installed"):
+        machine.pb("relay-service", "install", "--config", config)
+        _log("relay_installed", "", line.join, step="relay")
+    elif not status.get("running"):
+        machine.pb("relay-service", "start", "--config", config)
+        _log("relay_started", "", line.join, step="relay")
+    else:
+        _log("relay_running", "", line.join, step="relay")
 
 
 def worker_step(machine: Machine, *, post: PostJson = post_json) -> Step:
@@ -222,10 +249,7 @@ def worker_step(machine: Machine, *, post: PostJson = post_json) -> Step:
         machine.pb("worker", "listen", "--config", config)
         profile = machine.channel_profile(config)
         project_ref = str(info["project_ref"])
-        status = machine.pb("relay-service", "status", "--config", config)
-        if not status.get("installed"):
-            machine.pb("relay-service", "install", "--config", config)
-            _log("relay_installed", "", line.join, step="relay")
+        _relay_running(line, machine, config)
 
         async def attached() -> None:
             # The board knows this agent only once the relay attaches with the new Card (its worker.publish), so
@@ -263,6 +287,7 @@ def resident_step(machine: Machine, *, post: PostJson = post_json) -> Step:
 
     async def step(line: Line, info: Mapping[str, Any], say: Callable[[str], None]) -> Mapping[str, Any]:
         config = _config_for(line, machine, say)
+        _relay_running(line, machine, config)
         project_ref = str(info["project_ref"])
         host_id, profile = machine.resident_profile(config, project_ref)
         say("Asking the board to approve this machine…")
