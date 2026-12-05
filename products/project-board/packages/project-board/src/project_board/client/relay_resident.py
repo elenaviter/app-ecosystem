@@ -198,7 +198,12 @@ class ResidentLease:
 
 
 def _operation_result(answer: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The governed operation's result body, whichever envelope level the direct route returns."""
+    """The governed operation's result body, whichever envelope level the direct route returns.
+
+    The board's MCP answers a governed operation as ``{"ok": true, "operation": <op>, "object": <result>}``; a relay
+    or Data Bus envelope nests it under ``result``. Both are read (a resident that only followed ``result`` never
+    found its lease on the live board and kept refusing its own register answer).
+    """
 
     value: Any = answer
     for _ in range(4):
@@ -212,7 +217,8 @@ def _operation_result(answer: Mapping[str, Any]) -> Mapping[str, Any]:
                               details=dict(error.get("details")) if isinstance(error.get("details"), Mapping) else {})
         if "card_revision" in value or "renew_token" in value:
             return value
-        value = value.get("result") if isinstance(value.get("result"), Mapping) else None
+        inner = value.get("object") if isinstance(value.get("object"), Mapping) else value.get("result")
+        value = inner if isinstance(inner, Mapping) else None
     return answer
 
 

@@ -74,8 +74,9 @@ def _no_github_api(monkeypatch):
 
 
 def _answer(revision=3, *, knowledge=None, repositories=None, token="t1"):
-    return {"ok": True, "result": {
-        "operation": rr.REGISTER_ACTION, "project_ref": PROJECT_REF, "host_id": HOST, "card_revision": revision,
+    # The board's MCP envelope for a governed operation (applications services/worker_operations.py).
+    return {"ok": True, "operation": rr.REGISTER_ACTION, "object": {
+        "project_ref": PROJECT_REF, "host_id": HOST, "card_revision": revision,
         "lease_seconds": 90, "renew_after_seconds": 30, "lease_expires_at": "2026-12-04T13:00:00Z",
         "renew_token": token,
         "knowledge": knowledge if knowledge is not None else {
@@ -338,9 +339,19 @@ def test_each_stand_by_period_logs_once_even_after_another_refusal(tmp_path, cap
     assert caplog.text.count("outcome=standby") == 2 and [int(w) for w in waits] == [300, 300, 30, 300]
 
 
+def test_the_lease_is_read_from_the_boards_object_and_from_a_result_envelope(tmp_path):
+    # The live board answers under "object"; a relay envelope nests it under "result" (W1146, 5 Dec).
+    boards = _answer()
+    lease = rr.ResidentLease.from_answer(boards)
+    assert (lease.card_revision, lease.renew_token) == (3, "t1")
+    relayed = {"ok": True, "result": {"ok": True, "operation": rr.REGISTER_ACTION, "object": boards["object"]}}
+    assert rr.ResidentLease.from_answer(relayed).renew_token == "t1"
+    assert rr.ResidentLease.from_answer({"ok": True, "result": boards["object"]}).card_revision == 3
+
+
 def test_register_answer_without_token_is_refused(tmp_path):
     broken = _answer()
-    broken["result"].pop("renew_token")
+    broken["object"].pop("renew_token")
     server = _server(tmp_path, Board([broken]))
     with pytest.raises(DomainError) as refused:
         asyncio.run(server.register())
@@ -429,7 +440,7 @@ def test_fetch_is_throttled_to_once_a_minute(tmp_path, remotes, package):
 
 
 def test_an_unreachable_linked_repository_marks_only_itself(tmp_path, remotes, package, caplog):
-    repositories = _answer()["result"]["repositories"] + [
+    repositories = _answer()["object"]["repositories"] + [
         {"alias": "gone", "repository": "example/gone", "url": "https://github.com/example/gone.git",
          "role": "work"}]
     board = Board([_answer(repositories=repositories)])
@@ -621,7 +632,7 @@ def test_a_disk_that_cannot_hold_the_repository_is_refused_before_fetching(tmp_p
 
 
 def test_linked_repositories_fetch_side_by_side_at_most_two_at_a_time(tmp_path, remotes, package):
-    repositories = _answer()["result"]["repositories"] + [
+    repositories = _answer()["object"]["repositories"] + [
         {"alias": f"extra{i}", "repository": f"example/extra{i}", "url": f"https://github.com/example/extra{i}.git",
          "role": "work"} for i in range(4)]
     board = Board([_answer(repositories=repositories)])
@@ -630,7 +641,7 @@ def test_linked_repositories_fetch_side_by_side_at_most_two_at_a_time(tmp_path, 
     real = rr.ResidentClones(server.state_root)
     running = {"now": 0, "most": 0}
 
-    core_alias = _answer()["result"]["knowledge"]["alias"]
+    core_alias = _answer()["object"]["knowledge"]["alias"]
 
     class Overlap:
         async def fetch(self, *, label, **kwargs):
