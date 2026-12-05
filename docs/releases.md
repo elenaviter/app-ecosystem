@@ -22,8 +22,7 @@ the three platforms it has wheels for (W1147), so a fresh machine that serves
 a project can show PM Center. applications publishes it with its own
 `pm-center-wheels` workflow, not this set. **PM Center comes first:** before
 a set that moves the pin, the maintainer runs that workflow on applications
-`main` with the pinned version and `publish=true` (the package owner approves the
-publication). `prepare` and `publish` refuse until that exact version is on
+`main` with the pinned version and `publish=true`. `prepare` and `publish` refuse until that exact version is on
 PyPI. On those platforms the gate's wheel smoke and `verify` prove that a
 clean install opens PM Center: the relay finds the package, and its viewer
 answers one read of the built-in content. Elsewhere they say the check did not
