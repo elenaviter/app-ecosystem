@@ -1,11 +1,14 @@
 """W1147: a new machine joins a project through the board, with no code to copy and no second terminal.
 
 The person opens "Add your first agent" on the board, which mints a join id (single-use, 30 minutes, bound to that
-person and project, ask-only) and shows one copy line carrying it. On the machine, the device flow runs as for
-`pb worker authorize --device`, but its public prompt goes to the board (`project.join.report`, reached without a
-Card and keyed by the join id) instead of the terminal. The board shows "<machine> wants to join <project>." with
+person and project, ask-only) and shows one copy line carrying it. On the machine, `pb connect` first reads what
+the line is for (``project_join_info``: the kind and the project), then the device flow runs as for
+`pb worker authorize --device`, but its public prompt goes to the board (``project_join_report``, a public call made
+without a Card and keyed by the join id) instead of the terminal. The board shows "<machine> wants to join <project>." with
 Approve, which opens Connection Hub's approval in place. Once the Hub confirms, the machine holds its own Card and
-closes the join with it (`project.join.complete`); enrollment and `listen` then continue as today.
+closes the join with it (`project.join.complete`, a governed call on that Card); enrollment and `listen` then
+continue as today. A ``worker`` join makes the agent session's own Card; a ``resident`` join makes the machine's
+resident Card for that project and completes naming the machine's host.
 
 The join id grants nothing by itself, and is never printed or logged here: log lines carry a short hash of it.
 The device code never leaves this process; only the public user code, the Hub's device page and the expiry go to
@@ -30,8 +33,12 @@ from ..contract.errors import DomainError
 
 logger = logging.getLogger("project_board.relay.join")
 
-JOIN_REPORT_ACTION = "project.join.report"
+# The two public calls a machine makes before it holds any Card (the board's public operations, POST, no Card).
+JOIN_INFO_ROUTE = "project_join_info"
+JOIN_REPORT_ROUTE = "project_join_report"
+# The governed call the new Card makes (in the worker preset and the board's resident profile).
 JOIN_COMPLETE_ACTION = "project.join.complete"
+JOIN_KINDS = ("worker", "resident")
 JOIN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{24,64}$")  # the board mints secrets.token_urlsafe(24): 32 characters
 WAITING_LINE = "Waiting for approval on the board…"
 
@@ -52,6 +59,47 @@ def checked_join_id(join_id: str) -> str:
         raise DomainError("work_join_id_invalid",
                           "This line is not complete. Copy the whole line from the board again.", status=400)
     return value
+
+
+def public_answer(body: Any, *, step: str, join: str = "-") -> dict[str, Any]:
+    """The board's answer to a public join call. A refusal comes back with HTTP 200 and ``{ok: false, code, message,
+    status}`` in the body, so it is read from the body, never from the HTTP status: raised as that DomainError and
+    logged with its code. Anything that is neither is ``work_join_answer_invalid``."""
+
+    if isinstance(body, dict) and body.get("ok") is True:
+        return {key: value for key, value in body.items() if key != "ok"}
+    if isinstance(body, dict) and body.get("ok") is False and str(body.get("code") or ""):
+        code = str(body["code"])
+        status = body.get("status")
+        _log("refused", code, join, step=step)
+        raise DomainError(code, str(body.get("message") or "The board refused this machine's request."),
+                          status=int(status) if isinstance(status, int) and 400 <= status < 600 else 409)
+    _log("refused", "work_join_answer_invalid", join, step=step)
+    raise DomainError("work_join_answer_invalid", "The board's answer to this machine was not understood.", status=502)
+
+
+@dataclass(frozen=True)
+class JoinInfo:
+    """What a copied line is for: ``worker`` adds an agent, ``resident`` connects a machine with no agent."""
+
+    kind: str
+    project_ref: str
+    state: str = ""
+    expires_at: str = ""
+
+
+def join_info(body: Any, *, join: str = "-") -> JoinInfo:
+    """The ``project_join_info`` answer, checked: a known kind and a project reference, else ``work_join_info_invalid``."""
+
+    answer = public_answer(body, step="info", join=join)
+    kind = str(answer.get("kind") or "")
+    project = str(answer.get("project_ref") or "")
+    if kind not in JOIN_KINDS or not project.startswith("work:project:"):
+        _log("refused", "work_join_info_invalid", join, step="info")
+        raise DomainError("work_join_info_invalid", "The board's answer about this line was not understood.", status=502)
+    _log("read", "", join, step="info", kind=kind)
+    return JoinInfo(kind=kind, project_ref=project, state=str(answer.get("state") or ""),
+                    expires_at=str(answer.get("expires_at") or ""))
 
 
 def _log(outcome: str, code: str, join: str, **fields: Any) -> None:
@@ -138,7 +186,7 @@ class JoinPresenter:
 async def authorize_with_join(
     config_path: str | Path,
     *,
-    profile_name: str,
+    profile_name: str = "",
     join_id: str,
     machine_label: str,
     report: Report,
@@ -147,19 +195,41 @@ async def authorize_with_join(
     authorize: Callable[..., Awaitable[dict[str, Any]]] | None = None,
     out: Any = None,
     os_user: str | None = None,
+    kind: str = "worker",
+    project_ref: str = "",
+    host_id: str = "",
+    before_complete: Callable[[], Awaitable[Any]] | None = None,
 ) -> dict[str, Any]:
     """Run the device flow with its prompt on the board, then close the join with the new Card.
 
-    ``report`` sends one payload to ``project.join.report`` without a Card; ``complete`` sends ``{"join_id"}`` to
-    ``project.join.complete`` with the Card this flow produced. Both are supplied by the caller (`pb connect`), so
-    this module holds no transport and no credential.
+    ``report`` sends one payload to the public ``project_join_report`` without a Card (its answer through
+    :func:`public_answer`); ``complete`` sends the completion to the governed ``project.join.complete`` with the Card
+    this flow produced. Both are supplied by the caller (`pb connect`), so this module holds no transport and no
+    credential. ``kind`` comes from ``project_join_info`` (:func:`join_info`): ``worker`` makes the agent session's
+    Card in ``profile_name`` and completes with ``{join_id}``; ``resident`` makes this machine's resident Card for
+    ``project_ref`` and completes with ``{join_id, host_id}``.
+
+    ``before_complete`` runs after the approval and before the completion. A worker join needs it: the board answers
+    a worker's completion only once the relay's first ``worker.publish`` with the new Card has made its worker row,
+    so the caller waits there for that channel to attach. Its failure is logged (``step=attach``) and nothing completes.
     """
 
     join_value = checked_join_id(join_id)
     join = join_fingerprint(join_value)
+    if kind not in JOIN_KINDS:
+        _log("refused", "work_join_kind_invalid", join, step="line")
+        raise DomainError("work_join_kind_invalid", "This line is for something this machine can't join.", status=400)
+    resident = kind == "resident"
+    if resident and (not str(project_ref).startswith("work:project:") or not str(host_id or "").strip()):
+        _log("refused", "work_join_resident_incomplete", join, step="line")
+        raise DomainError("work_join_resident_incomplete",
+                          "A machine joins as a resident with its project and its host id.", status=400)
+    if not resident and not str(profile_name or "").strip():
+        _log("refused", "work_join_profile_missing", join, step="line")
+        raise DomainError("work_join_profile_missing", "An agent joins with its own channel profile.", status=400)
     if authorize is None:
         from . import authorization
-        authorize = authorization.authorize_worker_profile
+        authorize = authorization.authorize_resident_profile if resident else authorization.authorize_worker_profile
     flow: asyncio.Task | None = None
 
     def stop_flow(_error: DomainError) -> None:
@@ -168,9 +238,13 @@ async def authorize_with_join(
 
     presenter = JoinPresenter(join_id=join_value, machine_label=str(machine_label or "").strip(), report=report,
                               os_user=_os_user() if os_user is None else str(os_user), on_refused=stop_flow, out=out)
-    _log("started", "", join, step="device")
-    flow = asyncio.ensure_future(authorize(config_path, profile_name=profile_name, wait_seconds=wait_seconds,
-                                           device=True, device_presenter=presenter))
+    _log("started", "", join, step="device", kind=kind)
+    if resident:
+        flow = asyncio.ensure_future(authorize(config_path, project_ref=str(project_ref), wait_seconds=wait_seconds,
+                                               device=True, device_presenter=presenter))
+    else:
+        flow = asyncio.ensure_future(authorize(config_path, profile_name=profile_name, wait_seconds=wait_seconds,
+                                               device=True, device_presenter=presenter))
     try:
         result = await flow
     except asyncio.CancelledError:
@@ -187,11 +261,17 @@ async def authorize_with_join(
         _log("refused", "work_join_not_prompted", join, step="device")
         raise DomainError("work_join_not_prompted",
                           "This machine already holds access, so nothing was asked on the board.", status=409)
+    if before_complete is not None:
+        try:
+            await before_complete()
+        except Exception as exc:  # noqa: BLE001
+            _log("failed", str(getattr(exc, "code", "") or "work_join_attach_failed"), join, step="attach")
+            raise
     try:
-        await complete({"join_id": join_value})
+        await complete({"join_id": join_value, "host_id": str(host_id).strip()} if resident else {"join_id": join_value})
     except Exception as exc:  # noqa: BLE001
         code = _refusal_code(exc)
         _log("refused", code, join, step="complete")
         raise
-    _log("joined", "", join, step="complete", machine=presenter.machine_label)
-    return {**{k: v for k, v in result.items() if k != "join_id"}, "join": join, "joined": True}
+    _log("joined", "", join, step="complete", machine=presenter.machine_label, kind=kind)
+    return {**{k: v for k, v in result.items() if k != "join_id"}, "join": join, "joined": True, "kind": kind}

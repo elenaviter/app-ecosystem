@@ -156,3 +156,110 @@ def test_the_os_user_defaults_to_the_local_login_name(monkeypatch):
     board = Board()
     _run(board, os_user=None)
     assert board.reports[0]["os_user"] == "local-login"
+
+
+# The board's public answers (project_join_info, project_join_report): a refusal is HTTP 200 with ok:false in the body.
+
+def test_a_public_refusal_in_the_body_is_raised_with_its_code_and_logged(caplog):
+    with caplog.at_level("INFO"), pytest.raises(DomainError) as refused:
+        join.public_answer({"ok": False, "code": "work_join_expired", "message": "This line was used or has lapsed.",
+                            "status": 410}, step="report", join="abc")
+    assert (refused.value.code, refused.value.status) == ("work_join_expired", 410)
+    assert "This line was used" in str(refused.value)
+    assert "outcome=refused code=work_join_expired join=abc step=report" in caplog.text
+
+
+def test_a_public_answer_that_is_neither_is_invalid():
+    for body in (None, "text", {}, {"ok": False}, {"ok": "yes"}, []):
+        with pytest.raises(DomainError) as refused:
+            join.public_answer(body, step="info")
+        assert refused.value.code == "work_join_answer_invalid", body
+    assert join.public_answer({"ok": True, "state": "prompted"}, step="report") == {"state": "prompted"}
+    with pytest.raises(DomainError) as odd:
+        join.public_answer({"ok": False, "code": "work_join_not_found", "status": 200}, step="info")
+    assert odd.value.status == 409   # a refusal never reads as success, whatever status it names
+
+
+def test_join_info_names_the_kind_and_the_project(caplog):
+    with caplog.at_level("INFO"):
+        info = join.join_info({"ok": True, "state": "open", "kind": "resident", "project_ref": "work:project:p1",
+                               "expires_at": "2026-12-05T11:00:00Z"})
+    assert (info.kind, info.project_ref, info.state) == ("resident", "work:project:p1", "open")
+    assert "outcome=read" in caplog.text and "kind=resident" in caplog.text
+    for body in ({"ok": True, "kind": "coordinator", "project_ref": "work:project:p1"},
+                 {"ok": True, "kind": "worker", "project_ref": "p1"}):
+        with pytest.raises(DomainError) as refused:
+            join.join_info(body)
+        assert refused.value.code == "work_join_info_invalid"
+
+
+# A resident join: the machine's resident Card for the project, completed naming its host.
+
+def _resident_authorize(calls):
+    async def authorize(config_path, *, project_ref, wait_seconds, device, device_presenter):
+        calls.append({"project": project_ref, "device": device})
+        device_presenter(PROMPT)
+        await asyncio.sleep(0.01)
+        return {"profile": "resident-p1", "access_id": "aut-res"}
+    return authorize
+
+
+def test_a_resident_join_makes_the_resident_card_and_completes_with_its_host(caplog):
+    board, calls = Board(), []
+    with caplog.at_level("INFO"):
+        result = asyncio.run(join.authorize_with_join(
+            "/nowhere/relay.json", join_id=JOIN_ID, machine_label="studio-mac", report=board.report,
+            complete=board.complete, authorize=_resident_authorize(calls), os_user="builder", out=io.StringIO(),
+            kind="resident", project_ref="work:project:p1", host_id="host-0a1b2c"))
+    assert calls == [{"project": "work:project:p1", "device": True}]
+    assert board.completes == [{"join_id": JOIN_ID, "host_id": "host-0a1b2c"}]
+    assert result["joined"] is True and result["kind"] == "resident"
+    assert "outcome=joined" in caplog.text and "kind=resident" in caplog.text and JOIN_ID not in caplog.text
+
+
+@pytest.mark.parametrize("kwargs,code", [
+    ({"kind": "resident", "project_ref": "", "host_id": "h1"}, "work_join_resident_incomplete"),
+    ({"kind": "resident", "project_ref": "work:project:p1", "host_id": " "}, "work_join_resident_incomplete"),
+    ({"kind": "coordinator"}, "work_join_kind_invalid"),
+    ({"kind": "worker", "profile_name": ""}, "work_join_profile_missing"),
+])
+def test_an_incomplete_join_is_refused_before_any_approval(kwargs, code, caplog):
+    board, calls = Board(), []
+    params = {"profile_name": "p1", **kwargs}
+    with caplog.at_level("INFO"), pytest.raises(DomainError) as refused:
+        asyncio.run(join.authorize_with_join(
+            "/nowhere/relay.json", join_id=JOIN_ID, machine_label="m", report=board.report, complete=board.complete,
+            authorize=_authorize(calls=calls), out=io.StringIO(), os_user="u", **params))
+    assert refused.value.code == code and calls == [] and board.reports == []
+    assert f"code={code}" in caplog.text
+
+
+def test_a_resident_join_uses_the_resident_authorization_by_default(monkeypatch):
+    from project_board.client import authorization
+    calls = []
+    monkeypatch.setattr(authorization, "authorize_resident_profile", _resident_authorize(calls))
+    board = Board()
+    asyncio.run(join.authorize_with_join(
+        "/nowhere/relay.json", join_id=JOIN_ID, machine_label="m", report=board.report, complete=board.complete,
+        out=io.StringIO(), os_user="u", kind="resident", project_ref="work:project:p1", host_id="h1"))
+    assert calls == [{"project": "work:project:p1", "device": True}]
+
+
+def test_the_attach_wait_runs_between_approval_and_complete(caplog):
+    board, order = Board(), []
+
+    async def attached():
+        order.append(("attach", len(board.reports), len(board.completes)))
+
+    _run(board, before_complete=attached)
+    assert order == [("attach", 1, 0)] and board.completes == [{"join_id": JOIN_ID}]
+
+    failing = Board()
+
+    async def never():
+        raise DomainError("work_join_attach_timeout", "This agent did not connect in time.", status=504)
+
+    with caplog.at_level("INFO"), pytest.raises(DomainError) as stopped:
+        _run(failing, before_complete=never)
+    assert stopped.value.code == "work_join_attach_timeout" and failing.completes == []
+    assert "outcome=failed code=work_join_attach_timeout" in caplog.text and "step=attach" in caplog.text

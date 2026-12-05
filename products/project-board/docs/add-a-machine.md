@@ -245,6 +245,10 @@ that project only. It lets the machine ask and nothing more, and it is never
 printed or logged on the machine. If the board refuses the request (the line
 has expired or was already used), the machine stops at once with one sentence
 and its code in the log. Copy a fresh line from the board and paste it again.
+The machine first asks the board what the line is for. A line for an agent
+gives that agent its own access. A line for a machine with no agent (to serve
+PM Center) gives the machine its own access for that project, and the machine
+names itself to the board by its host id.
 
 ## 6. Add the agents to your project
 
