@@ -162,7 +162,7 @@ A link for another machine is refused (`work_relay_card_link_other_host`).
 Resident links are kept apart from every agent's links, in
 `card-links/resident.json`, and a restart reports those it left waiting.
 
-The resident does four things:
+The resident does five things:
 
 - **Registers and renews:** it calls `project.core.serving.register` with
   the host id, gets a 90 s lease, and renews it every 30 s with the last
@@ -175,11 +175,22 @@ The resident does four things:
   retried 30 s later, so the resident never stops renewing quietly.
 - **Logs every pushed read:** `outcome=received` with the request id and
   tool as it arrives (`outcome=ignored` for another project's read), then
-  `answered` or `failed` with its code and step. A read ends within 100 s,
-  inside the board's 120 s request time: past that it fails with
+  `answered` or `failed` with its code and step. A read ends within 85 s,
+  so that with its fail call it stays inside the board's 120 s request time: past that it fails with
   `core_view_resident_timeout` and the step it stood at, and the board is
   told. Its publish or fail call, and a GitHub key for its fetch, each get
   30 s (`core_view_call_timeout`).
+  The `answered` and `refused` lines carry each step's milliseconds
+  (`steps=queue:…,request:…,lease:…,package:…,location:…,viewer:…,publish:…`), so a slow read
+  shows where its time went.
+- **Keeps one governed session:** its register, renew, publish and fail calls
+  go down one MCP session for its Card, opened on first use and reused (a
+  new session per answer cost about a second). Several calls may use it at
+  once. The board's own refusal keeps it; any other failure, or a call cut off by its time limit, drops it, is
+  logged (`Problem Board kept session outcome=dropped` with its code), and
+  the next call opens a fresh one. A failed call is never resent. A session
+  is retired after 5 minutes, once its calls in flight end, and the session
+  closes with the resident's Card session.
   A machine the board moved PM Center away from hears
   `work_core_view_serving_host_mismatch` until its release reaches it, and
   the release waits for an agent on that machine. After three mismatches in
@@ -227,45 +238,6 @@ never kept: after a network or git failure the read keeps the last good
 commit and logs `core_view_fetch_failed_serving_last`, while a refusal about
 the machine's copy itself (an unlisted or rewritten origin) is never masked.
 
-Both travel on the Card the read was answered with. When that Card was never
-consented for one of them, Hub refuses it with
-`delegated_capability_not_granted`. Then the board can't be told through
-that Card, and the page ends on its own timeout. The relay logs a second
-line, `card_not_consented operation=<the operation> project=<ref>
-request=<id> next=extend_card`. The fix is to extend the same Card with the
-missing operation, by the consent `pb worker authorize <profile> --device`
-offers (for a resident, `pb host resident authorize --project-ref
-<ref> --device`). Never use a new or replaced Card for this.
-
-**One warm viewer per (project, commit).** The relay, an agent's relay or a
-resident, keeps the Project Core viewer it starts for a project at a commit,
-and sends later reads at that commit to it as further MCP `tools/call`, one
-at a time. Only the first read at a commit pays the viewer's start. A viewer
-is closed after 10 minutes without a read, when its project's commit moves,
-or when a fifth one would start on the machine (the oldest idle one goes
-first). A read with no answer within 90 s fails `core_view_timeout` and its
-viewer is killed; the next read starts a new one. Every start, reuse, close
-and failure is logged with its code (`core view viewer event=...`).
-
-**The committed index.** The viewer reads the index committed in the Core at
-that commit; it never builds one on a read. The index is part of the package,
-and whoever writes into the package rebuilds it and commits it with the
-change. A missing index fails the read `core_index_missing`; a stale one
-fails it `core_index_stale`, naming up to 10 out-of-date files (paths
-relative to the project root). Neither is retried or reported as a timeout:
-the console shows the refusal until a commit with a fresh index lands.
-
-Any other refusal from the viewer (an `isError` answer, for example
-`viewer_index_unavailable` or `project_unavailable`) is its own answer and is
-published unchanged, with its code added as `_meta.refusal_code` so the
-console and the relay's log (`event=refused code=<code> reason=tool`) name
-the same code. A refusal without a recognisable code is `viewer_refused`.
-
-The viewer is started with the package's built console folder (`ui_root`
-from the package's `paths()`), which the wheel ships beside the package
-folder, so `viewer_version` names the console's version and digest instead
-of answering `asset_unavailable`.
-
 For a Git package with a local branch and remote-tracking upstream, the
 listing also gives `core_checkout` with `path`, `branch` and `upstream`.
 When the upstream's `project.yaml` names a results home that matches the
@@ -277,20 +249,16 @@ For each present Git package, `core_view_diagnostics` reports the discovery
 outcomes with stable codes and reasons, including an unavailable upstream or
 an omitted results home.
 
-On supported platforms, pb installs the matching `pm-center` wheel.
-`pb worker knowledge-migrate` verifies the installed programs and the Card's
-release for planning, applying, and retiring the file migration. An installed
-`<release>.postN` (the same content rebuilt) matches `<release>`. The CLI
-reports the check in its result and writes its outcome to stderr with the
-project and worker IDs. pb refuses by name when a check fails:
+The installed package must be the release the card pins: an installed
+`<release>.postN` (the same content rebuilt) matches `<release>`. pb refuses
+by name otherwise:
 
 - `knowledge_platform_unsupported`: the package runs on macOS arm64 and Linux
   x86_64 or aarch64 only;
-- `knowledge_not_installed`: the `pm-center` package is missing from
-  this pb installation;
+- `knowledge_not_installed`: the `pb-knowledge-base` package is not installed
+  with pb;
 - `knowledge_package_missing`, `knowledge_ui_missing`: an install whose package
   folder or console is incomplete;
-- `knowledge_package_broken`: the installed package could not be read;
 - `knowledge_binary_missing`, `knowledge_binary_not_executable`: a program of
   the package, named in `details.program`;
 - `knowledge_release_unknown`, `knowledge_release_unpinned`,

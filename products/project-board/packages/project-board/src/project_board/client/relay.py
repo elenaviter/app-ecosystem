@@ -7167,7 +7167,8 @@ class ProblemBoardRelaySupervisor:
         self._transcriber_connections: dict[str, tuple[int, int]] = {}
         # W1082 v3: the machine's residents (one per served project), each on its own resident Card, independent of
         # every worker channel and turn (relay_resident).
-        self._residents = relay_resident.ResidentRunner(connector=self.connector, direct=self._resident_direct_call)
+        self._residents = relay_resident.ResidentRunner(connector=self.connector, direct=self._resident_direct_call,
+                                                       direct_session=self._resident_direct_session)
         # W1083: each channel's card links (one task per link) and the channels already swept after a start.
         self._card_links: dict[str, card_link.CardLinks] = {}
         self._card_links_swept: set[str] = set()
@@ -9147,6 +9148,16 @@ class ProblemBoardRelaySupervisor:
 
         return await _coordinate_direct(config=host, channel=channel, action=action, object_ref=project_ref,
                                         payload=dict(payload))
+
+    def _resident_direct_session(self, host: HostRelayConfig, channel: Any) -> Any:
+        """A resident's kept governed session on the direct HTTPS route, its own Card (p1, 5 Dec 2026: a session
+        per answer cost about a second)."""
+
+        from .cli import _direct_client  # lazy: cli imports this module
+        from .kept_session import KeptGovernedSession
+
+        return KeptGovernedSession(lambda: _direct_client(config=host, channel=channel),
+                                   label=str(getattr(channel, "profile", "") or ""))
 
     def _core_view_direct_call(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
         """W1068: a console answer's direct HTTPS MCP call, with the Card of the project it answers for."""

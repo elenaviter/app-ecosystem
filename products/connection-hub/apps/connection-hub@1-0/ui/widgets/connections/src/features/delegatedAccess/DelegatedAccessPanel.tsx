@@ -181,6 +181,7 @@ import {
   linkedControlOpenOutcome,
   type LinkedControlSwitch,
   unmatchedAccessCardFocusState,
+  FOCUS_PARAM_KEYS,
 } from './accessCardFocus';
 import {
   CONTROL_OPEN_READ_SECONDS,
@@ -736,6 +737,21 @@ function ClientIdRef({ value, kind }: { value: string; kind: 'client' | 'access'
   );
 }
 
+/** W1150 (the operator, 5 Dec 2026, with the panel opened from a project): ids and addresses are for those who
+ *  need them, not a card's face. A card carries them in one closed Details; nothing shows when it has none. */
+function CardDetails({ ids, doors }: { ids: { value: string; kind: 'client' | 'access' | 'card' }[]; doors: string[] }) {
+  const shownIds = ids.filter((id) => Boolean(id.value));
+  const shownDoors = doors.filter((door) => Boolean(door) && door !== '*');
+  if (!shownIds.length && !shownDoors.length) return null;
+  return (
+    <details className="card-id-details">
+      <summary>Details</summary>
+      {shownIds.map((id) => <ClientIdRef key={`${id.kind}:${id.value}`} value={id.value} kind={id.kind} />)}
+      {shownDoors.map((door) => <DoorRef key={door} value={door} />)}
+    </details>
+  );
+}
+
 /** A service can expose hundreds of operations, so the card shows the COUNT
  *  and keeps the list folded away; opening reveals it as chips, and it folds
  *  back with the same control. */
@@ -1108,7 +1124,11 @@ function CatalogDriftNotice({ drift }: { drift?: DelegatedCatalogDrift }) {
 // W587: one wording for an edit the server version has overtaken.
 const STALE_EDIT_MESSAGE = 'This Card or its service catalog changed on the server since you opened it, so your changes cannot be saved. Press Reload this Card to edit the current version.';
 
-export function DelegatedAccessPanel({ openParams }: { openParams?: Record<string, string> } = {}) {
+export function DelegatedAccessPanel({ openParams, onFocusDone }: {
+  openParams?: Record<string, string>;
+  /** W1150: the person left the card the panel was opened on; the host drops that request so it never comes back. */
+  onFocusDone?: () => void;
+} = {}) {
   const dispatch = useAppDispatch();
   const platformUserId = useAppSelector((s) => s.identity.platformUserId || s.delegatedAccess.platformUserId);
   const {
@@ -5000,6 +5020,19 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
   };
 
   // ── The workbench and the compact rows ─────────────────────────────────
+  // W1150: leaving the card the panel was opened on ends that request everywhere: the view, the address the summon
+  // wrote, and the host's copy of the request, so a later opening or remount shows every card.
+  const leaveFocusedCard = () => {
+    setViewAccessId(null);
+    try {
+      const url = new URL(window.location.href);
+      FOCUS_PARAM_KEYS.forEach((key) => url.searchParams.delete(key));
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // An embedded frame may not allow history changes; the host's copy is dropped below either way.
+    }
+    onFocusDone?.();
+  };
   const viewRecord = viewAccessId
     ? freshestCard(items, focusedCard, viewAccessId) || null
     : null;
@@ -5539,12 +5572,15 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
             <div>
               <div className="account-title">{cardTitle(record)} {cardBadge(record)}</div>
               <div className="card-editor__summary">{cardSummary(record)}</div>
-              {record.source === 'manual' || record.source === 'control'
-                ? <ClientIdRef value={record.access_id} kind="access" />
-                : (record.client_id ? <ClientIdRef value={record.client_id} kind="client" /> : null)}
-              {isAgentCapabilityCard(record)
-                ? <ClientIdRef value={record.access_id} kind="card" />
-                : null}
+              <CardDetails
+                ids={[
+                  record.source === 'manual' || record.source === 'control'
+                    ? { value: record.access_id, kind: 'access' as const }
+                    : { value: record.client_id || '', kind: 'client' as const },
+                  ...(isAgentCapabilityCard(record) ? [{ value: record.access_id, kind: 'card' as const }] : []),
+                ]}
+                doors={[]}
+              />
             </div>
             <button
               className="btn btn-ghost"
@@ -5839,13 +5875,18 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
                                 {cardTitle(item)}
                                 {cardBadge(item)}
                               </div>
-                              {item.client_id ? <ClientIdRef value={item.client_id} kind="client" /> : null}
-                              {lifecycle ? <ClientIdRef value={item.access_id} kind="card" /> : null}
                               {expiryHint(item)}
                               {renderCardComposition(item, { editing })}
                               <div className="card-fields card-identity-fields">
                                 <CardRuntimeIdentityFields item={item} {...cardOwnerView(item.grantor_subject, platformUserId)} />
                               </div>
+                              <CardDetails
+                                ids={[
+                                  { value: item.client_id || '', kind: 'client' },
+                                  ...(lifecycle ? [{ value: item.access_id, kind: 'card' as const }] : []),
+                                ]}
+                                doors={Object.keys(authority.resource_grants || {})}
+                              />
                               {/* Edit mode keeps the per-claim checkboxes; the
                                   read-only view uses the same labelled rows as
                                   every other credential card. */}
@@ -5858,7 +5899,6 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
                                       <Field label="Resource">
                                         <span className="door-line">
                                           <b>{resource === '*' ? 'all resources' : (resourceLabelFor(resource) || doorAlias(resource) || resource)}</b>
-                                          {resource !== '*' ? <DoorRef value={resource} /> : null}
                                         </span>
                                       </Field>
                                       <Field label="Access">
@@ -6000,14 +6040,16 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
                         {cardBadge(item)}
                       </div>
                       {expiryHint(item)}
-                      {item.source === 'manual'
-                        ? <ClientIdRef value={item.access_id} kind="access" />
-                        : (item.client_id && item.client_id !== item.label
-                            ? <ClientIdRef value={item.client_id} kind="client" /> : null)}
                       {renderCardComposition(item, { editing })}
                       <div className="card-fields card-identity-fields">
                         <CardRuntimeIdentityFields item={item} {...cardOwnerView(item.grantor_subject, platformUserId)} />
                       </div>
+                      <CardDetails
+                        ids={[item.source === 'manual'
+                          ? { value: item.access_id, kind: 'access' }
+                          : { value: item.client_id && item.client_id !== item.label ? item.client_id : '', kind: 'client' }]}
+                        doors={Object.keys(authority.resource_grants || {})}
+                      />
                       {accessCardFocus?.accessId === item.access_id
                         && (accessCardFocus.accountClaim || accessCardFocus.claims.length) ? (
                         <div className="notice" style={{ marginTop: 10, marginBottom: 10 }}>
@@ -6064,7 +6106,6 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
                                     {clientDoor && resource === clientDoor
                                       ? <span className="badge badge-door" title="The service endpoint this client connected to">entry service</span>
                                       : null}
-                                    {resource !== '*' ? <DoorRef value={resource} /> : null}
                                   </span>
                                 ))}
                               </Field>
@@ -6235,10 +6276,13 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
         // W304 finding 21: the linked Card on its own, read only; its Edit
         // button opens the editor, and Save or Cancel come back here.
         <div className="detailed-group card-link-view" aria-label="Linked card">
-          <div className="rail-group__head">
-            <strong>Linked card</strong>
-            <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => setViewAccessId(null)}>
-              All cards
+          {/* W1150 (the operator, 5 Dec: "it remembers something and there's no any way to get to the list of entities
+              on this screen"): the way back to every card comes first, and leaving drops the request the panel was
+              opened with, so the next opening shows the list. */}
+          <div className="rail-group__head card-link-view__head">
+            <button className="btn btn-ghost card-link-back" type="button" disabled={busy} onClick={leaveFocusedCard}
+              aria-label={`Back to all cards (${items.length})`}>
+              ‹ All cards
             </button>
           </div>
           <ul className="accounts">
@@ -6275,7 +6319,7 @@ export function DelegatedAccessPanel({ openParams }: { openParams?: Record<strin
         </div>
       ) : null}
 
-      {!editingRecord && !compactList && hiddenGrantCount + hiddenAgentCount > 0 ? (
+      {!editingRecord && !viewRecord && !compactList && hiddenGrantCount + hiddenAgentCount > 0 ? (
         <button
           type="button"
           className="inline-more"

@@ -655,6 +655,68 @@ def test_runner_serves_with_zero_agent_sessions_and_after_a_restart(tmp_path, re
     assert sessions["opened"] >= 1
 
 
+def test_runner_makes_its_governed_calls_on_one_kept_session(tmp_path, remotes, package, caplog):
+    """p1, 5 Dec 2026: with a kept session the resident's register and publish go down one governed session (no
+    session per answer), the outcome line carries each step's milliseconds, and the session closes with the Card
+    session."""
+
+    caplog.set_level(logging.INFO)
+    config = tmp_path / "relay.json"
+    config.write_text("{}", encoding="utf-8")
+    rr.set_resident(config, project_ref=PROJECT_REF, profile="problem-board-resident-aaaa")
+    board = Board()
+    hooks: dict[str, Any] = {}
+    kept_log: list[str] = []
+
+    class Client:
+        github_key = None
+
+        def set_event_hook(self, key, hook):
+            if hook is None:
+                hooks.pop(key, None)
+            else:
+                hooks[key] = hook
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        yield Client()
+
+    class Kept:
+        def __init__(self):
+            kept_log.append("opened")
+
+        async def action(self, *, object_ref, action, payload):
+            assert object_ref == PROJECT_REF
+            kept_log.append(action)
+            return await board(action, payload)
+
+        async def aclose(self):
+            kept_log.append("closed")
+
+    async def direct(*_args):
+        raise AssertionError("a per-call session was opened")
+
+    async def scenario():
+        runner = rr.ResidentRunner(connector=connector, direct=direct, direct_session=lambda host, channel: Kept())
+        runner.reconcile(SimpleNamespace(host_id=HOST, allowed_roots=()), config, tmp_path / "state")
+        for _ in range(200):
+            if hooks:
+                break
+            await asyncio.sleep(0.01)
+        assert hooks[f"{rr.INPUT_HOOK_PREFIX}{PROJECT_REF}"](_push()) is True
+        for _ in range(500):
+            if cv.PUBLISH_ACTION in kept_log:
+                break
+            await asyncio.sleep(0.01)
+        await runner.aclose()
+
+    asyncio.run(scenario())
+    assert kept_log[0] == "opened" and kept_log.count("opened") == 1
+    assert kept_log[1] == rr.REGISTER_ACTION and cv.PUBLISH_ACTION in kept_log and kept_log[-1] == "closed"
+    answered = [r.getMessage() for r in caplog.records if "outcome=answered" in r.getMessage()]
+    assert answered and all(f"{name}:" in answered[0] for name in ("location", "viewer", "publish")), answered
+
+
 def test_runner_stops_a_resident_removed_from_the_file(tmp_path):
     config = tmp_path / "relay.json"
     config.write_text("{}", encoding="utf-8")

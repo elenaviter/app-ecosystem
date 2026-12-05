@@ -63,9 +63,9 @@ STANDBY_SECONDS = 300.0
 CLONE_MAX_BYTES = 2 * 1024 ** 3
 FETCH_MIN_INTERVAL_SECONDS = 60.0
 MAX_CONCURRENT_READS = 2
-# Every pushed read ends within this time, with an answer or a code; with the 30 s fail call after it that stays inside
-# the board's 120 s request TTL. A read
-# that waited on a call with no answer was silent until the page's own deadline (seen 5 Dec 2026).
+# Every pushed read ends within this time, with an answer or a code; with the 30 s fail call after it, it stays
+# inside the board's 120 s request TTL. A read that waited on a call with no answer was silent until the page's own
+# deadline (seen 5 Dec 2026).
 READ_DEADLINE_SECONDS = 85.0
 READ_TIMEOUT_CODE = "core_view_resident_timeout"
 # One governed call (publish, fail) or one GitHub key issuance for a read.
@@ -689,7 +689,14 @@ class ResidentServer:
     async def _serve(self, read: ResidentInput, started: float, progress: dict[str, str]) -> tuple[bool, str]:
         step = "queue"
 
+        steps: dict[str, int] = {}
+        mark = [step, time.monotonic()]
+
         def at(name: str) -> str:
+            # Each step's milliseconds go on the outcome line (p1, 5 Dec 2026: only the total was logged).
+            now = time.monotonic()
+            steps[mark[0]] = steps.get(mark[0], 0) + int((now - mark[1]) * 1000)
+            mark[0], mark[1] = name, now
             progress["step"] = name
             LOGGER.debug("Problem Board resident step=%s project=%s request=%s relay=%s", name, self.project_ref,
                          read.request_id, self.relay_label)
@@ -729,9 +736,10 @@ class ResidentServer:
                 return await self._fail(read, exc.code, exc.reason, exc.step, started, commit)
             except DomainError as exc:
                 if step == "publish":
+                    at("done")
                     relay_core_view.log_outcome("refused", exc.code, step, project=self.project_ref, tool=read.tool,
                                                 request=read.request_id, commit=commit,
-                                                elapsed_ms=int((time.monotonic() - started) * 1000))
+                                                elapsed_ms=int((time.monotonic() - started) * 1000), steps=steps)
                     return False, exc.code
                 code = exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "") else "core_view_relay_error"
                 return await self._fail(read, code, "This machine could not prepare the read.", step, started, commit)
@@ -743,9 +751,11 @@ class ResidentServer:
                                self.relay_label, type(exc).__name__)
                 return await self._fail(read, "core_view_relay_error", "This machine could not answer the read.",
                                         step, started, commit)
+        at("done")
+        steps.pop("done", None)
         relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,
                                     request=read.request_id, commit=commit, answer_size=size,
-                                    elapsed_ms=int((time.monotonic() - started) * 1000))
+                                    elapsed_ms=int((time.monotonic() - started) * 1000), steps=steps)
         return True, ""
 
     async def _fail(self, read: ResidentInput, code: str, reason: str, step: str, started: float,
@@ -901,13 +911,18 @@ class ResidentRunner:
 
     ``connector(host, channel, replacement_epoch=...)`` is the relay's Card connector (the same one a worker uses)
     and yields a Data Bus client with ``set_event_hook`` and ``github_key``. ``direct(host, channel, action,
-    project_ref, payload)`` is the direct HTTPS governed call with that Card.
+    project_ref, payload)`` is the direct HTTPS governed call with that Card. ``direct_session(host, channel)``, when
+    given, returns a kept governed session for that Card (``kept_session.KeptGovernedSession``): the resident then
+    makes its register, publish and fail calls on it instead of opening a session per call, and closes it with its
+    Card session.
     """
 
     def __init__(self, *, connector: Any, direct: Callable[..., Awaitable[Any]],
+                 direct_session: Callable[[Any, Any], Any] | None = None,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
         self._connector = connector
         self._direct = direct
+        self._direct_session = direct_session
         self._sleep = sleep
         self._tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
         self.servers: dict[str, ResidentServer] = {}
@@ -941,6 +956,7 @@ class ResidentRunner:
         while True:
             epoch += 1
             server: ResidentServer | None = None
+            kept = self._direct_session(host, channel) if self._direct_session is not None else None
             try:
                 async with self._connector(host, channel, replacement_epoch=epoch) as client:
                     issuer = getattr(client, "github_key", None)
@@ -964,6 +980,9 @@ class ResidentRunner:
                         return token
 
                     async def call(action: str, payload: Mapping[str, Any]) -> Any:
+                        if kept is not None:
+                            return await kept.action(object_ref=resident.project_ref, action=action,
+                                                     payload=dict(payload))
                         return await self._direct(host, channel, action, resident.project_ref, dict(payload))
 
                     server = ResidentServer(
@@ -980,6 +999,8 @@ class ResidentRunner:
             except asyncio.CancelledError:
                 if server is not None:
                     await server.close()
+                if kept is not None:
+                    await kept.aclose()
                 raise
             except Exception as exc:  # noqa: BLE001 - the Card session failed: logged by code, retried
                 LOGGER.warning("Problem Board resident outcome=failed code=%s step=connect project=%s relay=%s",
@@ -987,6 +1008,8 @@ class ResidentRunner:
                                channel.worker_name)
             if server is not None:
                 await server.close()
+            if kept is not None:
+                await kept.aclose()
             await self._sleep(RETRY_SECONDS + random.uniform(0.0, 5.0))
 
     async def aclose(self) -> None:

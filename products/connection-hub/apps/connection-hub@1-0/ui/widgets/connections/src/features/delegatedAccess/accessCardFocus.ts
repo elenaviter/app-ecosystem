@@ -50,6 +50,12 @@ export function accessCardFocusFromParams(get: (key: string) => string): AccessC
   };
 }
 
+/** W1150: every address key a Card focus reads; leaving the focused card removes them all. */
+export const FOCUS_PARAM_KEYS = [
+  'manual_access_id', 'control_card_id', 'access_id', 'resource', 'claims', 'account_id', 'account_claim',
+  'outer_operation', 'project_ref', 'shared', 'target_subject', 'target_label', 'invitation_ref',
+] as const;
+
 export function accessCardFocusRequest(openParams?: Record<string, string>): AccessCardFocus | null {
   if (openParams) {
     const fromProps = accessCardFocusFromParams((key) => String(openParams[key] ?? ''));
