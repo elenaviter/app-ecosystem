@@ -55,6 +55,17 @@ def parse_container_states(ps_lines: str, project: str) -> dict[str, str]:
     return states
 
 
+def parse_df_free_gb(df_text: str) -> Optional[float]:
+    """``df -kP /`` output -> free GB of that filesystem, or None when it cannot be read."""
+    lines = [line for line in df_text.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+    fields = lines[-1].split()
+    if len(fields) < 4 or not fields[3].isdigit():
+        return None
+    return int(fields[3]) * 1024 / 1e9
+
+
 def is_up(status: Optional[str]) -> bool:
     """Running, whatever its health: health is judged separately (service_unhealthy goes to a person)."""
     return bool(status) and status.startswith("Up")
@@ -162,11 +173,16 @@ def gather(cfg: Config, now: Optional[float] = None) -> Checks:
 
     states: dict[str, str] = {}
     pool = False
+    vm_free_gb = None
     if engine:
         _, ps = _run(["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Status}}"], timeout=15)
         states = parse_container_states(ps, cfg.compose_project)
         rc, logs = _run(["docker", "logs", "--since", "2m", f"{cfg.compose_project}-chat-ingress-1"], timeout=15)
         pool = count_pool_exhaustion(logs) > 0
+        # Docker's own disk, as the stack sees it: on Docker Desktop the VM's fixed-size disk, which a build fills
+        # long before the host's disk does. Read-only; no container is created.
+        rc, df_text = _run(["docker", "exec", f"{cfg.compose_project}-chat-proc-1", "df", "-kP", "/"], timeout=10)
+        vm_free_gb = parse_df_free_gb(df_text) if rc == 0 else None
 
     # The board, asked without any credential or worker session (works under launchd).
     rc, code = _run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "8", cfg.board_url], timeout=12)
@@ -208,6 +224,7 @@ def gather(cfg: Config, now: Optional[float] = None) -> Checks:
         pool_exhaustion=pool,
         cert_days_left=min(days) if days else None,
         disk_free_gb=free_gb,
+        vm_disk_free_gb=vm_free_gb,
         memory_pressure=pressure,
         memory_readings=readings,
     )

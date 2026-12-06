@@ -1,10 +1,10 @@
 ---
 id: kdcube.procedures.runtime-profile-maintainer
 title: "KDCube Maintainer Runtime Profile"
-summary: "The commands for a runtime of kind kdcube that this team maintains: which action makes a change live by the tree it is in (platform refresh with package selectors, bundle reload, descriptor apply, app deploy worktree), the order when a change moves board operations, and how each action's receipt proves it loaded the commit its ref names."
+summary: "The commands for a runtime of kind kdcube that this team maintains: which action makes a change live by the tree it is in (platform refresh with package selectors, bundle reload, descriptor apply, app deploy worktree), the order when a change moves board operations, how each action's receipt proves it loaded the commit its ref names, and the disk a refresh needs before it and reclaims after it."
 status: current
 tags: [procedure, kdcube, maintainer, runtime, runtime-profile, refresh, reload, deploy]
-keywords: [runtime profile, kind kdcube, releases, kdcube info, bundle status --live, pb source status, MATCH MISMATCH UNKNOWN, relative gitdir, no git evidence, kdcube refresh, --build, maintainer-local-python-package, bundle reload, bundle config apply, bundles.yaml, bundles.template.yaml, sync_board_descriptor, descriptor sync, deploy worktree, activation block, --local-path, widget dist, eviction count, board operations, receipt names the commit]
+keywords: [disk, VM disk, free space, pre-refresh gate, superseded images, builder prune, max-used-space, build cache, runtime profile, kind kdcube, releases, kdcube info, bundle status --live, pb source status, MATCH MISMATCH UNKNOWN, relative gitdir, no git evidence, kdcube refresh, --build, maintainer-local-python-package, bundle reload, bundle config apply, bundles.yaml, bundles.template.yaml, sync_board_descriptor, descriptor sync, deploy worktree, activation block, --local-path, widget dist, eviction count, board operations, receipt names the commit]
 see_also:
   - ./maintainer-rebuild.md
   - ./platform-suite.md
@@ -113,6 +113,23 @@ descriptor is behind it deploys and cannot run. For the board, that diff is the
 sync tool's dry run (Execute, below). Identical blocks sit under
 different bundle ids in that file, so edit the live descriptor by locating the
 bundle id, never by the first match of a block.
+
+### Enough disk for the build: the pre-refresh gate
+
+A refresh with `--build` needs room in **Docker's own disk**, which on Docker
+Desktop is the VM's fixed-size disk, not the host's free space. Read it from
+inside any running container of the stack:
+
+```bash
+docker exec <compose project>-chat-proc-1 df -h /
+```
+
+**Start a refresh only with at least 13 GB free there**; otherwise reclaim
+first (the two steps in "After a refresh: reclaim and record", below), then
+read it again. The figure is measured: a refresh that staged the App
+Ecosystem packages peaked at about 10 GB on 2026-12-06 (from 13 GB free down
+to 3.07 GB), plus a 3 GB margin. During the build, watch the same reading, and
+stop and roll back if it falls under 3 GB.
 
 ### A deploy worktree the container can read
 
@@ -358,6 +375,39 @@ Say what loaded (coordinator step 7): per repository the ref, the commit it
 named, and the commit range; the attestation results (`MATCH` per bundle, the
 source per service, the client commits); and the eviction count or the
 restarted containers.
+
+## After a refresh: reclaim and record
+
+Every refresh with `--build` leaves its superseded images and new build cache
+behind, and on a fixed-size VM disk they add up to a failed build within a few
+refreshes. So after the checks above pass, as part of the window:
+
+1. **Remove the images the refresh superseded,** by ID. Before the refresh,
+   record the ID of each image KDCube builds outside Compose (the code
+   execution image, `py-code-exec`):
+   `docker image inspect --format '{{.Id}}' py-code-exec:latest`. After it,
+   when the tag names a new ID, remove the recorded one if nothing uses it:
+   `docker ps -a -q --filter ancestor=<old id>` prints nothing, then
+   `docker image rm <old id>`, never `--force`. Compose-built images that
+   became dangling are pruned by the CLI's own after-build maintenance (its
+   prune is scoped to KDCube's compose projects). From the host CLI release
+   that labels its images (`tech.kdcube.built-by=kdcube-cli`) and removes the
+   superseded image itself, check that it did, and stop recording IDs by
+   hand. Never remove an image another project's container uses, and never
+   run `docker system prune` or `docker image prune -a`.
+2. **Bound the build cache:** `docker builder prune -f --max-used-space 8GB`.
+   Step 1 frees almost nothing on its own: an image's layers stay on disk
+   while the build cache still holds them (on 2026-12-06 two removed 3 GB
+   images freed 0 bytes, and this prune then freed 9.6 GB). BuildKit's cache
+   carries no labels, so this prune touches every team's cache on the host:
+   tell the other teams that use the host first, and run it only when
+   `docker buildx history ls` shows no `Running` build. Read Docker's build
+   history for that, not a process-name match: the `docker-buildx` plugin
+   also runs for Docker Desktop's views and for `docker buildx du`. Volumes,
+   containers and named images are never part of it.
+3. **Record the VM's free space in the receipt,** with the reading from the
+   pre-refresh gate, before and after this step: the next window's installer
+   then knows whether it can start without reclaiming first.
 
 ## Who clears a refresh
 
