@@ -461,6 +461,44 @@ def run_pb(*args: str) -> Mapping[str, Any]:
                       status=500)
 
 
+def friendly_hostname(*, system: Callable[[], str] | None = None, read: Callable[[str], str] | None = None,
+                      run: Callable[[list[str]], str] | None = None) -> str:
+    """The name a person gave this machine, where the system keeps one; else its host name (W1174 walk).
+
+    macOS keeps it as the Computer Name, Linux as PRETTY_HOSTNAME in /etc/machine-info. Every probe is bounded and a
+    failure falls back to the host name."""
+
+    import socket
+    import subprocess
+
+    def _read(path: str) -> str:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return handle.read()
+        except OSError:
+            return ""
+
+    def _run(command: list[str]) -> str:
+        try:
+            return subprocess.run(command, capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    name = ""
+    kind = (system or platform.system)()
+    if kind == "Darwin":
+        name = (run or _run)(["scutil", "--get", "ComputerName"]).strip()
+    elif kind == "Linux":
+        for row in (read or _read)("/etc/machine-info").splitlines():
+            key, _, value = row.partition("=")
+            if key.strip() == "PRETTY_HOSTNAME":
+                name = value.strip().strip('"').strip("'")
+    if not name:
+        name = socket.gethostname()
+        name = name[:-6] if name.endswith(".local") else name
+    return " ".join(name.split())[:80]
+
+
 def local_machine() -> Machine:
     import socket
     from types import SimpleNamespace
@@ -491,8 +529,7 @@ def local_machine() -> Machine:
                                         action=JOIN_COMPLETE_ACTION, object_ref=project_ref, payload=dict(payload))
 
     def hostname() -> str:
-        name = socket.gethostname()
-        return name[:-6] if name.endswith(".local") else name
+        return friendly_hostname()
 
     def release_version() -> str:
         from .source_control import installed_release_source

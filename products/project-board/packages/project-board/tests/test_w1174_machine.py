@@ -429,3 +429,20 @@ def test_a_locked_mac_keychain_and_a_usable_store(tmp_path):
     assert code == 1 and text.strip() == connect.STORE_MAC
     code, text, fake = _connect_with_store(tmp_path, (True, ""))
     assert code == 0 and fake.authorized
+
+
+# W1174 walk: Connection Hub shows the machine by its own name, not an id with a product suffix.
+def test_the_card_name_is_the_machine_name():
+    from project_board.client import machine as machine_card
+
+    assert machine_card.machine_client_name(SimpleNamespace(host_label="Ana's laptop", host_id="anas-laptop")) == \
+        "Ana's laptop"
+    assert machine_card.machine_client_name(SimpleNamespace(host_label="", host_id="box-1")) == "box-1"
+
+
+def test_the_friendly_name_where_the_system_keeps_one():
+    info = 'PRETTY_HOSTNAME="Lab box  two"\nICON_NAME=computer\n'
+    assert connect.friendly_hostname(system=lambda: "Linux", read=lambda _p: info) == "Lab box two"
+    assert connect.friendly_hostname(system=lambda: "Darwin", run=lambda _c: "Studio Mac\n") == "Studio Mac"
+    plain = connect.friendly_hostname(system=lambda: "Linux", read=lambda _p: "")
+    assert plain and not plain.endswith(".local")
