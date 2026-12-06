@@ -40,6 +40,9 @@ class HealthyTest(unittest.TestCase):
         d = decide(replace(HEALTHY, vm_disk_free_gb=3.3), State())
         self.assertEqual((d.verdict, d.warnings, d.action), ("warn", ("vm_disk_low",), None))
 
+    def test_just_under_the_gate_warns(self):
+        self.assertEqual(decide(replace(HEALTHY, vm_disk_free_gb=13.9), State()).warnings, ("vm_disk_low",))
+
     def test_docker_disk_at_the_gate_or_unread_is_no_warning(self):
         for free in (14.0, 16.0, None):
             self.assertEqual(decide(replace(HEALTHY, vm_disk_free_gb=free), State()).warnings, ())
