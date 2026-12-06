@@ -925,13 +925,15 @@ class ResidentServer:
         same card location, while the warm runs in the background. A read never waits for a viewer start."""
 
         served = self._served
-        if (served is None or not source.snapshot_root or not source.source_commit or not self._warmed
+        if (served is None or not source.snapshot_root or not (source.source_commit or source.machine_digest)
+                or not self._warmed
                 or warm_key(source) == self._warmed or warm_key(served) != self._warmed
                 or self._served_key != self._location_key()):
             return source
         self.warm_soon()
         LOGGER.info("Problem Board resident outcome=kept code=- step=location project=%s relay=%s commit=%s "
-                    "newer=%s", self.project_ref, self.relay_label, self._warmed[:12], source.source_commit[:12])
+                    "newer=%s", self.project_ref, self.relay_label, self._warmed[:12],
+                    (source.source_commit or source.machine_digest)[:12])
         return served
 
     def warm_soon(self) -> None:
@@ -1504,10 +1506,19 @@ class ResidentServer:
 
         resolved = self._host_folder(raw)
         config_base = relay_core_view.project_config(resolved)
-        # W1165: the folder has no commit, so what names it for the warm is its committed index manifest (and the
-        # guide's, when it links one kept here); the viewer keeps the layout it derives from that index in the
-        # resident's own snapshot folder, never in the person's folder
-        digests = [f"content:{_file_digest(resolved / 'data' / 'index' / 'manifest.json')}"]
+        # W1165: the folder has no commit, so what names it for the warm is its index manifest (and the guide's, when
+        # it links one kept here); the viewer keeps the layout it derives from that index in the resident's own
+        # snapshot folder, never in the person's folder. With the serving machine's own index folder, that index is
+        # the generation the background pass built, named for the viewer so a read stays on the one it warmed.
+        if relay_core_view.index_out_supported():
+            index_out = self._index_out()
+            generation = _current_generation(index_out)
+            config_base["index_out"] = str(index_out)
+            if generation:
+                config_base["index_generation"] = generation
+            digests = [f"content:{_file_digest(index_out / generation / 'manifest.json') if generation else 'none'}"]
+        else:
+            digests = [f"content:{_file_digest(resolved / 'data' / 'index' / 'manifest.json')}"]
         if relay_core_view.machine_supported():
             config_base["machine"] = self.machine()
             builtins = self._machine_places_digest(relay_core_view._project_settings(resolved))
@@ -1519,6 +1530,14 @@ class ResidentServer:
         return relay_core_view.CoreSource(project_root=resolved, source_commit="", builtin=False,
                                           config_base=config_base, snapshot_root=str(snapshot_root.resolve()),
                                           machine_digest="+".join(digests))
+
+    def _index_out(self) -> Path:
+        """The resident's own folder for the content folder's index generations (W1165), private to this user."""
+
+        out = self.state_root / "index" / "content"
+        out.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(out, 0o700)
+        return out.resolve()
 
     def machine(self) -> dict[str, Any]:
         """This machine as its own host configuration describes it (W1165): its id, its user's home and the folders
@@ -1575,7 +1594,8 @@ class ResidentServer:
 
         places: list[machine_index.MachinePlace] = []
         if content is not None:
-            places.append(machine_index.MachinePlace("content", content))
+            index_out = self._index_out() if relay_core_view.index_out_supported() else None
+            places.append(machine_index.MachinePlace("content", content, index_out=index_out))
         origin = self._machine_builtins(settings)
         if origin is not None and origin.is_dir():
             if relay_core_view.builtins_origin_supported():
@@ -1621,6 +1641,19 @@ class ResidentServer:
 
 
 # --- the supervisor's part ------------------------------------------------------------------------------------------
+
+def _current_generation(index_out: Path) -> str:
+    """The name of the generation ``current`` names in the resident's index folder (W1165); "" when there is none yet
+    or the name is not a generation (the viewer then answers that PM Center is getting ready)."""
+
+    try:
+        name = (index_out / "current").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    if not name.startswith("gen-") or "/" in name or "\\" in name or name == "gen-" or not (index_out / name).is_dir():
+        return ""
+    return name
+
 
 def _file_digest(path: Path) -> str:
     """A file's sha256, the first 16 hex characters; ``missing`` when it can't be read (the viewer then says why)."""

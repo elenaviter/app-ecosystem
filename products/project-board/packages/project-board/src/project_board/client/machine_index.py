@@ -10,6 +10,10 @@ place before it warms, and a person's read never runs it.
   interleaving.
 - **A git working tree:** ``index-check`` only. Its index comes with its commits; a stale one is logged and left for
   its writer, never rewritten here.
+- **With the serving machine's own index folder** (``index_out``, W1165; a package that names ``index_out``): the
+  content folder, plain or a git working tree, is only read. ``index-check --index-out`` against the current
+  generation, then ``index-update --index-out`` only when it reads stale: a new complete generation in the resident's
+  own folder, built progressively and named current in one step. Nothing is written into the person's folder.
 
 Every outcome is logged with its code and the place's kind, never its path.
 """
@@ -40,6 +44,8 @@ class MachinePlace:
 
     kind: str
     folder: Path
+    # the serving machine's own folder for this place's index generations (W1165); None: the place's own index/
+    index_out: Path | None = None
 
 
 def is_git_tree(folder: Path) -> bool:
@@ -59,6 +65,8 @@ def _arguments(program: str, package_root: str, operation: str, place: MachinePl
     if place.kind == "builtins":
         return [*args, "--builtins", "--origin", str(place.folder)]
     args += ["--project-root", str(place.folder)]
+    if place.index_out is not None:
+        args += ["--index-out", str(place.index_out)]
     if hash_cache is not None and operation == "index-check":
         args += ["--hash-cache", str(hash_cache)]
     if host and operation == "index-update":
@@ -88,7 +96,8 @@ def index_place(place: MachinePlace, *, program: str, package_root: str, hash_ca
     tree whose index its writer has not committed yet), or the program's refusal code.
     """
 
-    write = not is_git_tree(place.folder)
+    # with its own index folder the serving machine builds a git working tree's index too: it writes only there
+    write = place.index_out is not None or not is_git_tree(place.folder)
 
     def call(operation: str) -> tuple[int, dict[str, Any]]:
         process = run(_arguments(program, package_root, operation, place, hash_cache, host), capture_output=True,
@@ -115,7 +124,7 @@ def index_place(place: MachinePlace, *, program: str, package_root: str, hash_ca
         return code
     if code in {"current", "updated"}:
         LOGGER.info("Problem Board resident outcome=%s code=- step=index project=%s place=%s folder=%s", code,
-                    project_ref or "-", place.kind, "plain" if write else "git")
+                    project_ref or "-", place.kind, "own" if place.index_out is not None else "plain" if write else "git")
     else:
         LOGGER.warning("Problem Board resident outcome=refused code=%s step=index project=%s place=%s folder=%s", code,
                        project_ref or "-", place.kind, "plain" if write else "git")

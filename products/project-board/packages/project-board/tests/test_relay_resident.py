@@ -1918,3 +1918,51 @@ def test_a_project_folder_kept_on_this_machine_is_warmed_by_its_index_with_a_sna
     assert config["snapshot_root"] == source.snapshot_root and config["snapshot_reuse_only"] is True
     assert "source_pins" not in config
     assert str(folder) not in source.snapshot_root                    # the layout is never in the person's folder
+
+
+def test_a_machine_folder_is_read_from_the_generation_the_resident_warmed(tmp_path, package, monkeypatch):
+    # W1165 background index: with a package that keeps a folder's index in the serving machine's own folder, the
+    # source names that folder and the generation "current" names; the warm is keyed by that generation's manifest,
+    # and while a newer generation waits for its warm a read stays on the one warmed last.
+    approved = tmp_path / "approved"
+    folder = approved / "pm"
+    (folder / "data").mkdir(parents=True)
+    board = Board([_host_answer(folder)])
+    server = _server(tmp_path, board, allowed_roots=(str(approved),))
+    monkeypatch.setattr(rr.relay_core_view, "index_out_supported", lambda: True)
+    warmed: list[str] = []
+
+    async def recorded(request, source, paths, **kwargs):
+        warmed.append(source.config_base.get("index_generation", ""))
+        return {"isError": False, "structuredContent": {}}
+
+    monkeypatch.setattr(rr.relay_core_view, "answer_read", recorded)
+    monkeypatch.setattr(rr, "prune_pins", lambda *a, **k: None)
+
+    def generation(name: str, manifest: str) -> None:
+        out = server.state_root / "index" / "content"
+        (out / name).mkdir(parents=True, exist_ok=True)
+        (out / name / "manifest.json").write_text(manifest, encoding="utf-8")
+        (out / "current").write_text(name + "\n", encoding="utf-8")
+
+    async def walk():
+        await server.register()
+        first = await server.source()
+        generation("gen-aaaaaaaaaaaaaaaa", '{"v": 1}')
+        await server.warm()
+        named = await server.source()
+        generation("gen-bbbbbbbbbbbbbbbb", '{"v": 2}')              # the next build, not warmed yet
+        settled = server._settled(await server.source())
+        return first, named, settled
+
+    first, named, settled = asyncio.run(walk())
+    out = (server.state_root / "index" / "content").resolve()
+    assert first.config_base["index_out"] == str(out) and "index_generation" not in first.config_base
+    assert first.machine_digest.startswith("content:none")
+    assert named.config_base["index_generation"] == "gen-aaaaaaaaaaaaaaaa"
+    assert warmed == ["gen-aaaaaaaaaaaaaaaa"]
+    assert settled.config_base["index_generation"] == "gen-aaaaaaaaaaaaaaaa", "a read stays on the warmed generation"
+    assert str(folder) not in str(out)
+    config = rr.relay_core_view.viewer_config(settled, Path(package / "package"), reuse_only=True)
+    assert config["index_out"] == str(out) and config["index_generation"] == "gen-aaaaaaaaaaaaaaaa"
+    assert config["snapshot_reuse_only"] is True

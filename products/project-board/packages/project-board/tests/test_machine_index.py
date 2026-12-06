@@ -131,3 +131,28 @@ def test_this_machine_names_itself_to_the_writer_only_where_it_reads_a_guide(tmp
     run = FakeProgram(STALE)
     mi.index_place(mi.MachinePlace("content", project), program="knowledge", package_root="/pkg", run=run)
     assert all("--host" not in call for call in run.calls)   # an older program is never sent the flag
+
+
+def test_with_its_own_index_folder_the_serving_machine_builds_even_a_git_tree_and_writes_only_there(tmp_path, caplog):
+    # W1165: a content folder, plain or a git working tree, is only read; the index is built in the resident's own
+    # folder (index-update --index-out) when the current generation reads stale, and only then.
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    out = tmp_path / "state" / "index" / "content"
+    for folder in (tmp_path / "plain", _git_tree(tmp_path / "clone")):
+        folder.mkdir(exist_ok=True)
+        run = FakeProgram(STALE)
+        code = mi.index_place(mi.MachinePlace("content", folder, index_out=out), program="knowledge",
+                              package_root="/pkg", hash_cache=tmp_path / "c.json", project_ref="p", run=run)
+        assert code == "updated"
+        assert run.calls == [
+            ["knowledge", "index-check", "--package", "/pkg", "--project-root", str(folder), "--index-out", str(out),
+             "--hash-cache", str(tmp_path / "c.json")],
+            ["knowledge", "index-update", "--package", "/pkg", "--project-root", str(folder), "--index-out", str(out)],
+        ]
+    assert caplog.text.count("outcome=updated code=- step=index project=p place=content folder=own") == 2
+    assert "stale_in_git" not in caplog.text
+
+    current = FakeProgram({"state": "current"})
+    assert mi.index_place(mi.MachinePlace("content", tmp_path / "plain", index_out=out), program="knowledge",
+                          package_root="/pkg", run=current) == "current"
+    assert [call[1] for call in current.calls] == ["index-check"]

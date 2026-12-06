@@ -1040,6 +1040,19 @@ def builtins_origin_supported() -> bool:
         return False
 
 
+def index_out_supported() -> bool:
+    """Whether the installed PM Center keeps a machine folder's index in the serving machine's own folder (W1165):
+    ``knowledge index-update/index-check --index-out`` and the viewer's ``index_out``/``index_generation`` settings,
+    named ``index_out`` in its ``capabilities()``. An older package refuses the unknown flag and setting, so it is
+    never sent them; it keeps indexing a plain folder in place."""
+
+    try:
+        module = importlib.import_module(PACKAGE_MODULE)
+        return "index_out" in tuple(getattr(module, "capabilities", lambda: ())())
+    except Exception:  # noqa: BLE001 - an unreadable probe means an older package: the old route
+        return False
+
+
 def index_host_supported() -> bool:
     """Whether the installed Project Core's knowledge program takes ``index-update --host`` (W1162): its
     ``capabilities()`` names ``index_host``. An older program refuses an unknown flag, so it is never sent one."""
