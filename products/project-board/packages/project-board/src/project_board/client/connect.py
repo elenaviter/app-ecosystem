@@ -55,7 +55,7 @@ LINE_INCOMPLETE = "This line is not complete. Copy the whole line from the board
 STDIN = "-"
 _STDIN_LIMIT = 8192
 _PASTE_PROMPT = "Paste the line from the board (it is not shown): "
-BOARD_UNREACHABLE = "The board did not answer. Check this machine's network and run the line again."
+BOARD_UNREACHABLE = "The board isn't answering right now. Run the same line again in a minute."
 
 # A refusal whose own sentence does not say what to do next gets this one (reviewer notes on #1123, 5 Dec 2026).
 NEXT_STEP = {
@@ -149,10 +149,17 @@ def post_json(url: str, body: Mapping[str, Any]) -> Any:
             return json.loads(reply.read().decode("utf-8") or "{}")
     except urllib.error.HTTPError as exc:
         # A public operation answers its refusals inside a 200; any other status is the platform's, read if JSON.
+        # W1174 walk: while the board restarts, the platform answers 5xx or a bare {"detail": ...}: the board isn't
+        # answering, which is not a bad answer from it.
+        if exc.code >= 500:
+            raise OSError(f"http {exc.code}") from None
         try:
-            return json.loads(exc.read().decode("utf-8") or "{}")
+            body = json.loads(exc.read().decode("utf-8") or "{}")
         except ValueError:
             raise OSError(f"http {exc.code}") from None
+        if isinstance(body, dict) and set(body) <= {"detail"}:
+            raise OSError(f"http {exc.code}")
+        return body
 
 
 def public_call(line: Line, operation: str, payload: Mapping[str, Any], *, post: PostJson = post_json) -> Any:
