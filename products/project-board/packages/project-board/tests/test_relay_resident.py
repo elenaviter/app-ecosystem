@@ -159,8 +159,8 @@ def test_register_then_renew_with_the_returned_token(tmp_path):
     first = asyncio.run(server.register())
     assert first.card_revision == 3 and first.renew_after_seconds == 30
     asyncio.run(server.register())
-    assert board.calls[0] == (rr.REGISTER_ACTION, {"host_id": HOST})
-    assert board.calls[1] == (rr.REGISTER_ACTION, {"host_id": HOST, "renew_token": "t1"})
+    assert board.calls[0] == (rr.REGISTER_ACTION, {"host_id": HOST, "places": []})
+    assert board.calls[1] == (rr.REGISTER_ACTION, {"host_id": HOST, "places": [], "renew_token": "t1"})
     assert server.lease.renew_token == "t2"
 
 
@@ -1738,3 +1738,95 @@ def test_the_background_pass_indexes_a_guide_kept_on_this_machine_only_when_the_
     content = approved / "project"
     asyncio.run(server._index_machine_places({}, content=content))   # a host: Core's own folder
     assert seen == [([("content", content)], "/bin/knowledge", "/pkg")]
+
+
+# W1165 PR 5, condition 2 (agreed on W1165): the places this machine refused, said on its register, codes only.
+# The shared vector: the same input and digest are in the board's tests (test_w1165_place_refusals.py), so the two
+# sides fingerprint the stored location the same way.
+SHARED_LOCATION = "host:spark1:~/steuer/content"
+SHARED_FINGERPRINT = "0192bc869cd35d62153e0a5f8e21681525604f18b40c57118c28603ae1133750"
+
+
+def _host_answer(folder, *, location=None, token="t1"):
+    location = location or f"host:{HOST}:{folder}"
+    return _answer(knowledge={"location": location, "release": "", "kind": "host", "alias": "", "repository": "",
+                              "host": HOST, "path": str(folder)}, token=token)
+
+
+def test_the_fingerprint_is_of_the_stored_location_exactly():
+    row = rr.refused_place("content", "core_view_location_outside_roots", SHARED_LOCATION)
+    assert row == {"place": "content", "code": "location_outside_allowed_roots", "fingerprint": SHARED_FINGERPRINT}
+
+
+@pytest.mark.parametrize("code,mapped", [
+    ("core_view_location_outside_roots", "location_outside_allowed_roots"),
+    ("location_outside_allowed_roots", "location_outside_allowed_roots"),
+    ("core_view_core_unavailable", "location_missing"),
+    ("location_missing", "location_missing"),
+    ("core_view_location_invalid", ""),
+    ("core_view_warm_refused", ""),
+])
+def test_this_residents_codes_map_onto_the_two_the_board_accepts(code, mapped):
+    assert rr.place_code(code) == mapped
+    assert (rr.refused_place("content", code, "x") is None) == (not mapped)
+
+
+def test_a_content_folder_outside_the_approved_roots_is_reported_and_registers_again_at_once(tmp_path, caplog):
+    allowed, outside = tmp_path / "allowed", tmp_path / "outside"
+    allowed.mkdir(), outside.mkdir()
+    board = Board([_host_answer(outside)])
+    server = _server(tmp_path, board, allowed_roots=(str(allowed),))
+    caplog.set_level(logging.INFO, logger=rr.LOGGER.name)
+    asyncio.run(server.register())
+    location = f"host:{HOST}:{outside}"
+    assert server.places == [rr.refused_place("content", "core_view_location_outside_roots", location)]
+    assert server._woken.is_set()                                   # the next register carries it, now
+    asyncio.run(server.register())
+    assert board.calls[-1][1]["places"] == [rr.refused_place("content", "location_outside_allowed_roots", location)]
+    logged = [r.getMessage() for r in caplog.records if "outcome=places" in r.getMessage()]
+    assert len(logged) == 1 and "refused=content:location_outside_allowed_roots" in logged[0]
+    assert str(outside) not in logged[0]
+
+
+def test_a_missing_folder_is_reported_and_a_fix_clears_it(tmp_path):
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    missing = allowed / "steuer"
+    board = Board([_host_answer(missing, token="t1"), _host_answer(allowed, token="t2")])
+    server = _server(tmp_path, board, allowed_roots=(str(allowed),))
+    asyncio.run(server.register())
+    assert [row["code"] for row in server.places] == ["location_missing"]
+    server._woken.clear()
+    asyncio.run(server.register())                                   # the person chose a folder it has
+    assert server.places == [] and server._woken.is_set()
+
+
+def test_a_git_core_reports_no_content_place_and_an_unchanged_location_is_not_rechecked(tmp_path, monkeypatch):
+    board = Board([_answer()])
+    server = _server(tmp_path, board)
+    checks = []
+    original = server._content_refusal
+
+    def counted(knowledge):
+        checks.append(dict(knowledge))
+        return original(knowledge)
+
+    monkeypatch.setattr(server, "_content_refusal", counted)
+    asyncio.run(server.register())
+    asyncio.run(server.register())
+    assert server.places == [] and len(checks) == 1
+
+
+def test_a_built_in_origin_outside_the_approved_roots_or_missing_is_a_refused_place(tmp_path):
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    server = _server(tmp_path, Board(), allowed_roots=(str(allowed),))
+    outside = server._builtins_refusal({"builtins": {"host": HOST, "path": str(tmp_path / "elsewhere")}})
+    missing = server._builtins_refusal({"builtins": {"host": HOST, "path": str(allowed / "none")}})
+    assert (outside["place"], outside["code"]) == ("builtins", "location_outside_allowed_roots")
+    assert (missing["place"], missing["code"]) == ("builtins", "location_missing")
+    assert server._builtins_refusal({"builtins": {"host": HOST, "path": str(allowed)}}) is None
+    assert server._builtins_refusal({"builtins": {"host": "another-host", "path": "/x"}}) is None
+    server._note_place("builtins", outside)
+    server._note_place("content", rr.refused_place("content", "location_missing", "host:a:/x"))
+    assert [row["place"] for row in server.places] == ["content", "builtins"]

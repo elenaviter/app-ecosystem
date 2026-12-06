@@ -665,6 +665,35 @@ def _cancelled_from_outside() -> bool:
     return task is None or not callable(cancelling) or cancelling() > 0
 
 
+# W1165 PR 5, condition 2 (agreed on W1165): the places this machine refused, reported on its register so PM Center
+# can say so in one sentence. The board accepts these two codes only; this resident's own codes map onto them here, so
+# the board never needs this resident's internal names. Codes and a fingerprint travel, never a path.
+PLACE_OUTSIDE_CODE = "location_outside_allowed_roots"
+PLACE_MISSING_CODE = "location_missing"
+_PLACE_CODES = {
+    "core_view_location_outside_roots": PLACE_OUTSIDE_CODE,
+    "location_outside_allowed_roots": PLACE_OUTSIDE_CODE,
+    "core_view_core_unavailable": PLACE_MISSING_CODE,
+    "location_missing": PLACE_MISSING_CODE,
+}
+
+
+def place_code(code: str) -> str:
+    """The board's code for one of this resident's refusals of a folder, or "" when it is not one."""
+
+    return _PLACE_CODES.get(str(code or ""), "")
+
+
+def refused_place(place: str, code: str, value: str) -> dict[str, str] | None:
+    """One refused place as the board stores it: the place, the board's code and the sha256 of the refused value
+    as the resident read it (the card's location for the content, the settings' path for the built-ins)."""
+
+    mapped = place_code(code)
+    if not mapped:
+        return None
+    return {"place": place, "code": mapped, "fingerprint": hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()}
+
+
 @dataclass
 class ResidentServer:
     """One project's resident: the lease loop, the push hook and the reads.
@@ -709,6 +738,9 @@ class ResidentServer:
     _failing: str = ""
     # W1165 4d: the settings commit and places last warned about, so the warning is logged once per commit.
     _places_elsewhere_logged: tuple[str, tuple[tuple[str, str], ...]] | None = None
+    # W1165 PR 5: the places this machine refuses now, sent on every register (an empty list clears the board's).
+    places: list[dict[str, str]] = field(default_factory=list)
+    _place_rows: dict[str, dict[str, str] | None] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not _PROJECT_REF.fullmatch(self.project_ref):
@@ -731,7 +763,7 @@ class ResidentServer:
         """Register, or renew with the last token; the answer replaces the lease. Refusals keep their code."""
 
         async with self._register_lock:
-            payload: dict[str, Any] = {"host_id": self.host_id}
+            payload: dict[str, Any] = {"host_id": self.host_id, "places": [dict(row) for row in self.places]}
             kept = self.lease.renew_token if self.lease is not None else self._kept_token()
             if kept:
                 payload["renew_token"] = kept
@@ -751,12 +783,17 @@ class ResidentServer:
                                self.project_ref, self.relay_label)
                 raise
             changed = self.lease is None or self.lease.card_revision != lease.card_revision
+            moved = self.lease is None or self.lease.knowledge.get("location") != lease.knowledge.get("location")
             self.lease = lease
             self.last_code = ""
             self._keep_token(lease.renew_token)
             (LOGGER.info if changed else LOGGER.debug)(
                 "Problem Board resident outcome=registered code=- step=register project=%s relay=%s revision=%d",
                 self.project_ref, self.relay_label, lease.card_revision)
+            if moved:
+                # W1165 PR 5: the person chose another content place; this machine says at once whether it refuses
+                # it (a changed list registers again now), without waiting for the warm
+                self._note_place("content", await asyncio.to_thread(self._content_refusal, dict(lease.knowledge)))
             return lease
 
     @staticmethod
@@ -931,8 +968,16 @@ class ResidentServer:
         started = time.monotonic()
         commit = ""
         key = self._location_key()
+        knowledge = dict(self.lease.knowledge) if self.lease else {}
         try:
-            source = await self.source(index_machine=True)
+            try:
+                source = await self.source(index_machine=True)
+            except relay_core_view.CoreViewError as exc:
+                # W1165 PR 5: a content folder this machine refuses is said on the next register, by code only
+                self._note_place("content", refused_place("content", exc.code, str(knowledge.get("location") or ""))
+                                 if str(knowledge.get("kind") or "") == "host" else None)
+                raise
+            self._note_place("content", None)
             commit = source.source_commit
             key_warmed = warm_key(source)
             if not commit or key_warmed == self._warmed:
@@ -964,6 +1009,26 @@ class ResidentServer:
         self._served, self._served_key = source, key
         LOGGER.info("Problem Board resident outcome=warmed code=- step=warm project=%s relay=%s commit=%s took_ms=%d",
                     self.project_ref, self.relay_label, commit[:12], int((time.monotonic() - started) * 1000))
+
+    def _note_place(self, place: str, row: dict[str, str] | None) -> None:
+        """One place's refusal now (None: not refused, or not kept on this machine), in a fixed order."""
+
+        self._place_rows[place] = row
+        self._set_places([found for name in ("content", "builtins")
+                          if (found := self._place_rows.get(name)) is not None])
+
+    def _set_places(self, places: list[dict[str, str]]) -> None:
+        """Keep what this machine refuses now; when it changed, log it once (codes only) and register now, so PM
+        Center's sentence comes and goes in seconds."""
+
+        if places == self.places:
+            return
+        self.places = places
+        refused = ",".join(f"{row['place']}:{row['code']}" for row in places) or "-"
+        (LOGGER.warning if places else LOGGER.info)(
+            "Problem Board resident outcome=places code=%s step=warm project=%s relay=%s refused=%s",
+            "core_view_place_refused" if places else "-", self.project_ref, self.relay_label, refused)
+        self.wake()
 
     def wake(self) -> None:
         """Register now (W1082): a project admin just approved this machine in the Project dialog, so the board's
@@ -1238,6 +1303,7 @@ class ResidentServer:
             if index_machine:
                 settings = relay_core_view._project_settings(hosted.project_root)
                 self._log_places_elsewhere(settings, "")
+                self._note_place("builtins", self._builtins_refusal(settings))
                 await self._index_machine_places(settings, content=hosted.project_root)
             return hosted
         if kind != "git":
@@ -1296,6 +1362,7 @@ class ResidentServer:
         machine_digest = ""
         if index_machine:
             self._log_places_elsewhere(settings, commit)
+            self._note_place("builtins", self._builtins_refusal(settings))
             await self._index_machine_places(settings)
         if relay_core_view.machine_supported():
             config_base["machine"] = self.machine()
@@ -1397,8 +1464,9 @@ class ResidentServer:
             return dict(value) if isinstance(value, Mapping) else {}
         return {}
 
-    def _host_source(self, raw: str) -> relay_core_view.CoreSource:
-        """A ``host:`` Core, read in place: inside an approved root, with no symlink leaving it."""
+    def _host_folder(self, raw: str) -> Path:
+        """The card's ``host:`` folder resolved on this machine, inside an approved root; refused with the codes the
+        board's place sentence maps (W1165 PR 5, :func:`place_code`)."""
 
         if not raw:
             raise relay_core_view.CoreViewError("core_view_location_invalid", "The card names no host folder.",
@@ -1415,6 +1483,24 @@ class ResidentServer:
             raise relay_core_view.CoreViewError("core_view_location_outside_roots",
                                                 "The card's host folder is outside this machine's approved roots.",
                                                 step="location")
+        return resolved
+
+    def _content_refusal(self, knowledge: Mapping[str, Any]) -> dict[str, str] | None:
+        """W1165 PR 5: the card's content folder refused by this machine, from the same check as a read (never the
+        viewer); None for a git Core or a folder it serves. The fingerprint is of the card's location as sent."""
+
+        if str(knowledge.get("kind") or "") != "host":
+            return None
+        try:
+            self._host_folder(str(knowledge.get("path") or ""))
+        except relay_core_view.CoreViewError as exc:
+            return refused_place("content", exc.code, str(knowledge.get("location") or ""))
+        return None
+
+    def _host_source(self, raw: str) -> relay_core_view.CoreSource:
+        """A ``host:`` Core, read in place: inside an approved root, with no symlink leaving it."""
+
+        resolved = self._host_folder(raw)
         config_base = relay_core_view.project_config(resolved)
         if relay_core_view.machine_supported():
             config_base["machine"] = self.machine()
@@ -1439,6 +1525,21 @@ class ResidentServer:
         if not any(is_inside(folder, root) for root in self.allowed_roots if root):
             return None
         return folder
+
+    def _builtins_refusal(self, settings: Mapping[str, Any]) -> dict[str, str] | None:
+        """W1165 PR 5: the built-in origin kept on this machine in a folder its owner doesn't allow, or one it
+        doesn't have; None when it is fine or kept elsewhere."""
+
+        builtins = settings.get("builtins")
+        if not isinstance(builtins, Mapping) or str(builtins.get("host") or "") != self.host_id:
+            return None
+        raw = str(builtins.get("path") or "")
+        folder = Path(raw).expanduser()
+        if not any(is_inside(folder, root) for root in self.allowed_roots if root):
+            return refused_place("builtins", PLACE_OUTSIDE_CODE, raw)
+        if not folder.is_dir():
+            return refused_place("builtins", PLACE_MISSING_CODE, raw)
+        return None
 
     def _log_places_elsewhere(self, settings: Mapping[str, Any], commit: str) -> None:
         """The warm's warning for places the settings keep on another machine (W1165 4d): logged once per settings
