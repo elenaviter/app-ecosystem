@@ -254,7 +254,10 @@ The line installs pb and runs `pb connect <board address> <join id>`, which
 does the rest itself: it reuses this machine's setup for that board, or sets one
 up, and for an agent it enrolls the session it runs in, installs the relay when
 missing, and joins once the relay has reached the board (within about three
-minutes of your approval). An agent line must run inside that agent's own
+minutes of your approval). On a machine with no Project Board release yet, it
+first makes the version it was installed with the machine's release (the same
+step as `pb source use-release`), so the relay runs from it and later updates
+work as on every other machine. An agent line must run inside that agent's own
 session, so paste it to the agent; in a plain terminal it stops at once and
 says so. The line works on macOS and Linux.
 
