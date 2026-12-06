@@ -14,7 +14,9 @@ def test_a_machine_is_its_own_object_kind():
     assert refs.KINDS["machine"] == "work.machine"
     assert set(PROBLEM_BOARD_OPERATIONS_BY_KIND["work.machine"]) == {*MACHINE_CARD, "machine.join.create",
                                                                      "machine.attach.confirm", "machine.list",
-                                                                     "machine.remove", "machine.join.get"}
+                                                                     "machine.remove", "machine.join.get",
+                                                                     # W1177: Run, Resume and Stop
+                                                                     "machine.agent.request", "machine.agent.report"}
     assert {"project.resource.attach", "project.resource.detach", "project.resources.list"} <= set(
         PROBLEM_BOARD_OPERATIONS_BY_KIND["work.project"])
 
