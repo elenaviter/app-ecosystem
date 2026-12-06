@@ -28,6 +28,7 @@ import platform
 import getpass
 import json
 import logging
+import logging.handlers
 import re
 import shlex
 import sys
@@ -68,6 +69,7 @@ DEVICE_STEP = {
                                   "that was a mistake.",
 }
 CONNECT_LOG = "connect.log"
+CONNECT_LOG_BYTES = 1_000_000
 
 # (url, json body) -> the decoded JSON answer; raises OSError when the board cannot be reached.
 PostJson = Callable[[str, Mapping[str, Any]], Any]
@@ -640,7 +642,9 @@ def _log_to_file() -> logging.Handler:
         path = folder / CONNECT_LOG
         descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         os.close(descriptor)
-        handler: logging.Handler = logging.FileHandler(path, encoding="utf-8")
+        # Bounded: one run is a few dozen lines, so 1 MB with one older copy keeps many runs and never grows.
+        handler: logging.Handler = logging.handlers.RotatingFileHandler(path, maxBytes=CONNECT_LOG_BYTES,
+                                                                         backupCount=1, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
     except OSError:
         handler = logging.NullHandler()
