@@ -511,6 +511,11 @@ class RelayPacing:
             return True
         return self.channel_due(name)
 
+    def pending_reason(self, name: str) -> str:
+        """The refusal ``name`` waits on in this process, or ``""`` (W1140: the activation log names it)."""
+
+        return str((self._state["pending"].get(name) or {}).get("reason") or "")
+
     def record_pending_refusal(
         self,
         name: str,
@@ -520,7 +525,14 @@ class RelayPacing:
         reason: str,
         credential: bool = False,
         connection_hub_error: str = "",
+        retry_after_seconds: float | None = None,
     ) -> None:
+        """Record why ``name`` waits for authorization and when it is tried again.
+
+        A permanent refusal is retried at the capped interval, since the fix may be server-side.
+        ``retry_after_seconds`` replaces that interval for a refusal the relay checks again sooner (W1140: the
+        gateway's own "Card not active", which a Connection Hub outage can produce for a live Card).
+        """
         self._state["pending"][name] = {
             "fingerprint": str(fingerprint),
             "permanent": bool(permanent),
@@ -533,10 +545,13 @@ class RelayPacing:
             "refused_at": self._clock(),
         }
         if permanent:
-            # Retried at the capped interval, since the fix may be server-side.
+            wait = CHANNEL_BACKOFF_CAP_SECONDS
+            if retry_after_seconds is not None and 0 < float(retry_after_seconds) < CHANNEL_BACKOFF_CAP_SECONDS:
+                wait = float(retry_after_seconds)
+                self._state["pending"][name]["recheck_seconds"] = wait
             self._state["channels"][name] = {
                 "attempts": int((self._state["channels"].get(name) or {}).get("attempts") or 0),
-                "next_at": self._clock() + CHANNEL_BACKOFF_CAP_SECONDS,
+                "next_at": self._clock() + wait,
                 "reason": str(reason),
             }
         self._save()
@@ -557,6 +572,8 @@ class RelayPacing:
                 "retry": (
                     "after pb worker authorize: the server refused this credential"
                     if record.get("permanent") and record.get("credential") is True
+                    else "by itself within a minute, with the same Card; no new authorization"
+                    if record.get("permanent") and record.get("recheck_seconds")
                     else "after pb worker authorize, a relay restart, or in 30 minutes"
                     if record.get("permanent")
                     else "after pb worker authorize, or at the channel's next attempt"

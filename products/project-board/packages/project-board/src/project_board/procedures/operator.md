@@ -271,6 +271,14 @@ that Card and register a new standard worker Card with:
 pb worker authorize <profile> --device --replace-card
 ```
 
+The new Card is approved first, under the staging profile `<profile>.replacement`;
+a refused or timed-out approval leaves the old Card as it was (W1140). Only then
+is the old Card ended: revoked directly when Connection Hub accepts that, or,
+for a Card under Card transactions (an agent's project Card), forgotten on this
+machine and ended by the board's own Card transaction when the agent publishes
+the new Card. A replacement left staged by an interrupted attempt is refused
+(`work_relay_replacement_already_staged`) and is the operator's to decide.
+
 Use `--coordinator` with a first or replacement authorization to propose the
 whole Project Board operation catalog. It does not change an existing Card
 during an ordinary reconnect. The descriptor-owned profile and narrowing

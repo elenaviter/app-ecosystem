@@ -672,6 +672,20 @@ credential revocation
   -> user runs pb worker authorize <profile> --device
   -> terminal authorization failure rotates the old Card; outage does not
 
+gateway says a live Card is not active (W1140)
+  -> Data Bus refuses with delegated_card_expired or delegated_card_not_active,
+     while Connection Hub refused no credential (for example during its outage)
+  -> relay parks the channel pending_authorization and logs
+     event=parked cause=<code> retry=card_status_recheck_60s
+  -> relay tries the same Card again once a minute (event=still_pending)
+  -> the first accepted attempt activates the channel (event=activated
+     recovered_from=<code>); no new authorization and no Card replacement
+
+every channel stop is logged with its cause (W1140)
+  -> event=stopping reason=<code> detail=<code underneath>, for example
+     reason=turn_failed detail=delegated_card_expired,
+     reason=channel_inactive detail=disabled, reason=relay_shutdown
+
 credential-store custody failure
   -> attempted process cannot read Keychain / Credential Manager /
      Secret Service

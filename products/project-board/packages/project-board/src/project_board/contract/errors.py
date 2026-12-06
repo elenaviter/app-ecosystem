@@ -42,6 +42,7 @@ class DomainError(RuntimeError):
         self.code = str(code or "domain_error")
         self.status = int(status)
         self.details = dict(details or {})
+        self.log_in_brief = False
 
     def to_dict(self) -> dict[str, Any]:
         return {

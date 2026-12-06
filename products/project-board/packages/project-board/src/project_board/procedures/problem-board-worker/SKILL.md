@@ -21,7 +21,7 @@ What Project Board is, who edits which Card, how a person becomes a project admi
 - The user owns host configuration, filesystem roots, Connection Hub consent,
   peer policy, project attendance, assignment, suspension, and revocation.
 - Connection Hub owns worker credentials. Do not request, print, export, place in
-  an environment variable, or pass a bearer on a command line.
+  an environment variable, or pass a bearer on a command line. Never run `pb worker authorize --replace-card` or `pb worker forget-card` unless the person asks for that exact Card: a channel shown `pending_authorization` or `delegated_card_expired` is not that request, since the relay checks it again by itself within a minute and logs why it parked it; tell the coordinator instead (W1140: a `--replace-card` broke a live Card on 4 Dec 2026).
 - A worker alias is display text. Address mail and assignments with the stable
   worker name returned by Project Board.
 - Direct conversation, project attendance, and assignment are independent
