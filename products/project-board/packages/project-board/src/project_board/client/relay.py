@@ -44,6 +44,7 @@ from .codex_quota import (
 from .runtime_model import session_with_runtime_model
 from . import card_link, host_settings, relay_core_view, relay_resident, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
+from .console_messages import ConsoleMessageCounts
 from .worktree_files import (
     MAX_OBSERVED_PATHS as MAX_OBSERVED_PATHS_DEFAULT,
     WorktreeObserverCache,
@@ -1565,6 +1566,7 @@ class ProblemBoardHostRelayAdapter:
         outbox_drain_lock: asyncio.Lock | None = None,
         journal_refresh_worker: _JournalRefreshWorker | None = None,
         workspace_sizes: WorkspaceSizes | None = None,
+        console_message_counts: ConsoleMessageCounts | None = None,
         worktree_observer: WorktreeObserverCache | None = None,
         store_executor: Executor | None = None,
         team_snapshots: TeamSnapshots | None = None,
@@ -1668,6 +1670,10 @@ class ProblemBoardHostRelayAdapter:
         # walked the whole workspace and ran git on every worktree (W461).
         self._worktree_observer = worktree_observer if worktree_observer is not None else WorktreeObserverCache()
         self._workspace_sizes = workspace_sizes if workspace_sizes is not None else WorkspaceSizes()
+        # W1175: one registry per host, like the workspace sizes (the adapter is rebuilt every poll).
+        self._console_message_counts = (
+            console_message_counts if console_message_counts is not None else ConsoleMessageCounts()
+        )
         # This channel's own thread for blocking store and git work (W456,
         # W461): never the event loop, never the default executor that the
         # OAuth locks and DNS lookups share.
@@ -5954,6 +5960,7 @@ class ProblemBoardHostRelayAdapter:
         if heartbeat_sent:
             heartbeat_payload = prepared["heartbeat_payload"]
             await self._add_disk_usage(heartbeat_payload)
+            self._add_console_messages(heartbeat_payload)
             await self._add_runtime_account(heartbeat_payload)
             self._add_project_states(heartbeat_payload)
             prepared["heartbeat_started_at"] = self._monotonic()
@@ -6238,6 +6245,29 @@ class ProblemBoardHostRelayAdapter:
             report["sweep"] = sweep
         payload["disk_usage"] = report
 
+    def _add_console_messages(self, payload: dict[str, Any]) -> None:
+        """W1175: how many messages a person typed into this agent's console in the last hour and day.
+
+        The count comes from the session's own transcript on this machine, at most every five minutes, off the loop;
+        the beat carries the last one and never waits (console_messages.py). A board that predates the field
+        ignores it.
+        """
+
+        counts = self._console_message_counts
+        kind = str(getattr(self.config, "runtime_kind", "") or "")
+        session = str(getattr(self.config, "runtime_session_id", "") or "")
+        try:
+            counts.schedule(kind, session, worker_name=self.config.worker_name,
+                            executor=getattr(self, "_store_executor", None))
+        except Exception as exc:  # noqa: BLE001 - advisory; the heartbeat goes without it
+            logger.warning("Problem Board console messages not scheduled worker=%s "
+                           "code=work_relay_console_messages_unscheduled error=%s",
+                           self.config.worker_name, type(exc).__name__)
+            return
+        last = counts.last(kind, session)
+        if last is not None:
+            payload["console_messages"] = last
+
     def _add_workspace_report(self, payload: dict[str, Any], project_ref: str, entry: Mapping[str, Any]) -> None:
         report = entry.get("report") if entry else None
         signature = str((entry or {}).get("signature") or "")
@@ -6509,6 +6539,7 @@ class ProblemBoardHostRelayAdapter:
             outbox_drain_lock=self._outbox_drain_lock,
             journal_refresh_worker=self._journal_refresh_worker,
             workspace_sizes=self._workspace_sizes,
+            console_message_counts=self._console_message_counts,
             worktree_observer=self._worktree_observer,
             store_executor=self._store_thread(),
             team_snapshots=self._heartbeat_teams(),
@@ -7065,6 +7096,8 @@ class ProblemBoardRelaySupervisor:
         self._workspace_sizes = WorkspaceSizes(
             observer=lambda *args, **kwargs: self._trace.record_job(*args, **kwargs)
         )
+        # W1175: one console message counter for every channel on this host.
+        self._console_message_counts = ConsoleMessageCounts()
         self._pacing = pacing or RelayPacing(
             self.config_path.parent / PACING_FILENAME, forget_permanent=True
         )
@@ -8703,6 +8736,7 @@ class ProblemBoardRelaySupervisor:
                     channel.worker_name
                 ),
                 workspace_sizes=self._workspace_sizes,
+                console_message_counts=self._console_message_counts,
                 store_executor=self._store_executors.for_channel(channel.worker_name),
                 project_clients=project_clients,
                 project_profiles=dict(channel.project_profiles),
