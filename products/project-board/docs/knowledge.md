@@ -148,7 +148,10 @@ its machine so you can revoke it in Connection Hub. If a revoke fails, the
 project is still deleted; the receipt names each machine that may still have
 access, and **Delete again** finishes it. A relay whose resident Card is
 revoked stops serving that project and forgets it once
-(`work_resident_card_revoked` in its log); it doesn't retry. `forget` above
+(`work_resident_card_revoked` in its log); it doesn't retry. A Card whose
+refresh is refused may still be live, so that resident only stops
+(`work_resident_card_reconnect_needed`) and keeps its row and profile:
+authorizing it again restarts serving. `forget` above
 only stops serving and leaves the Card, so revoke that one in Connection Hub.
 
 **Started from the board (W1082).** A project admin doesn't need the
