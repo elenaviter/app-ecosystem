@@ -16,7 +16,12 @@ def test_a_machine_is_its_own_object_kind():
                                                                      "machine.attach.confirm", "machine.list",
                                                                      "machine.remove", "machine.join.get",
                                                                      # W1177: Run, Resume and Stop
-                                                                     "machine.agent.request", "machine.agent.report"}
+                                                                     "machine.agent.request", "machine.agent.report",
+                                                                     # W1183: the agent's terminal (the person's four)
+                                                                     "machine.agent.terminal.open",
+                                                                     "machine.agent.terminal.close",
+                                                                     "machine.agent.terminal.keys",
+                                                                     "machine.agent.terminal.file"}
     assert {"project.resource.attach", "project.resource.detach", "project.resources.list"} <= set(
         PROBLEM_BOARD_OPERATIONS_BY_KIND["work.project"])
 
