@@ -1,11 +1,11 @@
 package:
   id: project-board
-  ref: "2026.12.06.1910"
+  ref: "2026.12.06.1956"
   description: |
-    A machine sees the projects it is attached to (W1174): `pb machines`, the relay's list of projects to serve, and `pb connect`'s count now read the board's answer under its envelope. Until now they read it one level too high and always said the machine served no project. `pb connect` says what to do before it promises an approval link (W1174). On a Linux machine with no systemd, or whose user service manager isn't running, it says that Project Board can't keep running there after the terminal closes, and how to turn the manager on (for WSL, `[boot] systemd=true` in /etc/wsl.conf). On a machine with no password store, or a locked one, it says so and how to fix it (install or unlock gnome-keyring or another Secret Service; on a Mac, unlock the login keychain). Connection Hub's approval page and the board show a machine by the name its person gave it (macOS's Computer Name, Linux's PRETTY_HOSTNAME), falling back to the host name (W1174).
+    A machine sees the projects it is attached to (W1174): `pb machines`, the relay's list of projects to serve, and `pb connect`'s count now read the board's answer under its envelope. Until now they read it one level too high and always said the machine served no project. `pb connect` says what to do before it promises an approval link (W1174). On a Linux machine with no systemd, or whose user service manager isn't running, it says that Project Board can't keep running there after the terminal closes, and how to turn the manager on (for WSL, `[boot] systemd=true` in /etc/wsl.conf). On a machine with no password store, or a locked one, it says so and how to fix it (install or unlock gnome-keyring or another Secret Service; on a Mac, unlock the login keychain). Connection Hub's approval page and the board show a machine by the name its person gave it (macOS's Computer Name, Linux's PRETTY_HOSTNAME), falling back to the host name (W1174). `pb connect` shows the person only plain sentences, including what to do when the approval link expired or was declined; the codes and details of each step go to an owner-only file, ~/.kdcube/client-runtime/problem-board/logs/connect.log (W1174).
 
 components:
   python_package:
     id: project-board
     path: products/project-board/packages/project-board
-    version: "2026.12.06.1910"
+    version: "2026.12.06.1956"
