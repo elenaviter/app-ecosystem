@@ -388,3 +388,26 @@ def test_knowledge_projects_reads_a_further_project_in_its_own_folder(tmp_path):
     assert rows[further]["knowledge_local_path"] == str(folder / "applications" / "docs")
     assert rows[first]["knowledge_local_path"] == str(common / "applications" / "docs")
     assert listed["servable"] == [first, further]
+
+
+# W1179: a project with no repository has no hosts index; this relay's own host id still says its folder is here.
+def test_a_project_with_no_repository_finds_its_folder_on_this_machine(tmp_path):
+    bare, home = _workspace(tmp_path / "bare", index=None, clone=False), tmp_path / "home"
+    record = {"files": [], "knowledge": {"location": "host:main-mac:~/knowledge/proj", "release": ""}}
+    assert kl.knowledge_context(bare, record, "me@main-mac", home=str(home))["knowledge_state"] == "hosts_index_missing"
+    fields = kl.knowledge_context(bare, record, "me@main-mac", home=str(home), this_host="main-mac")
+    assert fields["knowledge_state"] == "missing" and fields["knowledge_keeper_here"] is True
+    (home / "knowledge" / "proj").mkdir(parents=True)
+    fields = kl.knowledge_context(bare, record, "me@main-mac", home=str(home), this_host="main-mac")
+    assert fields["knowledge_state"] == "present"
+    assert fields["knowledge_local_path"] == str(home / "knowledge" / "proj")
+
+
+def test_this_hosts_id_never_claims_another_hosts_folder(tmp_path):
+    bare = _workspace(tmp_path / "bare", index=None, clone=False)
+    record = {"files": [], "knowledge": {"location": "host:build-1:~/k", "release": ""}}
+    fields = kl.knowledge_context(bare, record, "me@main-mac", this_host="main-mac")
+    assert fields["knowledge_state"] == "hosts_index_missing" and fields["knowledge_local_path"] == ""
+    fields = kl.knowledge_context(_workspace(tmp_path), _record("host:build-1:~/k"), "me@main-mac",
+                                  this_host="main-mac")
+    assert fields["knowledge_state"] == "elsewhere" and fields["knowledge_local_path"] == ""

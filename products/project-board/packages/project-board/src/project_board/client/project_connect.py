@@ -546,9 +546,15 @@ def connect_repositories(connector: Connector, repositories: Sequence[Mapping[st
     return rows
 
 
-def next_step(rows: Sequence[Mapping[str, Any]]) -> str:
-    """What the agent says and does next, from the states."""
+def next_step(rows: Sequence[Mapping[str, Any]], *, project_folder: str = "") -> str:
+    """What the agent says and does next, from the states.
 
+    W1179: a project with no repository has nothing to clone; its folder on this machine, when its knowledge is kept
+    here, is where its files are."""
+
+    if not rows:
+        return "This project has no repository to clone." + (
+            f" Its folder on this machine is {project_folder}." if project_folder else "")
     states = {str(row.get("state") or "") for row in rows}
     parts = []
     if "needs_github_grant" in states:

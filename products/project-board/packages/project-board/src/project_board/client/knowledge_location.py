@@ -189,9 +189,12 @@ def require_known_host(workspace: str, record: Mapping[str, Any], host_id: str) 
 
 
 def knowledge_context(
-    workspace: str, record: Mapping[str, Any], alias: str, *, home: str | None = None
+    workspace: str, record: Mapping[str, Any], alias: str, *, home: str | None = None, this_host: str = ""
 ) -> dict[str, Any]:
-    """The ``knowledge_*`` fields of ``pb worker context`` for this agent."""
+    """The ``knowledge_*`` fields of ``pb worker context`` for this agent.
+
+    ``this_host`` is this relay's own host id. A ``host:`` location naming it is on this machine whatever the
+    hosts index says (W1179: a project with no repository has no hosts index, yet its folder is here)."""
 
     section = record.get("knowledge") if isinstance(record.get("knowledge"), Mapping) else {}
     uri = str(section.get("location") or "").strip()
@@ -235,9 +238,12 @@ def knowledge_context(
     # A folder on a host is operated by a keeper on that host (W1064).
     fields["knowledge_keeper_host"] = location.host_id
     fields["knowledge_keeper_here"] = bool(here) and here == location.host_id
-    if not hosts:
+    if this_host and location.host_id == this_host:
+        here = this_host
+        fields["knowledge_keeper_here"] = True
+    if not hosts and here != location.host_id:
         fields["knowledge_state"] = "hosts_index_missing"
-    elif location.host_id not in hosts:
+    elif location.host_id not in hosts and here != location.host_id:
         fields["knowledge_state"] = "host_unknown"
     else:
         if not here:
