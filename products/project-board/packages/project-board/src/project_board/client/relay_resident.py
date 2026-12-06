@@ -1007,8 +1007,9 @@ class ResidentServer:
         self._warm_failed = ""
         self._warmed = key_warmed
         self._served, self._served_key = source, key
-        LOGGER.info("Problem Board resident outcome=warmed code=- step=warm project=%s relay=%s commit=%s took_ms=%d",
-                    self.project_ref, self.relay_label, commit[:12], int((time.monotonic() - started) * 1000))
+        LOGGER.info("Problem Board resident outcome=warmed code=- step=warm project=%s relay=%s commit=%s build=%s "
+                    "took_ms=%d", self.project_ref, self.relay_label, commit[:12], viewer_build() or "-",
+                    int((time.monotonic() - started) * 1000))
 
     def _note_place(self, place: str, row: dict[str, str] | None) -> None:
         """One place's refusal now (None: not refused, or not kept on this machine), in a fixed order."""
@@ -1609,10 +1610,36 @@ class ResidentServer:
 # --- the supervisor's part ------------------------------------------------------------------------------------------
 
 def warm_key(source: relay_core_view.CoreSource) -> str:
-    """What a warm prepares: the commit, and the places the project keeps on this machine (W1165), which change
-    without a commit."""
+    """What a warm prepares: the commit, the places the project keeps on this machine (W1165), which change without a
+    commit, and the installed viewer's build, which an install in place changes without a commit or a relay restart.
+    The viewer names its snapshots by its build too, so a new build at the same commit must be warmed again, or a
+    person's read finds no snapshot for it (W1166, 6 Dec 2026)."""
 
-    return source.source_commit + (f"+{source.machine_digest}" if source.machine_digest else "")
+    key = source.source_commit + (f"+{source.machine_digest}" if source.machine_digest else "")
+    build = viewer_build()
+    return key + (f"@{build}" if build else "")
+
+
+def viewer_build() -> str:
+    """The installed PM Center viewer's build, cheaply: its program's path, size and modification time, and the
+    package's release record. Empty when no viewer is installed (a read then says so itself)."""
+
+    try:
+        paths = relay_core_view.package_paths()
+    except relay_core_view.CoreViewError:
+        return ""
+    digest = hashlib.sha256()
+    program = str(paths.get("project_viewer") or "")
+    try:
+        found = os.stat(program)
+        digest.update(f"{program}:{found.st_size}:{found.st_mtime_ns}".encode())
+    except OSError:
+        digest.update(b"-")
+    try:
+        digest.update(Path(str(paths.get("package_root") or ""), "release.yaml").read_bytes())
+    except OSError:
+        digest.update(b"-")
+    return digest.hexdigest()[:16]
 
 
 def results_home(config_path: str | Path, field_root: str | Path, project_ref: str) -> dict[str, Any]:
