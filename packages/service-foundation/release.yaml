@@ -1,11 +1,11 @@
 package:
   id: service-foundation
-  ref: "2026.12.06.1630"
+  ref: "2026.12.06.1821"
   description: |
-    On a brand-new computer, pb connect from the board's "Set up a machine" line now activates this pb's own release before it starts the relay (W1174), so the line a new person copies sets the machine up end to end. The machine resident writes a new project's first pages once, from the onboarding values the board gives it (W1174). Each agent's heartbeat carries how many messages a person typed into its console, per UTC hour, counts only (W1175). The contract names project.performance, the board's hourly project numbers (W1175).
+    A machine joins the board once, with its own Card and no project (W1174). With `pb connect <board>`, the terminal prints Connection Hub's link and code, the person approves, and the machine registers itself. With `pb connect <board> <join id>`, a line from the board's Add a machine, the request goes to the board as for agents. Which projects the machine serves is the person's choice in the board's Resources pool: from the terminal the machine can only ask, and the person confirms on the board. The terminal prints the confirm link only on the board's own origin. When a machine-only or person-only operation is refused, pb says who can do it ("Only a signed-in person on the board can do this." or "Only the machine's own Card can do this.") instead of pointing at Fit to role (W1174). The contract names the machine and resource operations: machine.join.create, machine.join.get, machine.register, machine.attachments.list, machine.attach.request, machine.attach.confirm, machine.list and machine.remove on the new work:machine:self, and project.resources.list, project.resource.attach and project.resource.detach (W1174).
 
 components:
   python_package:
     id: service-foundation
     path: packages/service-foundation
-    version: "2026.12.06.1630"
+    version: "2026.12.06.1821"
