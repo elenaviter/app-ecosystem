@@ -80,7 +80,10 @@ def machine_client_metadata(config: Any) -> dict[str, Any]:
 
 
 def machine_client_name(config: Any) -> str:
-    return f"{config.host_label or config.host_id} · Problem Board machine"
+    """The name Connection Hub shows for this machine's Card: the machine's own name (W1174 walk: not an id, and no
+    product suffix)."""
+
+    return str(config.host_label or config.host_id)
 
 
 # --- the record beside the host config --------------------------------------------------------------------------
