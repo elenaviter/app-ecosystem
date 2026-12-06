@@ -253,6 +253,13 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:observe",),
     },
+    "project.performance": {
+        "description": (
+            "W1175: read one project's performance numbers by day and by week, "
+            "recomputed every hour by the board (aggregates only, no item or person)."
+        ),
+        "grants": ("work:observe",),
+    },
     "project.plan.history": {
         "description": (
             "Read one bounded newest-first page of durable work-item actions, "
@@ -775,6 +782,7 @@ READ_OPERATIONS = frozenset(
         "project.join.get",
         "project.plan.embedding_status",
         "project.plan.history",
+        "project.performance",
         "project.plan.index",
         "project.plan.item",
         "project.plan.resolve",
@@ -831,6 +839,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "operation.receipt.get",
         "work.attachment.link",
         "project.plan.history",
+        "project.performance",
         "project.plan.resolve",
         "project.plan.search",
         "project.plan.import",
