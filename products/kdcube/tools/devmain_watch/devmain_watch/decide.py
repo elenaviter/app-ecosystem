@@ -30,8 +30,9 @@ CERT_WARN_DAYS = 30
 CERT_CRIT_DAYS = 7
 DISK_WARN_GB = 20.0
 # Docker's own disk (on Docker Desktop the VM's fixed-size disk): the free space a refresh needs before it starts, the
-# runtime profile's pre-refresh gate (a package refresh peaked at about 10 GB on 2026-12-06, plus a 3 GB margin).
-VM_DISK_WARN_GB = 13.0
+# runtime profile's pre-refresh gate, in decimal GB (a package refresh peaked at about 10.7 GB on 2026-12-06, and the
+# gate keeps the bottom of such a build above the 3 GB roll-back line).
+VM_DISK_WARN_GB = 14.0
 
 
 @dataclass(frozen=True)

@@ -160,10 +160,10 @@ class RunTest(unittest.TestCase):
         self.assertFalse(any(c[0] in ("docker", "kdcube") for c in r.calls + r2.calls))
 
     def test_docker_disk_warning_names_the_reading_and_the_procedure(self):
-        d, r = self.pass_with(replace(HEALTHY, vm_disk_free_gb=6.4))
+        d, r = self.pass_with(replace(HEALTHY, vm_disk_free_gb=3.3))
         self.assertEqual((d.verdict, d.action), ("warn", None))
         alert = " ".join(" ".join(c) for c in r.calls if c[0] == "osascript")
-        self.assertIn("Docker's disk 6.4 GB free (< 13 GB", alert)
+        self.assertIn("Docker's disk 3.3 GB free (< 14 GB", alert)
         self.assertFalse(any(c[0] in ("docker", "kdcube") for c in r.calls))
 
     def test_action_commands_are_exactly_the_safe_set(self):
