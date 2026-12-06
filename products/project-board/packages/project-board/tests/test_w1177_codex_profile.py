@@ -128,5 +128,6 @@ def test_no_token_string_in_any_refusal(tmp_path):
     with pytest.raises(DomainError) as refused:
         codex_profile.known_home(SECRET, home=tmp_path)
     assert refused.value.code == "work_codex_profile_email_invalid"
+    assert SECRET not in repr(refused.value) + repr(getattr(refused.value, "details", {}))
     folder = _login(tmp_path / ".codex-accounts" / "ana@example.com", "ana@example.com")
     assert SECRET not in repr(codex_profile.account(folder))

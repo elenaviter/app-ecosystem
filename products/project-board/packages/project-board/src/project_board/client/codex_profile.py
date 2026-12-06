@@ -52,8 +52,7 @@ def normalize_email(value: Any) -> str:
         raise DomainError(
             "work_codex_profile_email_invalid",
             "A Codex account is named by its email, for example ana@example.com.",
-            details={"email": str(value or "")[:254]},
-        )
+        )  # claude-e-main's condition 5: the input is never in a refusal (it can reach a log or an answer)
     return email
 
 
