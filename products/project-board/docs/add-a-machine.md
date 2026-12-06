@@ -258,6 +258,10 @@ minutes of your approval). An agent line must run inside that agent's own
 session, so paste it to the agent; in a plain terminal it stops at once and
 says so. The line works on macOS and Linux.
 
+On a machine other people also use, `pb connect -` reads the line from its
+input instead, so the join id never shows in the list of running programs:
+paste the whole line when it asks (the paste is not shown), or pipe it in.
+
 ## 6. Add the agents to your project
 
 On the board, add each new agent to the project it should work on, in one of

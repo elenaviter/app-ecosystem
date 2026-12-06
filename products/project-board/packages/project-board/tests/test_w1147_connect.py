@@ -373,3 +373,77 @@ def test_the_cli_parses_pb_connect_with_two_positional_values():
 
     args = build_parser().parse_args(["connect", ENDPOINT, JOIN])
     assert (args.command, args.endpoint, args.join_id) == ("connect", ENDPOINT, JOIN)
+
+
+# W1165: `pb connect -` reads the line from standard input, so the join id never sits in the process list.
+COPY_LINE = ("python3 -m venv ~/.local/share/project-board-bootstrap && "
+             "~/.local/share/project-board-bootstrap/bin/pip install -q --upgrade project-board && "
+             f"~/.local/share/project-board-bootstrap/bin/pb connect '{ENDPOINT}' '{JOIN}'\n")
+
+
+@pytest.mark.parametrize("text", [COPY_LINE, f"{ENDPOINT} {JOIN}\n", f"  '{ENDPOINT}'   '{JOIN}'  "])
+def test_a_pasted_line_gives_the_endpoint_and_join_id(text):
+    assert connect.line_from_text(text) == (ENDPOINT, JOIN)
+
+
+@pytest.mark.parametrize("text", ["", "\n", ENDPOINT, f"{ENDPOINT} {JOIN} extra", f"pb connect '{ENDPOINT}' '{JOIN}",
+                                  f"pb connect {ENDPOINT}", "x" * 20000])
+def test_an_incomplete_pasted_line_is_refused_without_echoing_it(text, caplog):
+    caplog.set_level(logging.INFO, logger="project_board.relay.connect")
+    with pytest.raises(DomainError) as refused:
+        connect.line_from_text(text)
+    assert (refused.value.code, str(refused.value)) == ("work_connect_line_incomplete", connect.LINE_INCOMPLETE)
+    assert "code=work_connect_line_incomplete" in caplog.text and JOIN not in caplog.text
+
+
+def test_connect_from_stdin_joins_and_never_shows_or_logs_the_id(caplog):
+    import io
+
+    caplog.set_level(logging.INFO, logger="project_board.relay")
+    board = Board({"project_join_info": WORKER_INFO, "project_join_report": {"ok": True, "state": "prompted"}})
+    out = io.StringIO()
+    assert connect.connect_command(connect.STDIN, machine=FakeMachine().machine(), out=out, post=board,
+                                   stdin=io.StringIO(COPY_LINE)) == 0
+    assert out.getvalue().splitlines()[-1] == "Approved. This agent joins the project now."
+    assert board.calls[0] == (f"{BASE}/project_join_info", {"join_id": JOIN})
+    assert JOIN not in out.getvalue() and JOIN not in caplog.text
+
+
+def test_connect_from_stdin_refuses_a_join_id_on_the_command_line_and_an_empty_paste():
+    import io
+
+    for join_id, text in ((JOIN, COPY_LINE), ("", "")):
+        out = io.StringIO()
+        assert connect.connect_command(connect.STDIN, join_id, machine=FakeMachine().machine(), out=out,
+                                       post=Board({}), stdin=io.StringIO(text)) == 1
+        assert out.getvalue().strip() == connect.LINE_INCOMPLETE
+
+
+def test_the_cli_parses_pb_connect_dash_with_no_join_id():
+    from project_board.client.cli import build_parser
+
+    args = build_parser().parse_args(["connect", "-"])
+    assert (args.command, args.endpoint, args.join_id) == ("connect", "-", "")
+
+
+def test_pb_connect_dash_takes_the_line_through_a_pipe_never_argv_output_or_log(tmp_path):
+    """A real process: the line goes in on stdin; argv holds only `connect -`; the id is in neither output nor log."""
+
+    import socket
+    import subprocess
+    import sys
+
+    with socket.socket() as probe:   # a loopback port nothing listens on: the board call fails at once
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    endpoint = f"http://127.0.0.1:{port}/api/integrations/bundles/t1/p1/problem-board@1-0/public/mcp/problem_board"
+    argv = [sys.executable, "-c", "import sys; from project_board.client.cli import main; sys.exit(main(sys.argv[1:]))",
+            "connect", "-"]
+    env = {**os.environ, "HOME": str(tmp_path), "PYTHONUNBUFFERED": "1"}
+    done = subprocess.run(argv, input=f"pb connect '{endpoint}' '{JOIN}'\n", capture_output=True, text=True,
+                          timeout=60, env=env)
+    assert JOIN not in " ".join(argv)
+    assert done.returncode == 1 and connect.BOARD_UNREACHABLE in done.stderr
+    assert JOIN not in done.stdout and JOIN not in done.stderr
+    logged = "".join(p.read_text(errors="replace") for p in tmp_path.rglob("*") if p.is_file())
+    assert JOIN not in logged
