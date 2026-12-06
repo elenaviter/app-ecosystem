@@ -124,6 +124,10 @@ class Tmux:
             raise _refuse("work_agent_run_tmux_failed", "tmux could not start the session.")
         return session_id
 
+    def name_of(self, session_id: str) -> str:
+        result = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{session_name}"])
+        return (result.stdout or "").strip() if result.returncode == 0 else ""
+
     def commands(self, session_id: str) -> list[str]:
         result = self._run(["tmux", "list-panes", "-s", "-t", session_id, "-F", "#{pane_current_command}"])
         return (result.stdout or "").split() if result.returncode == 0 else []
@@ -266,7 +270,9 @@ class AgentRunner:
             # Only a session this relay started and recorded is ever ended: never one found by name (condition 3).
             raise _refuse("work_agent_not_running", "That agent isn't running from the board on this machine.")
         program = str(known.get("program") or "")
-        if program not in self.tmux.commands(session_id):
+        # tmux reuses $N ids after its server restarts (a reboot): the id must still name the recorded session and
+        # run the recorded program, or it is someone else's session and is left alone.
+        if self.tmux.name_of(session_id) != str(known.get("name") or "") or program not in self.tmux.commands(session_id):
             raise _refuse("work_agent_not_running", "That session no longer runs the agent.")
         self.tmux.send_exit(session_id, EXIT_INPUT[channel.runtime_kind])
         deadline = self.clock() + STOP_SECONDS

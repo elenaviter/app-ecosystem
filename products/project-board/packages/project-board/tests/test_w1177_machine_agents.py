@@ -49,6 +49,9 @@ class FakeTmux:
             index, program = machine_agents.program_of(command)
             self.sessions[sid] = {"name": name, "cwd": cwd, "argv": command, "commands": [program]}
             return ok(sid + "\n")
+        if verb == "display-message":
+            sid = argv[argv.index("-t") + 1]
+            return ok(self.sessions[sid]["name"] + "\n") if sid in self.sessions else bad
         if verb == "list-panes":
             sid = argv[argv.index("-t") + 1]
             return ok("\n".join(self.sessions[sid]["commands"])) if sid in self.sessions else bad
@@ -174,7 +177,7 @@ def test_stop_never_touches_a_session_found_by_name_or_one_running_something_els
         "work_agent_not_running"
     assert "$9" in tmux.sessions
     machine_agents.Record(host.field_root / "machine-agents.json").put(
-        channel.worker_name, {"session_id": "$9", "program": "codex"})
+        channel.worker_name, {"session_id": "$9", "program": "codex", "name": "codex-one"})
     tmux.sessions["$9"]["commands"] = ["vim"]   # the id was reused by something else
     assert runner.handle({"request_id": "r2", "action": "stop", "worker_name": channel.worker_name})["code"] == \
         "work_agent_not_running"
@@ -331,3 +334,16 @@ def test_presence_hands_the_answer_to_the_agent_runner(tmp_path):
 
     asyncio.run(scenario())
     assert seen == [("problem-board-machine-x", [{"request_id": "r1", "action": "stop"}])]
+
+
+def test_stop_leaves_a_reused_session_id_alone_when_its_name_differs(tmp_path):
+    # After a reboot tmux numbers sessions from $1 again: the person's own Claude can hold the recorded id.
+    host, channel, program = _host(tmp_path)
+    tmux = FakeTmux()
+    machine_agents.Record(host.field_root / "machine-agents.json").put(
+        channel.worker_name, {"session_id": "$1", "program": "codex", "name": "codex-one"})
+    tmux.sessions["$1"] = {"name": "my-own-work", "commands": ["codex"]}
+    report = _runner(host, tmux, program).handle(
+        {"request_id": "r1", "action": "stop", "worker_name": channel.worker_name})
+    assert report["code"] == "work_agent_not_running"
+    assert "$1" in tmux.sessions and not any(c[1] in {"send-keys", "kill-session"} for c in tmux.calls)
