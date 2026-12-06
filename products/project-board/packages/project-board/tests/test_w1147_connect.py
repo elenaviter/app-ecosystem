@@ -187,7 +187,8 @@ class FakeMachine:
     """Records what the worker step runs; the board refuses complete until the relay 'attaches'."""
 
     def __init__(self, *, targets=(), session=True, relay_installed=True, relay_running=True, attach_after=0,
-                 complete_error=None, workspaces=None):
+                 complete_error=None, workspaces=None, active_release="r-active", release_version=""):
+        self._active_release, self._release_version = active_release, release_version
         self.ran, self.slept, self.completes = [], [], []
         self._targets, self._session, self._installed = list(targets), session, relay_installed
         self._running, self.workspaces, self.root_at_setup = relay_running, workspaces, None
@@ -202,6 +203,8 @@ class FakeMachine:
             return {"config": "/cfg/new/relay.json"}
         if args[:2] == ("relay-service", "status"):
             return {"installed": self._installed, "running": self._installed and self._running}
+        if args[:2] == ("source", "status"):
+            return {"active_release": {"release_id": self._active_release, "path": ""}}
         return {}
 
     def session(self):
@@ -233,7 +236,8 @@ class FakeMachine:
         return connect.Machine(pb=self.pb, targets=lambda: self._targets, channel_profile=lambda _c: "prof-1",
                                authorize=self.authorize, complete=self.complete, session=self.session,
                                hostname=lambda: "Mint Box", sleep=self.sleep,
-                               workspaces=str(self.workspaces or connect.WORKSPACES))
+                               workspaces=str(self.workspaces or connect.WORKSPACES),
+                               release_version=lambda: self._release_version)
 
 
 WORKER_INFO = {"ok": True, "state": "open", "kind": "worker", "project_ref": PROJECT}
@@ -276,6 +280,84 @@ def test_worker_on_a_new_machine_makes_the_workspaces_folder_sets_up_and_install
     assert fake.root_at_setup == (str(root), True)          # made before setup, which refuses a missing root
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
     assert ("relay-service", "install", "--config", "/cfg/new/relay.json") in fake.ran
+
+
+VERSION = "2026.12.6.1503"
+
+
+def test_a_brand_new_computer_activates_this_pbs_release_before_installing_the_relay(tmp_path, caplog):
+    # W1174: the board's line installs pb into a plain environment, so no managed release is active and the relay
+    # install would refuse (work_client_release_environment_missing) before the approval is ever asked for.
+    fake = FakeMachine(relay_installed=False, workspaces=tmp_path / "w", active_release="", release_version=VERSION)
+    with caplog.at_level(logging.INFO, logger=connect.logger.name):
+        result, said, _board = run_worker(fake)
+    steps = [args for args in fake.ran if args[0] in {"source", "relay-service"}]
+    assert steps == [
+        ("relay-service", "status", "--config", "/cfg/new/relay.json"),
+        ("source", "status", "--config", "/cfg/new/relay.json"),
+        ("source", "use-release", "--expect-version", VERSION, "--config", "/cfg/new/relay.json"),
+        ("relay-service", "install", "--config", "/cfg/new/relay.json"),
+    ]
+    assert "Installing Project Board on this machine…" in said
+    assert said.index("Installing Project Board on this machine…") < said.index("Asking the board to approve this machine…")
+    assert f"outcome=release_activated code=- join={connect.join_fingerprint(JOIN)} step=release version={VERSION}" \
+        in caplog.text
+    assert result["joined"] is True
+
+
+def test_a_computer_with_an_active_release_keeps_it_and_only_installs_the_relay(tmp_path, caplog):
+    fake = FakeMachine(relay_installed=False, workspaces=tmp_path / "w", release_version=VERSION)
+    with caplog.at_level(logging.INFO, logger=connect.logger.name):
+        run_worker(fake)
+    assert not any(args[:2] == ("source", "use-release") for args in fake.ran)
+    assert ("relay-service", "install", "--config", "/cfg/new/relay.json") in fake.ran
+    assert "outcome=release_active code=-" in caplog.text
+
+
+def test_a_pb_running_from_source_activates_nothing_and_logs_why(tmp_path, caplog):
+    # Not a release: the relay install refuses with its own sentence, as before; the reason is logged with its code.
+    fake = FakeMachine(relay_installed=False, workspaces=tmp_path / "w", active_release="", release_version="")
+    with caplog.at_level(logging.INFO, logger=connect.logger.name):
+        run_worker(fake)
+    assert not any(args[:2] == ("source", "use-release") for args in fake.ran)
+    assert ("relay-service", "install", "--config", "/cfg/new/relay.json") in fake.ran
+    assert "outcome=skipped code=work_connect_release_version_unknown" in caplog.text
+
+
+def test_a_failed_release_activation_stops_before_the_relay_and_keeps_its_code(tmp_path):
+    fake = FakeMachine(relay_installed=False, workspaces=tmp_path / "w", active_release="", release_version=VERSION)
+    plain = fake.pb
+
+    def pb(*args):
+        if args[:2] == ("source", "use-release"):
+            fake.ran.append(args)
+            raise DomainError("work_client_release_install_failed", "The release could not be installed.")
+        return plain(*args)
+
+    fake.pb = pb
+    with pytest.raises(DomainError) as refused:
+        run_worker(fake)
+    assert refused.value.code == "work_client_release_install_failed"
+    assert not any(args[:2] == ("relay-service", "install") for args in fake.ran)
+    assert fake.completes == []
+
+
+@pytest.mark.parametrize("observed, expected", [
+    ({"mode": "released", "version": VERSION}, VERSION),                       # the board line's plain install
+    ({"mode": "released", "version": VERSION, "release_id": "r1"}, ""),        # already inside a managed release
+    ({"mode": "snapshot", "release_id": "r2", "commit": "abc"}, ""),           # a source snapshot
+    (DomainError("work_client_release_not_installed", "no package"), ""),
+])
+def test_the_local_machine_names_its_version_only_for_a_plain_released_install(monkeypatch, observed, expected):
+    from project_board.client import source_control
+
+    def installed_release_source():
+        if isinstance(observed, Exception):
+            raise observed
+        return dict(observed)
+
+    monkeypatch.setattr(source_control, "installed_release_source", installed_release_source)
+    assert connect.local_machine().release_version() == expected
 
 
 def test_an_installed_but_stopped_relay_is_started_and_a_running_one_left_alone():

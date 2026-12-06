@@ -237,6 +237,9 @@ class Machine:
     hostname: Callable[[], str]
     # (config, project_ref) -> (host_id, the resident Card's profile name) for this machine and that project.
     resident_profile: Callable[[str, str], tuple[str, str]] = lambda _config, _project: ("", "")
+    # This pb's own released version when it runs from a plain install (the board's line installs into a plain
+    # environment), or "" when it already runs from a managed release or from source.
+    release_version: Callable[[], str] = lambda: ""
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     workspaces: str = WORKSPACES
 
@@ -263,7 +266,30 @@ def _config_for(line: Line, machine: Machine, say: Callable[[str], None]) -> str
     return str(result["config"])
 
 
-def _relay_running(line: Line, machine: Machine, config: str) -> None:
+def _release_active(line: Line, machine: Machine, config: str, say: Callable[[str], None]) -> None:
+    """A managed release is active before the relay is installed: the relay runs from it, and later updates go through
+    `pb source` like on every other machine.
+
+    The board's line installs pb into a plain environment, so on a brand-new computer no release is active and
+    `pb relay-service install` would refuse (work_client_release_environment_missing) before the approval was ever
+    asked for (W1174). This activates the release of this pb's own version, the documented release path. A machine
+    that already has an active release keeps it."""
+
+    source = machine.pb("source", "status", "--config", config)
+    if str((source.get("active_release") or {}).get("release_id") or ""):
+        _log("release_active", "", line.join, step="release")
+        return
+    version = machine.release_version()
+    if not version:
+        # pb runs from source, not a release: the relay install says what to do, as it does today.
+        _log("skipped", "work_connect_release_version_unknown", line.join, step="release")
+        return
+    say("Installing Project Board on this machine…")
+    machine.pb("source", "use-release", "--expect-version", version, "--config", config)
+    _log("release_activated", "", line.join, step="release", version=version)
+
+
+def _relay_running(line: Line, machine: Machine, config: str, say: Callable[[str], None]) -> None:
     """The relay service carries this machine's Cards to the board: installed and running before the approval.
 
     Installing it here is the person's own step: they pasted the board's line, and the line says it installs the
@@ -271,6 +297,7 @@ def _relay_running(line: Line, machine: Machine, config: str) -> None:
 
     status = machine.pb("relay-service", "status", "--config", config)
     if not status.get("installed"):
+        _release_active(line, machine, config, say)
         machine.pb("relay-service", "install", "--config", config)
         _log("relay_installed", "", line.join, step="relay")
     elif not status.get("running"):
@@ -293,7 +320,7 @@ def worker_step(machine: Machine, *, post: PostJson = post_json) -> Step:
         machine.pb("worker", "listen", "--config", config)
         profile = machine.channel_profile(config)
         project_ref = str(info["project_ref"])
-        _relay_running(line, machine, config)
+        _relay_running(line, machine, config, say)
 
         async def attached() -> None:
             # The board knows this agent only once the relay attaches with the new Card (its worker.publish), so
@@ -331,7 +358,7 @@ def resident_step(machine: Machine, *, post: PostJson = post_json) -> Step:
 
     async def step(line: Line, info: Mapping[str, Any], say: Callable[[str], None]) -> Mapping[str, Any]:
         config = _config_for(line, machine, say)
-        _relay_running(line, machine, config)
+        _relay_running(line, machine, config, say)
         project_ref = str(info["project_ref"])
         host_id, profile = machine.resident_profile(config, project_ref)
         say("Asking the board to approve this machine…")
@@ -415,9 +442,21 @@ def local_machine() -> Machine:
         name = socket.gethostname()
         return name[:-6] if name.endswith(".local") else name
 
+    def release_version() -> str:
+        from .source_control import installed_release_source
+
+        try:
+            source = installed_release_source()
+        except DomainError:
+            return ""
+        # A pb inside a managed release names its release id; only a plain released install needs one activated.
+        if str(source.get("mode") or "") != "released" or source.get("release_id"):
+            return ""
+        return str(source.get("version") or "")
+
     return Machine(pb=run_pb, targets=configured_targets, channel_profile=channel_profile,
                    authorize=authorize_with_join, complete=complete, session=resolve_agent_session,
-                   hostname=hostname, resident_profile=resident_profile)
+                   hostname=hostname, resident_profile=resident_profile, release_version=release_version)
 
 
 def connect_command(endpoint: str, join_id: str = "", *, machine: Machine | None = None, out: Any = None,
