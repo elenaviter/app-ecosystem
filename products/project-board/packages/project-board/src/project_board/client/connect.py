@@ -161,6 +161,7 @@ def public_call(line: Line, operation: str, payload: Mapping[str, Any], *, post:
 
 
 # The step for one kind: (line, info, say) -> the step's result. `say` prints one progress line for the person.
+# W1174: a ``machine`` line names no project, so ``info["project_ref"]`` is "" for it.
 Step = Callable[[Line, Mapping[str, Any], Callable[[str], None]], Awaitable[Mapping[str, Any]]]
 
 
@@ -242,6 +243,10 @@ class Machine:
     release_version: Callable[[], str] = lambda: ""
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     workspaces: str = WORKSPACES
+    # W1174: (config, join_id) -> the board's machine.register answer, with this machine's Card.
+    register: Callable[[str, str], Awaitable[Mapping[str, Any]]] = None  # type: ignore[assignment]
+    # W1174: (config) -> this machine's Card, the device link and code printed here (terminal first).
+    authorize_machine: Callable[[str], Awaitable[Mapping[str, Any]]] = None  # type: ignore[assignment]
 
 
 def _config_for(line: Line, machine: Machine, say: Callable[[str], None]) -> str:
@@ -372,6 +377,49 @@ def resident_step(machine: Machine, *, post: PostJson = post_json) -> Step:
     return step
 
 
+def machine_step(machine: Machine, *, post: PostJson = post_json) -> Step:
+    """W1174, the ``machine`` kind: this machine takes its own Card on the board (no project, no agent), approved by
+    the person from the board, and ``machine.register`` closes the join. Which projects it serves is chosen on the
+    board."""
+
+    async def step(line: Line, info: Mapping[str, Any], say: Callable[[str], None]) -> Mapping[str, Any]:
+        config = _config_for(line, machine, say)
+        _relay_running(line, machine, config, say)
+        say("Asking the board to approve this machine…")
+        result = await machine.authorize(
+            config, join_id=line.join_id, machine_label=machine.hostname(), report=report_call(line, post=post),
+            kind="machine", complete=lambda payload: machine.register(config, str(payload.get("join_id") or "")))
+        say("Approved. This machine is on the board; choose its projects in Resources.")
+        return {"joined": bool(result.get("joined")), "config": config}
+
+    return step
+
+
+async def connect_machine(endpoint: str, *, machine: Machine, say: Callable[[str], None]) -> dict[str, Any]:
+    """W1174, terminal first: `pb connect <board>` with no line. Connection Hub's link and code are shown here, the
+    person approves on their own device, and the machine registers with its new Card."""
+
+    value = str(endpoint or "").strip()
+    match = _ENDPOINT.fullmatch(value)
+    parts = urllib.parse.urlsplit(value) if match else None
+    if parts is not None and parts.scheme == "http" and parts.hostname not in _LOOPBACK:
+        match = None
+    if match is None:
+        _log("refused", "work_connect_endpoint_invalid", "-", step="line")
+        raise DomainError("work_connect_endpoint_invalid", LINE_INCOMPLETE, status=400)
+    line = Line(endpoint=value.rstrip("/"), public_base=match.group("base"), join_id="")
+    config = _config_for(line, machine, say)
+    _relay_running(line, machine, config, say)
+    say("Approve this machine on your own device: open the link below and enter the code.")
+    await machine.authorize_machine(config)
+    answer = await machine.register(config, "")
+    count = len([p for p in (answer.get("projects") or []) if p])
+    say("Approved. This machine is on the board; choose its projects in Resources." if not count else
+        f"Approved. This machine is on the board and serves {count} project{'s' if count != 1 else ''}.")
+    _log("done", "", "-", step="machine")
+    return {"joined": True, "config": config, "kind": "machine"}
+
+
 # --- this machine ------------------------------------------------------------------------------------------------
 
 def _pb_command() -> list[str]:
@@ -454,9 +502,20 @@ def local_machine() -> Machine:
             return ""
         return str(source.get("version") or "")
 
+    async def register(config: str, join_id: str) -> Mapping[str, Any]:
+        from .machine import register as machine_register
+
+        return await machine_register(config, join_id=join_id)
+
+    async def authorize_machine(config: str) -> Mapping[str, Any]:
+        from .machine import authorize_machine_profile
+
+        return await authorize_machine_profile(config, device=True)
+
     return Machine(pb=run_pb, targets=configured_targets, channel_profile=channel_profile,
                    authorize=authorize_with_join, complete=complete, session=resolve_agent_session,
-                   hostname=hostname, resident_profile=resident_profile, release_version=release_version)
+                   hostname=hostname, resident_profile=resident_profile, release_version=release_version,
+                   register=register, authorize_machine=authorize_machine)
 
 
 def connect_command(endpoint: str, join_id: str = "", *, machine: Machine | None = None, out: Any = None,
@@ -481,9 +540,14 @@ def connect_command(endpoint: str, join_id: str = "", *, machine: Machine | None
                 endpoint, join_id = line_from_text(read_stdin_line(stdin))
             except EOFError:
                 endpoint, join_id = line_from_text("")
-        line = read_line(endpoint, join_id)
         place = machine or local_machine()
-        steps = {"worker": worker_step(place, post=post), "resident": resident_step(place, post=post)}
+        if not str(join_id or "").strip():
+            # W1174, terminal first: the board's address alone connects this machine to the board.
+            asyncio.run(connect_machine(endpoint, machine=place, say=say))
+            return 0
+        line = read_line(endpoint, join_id)
+        steps = {"worker": worker_step(place, post=post), "resident": resident_step(place, post=post),
+                 "machine": machine_step(place, post=post)}
         asyncio.run(connect(line, steps=steps, say=say, post=post))
     except DomainError as exc:
         say(str(exc))

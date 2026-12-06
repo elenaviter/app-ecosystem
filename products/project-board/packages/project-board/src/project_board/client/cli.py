@@ -334,7 +334,21 @@ def build_parser() -> argparse.ArgumentParser:
         "endpoint",
         help="The board address in the copy line, or - to read the whole line from standard input (not shown).",
     )
-    connect.add_argument("join_id", nargs="?", default="", help="The join id in the copy line (none with -).")
+    connect.add_argument("join_id", nargs="?", default="",
+                         help="The join id in the copy line (none with -). Without one, this machine joins the board "
+                              "itself: approve it on your own device with the link and code shown.")
+
+    machines = sub.add_parser(
+        "machines", help="What this machine serves on the board (W1174).")
+    machines.add_argument("--config", default="", help="This machine's host config, when it has more than one board.")
+    machine = sub.add_parser("machine", help="This machine on the board: its projects (W1174).")
+    machine_sub = machine.add_subparsers(dest="machine_command", required=True)
+    machine_projects = machine_sub.add_parser(
+        "projects", help="List the projects this machine serves, or ask to serve one (the owner confirms on the board).")
+    machine_projects.add_argument("--attach", default="", metavar="PROJECT_REF",
+                                  help="Ask to serve this project; prints the board link the owner opens to confirm.")
+    machine_projects.add_argument("--config", default="",
+                                  help="This machine's host config, when it has more than one board.")
 
     setup = sub.add_parser(
         "setup", help="Create one machine-scoped Project Board relay and local field."
@@ -10170,6 +10184,11 @@ def main(argv: list[str] | None = None) -> int:
         from .connect import connect_command
 
         return connect_command(args.endpoint, args.join_id)
+    if args.command in ("machines", "machine"):
+        # W1174: plain sentences for the person, like connect; the machine's own Card makes the calls.
+        from .machine import machines_command
+
+        return machines_command(args.config, attach=str(getattr(args, "attach", "") or ""))
     try:
         _select_kdcube_profile(args)
     except DomainError as exc:

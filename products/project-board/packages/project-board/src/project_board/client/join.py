@@ -38,7 +38,8 @@ JOIN_INFO_ROUTE = "project_join_info"
 JOIN_REPORT_ROUTE = "project_join_report"
 # The governed call the new Card makes (in the worker preset and the board's resident profile).
 JOIN_COMPLETE_ACTION = "project.join.complete"
-JOIN_KINDS = ("worker", "resident")
+# W1174: a ``machine`` join is the person's machine joining the board itself, with no project.
+JOIN_KINDS = ("worker", "resident", "machine")
 JOIN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{24,64}$")  # the board mints secrets.token_urlsafe(24): 32 characters
 WAITING_LINE = "Waiting for approval on the board…"
 
@@ -94,7 +95,8 @@ def join_info(body: Any, *, join: str = "-") -> JoinInfo:
     answer = public_answer(body, step="info", join=join)
     kind = str(answer.get("kind") or "")
     project = str(answer.get("project_ref") or "")
-    if kind not in JOIN_KINDS or not project.startswith("work:project:"):
+    # A machine joins the board, not a project: its line names no project.
+    if kind not in JOIN_KINDS or (kind != "machine" and not project.startswith("work:project:")):
         _log("refused", "work_join_info_invalid", join, step="info")
         raise DomainError("work_join_info_invalid", "The board's answer about this line was not understood.", status=502)
     _log("read", "", join, step="info", kind=kind)
@@ -220,16 +222,21 @@ async def authorize_with_join(
         _log("refused", "work_join_kind_invalid", join, step="line")
         raise DomainError("work_join_kind_invalid", "This line is for something this machine can't join.", status=400)
     resident = kind == "resident"
+    machine = kind == "machine"
     if resident and (not str(project_ref).startswith("work:project:") or not str(host_id or "").strip()):
         _log("refused", "work_join_resident_incomplete", join, step="line")
         raise DomainError("work_join_resident_incomplete",
                           "A machine joins as a resident with its project and its host id.", status=400)
-    if not resident and not str(profile_name or "").strip():
+    if kind == "worker" and not str(profile_name or "").strip():
         _log("refused", "work_join_profile_missing", join, step="line")
         raise DomainError("work_join_profile_missing", "An agent joins with its own channel profile.", status=400)
     if authorize is None:
         from . import authorization
-        authorize = authorization.authorize_resident_profile if resident else authorization.authorize_worker_profile
+        if machine:
+            from .machine import authorize_machine_profile as authorize
+        else:
+            authorize = (authorization.authorize_resident_profile if resident
+                         else authorization.authorize_worker_profile)
     flow: asyncio.Task | None = None
 
     def stop_flow(_error: DomainError) -> None:
@@ -242,6 +249,9 @@ async def authorize_with_join(
     if resident:
         flow = asyncio.ensure_future(authorize(config_path, project_ref=str(project_ref), wait_seconds=wait_seconds,
                                                device=True, device_presenter=presenter))
+    elif machine:
+        flow = asyncio.ensure_future(authorize(config_path, wait_seconds=wait_seconds, device=True,
+                                               device_presenter=presenter))
     else:
         flow = asyncio.ensure_future(authorize(config_path, profile_name=profile_name, wait_seconds=wait_seconds,
                                                device=True, device_presenter=presenter))
