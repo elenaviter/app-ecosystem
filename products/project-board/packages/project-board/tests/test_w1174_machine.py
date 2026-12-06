@@ -1,0 +1,327 @@
+"""W1174: a person's machine joins the board with its own Card, terminal first or from the board's line, and says what
+it serves."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import stat
+from types import SimpleNamespace
+
+import pytest
+
+from project_board.client import cli, connect, join, machine
+from project_board.contract.errors import DomainError
+
+ENDPOINT = "https://board.example.test/api/integrations/bundles/t1/p1/problem-board@1-0/public/mcp/problem_board"
+BASE = "https://board.example.test/api/integrations/bundles/t1/p1/problem-board@1-0/public"
+JOIN = "Abcdefghijklmnopqrstuvwxyz012345"
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class Board:
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+
+    def __call__(self, url, body):
+        self.calls.append((url, dict(body)))
+        return self.answers[url.rsplit("/", 1)[-1]]
+
+
+# --- the join kind ------------------------------------------------------------------------------------------------
+
+def test_a_machine_line_names_no_project_and_other_kinds_still_need_one():
+    info = join.join_info({"ok": True, "state": "open", "kind": "machine", "project_ref": ""})
+    assert (info.kind, info.project_ref) == ("machine", "")
+    with pytest.raises(DomainError) as refused:
+        join.join_info({"ok": True, "state": "open", "kind": "worker", "project_ref": ""})
+    assert refused.value.code == "work_join_info_invalid"
+
+
+def test_a_machine_join_runs_the_machine_card_flow_and_completes_with_the_join_id():
+    seen, completed = {}, []
+
+    async def authorize(config_path, **kw):
+        seen.update(config=config_path, **kw)
+        kw["device_presenter"](SimpleNamespace(user_code="ABCD", verification_uri="https://hub.example.test/device",
+                                               expires_in=600))
+        return {"profile": "problem-board-machine-x"}
+
+    async def report(payload):
+        seen["report"] = dict(payload)
+        return {"state": "prompted"}
+
+    async def complete(payload):
+        completed.append(dict(payload))
+
+    result = run(join.authorize_with_join("/cfg/relay.json", join_id=JOIN, machine_label="Mint Box", report=report,
+                                          complete=complete, authorize=authorize, kind="machine", os_user="ana"))
+    assert "project_ref" not in seen and "profile_name" not in seen and seen["device"] is True
+    assert seen["report"]["machine_label"] == "Mint Box" and seen["report"]["user_code"] == "ABCD"
+    assert completed == [{"join_id": JOIN}]
+    assert result["joined"] is True and result["kind"] == "machine"
+
+
+# --- pb connect -----------------------------------------------------------------------------------------------------
+
+class FakeMachine:
+    def __init__(self, *, targets=(), projects=()):
+        self.ran, self.registered, self.authorized = [], [], []
+        self._targets, self._projects = list(targets), list(projects)
+
+    def pb(self, *args):
+        self.ran.append(args)
+        if args[0] == "setup":
+            return {"config": "/cfg/new/relay.json"}
+        if args[:2] == ("relay-service", "status"):
+            return {"installed": True, "running": True}
+        return {}
+
+    async def register(self, config, join_id):
+        self.registered.append((config, join_id))
+        return {"machine": {"host_id": "mint-box", "label": "Mint Box"}, "projects": self._projects}
+
+    async def authorize_machine(self, config):
+        self.authorized.append(config)
+        return {"action": "authorized", "profile": "problem-board-machine-x"}
+
+    async def authorize(self, config, **kw):
+        self.join_authorized = (config, kw)
+        await kw["report"]({"join_id": kw["join_id"], "machine_label": kw["machine_label"], "os_user": "ana",
+                            "user_code": "ABCD", "verification_uri": "https://hub.example.test/device",
+                            "expires_at": "2026-12-06T18:00:00Z"})
+        await kw["complete"]({"join_id": kw["join_id"]})
+        return {"joined": True}
+
+    def machine(self, workspaces):
+        return connect.Machine(pb=self.pb, targets=lambda: self._targets, channel_profile=lambda _c: "",
+                               authorize=self.authorize, complete=None, session=lambda: None,
+                               hostname=lambda: "Mint Box", workspaces=str(workspaces),
+                               register=self.register, authorize_machine=self.authorize_machine)
+
+
+def test_connect_with_only_the_board_address_joins_this_machine_terminal_first(tmp_path):
+    fake = FakeMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}])
+    out = []
+    code = connect.connect_command(ENDPOINT, "", machine=fake.machine(tmp_path),
+                                   out=SimpleNamespace(write=out.append, flush=lambda: None))
+    assert code == 0
+    assert fake.authorized == ["/cfg/old/relay.json"]
+    assert fake.registered == [("/cfg/old/relay.json", "")]
+    text = "".join(out)
+    assert "open the link below and enter the code" in text and "choose its projects in Resources" in text
+
+
+def test_terminal_first_on_a_new_machine_sets_it_up_and_names_what_it_serves(tmp_path):
+    fake = FakeMachine(projects=["work:project:a", "work:project:b"])
+    out = []
+    code = connect.connect_command(ENDPOINT, "", machine=fake.machine(tmp_path / "ws"),
+                                   out=SimpleNamespace(write=out.append, flush=lambda: None))
+    assert code == 0 and fake.ran[0][0] == "setup"
+    assert stat.S_IMODE(os.stat(tmp_path / "ws").st_mode) == 0o700
+    assert "serves 2 projects" in "".join(out)
+
+
+def test_terminal_first_refuses_a_malformed_board_address_before_anything_runs(tmp_path):
+    fake = FakeMachine()
+    out = []
+    code = connect.connect_command("board.example.test", "", machine=fake.machine(tmp_path),
+                                   out=SimpleNamespace(write=out.append, flush=lambda: None))
+    assert code == 1 and fake.ran == [] and fake.authorized == []
+    assert "Copy the whole line" in "".join(out)
+
+
+def test_a_machine_line_from_the_board_is_approved_there_and_registers_with_the_join_id(tmp_path, caplog):
+    fake = FakeMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}])
+    board = Board({"project_join_info": {"ok": True, "state": "open", "kind": "machine", "project_ref": ""},
+                   "project_join_report": {"ok": True, "state": "prompted"}})
+    out = []
+    caplog.set_level(logging.INFO)
+    code = connect.connect_command(ENDPOINT, JOIN, machine=fake.machine(tmp_path), post=board,
+                                   out=SimpleNamespace(write=out.append, flush=lambda: None))
+    assert code == 0
+    assert fake.registered == [("/cfg/old/relay.json", JOIN)]
+    assert fake.join_authorized[1]["kind"] == "machine"
+    assert [url.rsplit("/", 1)[-1] for url, _ in board.calls] == ["project_join_info", "project_join_report"]
+    assert JOIN not in "".join(out) and JOIN not in caplog.text
+
+
+# --- the machine Card's calls ------------------------------------------------------------------------------------
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    config = SimpleNamespace(host_id="mint-box", host_label="Mint Box", endpoint=ENDPOINT, bundle_id="problem-board@1-0",
+                             target_id="board", relay_id="r1", profile_scope="s")
+    monkeypatch.setattr("project_board.client.host_config.HostRelayConfig.load", staticmethod(lambda _p: config))
+    path = tmp_path / "relay.json"
+    path.write_text("{}")
+    return path
+
+
+class Coordinate:
+    def __init__(self, answers=None, error=None):
+        self.calls, self.answers, self.error = [], answers or {}, error
+
+    async def __call__(self, config, profile, action, object_ref, payload):
+        self.calls.append((profile, action, object_ref, dict(payload)))
+        if self.error:
+            raise self.error
+        return {"result": self.answers.get(action, {})}
+
+
+def test_a_call_without_the_machine_card_is_refused_with_its_code(host, caplog):
+    caplog.set_level(logging.INFO)
+    with pytest.raises(DomainError) as refused:
+        run(machine.attachments(host, coordinate=Coordinate()))
+    assert refused.value.code == "work_machine_not_connected"
+    assert "code=work_machine_not_connected" in caplog.text
+
+
+def test_register_names_this_machine_on_work_machine_self_and_keeps_the_record_owner_only(host):
+    machine.write_record(host, profile="problem-board-machine-x", host_id="mint-box")
+    coordinate = Coordinate({"machine.register": {"machine": {"host_id": "mint-box", "registered_at": "t1"},
+                                                  "projects": []}})
+    answer = run(machine.register(host, join_id=JOIN, coordinate=coordinate))
+    assert coordinate.calls == [("problem-board-machine-x", "machine.register", "work:machine:self",
+                                 {"host_id": "mint-box", "host_label": "Mint Box", "join_id": JOIN})]
+    assert answer["machine"]["host_id"] == "mint-box"
+    record = json.loads(machine.record_path(host).read_text())
+    assert record["registered_at"] == "t1" and record["profile"] == "problem-board-machine-x"
+    assert stat.S_IMODE(os.stat(machine.record_path(host)).st_mode) == 0o600
+
+
+def test_the_boards_refusal_comes_back_with_its_code_and_is_logged(host, caplog):
+    machine.write_record(host, profile="problem-board-machine-x", host_id="mint-box")
+    caplog.set_level(logging.INFO)
+    error = DomainError("work_machine_host_taken", "Another machine already has this name.", status=409)
+    with pytest.raises(DomainError) as refused:
+        run(machine.register(host, coordinate=Coordinate(error=error)))
+    assert refused.value.code == "work_machine_host_taken"
+    assert "code=work_machine_host_taken" in caplog.text
+
+
+def test_an_attach_request_returns_the_board_link_the_owner_opens(host):
+    machine.write_record(host, profile="problem-board-machine-x", host_id="mint-box")
+    coordinate = Coordinate({"machine.attach.request": {"request": {"project_ref": "work:project:a"},
+                                                        "confirm_path": "/confirm/machine-attach?r=1"}})
+    answer = run(machine.attach_request(host, "work:project:a", coordinate=coordinate))
+    assert answer["confirm_link"] == "https://board.example.test/confirm/machine-attach?r=1"
+    assert coordinate.calls[0][1:] == ("machine.attach.request", "work:machine:self", {"project_ref": "work:project:a"})
+    with pytest.raises(DomainError) as refused:
+        run(machine.attach_request(host, "project-a", coordinate=coordinate))
+    assert refused.value.code == "work_machine_project_invalid"
+
+
+def test_pb_machines_says_what_this_machine_serves(host):
+    machine.write_record(host, profile="problem-board-machine-x", host_id="mint-box")
+    out = []
+    stream = SimpleNamespace(write=out.append, flush=lambda: None)
+    coordinate = Coordinate({"machine.attachments.list": {"host_id": "mint-box", "projects": [
+        {"project_ref": "work:project:a", "attached_at": "t"}]}})
+    assert machine.machines_command(str(host), out=stream, coordinate=coordinate) == 0
+    assert "Mint Box serves 1 project:" in "".join(out) and "work:project:a" in "".join(out)
+    out.clear()
+    assert machine.machines_command(str(host), out=stream, coordinate=Coordinate({"machine.attachments.list": {}})) == 0
+    assert "serves no project yet" in "".join(out)
+
+
+def test_config_for_picks_the_only_board_and_asks_when_there_are_several():
+    one = [{"readable": True, "config": "/a.json"}]
+    assert machine.config_for(targets=lambda: one) == "/a.json"
+    with pytest.raises(DomainError) as refused:
+        machine.config_for(targets=lambda: one + [{"readable": True, "config": "/b.json"}])
+    assert refused.value.code == "work_machine_config_ambiguous"
+    with pytest.raises(DomainError) as refused:
+        machine.config_for(targets=lambda: [])
+    assert refused.value.code == "work_machine_not_connected"
+
+
+def test_the_machine_card_names_the_machine_for_the_approval_page():
+    config = SimpleNamespace(host_id="mint-box", host_label="Mint Box", bundle_id="problem-board@1-0",
+                             target_id="board", relay_id="r1")
+    metadata = machine.machine_client_metadata(config)
+    assert metadata["kdcube_machine_label"] == "Mint Box"
+    assert metadata["kdcube_authorization_profile"] == "machine"
+    assert "kdcube_project_ref" not in metadata
+    assert machine.MACHINE_SCOPE == "work:profile:machine"
+    assert machine.machine_profile_name("mint-box", "s") == machine.machine_profile_name("mint-box", "s")
+
+
+def test_the_cli_has_the_machine_commands():
+    parser = cli.build_parser()
+    args = parser.parse_args(["machine", "projects", "--attach", "work:project:a"])
+    assert (args.command, args.machine_command, args.attach) == ("machine", "projects", "work:project:a")
+    assert parser.parse_args(["machines"]).command == "machines"
+    assert parser.parse_args(["connect", ENDPOINT]).join_id == ""
+
+
+def test_the_confirm_link_prefers_the_boards_own_url_and_joins_a_query_to_the_origin():
+    assert machine.confirm_link({"confirm_path": "?machine_request=tok"}, ENDPOINT) == \
+        "https://board.example.test/?machine_request=tok"
+    assert machine.confirm_link({"confirm_url": "https://board.example.test/b/?machine_request=tok",
+                                 "confirm_path": "?machine_request=tok"}, ENDPOINT) == \
+        "https://board.example.test/b/?machine_request=tok"
+    assert machine.confirm_link({"confirm_url": "http://evil.example.test/x"}, ENDPOINT) == ""
+    assert machine.confirm_link({}, ENDPOINT) == ""
+
+
+# --- presence ------------------------------------------------------------------------------------------------------
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_presence_reads_the_attachments_about_once_a_minute_and_only_with_a_machine_card(host, caplog):
+    clock, calls = Clock(), []
+
+    async def call(config, channel, action, object_ref, payload):
+        calls.append((channel.profile, action, object_ref))
+        return {"result": {"host_id": "mint-box", "projects": [{"project_ref": "work:project:a"}]}}
+
+    presence = machine.Presence(clock=clock)
+
+    async def ticks():
+        assert presence.tick(None, host, call) is None, "no machine Card yet: nothing is read"
+        machine.write_record(host, profile="problem-board-machine-x", host_id="mint-box")
+        task = presence.tick(None, host, call)
+        await task
+        assert presence.tick(None, host, call) is None, "not due again yet"
+        clock.now += machine.PRESENCE_SECONDS
+        await presence.tick(None, host, call)
+
+    run(ticks())
+    assert calls == [("problem-board-machine-x", "machine.attachments.list", "work:machine:self")] * 2
+    assert presence.projects == ["work:project:a"]
+
+
+def test_a_failing_presence_read_is_logged_once_and_its_recovery_too(host, caplog):
+    machine.write_record(host, profile="problem-board-machine-x", host_id="mint-box")
+    clock, answers = Clock(), [DomainError("work_machine_not_registered", "no"), DomainError("work_machine_not_registered", "no"),
+                               {"result": {"projects": []}}]
+
+    async def call(*_args):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    presence = machine.Presence(clock=clock)
+    caplog.set_level(logging.INFO)
+
+    async def ticks():
+        for _ in range(3):
+            await presence.tick(None, host, call)
+            clock.now += machine.PRESENCE_SECONDS
+
+    run(ticks())
+    assert caplog.text.count("code=work_machine_not_registered step=presence") == 1
+    assert "outcome=recovered" in caplog.text
