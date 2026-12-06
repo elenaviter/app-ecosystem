@@ -523,3 +523,23 @@ def test_a_caller_with_its_own_stream_keeps_its_logging_untouched(tmp_path, monk
                                    out=SimpleNamespace(write=out.append, flush=lambda: None))
     assert code == 1 and "".join(out).strip().splitlines()[-1] == connect.DEVICE_STEP["oauth_device_expired"]
     assert not (tmp_path / "runtime").exists()
+
+
+def test_the_connect_log_is_bounded(tmp_path, monkeypatch):
+    monkeypatch.setenv("KDCUBE_CLIENT_RUNTIME_HOME", str(tmp_path / "runtime"))
+    monkeypatch.setattr(connect, "CONNECT_LOG_BYTES", 300)
+    for _ in range(4):
+        connect.connect_command(ENDPOINT, "", machine=_ExpiringMachine(targets=[
+            {"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}]).machine(tmp_path / "ws"))
+    logs = sorted(p.name for p in (tmp_path / "runtime" / "problem-board" / "logs").iterdir())
+    assert logs == ["connect.log", "connect.log.1"]
+
+
+def test_an_existing_logs_folder_is_tightened_to_the_owner(tmp_path, monkeypatch):
+    monkeypatch.setenv("KDCUBE_CLIENT_RUNTIME_HOME", str(tmp_path / "runtime"))
+    logs = tmp_path / "runtime" / "problem-board" / "logs"
+    logs.mkdir(parents=True, mode=0o755)
+    os.chmod(logs, 0o755)
+    connect.connect_command(ENDPOINT, "", machine=_ExpiringMachine(targets=[
+        {"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}]).machine(tmp_path / "ws"))
+    assert stat.S_IMODE(os.stat(logs).st_mode) == 0o700
