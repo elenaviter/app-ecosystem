@@ -1461,7 +1461,7 @@ def build_parser() -> argparse.ArgumentParser:
             "git push with your owner's GitHub key or not at all: when the key is unavailable or "
             "refused, the push fails and names the key's answer; it is never retried through this "
             "machine's deploy key. Before pushing to a repository with a PM Center package, it refuses a push "
-            "whose touched project's index is older than its changes, with the index-update to run (W1169); on a "
+            "whose touched project's index is older than its changes, with the index-update to run; on a "
             "machine without PM Center's program (the pm-center wheel, or knowledge on PATH) that check is skipped "
             "and logged, and the repository's own check stays the guard. "
             "Example: `pb worker push -- origin HEAD:refs/heads/my-branch`."
