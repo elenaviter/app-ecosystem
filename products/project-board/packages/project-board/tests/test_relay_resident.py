@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import logging
 import shutil
 import subprocess
@@ -1253,6 +1254,43 @@ def test_the_resident_warms_each_new_commit_once_in_the_background(tmp_path, rem
     assert caplog.text.count("outcome=warmed code=- step=warm") == 2
 
 
+def test_a_new_viewer_build_at_the_same_commit_is_warmed_again(tmp_path, remotes, package, monkeypatch, caplog):
+    # W1166, 6 Dec 2026: pm-center was installed in place (no relay restart, no new commit). The viewer names its
+    # snapshots by its build, so the next read found none, and the warm, keyed by the commit only, never ran again.
+    board = Board()
+    clock = [1000.0]
+    server = _server(tmp_path, board)
+    server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    warmed: list[str] = []
+
+    async def recorded(request, source, paths, **kwargs):
+        warmed.append(source.source_commit)
+        return {"isError": False, "structuredContent": {}}
+
+    monkeypatch.setattr(rr.relay_core_view, "answer_read", recorded)
+    monkeypatch.setattr(rr, "prune_pins", lambda *a, **k: None)
+    viewer = package / "project-viewer"
+
+    async def walk() -> None:
+        await server.register()
+        server.sync_soon()
+        await server._sync                                           # the first pass warms
+        clock[0] += 61
+        server.sync_soon()
+        await server._sync                                           # nothing changed: no second warm
+        (package / "package" / "release.yaml").write_text("ref: 2026.12.06.0906\n", encoding="utf-8")
+        os.utime(viewer, ns=(viewer.stat().st_atime_ns, viewer.stat().st_mtime_ns + 1_000_000_000))  # installed again
+        clock[0] += 61
+        server.sync_soon()
+        await server._sync                                           # the same commit, a new build: warmed again
+
+    asyncio.run(walk())
+    assert len(warmed) == 2 and warmed[0] == warmed[1]
+    assert caplog.text.count("outcome=warmed code=- step=warm") == 2
+    assert "build=-" not in caplog.text
+
+
 def test_a_failed_warm_is_logged_and_the_next_pass_tries_again(tmp_path, remotes, package, caplog):
     board = Board()
     server = _server(tmp_path, board)
@@ -1361,7 +1399,7 @@ def test_a_new_card_location_is_never_answered_from_the_old_one(tmp_path, remote
 
     async def walk() -> None:
         await server.register()
-        server._served, server._served_key, server._warmed = old, "another location", "a" * 40
+        server._served, server._served_key, server._warmed = old, "another location", rr.warm_key(old)
         assert server._settled(new) is new          # the card names another location: no stale answer
         server._served_key = server._location_key()
         server.warm_soon = lambda: None             # type: ignore[method-assign]
