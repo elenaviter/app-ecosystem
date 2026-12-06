@@ -587,3 +587,38 @@ def test_a_bad_answer_about_the_line_prints_its_sentence_and_logs_to_the_file_on
     assert "not understood" in err.splitlines()[-1]
     log = (tmp_path / "runtime" / "problem-board" / "logs" / connect.CONNECT_LOG).read_text()
     assert "code=work_join" in log and "step=info" in log
+
+
+
+@pytest.mark.parametrize("status", [400, 401, 403])
+def test_a_refusal_from_the_platform_is_not_read_as_a_restart(monkeypatch, status, caplog):
+    import io as _io
+    import logging
+    import urllib.error
+    import urllib.request
+
+    def refuse(_request, timeout=0):
+        raise urllib.error.HTTPError("https://board.example.test", status, "x", {}, _io.BytesIO(b'{"detail": "no"}'))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    caplog.set_level(logging.INFO)
+    with pytest.raises(DomainError) as refused:
+        run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={}, say=lambda _t: None))
+    assert refused.value.code == "work_connect_board_refused" and str(refused.value) == connect.BOARD_REFUSED
+    assert f"status={status}" in caplog.text
+
+
+def test_a_restart_is_logged_with_its_status(monkeypatch, caplog):
+    import io as _io
+    import logging
+    import urllib.error
+    import urllib.request
+
+    def refuse(_request, timeout=0):
+        raise urllib.error.HTTPError("https://board.example.test", 502, "x", {}, _io.BytesIO(b""))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    caplog.set_level(logging.INFO)
+    with pytest.raises(DomainError):
+        run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={}, say=lambda _t: None))
+    assert "code=work_connect_board_unreachable" in caplog.text and "status=502" in caplog.text

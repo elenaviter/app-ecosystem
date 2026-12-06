@@ -56,6 +56,7 @@ STDIN = "-"
 _STDIN_LIMIT = 8192
 _PASTE_PROMPT = "Paste the line from the board (it is not shown): "
 BOARD_UNREACHABLE = "The board isn't answering right now. Run the same line again in a minute."
+BOARD_REFUSED = "The board refused this line. Get a new one from the board's Add a machine."
 
 # A refusal whose own sentence does not say what to do next gets this one (reviewer notes on #1123, 5 Dec 2026).
 NEXT_STEP = {
@@ -158,7 +159,11 @@ def post_json(url: str, body: Mapping[str, Any]) -> Any:
         except ValueError:
             raise OSError(f"http {exc.code}") from None
         if isinstance(body, dict) and set(body) <= {"detail"}:
-            raise OSError(f"http {exc.code}")
+            if exc.code == 404:   # the board's routes aren't loaded yet
+                raise OSError(f"http {exc.code}")
+            # claude-e-main: a refusal is not a restart; running the line again in a minute would loop.
+            _log("refused", "work_connect_board_refused", "-", step="call", status=str(exc.code))
+            raise DomainError("work_connect_board_refused", BOARD_REFUSED, status=exc.code)
         return body
 
 
@@ -171,7 +176,9 @@ def public_call(line: Line, operation: str, payload: Mapping[str, Any], *, post:
     try:
         body = post(f"{line.public_base}/{operation}", payload)
     except (OSError, ValueError) as exc:
-        _log("failed", "work_connect_board_unreachable", line.join, step=operation, error=type(exc).__name__)
+        status = str(exc)[5:] if str(exc).startswith("http ") else ""
+        _log("failed", "work_connect_board_unreachable", line.join, step=operation, error=type(exc).__name__,
+             status=status or "-")
         raise DomainError("work_connect_board_unreachable", BOARD_UNREACHABLE, status=503) from None
     if isinstance(body, dict) and isinstance(body.get(operation), dict):
         return body[operation]
