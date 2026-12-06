@@ -1132,7 +1132,7 @@ VIEWER_PIN_KEYS = ("core", "results")
 
 def viewer_config(source: CoreSource, package_root: Path, *, reuse_only: bool = False) -> dict[str, Any]:
     config = {**dict(source.config_base), "package_root": str(package_root), "project_root": str(source.project_root)}
-    if reuse_only and source.source_pins:
+    if reuse_only and (source.source_pins or source.snapshot_root):
         # a person's read only reads what the background build prepared; it never copies or derives (W1166)
         config["snapshot_reuse_only"] = True
     if source.source_pins:
@@ -1140,6 +1140,10 @@ def viewer_config(source: CoreSource, package_root: Path, *, reuse_only: bool = 
                 if key in VIEWER_PIN_KEYS and isinstance(value, Mapping)}
         config.update(source_pins=pins, repositories=dict(source.repositories or {}),
                       snapshot_root=source.snapshot_root)
+    elif source.snapshot_root:
+        # W1165: a project folder kept on this machine is read in place; the viewer keeps the layout it derives from
+        # the folder's committed index in this folder of the resident's own, never in the person's folder
+        config["snapshot_root"] = source.snapshot_root
     return config
 
 
