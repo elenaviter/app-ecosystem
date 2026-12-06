@@ -89,8 +89,15 @@ def _host(tmp_path: Path, *, launch=None, cwd=None, runtime="codex", profile=Non
     return host_config.HostRelayConfig.load(host.path), channel, program
 
 
+ACCOUNT = "Ana@Example.com"   # typed by the person; the machine lower-cases it and compares it with its own folders
+
+
 def _runner(host, tmux, program=None, **kw):
     which = (lambda name: str(program) if program and Path(program).name == name else None)
+    folder = Path(host.field_root) / "account-home"
+    folder.mkdir(parents=True, exist_ok=True)
+    kw.setdefault("accounts", lambda kind, email: folder if email == ACCOUNT.lower() else None)
+    kw.setdefault("signed_in", lambda kind, program, home, email: True)
     return machine_agents.AgentRunner(host, tmux=machine_agents.Tmux(tmux), which=which, sleep=lambda s: None, **kw)
 
 
@@ -201,7 +208,7 @@ JOIN = "J" * 32
 def test_run_is_refused_until_a_line_is_set_on_this_machine(tmp_path):
     host, _channel, program = _host(tmp_path)
     report = _runner(host, FakeTmux(), program).handle(
-        {"request_id": "r1", "action": "run", "kind": "codex", "join_id": JOIN})
+        {"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
     assert report == {"request_id": "r1", "state": "refused", "code": "work_agent_run_line_not_set"}
 
 
@@ -225,7 +232,7 @@ def test_run_starts_the_machines_line_in_a_new_folder_with_the_join_in_a_private
     host = _with_line(host, "codex", f"{program} --full-auto")
     tmux = FakeTmux()
     report = _runner(host, tmux, program).handle(
-        {"request_id": "r1", "action": "run", "kind": "codex", "join_id": JOIN, "project_ref": "work:project:p"})
+        {"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN, "project_ref": "work:project:p"})
     assert report == {"request_id": "r1", "state": "running"}   # no name until the new agent listens
     [session] = tmux.sessions.values()
     folder = Path(session["cwd"])
@@ -236,7 +243,7 @@ def test_run_starts_the_machines_line_in_a_new_folder_with_the_join_in_a_private
     assert join_file.read_text().split() == [host.endpoint, JOIN]
     assert oct(join_file.stat().st_mode & 0o777) == "0o600"
     # A second Run gets its own folder; the first is never reused.
-    _runner(host, tmux, program).handle({"request_id": "r2", "action": "run", "kind": "codex", "join_id": JOIN})
+    _runner(host, tmux, program).handle({"request_id": "r2", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
     assert sorted(s["name"] for s in tmux.sessions.values()) == ["codex-1", "codex-2"]
 
 
@@ -245,10 +252,10 @@ def test_run_refuses_a_bad_join_or_a_line_whose_program_went_missing(tmp_path):
     host = _with_line(host, "codex", f"{program}")
     tmux = FakeTmux()
     runner = _runner(host, tmux, program)
-    assert runner.handle({"request_id": "r1", "action": "run", "kind": "codex", "join_id": "short"})["code"] == \
+    assert runner.handle({"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": "short"})["code"] == \
         "work_agent_request_invalid"
     program.unlink()
-    assert runner.handle({"request_id": "r2", "action": "run", "kind": "codex", "join_id": JOIN})["code"] == \
+    assert runner.handle({"request_id": "r2", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})["code"] == \
         "work_agent_run_runtime_missing"
     assert tmux.sessions == {} and not (tmp_path / "agents" / "codex-1").exists()
 
@@ -257,7 +264,7 @@ def test_an_agent_run_from_the_board_is_stopped_by_its_folder_once_it_has_a_name
     host, channel, program = _host(tmp_path)
     host = _with_line(host, "codex", f"{program}")
     tmux = FakeTmux()
-    _runner(host, tmux, program).handle({"request_id": "r1", "action": "run", "kind": "codex", "join_id": JOIN})
+    _runner(host, tmux, program).handle({"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
     # The new agent listened in its folder: its channel now names that folder.
     new = WorkerSessionIdentity.create("codex", "22222222-2222-4222-8222-222222222222")
     folder = tmp_path / "agents" / "codex-1"
@@ -347,3 +354,121 @@ def test_stop_leaves_a_reused_session_id_alone_when_its_name_differs(tmp_path):
         {"request_id": "r1", "action": "stop", "worker_name": channel.worker_name})
     assert report["code"] == "work_agent_not_running"
     assert "$1" in tmux.sessions and not any(c[1] in {"send-keys", "kill-session"} for c in tmux.calls)
+
+
+# ---- W1177 [5]-[7]: Run takes the account by email (claude-e-main's conditions of 6 Dec 20:46Z) ----
+
+def test_run_starts_the_agent_with_the_found_accounts_folder_and_records_it_for_resume(tmp_path):
+    host, _channel, program = _host(tmp_path)
+    host = _with_line(host, "codex", f"{program}")
+    tmux = FakeTmux()
+    seen = []
+    runner = _runner(host, tmux, program, signed_in=lambda kind, prog, home, email: seen.append((kind, prog, home, email)) or True)
+    report = runner.handle({"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
+    assert report["state"] == "running"
+    [call] = [c for c in tmux.calls if c[1] == "new-session"]
+    folder = str(Path(host.field_root) / "account-home")
+    assert call[call.index("-e") + 1] == f"CODEX_HOME={folder}"   # the found folder, never the request's string
+    assert ACCOUNT not in " ".join(call) and ACCOUNT.lower() not in " ".join(call)
+    assert seen == [("codex", str(program), Path(folder), ACCOUNT.lower())]
+    [row] = machine_agents.Record(Path(host.field_root) / "machine-agents.json").read().values()
+    assert row["account_env"] == "CODEX_HOME" and row["account_dir"] == folder
+    assert row["account"] == machine_agents.account_hash(ACCOUNT.lower()) and "@" not in row["account"]
+
+
+@pytest.mark.parametrize("email", ["", "ana", "a@b@c", "../x@y.z", "ana@ex ample.com", "an/a@x.y", "ana@x..y",
+                                   "a\\b@x.y", "ana@x.y\n", "unknown@example.com", "a" * 250 + "@x.yz"])
+def test_a_malformed_or_unknown_email_reads_the_same_and_starts_nothing(tmp_path, email):
+    host, _channel, program = _host(tmp_path)
+    host = _with_line(host, "codex", f"{program}")
+    tmux = FakeTmux()
+    asked = []
+    report = _runner(host, tmux, program, accounts=lambda kind, address: asked.append(address)).handle(
+        {"request_id": "r1", "action": "run", "kind": "codex", "account": email, "join_id": JOIN})
+    assert report == {"request_id": "r1", "state": "refused", "code": "work_agent_account_not_on_machine"}
+    assert not any(c[1] == "new-session" for c in tmux.calls)
+    assert all("/" not in a and ".." not in a for a in asked)   # a bad shape never reaches the lookup
+
+
+def test_an_account_not_signed_in_is_refused_and_starts_nothing(tmp_path):
+    host, _channel, program = _host(tmp_path)
+    host = _with_line(host, "codex", f"{program}")
+    tmux = FakeTmux()
+    report = _runner(host, tmux, program, signed_in=lambda *a: False).handle(
+        {"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
+    assert report["code"] == "work_agent_account_not_signed_in"
+    assert not any(c[1] == "new-session" for c in tmux.calls)
+
+
+def test_the_claude_account_is_a_listed_direct_child_never_a_built_path(tmp_path):
+    from project_board.client.claude_profile import profile_root
+
+    home = tmp_path / "home"
+    root = profile_root(home)
+    (root / "ana@example.com").mkdir(parents=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (root / "link@example.com").symlink_to(outside)
+    found = machine_agents.known_account_folder("claude-code", "ana@example.com", home=home)
+    assert found == Path(os.path.realpath(root / "ana@example.com"))
+    assert machine_agents.known_account_folder("claude-code", "link@example.com", home=home) is None
+    assert machine_agents.known_account_folder("claude-code", "bob@example.com", home=home) is None
+
+
+def test_codex_without_its_profile_module_has_no_account_here(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "project_board.client.codex_profile", None)   # not installed yet
+    assert machine_agents.known_account_folder("codex", "ana@example.com", home=tmp_path) is None
+
+
+def test_signed_in_reads_only_the_exit_status_of_the_runtimes_status_command(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append((argv, kw["env"].get("CLAUDE_CONFIG_DIR"), kw["timeout"]))
+        return subprocess.CompletedProcess(argv, 1, stdout="secret-ish output", stderr="")
+
+    monkeypatch.setattr(machine_agents.subprocess, "run", fake_run)
+    assert machine_agents.AgentRunner._signed_in("claude-code", "/bin/claude", tmp_path, "ana@example.com") is False
+    assert calls == [(["/bin/claude", "auth", "status"], str(tmp_path), machine_agents.SIGNED_IN_SECONDS)]
+
+
+def _claude_login(folder, email):
+    import json
+    (folder / ".claude.json").write_text(json.dumps({"oauthAccount": {
+        "accountUuid": "11111111-2222-3333-4444-555555555555", "emailAddress": email,
+        "organizationUuid": "66666666-7777-8888-9999-000000000000"}}))
+
+
+def test_status_passes_but_the_folder_is_signed_in_to_another_account_or_none(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(machine_agents.subprocess, "run",
+                        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout="", stderr=""))
+    _claude_login(tmp_path, "Ana@Example.com")
+    assert machine_agents.AgentRunner._signed_in("claude-code", "/bin/claude", tmp_path, "ana@example.com") is True
+    _claude_login(tmp_path, "bob@example.com")   # named for Ana, signed in to Bob
+    assert machine_agents.AgentRunner._signed_in("claude-code", "/bin/claude", tmp_path, "ana@example.com") is False
+    (tmp_path / ".claude.json").write_text("{}")   # no claim at all
+    assert machine_agents.AgentRunner._signed_in("claude-code", "/bin/claude", tmp_path, "ana@example.com") is False
+
+
+def test_a_mismatch_report_names_no_other_account_and_no_token(tmp_path, monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO)
+    host, _channel, program = _host(tmp_path)
+    host = _with_line(host, "claude-code", f"{program.parent / 'claude'}")
+    (program.parent / "claude").write_text("#!/bin/sh\n")
+    (program.parent / "claude").chmod(0o755)
+    folder = Path(host.field_root) / "account-home"
+    folder.mkdir(parents=True, exist_ok=True)
+    _claude_login(folder, "bob@example.com")
+    monkeypatch.setattr(machine_agents.subprocess, "run",
+                        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout="token-abc", stderr=""))
+    runner = machine_agents.AgentRunner(host, tmux=machine_agents.Tmux(FakeTmux()), which=lambda n: None,
+                                        sleep=lambda s: None, accounts=lambda kind, email: folder)
+    report = runner.handle({"request_id": "r1", "action": "run", "kind": "claude-code", "account": ACCOUNT,
+                            "join_id": JOIN})
+    assert report == {"request_id": "r1", "state": "refused", "code": "work_agent_account_not_signed_in"}
+    text = caplog.text + repr(report)
+    assert "bob@example.com" not in text and "token-abc" not in text and ACCOUNT.lower() not in text

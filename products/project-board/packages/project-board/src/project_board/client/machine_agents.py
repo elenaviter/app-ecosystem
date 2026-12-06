@@ -14,12 +14,30 @@ from its own record (claude-e-main's security conditions, 6 Dec 16:48Z):
 4. A request is checked against this machine's own state: an agent recorded here, its runtime ``claude-code`` or
    ``codex``, its folder inside an approved root, the program ``claude`` or ``codex``.
 
-The agent runs in a detached tmux session with the person's own sign-in on this machine (the Claude account folder
-the session is bound to, or Codex's login). The board sends no credential and the relay passes none.
+The agent runs in a detached tmux session with the person's own sign-in on this machine. Run names the account by
+its email (W1177 [5]-[7], the operator 6 Dec ~20:44Z: "by giving the actuall account names so to respect the claude
+config dir and and ability to run for any of the available on the machine subscription (user enter email)"), and
+claude-e-main's conditions for it (6 Dec 20:46Z) hold here:
+
+1. The email never becomes a path: it is shape-checked, then compared with the names of the account folders this
+   machine already has (Claude Code: the direct children of ~/.claude-accounts; Codex: the homes its
+   ``codex_profile`` records). The chosen folder must still be a direct child of its root and not a link out of it.
+2. ``CLAUDE_CONFIG_DIR`` or ``CODEX_HOME`` is set to the found folder's resolved path, never the request's string.
+3. Signed in is ``claude auth status`` / ``codex login status`` in that folder (bounded, exit status only), then
+   the folder's login must name that email, read only through the client's existing readers (claude_profile's
+   ``.claude.json`` account, codex_profile's ID-token claims); only the email claim is kept, and a mismatch never
+   names the account the folder is signed in to (claude-e-main, 6 Dec 20:49Z).
+4. A malformed and an unknown email read the same (``work_agent_account_not_on_machine``); nothing names the
+   machine's other accounts.
+5. Logs carry a short hash of the email, never the email.
+6. Resume uses the account recorded when the agent started (the run record, or the agent's own Claude profile).
+
+The board sends no credential and the relay passes none.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -49,6 +67,12 @@ _SESSION_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _SESSION_ID = re.compile(r"\$[0-9]{1,9}\Z")
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}\Z")
 _ENV_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# W1177 accounts: the environment variable that selects an account's sign-in folder, and how each runtime says
+# whether that folder is signed in (read by exit status only; the output is never kept).
+ACCOUNT_ENV = {"claude-code": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
+SIGNED_IN_ARGS = {"claude-code": ("auth", "status"), "codex": ("login", "status")}
+SIGNED_IN_SECONDS = 20
+_ACCOUNT_BAD = re.compile(r"[/\\\s\x00-\x1f\x7f]")
 
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
 
@@ -71,6 +95,7 @@ class AgentRequest:
     kind: str = ""
     project_ref: str = ""
     join_id: str = ""
+    account: str = ""
 
 
 def request_from(raw: Mapping[str, Any]) -> AgentRequest:
@@ -84,7 +109,7 @@ def request_from(raw: Mapping[str, Any]) -> AgentRequest:
         raise _refuse("work_agent_request_invalid", "The request's action is run, resume or stop.")
     return AgentRequest(request_id=request_id, action=action, worker_name=str(raw.get("worker_name") or ""),
                         kind=str(raw.get("kind") or ""), project_ref=str(raw.get("project_ref") or ""),
-                        join_id=str(raw.get("join_id") or ""))
+                        join_id=str(raw.get("join_id") or ""), account=str(raw.get("account") or ""))
 
 
 def program_of(argv: Sequence[str]) -> tuple[int, str]:
@@ -116,9 +141,11 @@ class Tmux:
         exact = target if target.startswith("$") else f"={target}"
         return self._run(["tmux", "has-session", "-t", exact]).returncode == 0
 
-    def start(self, name: str, cwd: str, argv: Sequence[str]) -> str:
+    def start(self, name: str, cwd: str, argv: Sequence[str], env: Mapping[str, str] | None = None) -> str:
+        # -e sets a variable in the new session only (tmux 3.0+): the account folder, nothing from the request.
+        extra = [word for key, value in (env or {}).items() for word in ("-e", f"{key}={value}")]
         result = self._run(["tmux", "new-session", "-d", "-P", "-F", "#{session_id}", "-s", name, "-c", cwd,
-                            "--", *argv])
+                            *extra, "--", *argv])
         session_id = (result.stdout or "").strip()
         if result.returncode != 0 or not _SESSION_ID.match(session_id):
             raise _refuse("work_agent_run_tmux_failed", "tmux could not start the session.")
@@ -173,12 +200,89 @@ def _session_name(recorded: str, alias: str, worker_name: str) -> str:
     return slug or "agent"
 
 
+def account_hash(email: str) -> str:
+    """What logs carry instead of an account's email (condition 5)."""
+
+    return hashlib.sha256(email.encode("utf-8")).hexdigest()[:12] if email else "-"
+
+
+def account_shape(value: Any) -> str:
+    """The email lower-cased when it is one plain address; otherwise the same refusal as an unknown one (4)."""
+
+    email = str(value or "").strip().lower()
+    if (not email or len(email) > 254 or email.count("@") != 1 or ".." in email or _ACCOUNT_BAD.search(email)
+            or email.startswith((".", "@")) or email.endswith("@")):
+        raise _refuse("work_agent_account_not_on_machine", "That account isn't set up on this machine.")
+    return email
+
+
+def _direct_child(root: Path, name: str) -> Path | None:
+    """The folder named ``name`` that ``root`` lists, when it is a real folder directly inside ``root`` (1)."""
+
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return None
+    for entry in entries:
+        if entry.name.lower() != name:
+            continue
+        if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+            return None
+        resolved = Path(os.path.realpath(entry.path))
+        return resolved if resolved.parent == Path(os.path.realpath(root)) else None
+    return None
+
+
+def known_account_folder(kind: str, email: str, *, home: str | Path | None = None) -> Path | None:
+    """The sign-in folder this machine already has for ``email``, or None. The email is compared, never joined."""
+
+    if kind == "claude-code":
+        from .claude_profile import profile_root
+
+        return _direct_child(profile_root(home), email)
+    try:
+        from . import codex_profile  # type: ignore[attr-defined]  # W1177: claude-test's per-account Codex homes
+    except ImportError:
+        return None
+    try:
+        found = codex_profile.known_home(email, home=home)
+    except DomainError:   # its own email check: the same answer as an unknown account (condition 4)
+        return None
+    if found is None:
+        return None
+    path = Path(found)
+    if path.is_symlink() or not path.is_dir():
+        return None
+    return Path(os.path.realpath(path))
+
+
+def login_names(kind: str, folder: Path, email: str) -> bool:
+    """Whether the login inside ``folder`` is ``email`` (lower-cased both sides), through the existing readers only:
+    claude_profile's ``.claude.json`` account for Claude Code, codex_profile's ID-token claims for Codex. A missing
+    claim, an unreadable file or another account is False; nothing else leaves this function."""
+
+    try:
+        if kind == "claude-code":
+            from .claude_profile import read_profile_account
+
+            return str(read_profile_account(folder).get("email") or "").strip().lower() == email
+        from . import codex_profile  # type: ignore[attr-defined]
+
+        return bool(codex_profile.signed_in(folder, email=email))
+    except (DomainError, ImportError, OSError, ValueError):
+        return False
+
+
 class AgentRunner:
     """Runs one validated request at a time. ``host`` is the loaded HostRelayConfig."""
 
     def __init__(self, host: Any, *, tmux: Tmux | None = None, which: Callable[[str], str | None] | None = None,
-                 sleep: Callable[[float], None] | None = None, clock: Callable[[], float] | None = None) -> None:
+                 sleep: Callable[[float], None] | None = None, clock: Callable[[], float] | None = None,
+                 accounts: Callable[[str, str], Path | None] | None = None,
+                 signed_in: Callable[[str, str, Path, str], bool] | None = None) -> None:
         self.host = host
+        self.accounts = accounts or known_account_folder
+        self.signed_in = signed_in or self._signed_in
         self.tmux = tmux or Tmux()
         self.which = which or shutil.which
         self.sleep = sleep or time.sleep
@@ -209,6 +313,43 @@ class AgentRunner:
             raise _refuse("work_agent_run_runtime_missing", f"{name} isn't installed on this machine.")
         return [*argv[:index], resolved, *argv[index + 1:]]
 
+    # --- accounts ---------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _signed_in(kind: str, program: str, folder: Path, email: str) -> bool:
+        """Condition 3: the runtime's own status command in that folder, bounded, exit status only; then the folder's
+        login names ``email``, through the client's existing readers (only the email claim is compared)."""
+
+        env = {**os.environ, ACCOUNT_ENV[kind]: str(folder)}
+        try:
+            result = subprocess.run([program, *SIGNED_IN_ARGS[kind]], env=env, capture_output=True, text=True,
+                                    timeout=SIGNED_IN_SECONDS, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if result.returncode != 0:
+            return False
+        return login_names(kind, folder, email)
+
+    def _account(self, kind: str, email: Any, program: str) -> tuple[dict[str, str], str]:
+        """({ENV: folder}, hash) for Run's account, or a refusal by code."""
+
+        address = account_shape(email)
+        folder = self.accounts(kind, address)
+        if folder is None:
+            raise _refuse("work_agent_account_not_on_machine", "That account isn't set up on this machine.")
+        if not self.signed_in(kind, program, folder, address):
+            raise _refuse("work_agent_account_not_signed_in",
+                          "That account isn't signed in on this machine. Sign in to it there, then try again.")
+        return {ACCOUNT_ENV[kind]: str(folder)}, account_hash(address)
+
+    def _recorded_account(self, channel: Any) -> dict[str, str]:
+        """Condition 6: the account folder recorded when Run started this agent, if it is still a folder."""
+
+        row = self._known(channel)[1]
+        name, folder = str(row.get("account_env") or ""), str(row.get("account_dir") or "")
+        if name in ACCOUNT_ENV.values() and folder and os.path.isdir(folder) and not os.path.islink(folder):
+            return {name: folder}
+        return {}
+
     # --- resume -----------------------------------------------------------------------------------------------------
     def resume(self, request: AgentRequest) -> dict[str, Any]:
         from .claude_profile import resume_profile
@@ -228,10 +369,14 @@ class AgentRunner:
             raise _refuse("work_agent_run_root_refused", "The agent's folder isn't inside a folder this machine allows.")
         argv = self._resolve_program([str(a) for a in built["argv"]], channel.runtime_kind)
         name = _session_name(str(built.get("tmux_session") or ""), channel.worker_alias, channel.worker_name)
-        return self._start(request, channel.worker_name, channel.runtime_kind, name, cwd, argv)
+        # A Claude agent's own profile is already in its resume line; an agent Run started also gets the account
+        # folder recorded then (never a fresh email from the board).
+        return self._start(request, channel.worker_name, channel.runtime_kind, name, cwd, argv,
+                           env=self._recorded_account(channel))
 
     def _start(self, request: AgentRequest, worker_name: str, runtime_kind: str, name: str, cwd: str,
-               argv: list[str], *, folder: str = "") -> dict[str, Any]:
+               argv: list[str], *, folder: str = "", env: Mapping[str, str] | None = None,
+               account: str = "") -> dict[str, Any]:
         if not self.tmux.available():
             raise _refuse("work_agent_run_tmux_missing", "tmux isn't installed on this machine.")
         known = self.record.read().get(worker_name) or {}
@@ -241,11 +386,16 @@ class AgentRunner:
                 known = self._known(channel)[1]
         if self.tmux.has_session(name) or (known.get("session_id") and self.tmux.has_session(known["session_id"])):
             raise _refuse("work_agent_already_running", "That agent is already running on this machine.")
-        session_id = self.tmux.start(name, cwd, argv)
-        self.record.put(worker_name, {"session_id": session_id, "name": name, "program": PROGRAMS[runtime_kind],
-                                      "runtime_kind": runtime_kind, "request_id": request.request_id,
-                                      "folder": folder or cwd})
-        _log("running", "", action=request.action, request=request.request_id, agent=worker_name, session=session_id)
+        session_id = self.tmux.start(name, cwd, argv, env or {})
+        row = {"session_id": session_id, "name": name, "program": PROGRAMS[runtime_kind],
+               "runtime_kind": runtime_kind, "request_id": request.request_id, "folder": folder or cwd}
+        for key, value in (env or {}).items():
+            row.update({"account_env": key, "account_dir": value})
+        if account:
+            row["account"] = account
+        self.record.put(worker_name, row)
+        _log("running", "", action=request.action, request=request.request_id, agent=worker_name, session=session_id,
+             account=account or "-")
         # A new agent has no name until it listens; the board shows it Starting until then.
         return {"state": "running", **({} if worker_name.startswith("run:") else {"worker_name": worker_name})}
 
@@ -328,6 +478,8 @@ class AgentRunner:
             raise _refuse("work_agent_run_line_not_set",
                           f"Run isn't set up for {PROGRAMS[kind]} on this machine: pb host configure --agent-line.")
         argv = self._resolve_program([str(word) for word in line], kind)   # condition 5: checked again here
+        index, _ = program_of(argv)
+        env, account = self._account(kind, request.account, argv[index])
         try:
             join_id = checked_join_id(request.join_id)
         except DomainError as exc:
@@ -342,7 +494,7 @@ class AgentRunner:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(f"{self.host.endpoint} {join_id}\n")
         return self._start(request, f"run:{folder.name}", kind, folder.name, str(folder), [*argv, RUN_PROMPT],
-                           folder=str(folder))
+                           folder=str(folder), env=env, account=account)
 
     @staticmethod
     def _new_folder(root: Path, program: str) -> Path:
