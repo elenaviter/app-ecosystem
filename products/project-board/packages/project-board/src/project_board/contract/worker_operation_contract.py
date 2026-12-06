@@ -168,7 +168,7 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
     # W1177: Run, Resume and Stop a person's agent on one of their machines. The person asks (work:coordinate, their
     # own board session only); the machine's own Card reports (work:relay, the machine profile only).
     "machine.agent.request": {
-        "description": "W1177: the machine's owner asks its relay to run a new agent in a project they belong to, or to resume or stop an agent they granted that runs on this machine; it carries no argv, path or flag.",
+        "description": "W1177: the machine's owner asks its relay to run a new agent in a project they belong to, as an account (its email) set up and signed in on that machine, or to resume or stop an agent they granted that runs on this machine; it carries no argv, path or flag.",
         "grants": ("work:coordinate",),
     },
     "machine.agent.report": {

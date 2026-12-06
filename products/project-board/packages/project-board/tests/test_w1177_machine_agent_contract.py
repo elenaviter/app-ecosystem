@@ -18,5 +18,5 @@ def test_the_person_asks_and_the_machine_reports():
 
 def test_a_request_carries_only_an_action_and_refs():
     payload = OPERATION_SHAPES["machine.agent.request"]["payload"]
-    assert set(payload) == {"host_id", "project_ref", "action", "worker_name", "kind"}
+    assert set(payload) == {"host_id", "project_ref", "action", "worker_name", "kind", "account"}
     assert set(OPERATION_SHAPES["machine.agent.report"]["payload"]) == {"request_id", "state", "code", "worker_name"}
