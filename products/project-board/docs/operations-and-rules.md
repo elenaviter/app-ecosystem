@@ -191,6 +191,7 @@ canonical Card permission rather than a second permission named after the page c
 | `worker.settings.update` | Identity rule `worker_pool_is_its_grantors` | Only the signed-in owner may change an agent's paid-credit setting; agents and other project admins cannot. |
 | `projects.list` | Membership (`project_membership`) | The caller's own projects. |
 | `projects.resolve` | Membership (`project_membership`) | Resolves an exact project address without falling back to another project. |
+| `project.register.status` | Identity rule `project_owner_is_a_person` | W1132: the person who sent project.register asks what became of that exact request (same request_id and the same title, status, goal and journal home), after the browser lost the answer. It only reads the recorded decision: it never admits a draft, starts a step or finishes an unfinished one, and answers nothing when that person made no such request. Every answer and refusal is logged with its code, request id and project ref (W1130). |
 | `project.connect_machine` | Membership (`project_membership`) | Read-only connection instructions; without a project, a signed-in person receives board-level instructions. |
 | `telegram.bot_info` | Membership (`project_membership`) | Reads the configured bot's topic settings. |
 | `project.people.list` | Membership (`project_membership`) | Project membership and Card reconciliation retain their own authority fences. |
