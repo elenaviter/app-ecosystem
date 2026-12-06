@@ -364,10 +364,13 @@ class Presence:
     machine Card does nothing. The last answer is kept for the relay; every outcome is logged with its code, and a
     repeated failure is logged once until it recovers."""
 
-    def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
+    def __init__(self, *, clock: Callable[[], float] | None = None,
+                 on_answer: Callable[[Any, str, Mapping[str, Any]], None] | None = None) -> None:
         import time
 
         self._clock = clock or time.monotonic
+        # W1177: the relay hands the answer's agent_requests to the machine's agent runner.
+        self._on_answer = on_answer
         self._last = float("-inf")
         self._task: Any = None
         self._failing = ""
@@ -408,6 +411,11 @@ class Presence:
         if self._failing:
             _log("recovered", "", step="presence", was=self._failing)
         self._failing = ""
+        if self._on_answer is not None:
+            try:
+                self._on_answer(host, profile, answer)
+            except Exception as exc:  # noqa: BLE001 - presence never stops for the runner
+                _log("failed", str(getattr(exc, "code", "") or type(exc).__name__), step="agent_requests")
 
     async def aclose(self) -> None:
         if self._task is not None and not self._task.done():

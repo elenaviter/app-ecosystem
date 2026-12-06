@@ -449,6 +449,10 @@ class HostRelayConfig:
     # W1086: whether this machine transcribes its person's recordings. The operator: "transcription capability is on
     # by default and can be off" (``pb host configure --transcribe off``).
     transcribe: bool = TRANSCRIBE_DEFAULT
+    # W1177: the line Run starts for a new agent of each runtime, set only on this machine
+    # (``pb host configure --agent-line <runtime> "<line>"``); its program is claude or codex, checked when set
+    # and again at run time. Unset, Run on this machine is refused (work_agent_run_line_not_set).
+    agent_lines: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     # Paths the sweep never removes, beyond the installed pb client.
     workspace_sweep_protected: tuple[str, ...] = ()
     # W423: where runtime-window database backups live on this host, one
@@ -626,6 +630,12 @@ class HostRelayConfig:
                 (value.get("transcription") if isinstance(value.get("transcription"), Mapping) else {})
                 .get("enabled", TRANSCRIBE_DEFAULT)
             ),
+            agent_lines={
+                str(runtime): tuple(str(word) for word in words)
+                for runtime, words in (value.get("agent_lines") if isinstance(value.get("agent_lines"), Mapping)
+                                       else {}).items()
+                if isinstance(words, (list, tuple)) and words and all(isinstance(w, str) for w in words)
+            },
             allowed_control_kinds=tuple(
                 sorted({str(item).strip() for item in kinds if str(item).strip()})
             ),
@@ -1024,6 +1034,7 @@ def update_host_config(
     message_timing_off: bool = False,
     remove_disabled_channels: bool = False,
     transcribe: bool | None = None,
+    agent_line: tuple[str, str] | None = None,
     expect: Any = None,
 ) -> HostRelayConfig:
     """Apply one explicit, non-secret host configuration revision.
@@ -1124,6 +1135,18 @@ def update_host_config(
             value["journal_workspace"]["create_missing_home"] = bool(
                 create_missing_journal_home
             )
+        if agent_line is not None:
+            # W1177: Run's line for one runtime on this machine; an empty line clears it.
+            runtime, words = agent_line_value(*agent_line)
+            lines = value.get("agent_lines") if isinstance(value.get("agent_lines"), dict) else {}
+            if words:
+                lines[runtime] = list(words)
+            else:
+                lines.pop(runtime, None)
+            if lines:
+                value["agent_lines"] = lines
+            else:
+                value.pop("agent_lines", None)
         if transcribe is not None:
             # W1086: the machine's transcription switch; the relay reads it on its next connect and notice.
             section = value.get("transcription") if isinstance(value.get("transcription"), dict) else {}
@@ -1263,6 +1286,30 @@ def _default_host_config_path() -> Path:
 # `claude-app@host1` is its own folder name); anything else uses the
 # agent's stable name.
 _SAFE_FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,63}")
+
+
+def agent_line_value(runtime: str, line: str) -> tuple[str, tuple[str, ...]]:
+    """W1177: (runtime, argv) of Run's line for one runtime, its program checked against the allow list; an empty
+    line clears it."""
+
+    import shlex
+
+    from .machine_agents import PROGRAMS, program_of
+
+    kind = str(runtime or "").strip().lower()
+    if kind not in PROGRAMS:
+        raise DomainError("work_agent_run_program_refused", "The runtime is claude-code or codex.", status=400)
+    try:
+        words = tuple(shlex.split(str(line or "")))
+    except ValueError as exc:
+        raise DomainError("work_agent_line_invalid", "The line could not be read.", status=400) from exc
+    if words and program_of(words)[1] != PROGRAMS[kind]:
+        raise DomainError("work_agent_run_program_refused",
+                          f"The line must start {PROGRAMS[kind]} (after an optional env and its NAME=value words).",
+                          status=400)
+    if any(c in word for word in words for c in ("\x00", "\n", "\r")):
+        raise DomainError("work_agent_line_invalid", "The line has unsupported characters.", status=400)
+    return kind, words
 
 
 def is_inside(path: str | Path, root: str | Path) -> bool:
