@@ -77,6 +77,18 @@ class ParserTest(unittest.TestCase):
         self.assertFalse(checks.window_process_running("kdcube info --workdir /w\n"))
 
 
+class DockerDiskTest(unittest.TestCase):
+    def test_df_inside_chat_proc_reads_free_gb(self):
+        """The reading of 2026-12-06 16:31Z: 6.4 GB free of 59 GB."""
+        text = ("Filesystem     1024-blocks     Used Available Capacity Mounted on\n"
+                "overlay           61202244 52233920   6234212      89% /\n")
+        self.assertAlmostEqual(checks.parse_df_free_gb(text), 6.38, places=2)
+
+    def test_unreadable_df_is_unknown(self):
+        for text in ("", "Filesystem 1024-blocks Used Available Capacity Mounted on\n", "overlay x y z\n" * 2):
+            self.assertIsNone(checks.parse_df_free_gb(text))
+
+
 class GatherTest(unittest.TestCase):
     def test_gather_degrades_to_failed_checks_without_raising(self):
         """No docker, no pb, no openssl on PATH: every check fails closed, nothing raises."""
