@@ -23,6 +23,7 @@ read. From a terminal the paste is not shown.
 from __future__ import annotations
 
 import asyncio
+import platform
 import getpass
 import json
 import logging
@@ -245,6 +246,9 @@ class Machine:
     workspaces: str = WORKSPACES
     # W1174: (config, join_id) -> the board's machine.register answer, with this machine's Card.
     register: Callable[[str, str], Awaitable[Mapping[str, Any]]] = None  # type: ignore[assignment]
+    # W1174 walk: (usable, detail) of this machine's password store, read before anything is printed or installed.
+    password_store: Callable[[], tuple[bool, str]] = lambda: (True, "")
+    system: Callable[[], str] = lambda: ""
     # W1174: (config) -> this machine's Card, the device link and code printed here (terminal first).
     authorize_machine: Callable[[str], Awaitable[Mapping[str, Any]]] = None  # type: ignore[assignment]
 
@@ -515,7 +519,40 @@ def local_machine() -> Machine:
     return Machine(pb=run_pb, targets=configured_targets, channel_profile=channel_profile,
                    authorize=authorize_with_join, complete=complete, session=resolve_agent_session,
                    hostname=hostname, resident_profile=resident_profile, release_version=release_version,
-                   register=register, authorize_machine=authorize_machine)
+                   register=register, authorize_machine=authorize_machine,
+                   password_store=_local_password_store, system=platform.system)
+
+
+def _local_password_store() -> tuple[bool, str]:
+    from .prerequisites import _keyring_state  # noqa: PLC0415 - the same bounded probe pb status uses
+
+    return _keyring_state()
+
+
+STORE_LOCKED = ("This machine's password store is locked, so Project Board can't keep this machine's approval safely "
+                "yet. Unlock it (log in on the machine's own screen, or unlock Login in Passwords and Keys), then paste "
+                "the line again. On a machine you reach over ssh, pb status shows how to unlock it there.")
+STORE_MISSING = ("This machine has no password store, which Project Board needs to keep this machine's approval safely. "
+                 "Install one (for example gnome-keyring, or turn on KeePassXC's Secret Service), log out and in "
+                 "again, then paste the line again.")
+STORE_MAC = "The login keychain is locked. Unlock it (sign in to this account on the Mac), then paste the line again."
+
+
+def _password_store_ready(machine: Machine) -> None:
+    """W1174 walk: the approval link is shown only when this machine can keep the Card it brings."""
+
+    usable, detail = machine.password_store()
+    if usable:
+        return
+    text = str(detail or "")
+    if machine.system() == "Darwin":
+        code, sentence = "work_connect_password_store_locked", STORE_MAC
+    elif "locked" in text or "does not answer" in text or "no default store" in text:
+        code, sentence = "work_connect_password_store_locked", STORE_LOCKED
+    else:
+        code, sentence = "work_connect_password_store_missing", STORE_MISSING
+    _log("refused", code, "-", step="password_store")
+    raise DomainError(code, sentence, status=409)
 
 
 def connect_command(endpoint: str, join_id: str = "", *, machine: Machine | None = None, out: Any = None,
@@ -541,6 +578,7 @@ def connect_command(endpoint: str, join_id: str = "", *, machine: Machine | None
             except EOFError:
                 endpoint, join_id = line_from_text("")
         place = machine or local_machine()
+        _password_store_ready(place)
         if not str(join_id or "").strip():
             # W1174, terminal first: the board's address alone connects this machine to the board.
             asyncio.run(connect_machine(endpoint, machine=place, say=say))
