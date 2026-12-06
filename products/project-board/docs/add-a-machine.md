@@ -340,13 +340,13 @@ reach the agent, which suits a tab you leave open or a screen you share.
 ## Put the machine itself on the board
 
 A machine can also join the board on its own, with no project and no agent,
-so that you can choose on the board which projects it serves (Resources).
+so that you can choose on the board which projects it serves (the Resources pool).
 
 - **From the machine:** run `pb connect` with the board's address only. It
   shows a link and a code; open the link on your own device and approve. The
   machine then holds its own Card, which can only register the machine and
   serve the projects you attach it to.
-- **From the board:** Resources, Add a machine gives a line to paste on the
+- **From the board:** in the Resources pool, Add a machine gives a line to paste on the
   machine. Approve it on the board when it asks.
 - **What it serves:** `pb machines` on the machine lists its projects.
   `pb machine projects --attach <project>` asks to serve one more; it prints a

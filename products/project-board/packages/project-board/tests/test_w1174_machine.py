@@ -114,7 +114,7 @@ def test_connect_with_only_the_board_address_joins_this_machine_terminal_first(t
     assert fake.authorized == ["/cfg/old/relay.json"]
     assert fake.registered == [("/cfg/old/relay.json", "")]
     text = "".join(out)
-    assert "open the link below and enter the code" in text and "choose its projects in Resources" in text
+    assert "open the link below and enter the code" in text and "choose its projects in the Resources pool" in text
 
 
 def test_terminal_first_on_a_new_machine_sets_it_up_and_names_what_it_serves(tmp_path):
