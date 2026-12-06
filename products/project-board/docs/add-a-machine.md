@@ -345,7 +345,10 @@ so that you can choose on the board which projects it serves (the Resources pool
 - **From the machine:** run `pb connect` with the board's address only. It
   shows a link and a code; open the link on your own device and approve. The
   machine then holds its own Card, which can only register the machine and
-  serve the projects you attach it to.
+  serve the projects you attach it to. If the link expires before you open it,
+  run the same line again for a new one. The terminal shows only these
+  sentences; the details of each step are kept in
+  `~/.kdcube/client-runtime/problem-board/logs/connect.log` on the machine.
 - **From the board:** in the Resources pool, Add a machine gives a line to paste on the
   machine. Approve it on the board when it asks.
 - **What it serves:** `pb machines` on the machine lists its projects.

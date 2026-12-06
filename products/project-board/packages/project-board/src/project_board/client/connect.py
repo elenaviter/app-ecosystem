@@ -23,6 +23,7 @@ read. From a terminal the paste is not shown.
 from __future__ import annotations
 
 import asyncio
+import os
 import platform
 import getpass
 import json
@@ -60,6 +61,13 @@ NEXT_STEP = {
     "work_join_not_prompted": "This machine is already connected; add it from Team on the board.",
     "work_join_report_failed": "Copy the line from the board again and paste it.",
 }
+# W1174 walk: the device approval's own outcomes, said as what the person does (the code stays in the log).
+DEVICE_STEP = {
+    "oauth_device_expired": "The approval link expired before it was used. Run the same line again for a new link.",
+    "oauth_device_access_denied": "The approval was declined. Nothing changed on this machine; run the line again if "
+                                  "that was a mistake.",
+}
+CONNECT_LOG = "connect.log"
 
 # (url, json body) -> the decoded JSON answer; raises OSError when the board cannot be reached.
 PostJson = Callable[[str, Mapping[str, Any]], Any]
@@ -605,6 +613,45 @@ def connect_command(endpoint: str, join_id: str = "", *, machine: Machine | None
         stream.write(text + "\n")
         stream.flush()
 
+    # The person's own terminal (no `out` given): log lines go to a file, the sentences stay on the line.
+    root, level = logging.getLogger(), logging.getLogger().level
+    handler = _log_to_file() if out is None else None
+    try:
+        return _connect_command(endpoint, join_id, machine=machine, say=say, post=post, stdin=stdin)
+    finally:
+        if handler is not None:
+            root.removeHandler(handler)
+            handler.close()
+            root.setLevel(level)
+
+
+def _log_to_file() -> logging.Handler:
+    """W1174 walk: every outcome is logged, and only the sentences reach the person's terminal.
+
+    Log lines (codes, the device poll's "not approved yet" answers) go to an owner-only file under the client's own
+    folder. With no file, they go nowhere visible rather than onto the person's line."""
+
+    from .host_config import client_runtime_root
+
+    root = logging.getLogger()
+    try:
+        folder = client_runtime_root() / "problem-board" / "logs"
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = folder / CONNECT_LOG
+        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        os.close(descriptor)
+        handler: logging.Handler = logging.FileHandler(path, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    except OSError:
+        handler = logging.NullHandler()
+    root.addHandler(handler)
+    if root.level == logging.NOTSET or root.level > logging.INFO:
+        root.setLevel(logging.INFO)
+    return handler
+
+
+def _connect_command(endpoint: str, join_id: str, *, machine: Machine | None, say: Callable[[str], None],
+                     post: PostJson, stdin: Any) -> int:
     try:
         if str(endpoint or "").strip() == STDIN:
             if str(join_id or "").strip():
@@ -625,7 +672,7 @@ def connect_command(endpoint: str, join_id: str = "", *, machine: Machine | None
                  "machine": machine_step(place, post=post)}
         asyncio.run(connect(line, steps=steps, say=say, post=post))
     except DomainError as exc:
-        say(str(exc))
+        say(DEVICE_STEP.get(exc.code, str(exc)))
         return 1
     except KeyboardInterrupt:
         say("Stopped. Nothing was joined; copy a new line from the board to try again.")

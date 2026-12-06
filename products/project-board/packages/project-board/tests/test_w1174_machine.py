@@ -483,3 +483,43 @@ def test_presence_reads_the_boards_real_envelope(host):
 
     run(tick())
     assert presence.projects == ["work:project:a"]
+
+
+# W1174 walk (dev-main, source 13759b2a): a lapsed approval is said as what to do, and log lines stay off the terminal.
+class _ExpiringMachine(FakeMachine):
+    async def authorize_machine(self, config):
+        # What the Hub's device poll logs while it waits, then the lapse the person sees.
+        logging.getLogger("connection_hub.caller.authorization").warning(
+            "Connection Hub OAuth request status=400 outcome=oauth_token_request_failed")
+        logging.getLogger("project_board.machine").warning(
+            "Problem Board machine outcome=failed code=oauth_device_expired step=card")
+        raise DomainError("oauth_device_expired", "The device authorization request expired before approval.")
+
+
+def test_a_lapsed_approval_says_run_the_line_again_and_the_log_lines_go_to_a_file(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("KDCUBE_CLIENT_RUNTIME_HOME", str(tmp_path / "runtime"))
+    fake = _ExpiringMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}])
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    code = connect.connect_command(ENDPOINT, "", machine=fake.machine(tmp_path / "ws"))
+    terminal = capsys.readouterr().err
+    assert code == 1
+    assert connect.DEVICE_STEP["oauth_device_expired"] in terminal
+    assert "oauth_device_expired" not in terminal and "Problem Board machine" not in terminal
+    assert "Connection Hub OAuth request" not in terminal
+    log = tmp_path / "runtime" / "problem-board" / "logs" / connect.CONNECT_LOG
+    text = log.read_text()
+    assert "code=oauth_device_expired" in text and "outcome=oauth_token_request_failed" in text
+    assert stat.S_IMODE(os.stat(log).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(log.parent).st_mode) == 0o700
+    assert root.handlers == handlers and root.level == level, "the run leaves logging as it found it"
+
+
+def test_a_caller_with_its_own_stream_keeps_its_logging_untouched(tmp_path, monkeypatch):
+    monkeypatch.setenv("KDCUBE_CLIENT_RUNTIME_HOME", str(tmp_path / "runtime"))
+    fake = _ExpiringMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}])
+    out = []
+    code = connect.connect_command(ENDPOINT, "", machine=fake.machine(tmp_path / "ws"),
+                                   out=SimpleNamespace(write=out.append, flush=lambda: None))
+    assert code == 1 and "".join(out).strip().splitlines()[-1] == connect.DEVICE_STEP["oauth_device_expired"]
+    assert not (tmp_path / "runtime").exists()
