@@ -131,6 +131,14 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "description": "W1174: a signed-in person gets a single-use, 30-minute join id and the copy line pb connect '<board>' '<join id>' for one of their own machines, with no project.",
         "grants": ("work:coordinate",),
     },
+    "machine.join.get": {
+        "description": "W1174: the person's own machine joins as they stand; a pure read.",
+        "grants": ("work:observe",),
+    },
+    "project.resources.list": {
+        "description": "W1174: a member sees every machine attached to this project with its owner and On or Off, and their own machines with whether each is attached.",
+        "grants": ("work:observe",),
+    },
     "machine.register": {
         "description": "W1174: the machine Card registers or updates its machine (owner = the Card's user, the Card, the host id), closing the join when one is named.",
         "grants": ("work:relay", "work:profile:machine"),
@@ -824,8 +832,10 @@ READ_OPERATIONS = frozenset(
         "project.plan.embedding_status",
         "project.plan.history",
         "machine.attachments.list",
+        "machine.join.get",
         "machine.list",
         "project.performance",
+        "project.resources.list",
         "project.plan.index",
         "project.plan.item",
         "project.plan.resolve",
@@ -855,6 +865,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.import.cancel",
         "project.import.get",
         "project.cards.manage",
+        "project.resources.list",
         "project.resource.attach",
         "project.resource.detach",
         "project.set_journal_home",
@@ -949,6 +960,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
     ),
     "work.machine": (
         "machine.join.create",
+        "machine.join.get",
         "machine.register",
         "machine.attachments.list",
         "machine.attach.request",

@@ -14,8 +14,9 @@ def test_a_machine_is_its_own_object_kind():
     assert refs.KINDS["machine"] == "work.machine"
     assert set(PROBLEM_BOARD_OPERATIONS_BY_KIND["work.machine"]) == {*MACHINE_CARD, "machine.join.create",
                                                                      "machine.attach.confirm", "machine.list",
-                                                                     "machine.remove"}
-    assert {"project.resource.attach", "project.resource.detach"} <= set(PROBLEM_BOARD_OPERATIONS_BY_KIND["work.project"])
+                                                                     "machine.remove", "machine.join.get"}
+    assert {"project.resource.attach", "project.resource.detach", "project.resources.list"} <= set(
+        PROBLEM_BOARD_OPERATIONS_BY_KIND["work.project"])
 
 
 def test_the_machine_cards_operations_need_the_machine_profile_not_only_relay():
@@ -29,4 +30,5 @@ def test_a_persons_machine_and_resource_writes_are_coordinate_not_the_read_grant
         assert required_grants_for_operation(operation) == {"work:coordinate"}, operation
         assert operation not in READ_OPERATIONS
     assert required_grants_for_operation("machine.list") == {"work:observe"}
-    assert {"machine.list", "machine.attachments.list"} <= READ_OPERATIONS
+    assert {"machine.list", "machine.attachments.list", "machine.join.get", "project.resources.list"} <= READ_OPERATIONS
+    assert required_grants_for_operation("project.resources.list") == {"work:observe"}
