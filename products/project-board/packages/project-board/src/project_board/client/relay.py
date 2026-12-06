@@ -7143,7 +7143,8 @@ class ProblemBoardRelaySupervisor:
         # W1082 v3: the machine's residents (one per served project), each on its own resident Card, independent of
         # every worker channel and turn (relay_resident).
         self._residents = relay_resident.ResidentRunner(connector=self.connector, direct=self._resident_direct_call,
-                                                       direct_session=self._resident_direct_session)
+                                                       direct_session=self._resident_direct_session,
+                                                       on_card_ended=self._resident_card_ended)
         # W1083: each channel's card links (one task per link) and the channels already swept after a start.
         self._card_links: dict[str, card_link.CardLinks] = {}
         self._card_links_swept: set[str] = set()
@@ -8984,6 +8985,29 @@ class ProblemBoardRelaySupervisor:
         logger.info("Problem Board resident link link=%s project=%s action=%s state=%s", link.link_id,
                     link.project_ref, link.action, state)
         return True, f"resident link {link.action}: {state}", ""
+
+    async def _resident_card_ended(self, host: HostRelayConfig, resident: Any) -> None:
+        """W1165: a resident whose Card Connection Hub revoked (its project was deleted, or its person revoked it):
+        leave residents.json and drop the local Card profile, so nothing here retries it."""
+
+        from connection_hub.caller.paths import StatePaths
+        from connection_hub.caller.services import build_caller_services
+
+        from . import relay_resident
+
+        loop = asyncio.get_running_loop()
+        removed = await loop.run_in_executor(
+            None, lambda: relay_resident.remove_resident(self.config_path, project_ref=resident.project_ref))
+        paths = (StatePaths(host.connection_hub_state_root) if host.connection_hub_state_root is not None
+                 else StatePaths.default())
+        services = build_caller_services(paths=paths)
+        profile = relay_resident.resident_profile_name(host.host_id, host.profile_scope, resident.project_ref)
+        disconnected = False
+        if services.profiles.get(profile) is not None:
+            await services.profile_service.disconnect(profile)
+            disconnected = True
+        logger.warning("Problem Board resident forgotten project=%s served=%s card_disconnected=%s "
+                       "code=work_resident_card_revoked", resident.project_ref, removed, disconnected)
 
     async def _release_resident(self, host: HostRelayConfig, link: Any, report: Any) -> None:
         """Stop serving ``link.project_ref`` here: leave residents.json (the relay stops serving it on its next
