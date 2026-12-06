@@ -1029,6 +1029,62 @@ def test_runner_stops_a_resident_removed_from_the_file(tmp_path):
 
 
 
+@pytest.mark.parametrize("where", ["connect", "register"])
+def test_a_revoked_resident_card_stops_serving_and_is_forgotten_once(tmp_path, caplog, where):
+    # W1165 (claude-e-main's condition 3): deleting a project revokes its resident Card; the relay stops serving the
+    # project and forgets its resident once, logged, with no retry loop (it used to retry every 30 s forever).
+    config = tmp_path / "relay.json"
+    config.write_text("{}", encoding="utf-8")
+    rr.set_resident(config, project_ref=PROJECT_REF, profile="p")
+    revoked = DomainError("delegated_card_revoked", "The Card is revoked.", status=401)
+    hooks, ended, slept = [], [], []
+
+    class Client:
+        github_key = None
+
+        def set_event_hook(self, key, hook):
+            hooks.append(key)
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        if where == "connect":
+            raise RuntimeError("connect failed") from revoked
+        yield Client()
+
+    async def direct(host, channel, action, project_ref, payload):
+        raise revoked
+
+    async def on_card_ended(host, resident):
+        ended.append(resident.project_ref)
+        rr.remove_resident(config, project_ref=resident.project_ref)
+
+    async def sleep(delay):
+        slept.append(delay)
+
+    async def scenario():
+        runner = rr.ResidentRunner(connector=connector, direct=direct, sleep=sleep, on_card_ended=on_card_ended)
+        host = SimpleNamespace(host_id=HOST, allowed_roots=())
+        runner.reconcile(host, config, tmp_path / "state")
+        [task] = runner._tasks.values()
+        await asyncio.wait_for(task, 2)
+        assert ended == [PROJECT_REF] and slept == []
+        assert rr.load_residents(config) == ()
+        assert PROJECT_REF not in runner.servers
+        # Even if the file still named it, this relay never starts it again.
+        rr.set_resident(config, project_ref=PROJECT_REF, profile="p")
+        runner.reconcile(host, config, tmp_path / "state")
+        assert runner._tasks == {} and ended == [PROJECT_REF]
+        await runner.aclose()
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(scenario())
+    assert "outcome=forgotten code=work_resident_card_revoked" in caplog.text
+    assert "reason=delegated_card_revoked forgotten=True" in caplog.text
+    if where == "register":
+        assert "outcome=stopped code=work_resident_card_revoked step=register" in caplog.text
+    assert "step=connect" not in caplog.text
+
+
 def test_an_oversized_repository_is_refused_before_anything_is_fetched(tmp_path, monkeypatch):
     fetched = []
 

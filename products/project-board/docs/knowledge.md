@@ -140,6 +140,17 @@ new Card under a staging profile first and revokes the old one only after
 that; a refused approval keeps the old Card, and a refused revoke keeps both
 (`work_resident_replacement_staged_old_card_kept`) for the admin to decide.
 
+**Deleting a project revokes its resident Cards (W1165).** The board names
+each machine's resident Card when the deletion starts, and revokes it with the
+project, after the project's own Cards. You don't revoke it by hand. A Card
+that another project's link also names is kept, and the delete receipt names
+its machine so you can revoke it in Connection Hub. If a revoke fails, the
+project is still deleted; the receipt names each machine that may still have
+access, and **Delete again** finishes it. A relay whose resident Card is
+revoked stops serving that project and forgets it once
+(`work_resident_card_revoked` in its log); it doesn't retry. `forget` above
+only stops serving and leaves the Card, so revoke that one in Connection Hub.
+
 **Started from the board (W1082).** A project admin doesn't need the
 command. The board sends the request to the keeper host as a card link with
 `kind: "resident"` and the host's id. It is addressed to an agent of the

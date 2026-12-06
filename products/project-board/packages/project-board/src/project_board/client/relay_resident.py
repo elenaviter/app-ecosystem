@@ -113,6 +113,35 @@ class ResidentConfig:
     profile: str
 
 
+# W1165: a resident Card that Connection Hub revoked or no longer knows (the project was deleted, or its person
+# revoked it): no retry can succeed. The resident stops once, and the relay forgets it instead of retrying every 30 s.
+RESIDENT_CARD_ENDED_CODES = frozenset({"delegated_card_revoked", "delegated_card_not_found",
+                                       "delegated_card_refresh_refused"})
+RESIDENT_CARD_ENDED_LOG_CODE = "work_resident_card_revoked"
+
+
+def resident_card_ended(error: BaseException) -> str:
+    """The revoked-Card code ``error`` carries, or anything it wraps; "" for every other failure."""
+
+    seen: list[BaseException] = []
+    current: BaseException | None = error
+    while current is not None and current not in seen and len(seen) < 8:
+        seen.append(current)
+        code = str(getattr(current, "code", "") or "")
+        if code in RESIDENT_CARD_ENDED_CODES:
+            return code
+        current = current.__cause__ or current.__context__
+    return ""
+
+
+class ResidentCardEnded(Exception):
+    """The resident's Card is revoked: the resident stops, and is not retried."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
 def residents_path(config_path: str | Path) -> Path:
     return Path(config_path).expanduser().resolve().parent / RESIDENTS_FILENAME
 
@@ -870,6 +899,13 @@ class ResidentServer:
                                self.relay_label, int(RETRY_SECONDS))
                 delay = RETRY_SECONDS
             except DomainError as exc:
+                ended = resident_card_ended(exc)
+                if ended:
+                    LOGGER.warning("Problem Board resident outcome=stopped code=%s step=register project=%s relay=%s "
+                                   "reason=%s", RESIDENT_CARD_ENDED_LOG_CODE, self.project_ref, self.relay_label, ended)
+                    if self._sync is not None:
+                        self._sync.cancel()
+                    raise ResidentCardEnded(ended) from exc
                 self.mismatches = self.mismatches + 1 if exc.code == MISMATCH_CODE else 0
                 delay = RETRY_SECONDS
                 if exc.code != STANDBY_CODE:
@@ -890,6 +926,13 @@ class ResidentServer:
                                        "relay=%s mismatches=%d retry_s=%d", MISMATCH_CODE, self.project_ref,
                                        self.relay_label, self.mismatches, int(MISMATCH_BACKOFF_SECONDS))
             except Exception as exc:  # noqa: BLE001 - a transport failure keeps the loop, logged by type only
+                ended = resident_card_ended(exc)
+                if ended:
+                    LOGGER.warning("Problem Board resident outcome=stopped code=%s step=register project=%s relay=%s "
+                                   "reason=%s", RESIDENT_CARD_ENDED_LOG_CODE, self.project_ref, self.relay_label, ended)
+                    if self._sync is not None:
+                        self._sync.cancel()
+                    raise ResidentCardEnded(ended) from exc
                 self.mismatches = 0
                 self.last_code = self._failing = "work_resident_register_unavailable"
                 LOGGER.warning("Problem Board resident outcome=failed code=work_resident_register_unavailable "
@@ -1774,12 +1817,17 @@ class ResidentRunner:
 
     def __init__(self, *, connector: Any, direct: Callable[..., Awaitable[Any]],
                  direct_session: Callable[[Any, Any], Any] | None = None,
-                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+                 on_card_ended: Callable[[Any, "ResidentConfig"], Awaitable[None]] | None = None) -> None:
         self._connector = connector
         self._direct = direct
         self._direct_session = direct_session
         self._sleep = sleep
+        # W1165: what the relay does once a resident's Card is revoked (leave residents.json, drop the local Card).
+        self._on_card_ended = on_card_ended
         self._tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
+        # The residents whose Card ended: never started again by this relay, even if forgetting them failed.
+        self._ended: set[tuple[str, str]] = set()
         self.servers: dict[str, ResidentServer] = {}
 
     def wake(self, project_ref: str) -> bool:
@@ -1802,8 +1850,25 @@ class ResidentRunner:
                     task.cancel()
                 self._tasks.pop(key, None)
         for key, resident in wanted.items():
-            if key not in self._tasks:
+            if key not in self._tasks and key not in self._ended:
                 self._tasks[key] = asyncio.ensure_future(self._run_one(host, resident, state_root))
+
+    async def _card_ended(self, host: Any, resident: "ResidentConfig", code: str, relay: str) -> None:
+        """W1165: stop serving ``resident`` for good, once: forget it here, logged, never retried."""
+
+        self._ended.add((resident.project_ref, resident.profile))
+        self.servers.pop(resident.project_ref, None)
+        forgotten = False
+        if self._on_card_ended is not None:
+            try:
+                await self._on_card_ended(host, resident)
+                forgotten = True
+            except Exception as exc:  # noqa: BLE001 - logged by code; the resident still stops
+                LOGGER.warning("Problem Board resident outcome=failed code=work_resident_forget_failed step=forget "
+                               "project=%s relay=%s error=%s", resident.project_ref, relay,
+                               getattr(exc, "code", "") or type(exc).__name__)
+        LOGGER.warning("Problem Board resident outcome=forgotten code=%s step=forget project=%s relay=%s reason=%s "
+                       "forgotten=%s", RESIDENT_CARD_ENDED_LOG_CODE, resident.project_ref, relay, code, forgotten)
 
     async def _run_one(self, host: Any, resident: ResidentConfig, state_root: Path) -> None:
         channel = resident_channel(str(host.host_id), resident)
@@ -1863,6 +1928,14 @@ class ResidentRunner:
                     await kept.aclose()
                 raise
             except Exception as exc:  # noqa: BLE001 - the Card session failed: logged by code, retried
+                ended = exc.code if isinstance(exc, ResidentCardEnded) else resident_card_ended(exc)
+                if ended:
+                    if server is not None:
+                        await server.close()
+                    if kept is not None:
+                        await kept.aclose()
+                    await self._card_ended(host, resident, ended, channel.worker_name)
+                    return
                 LOGGER.warning("Problem Board resident outcome=failed code=%s step=connect project=%s relay=%s",
                                getattr(exc, "code", "") or type(exc).__name__, resident.project_ref,
                                channel.worker_name)
@@ -1883,7 +1956,8 @@ class ResidentRunner:
 
 
 __all__ = [
-    "ResidentChannel", "ResidentRunner", "resident_channel",
+    "RESIDENT_CARD_ENDED_CODES", "ResidentCardEnded", "ResidentChannel", "ResidentRunner", "resident_card_ended",
+    "resident_channel",
     "INPUT_HOOK_PREFIX", "REGISTER_ACTION", "RESIDENT_SCOPE", "ResidentClones", "ResidentConfig", "ResidentInput",
     "ResidentLease", "ResidentServer", "results_home", "load_residents", "parse_input", "prune_pins", "remove_resident",
     "resident_client_metadata", "resident_client_name", "resident_profile_name", "residents_path", "set_resident",
