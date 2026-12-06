@@ -1058,8 +1058,9 @@ def _config_from_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
         "allow_unclassified": bool(viewer.get("allow_unclassified", False)),
         "prepare_pages": True,
     }
-    if isinstance(viewer.get("tests_visible"), bool):
-        config["tests_visible"] = viewer["tests_visible"]
+    # The settings schema's default is true: a project that doesn't name it shows its tests. Left unset, the viewer
+    # hid every test (W1166: Quickstart's scenarios read 0 in PM Center).
+    config["tests_visible"] = viewer["tests_visible"] if isinstance(viewer.get("tests_visible"), bool) else True
     sources = viewer.get("sources")
     if isinstance(sources, list):
         config["sources"] = [dict(row) for row in sources if isinstance(row, Mapping)]
