@@ -6758,6 +6758,20 @@ def _push_command(args: Any) -> int:
     if refused:
         card_code = refused.rsplit("(", 1)[-1].rstrip(")") if refused.endswith(")") else ""
         return refuse("work_push_card_refused", refused, remote=target, card_code=card_code)
+    # W1169: a push that would fail the repository's PM Center index check never reaches GitHub (every such failure
+    # mailed the operator). No bypass: regenerating the index is the fix.
+    from .push_index_check import stale_projects
+
+    stale = stale_projects(push_args, target, git_out)
+    if stale:
+        first_stale = stale[0]
+        others = f" (and {len(stale) - 1} more)" if len(stale) > 1 else ""
+        return refuse(
+            "work_push_index_stale",
+            f"{first_stale['project']}'s PM Center index is older than its changes{others}: run "
+            f"`{first_stale['fix']}`, commit the index, then push again",
+            remote=target, project=first_stale["project"],
+        )
     first = subprocess.call(["git", "push", *push_args])
     if first == 0:
         log.info("pb push done %s remote=%s", who, target)
