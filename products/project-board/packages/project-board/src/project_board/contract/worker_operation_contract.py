@@ -122,6 +122,45 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
     # W1147: a project admin connects a machine, with a new agent or with none, by one copied line; the machine
     # reports its device prompt with no Card, the person approves it on the board, and the Card that approval made
     # answers the join.
+    # W1174: the Resources pool. A machine joins the board on its own Card (profile machine, scope
+    # work:profile:machine) and is attached to projects by its owner. The machine Card's calls need work:relay;
+    # a person's calls need work:observe, and ownership or live membership decide in the board's handlers.
+    "machine.join.create": {
+        "description": "W1174: a signed-in person gets a single-use, 30-minute join id and the copy line pb connect '<board>' '<join id>' for one of their own machines, with no project.",
+        "grants": ("work:observe",),
+    },
+    "machine.register": {
+        "description": "W1174: the machine Card registers or updates its machine (owner = the Card's user, the Card, the host id), closing the join when one is named.",
+        "grants": ("work:relay",),
+    },
+    "machine.attachments.list": {
+        "description": "W1174: the projects this machine is attached to, for its relay, which serves PM Center for each.",
+        "grants": ("work:relay",),
+    },
+    "machine.attach.request": {
+        "description": "W1174: the machine Card asks to be attached to a project; only the owner can confirm it on the board, and it never attaches by itself.",
+        "grants": ("work:relay",),
+    },
+    "machine.attach.confirm": {
+        "description": "W1174: the machine's owner confirms a pending attach request by its token.",
+        "grants": ("work:observe",),
+    },
+    "machine.list": {
+        "description": "W1174: a signed-in person's machines, On or Off, with the projects each is attached to.",
+        "grants": ("work:observe",),
+    },
+    "machine.remove": {
+        "description": "W1174: the owner removes a machine: the board refuses its Card at once, asks Connection Hub to revoke it, and detaches it from every project.",
+        "grants": ("work:observe",),
+    },
+    "project.resource.attach": {
+        "description": "W1174: attach a resource to this project; the kind is machine (the owner, who is a live member) or agent (project.link_worker's own rules).",
+        "grants": ("work:observe",),
+    },
+    "project.resource.detach": {
+        "description": "W1174: detach a resource from this project; the resource's owner or a project admin.",
+        "grants": ("work:observe",),
+    },
     "project.join.create": {
         "description": (
             "A project admin gets a single-use join id for the copy line, bound to them and this project: "
@@ -782,6 +821,8 @@ READ_OPERATIONS = frozenset(
         "project.join.get",
         "project.plan.embedding_status",
         "project.plan.history",
+        "machine.attachments.list",
+        "machine.list",
         "project.performance",
         "project.plan.index",
         "project.plan.item",
@@ -812,6 +853,8 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.import.cancel",
         "project.import.get",
         "project.cards.manage",
+        "project.resource.attach",
+        "project.resource.detach",
         "project.set_journal_home",
         "project.set_repositories",
         "project.set_commit_identity",
@@ -901,6 +944,15 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.core.view.fail",
         "project.core.serving.register",
         "attachment.request_upload",
+    ),
+    "work.machine": (
+        "machine.join.create",
+        "machine.register",
+        "machine.attachments.list",
+        "machine.attach.request",
+        "machine.attach.confirm",
+        "machine.list",
+        "machine.remove",
     ),
     "work.worker": (
         "worker.publish",
