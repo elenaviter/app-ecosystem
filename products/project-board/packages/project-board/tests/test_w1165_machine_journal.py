@@ -123,3 +123,23 @@ def test_nothing_in_the_folder_is_read_through_a_link(tmp_path):
     journals.rebuild_index()
     found = journals.search("tried", project_ref=PROJECT)
     assert [row["title"] for row in found] == ["decision"]
+
+
+def test_an_entry_stays_inside_the_journal_folder(tmp_path):
+    # pb writes no entry file itself: an agent writes it, and pb's write step is preparing and indexing it. That step
+    # takes only a regular file inside the bound journal directory, named without traversal and never through a link,
+    # even one that points inside the folder.
+    home = tmp_path / "approved" / "steuer" / "journals"
+    journals = workspace(tmp_path, home)
+    (home / "journal" / "decision.md").write_text(entry("decision"), encoding="utf-8")
+    os.symlink(home / "journal" / "decision.md", home / "journal" / "alias.md")
+    (home / "notes.md").write_text(entry("notes"), encoding="utf-8")
+    cases = {
+        f"host:{HOST}:{home}/journal/alias.md": "journal_entry_link_refused",
+        f"host:{HOST}:{home}/journal/../notes.md": "work_machine_place_ref_invalid",
+        f"host:{HOST}:{home}/notes.md": "journal_entry_outside_directory",
+    }
+    for reference, code in cases.items():
+        with pytest.raises(DomainError) as refused:
+            journals.prepare_entry(project_ref=PROJECT, repository_journal_ref=reference)
+        assert refused.value.code == code, reference
