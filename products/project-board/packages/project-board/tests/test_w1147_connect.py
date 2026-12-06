@@ -622,3 +622,13 @@ def test_a_restart_is_logged_with_its_status(monkeypatch, caplog):
     with pytest.raises(DomainError):
         run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={}, say=lambda _t: None))
     assert "code=work_connect_board_unreachable" in caplog.text and "status=502" in caplog.text
+
+
+def test_a_project_with_no_repository_is_not_told_every_repository_is_reachable():
+    # W1179: nothing to clone; the agent is told so, and where the project's folder is on this machine.
+    from project_board.client.project_connect import next_step
+
+    assert next_step([]) == "This project has no repository to clone."
+    assert next_step([], project_folder="/home/ana/knowledge/proj") == (
+        "This project has no repository to clone. Its folder on this machine is /home/ana/knowledge/proj.")
+    assert next_step([{"state": "cloned"}]).startswith("Every repository is reachable")

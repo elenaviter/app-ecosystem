@@ -6883,7 +6883,16 @@ def _connect_project_command(args: Any, config: Any, field: Any, identity: Any) 
     # W370: every file the card lists must be in these clones once they are set up.
     listed = field.read_project_files(parsed.object_id)
     missing = missing_files(workspace, listed) if listed.get("known") else []
-    next_text = next_step(rows)
+    project_folder = ""
+    if not rows:
+        # W1179: no repository; name the project's folder here when its knowledge is kept on this machine.
+        knowledge = field.read_project_knowledge(parsed.object_id)
+        if knowledge.get("known"):
+            place = knowledge_context(workspace, {"files": listed.get("files") or [], "knowledge": knowledge},
+                                      alias, this_host=str(config.host_id))
+            if place["knowledge_state"] == "present":
+                project_folder = str(place["knowledge_local_path"])
+    next_text = next_step(rows, project_folder=project_folder)
     if missing:
         next_text += (
             " Tell the coordinator each project file that is not in your clone, with its alias and path: "
@@ -6895,6 +6904,7 @@ def _connect_project_command(args: Any, config: Any, field: Any, identity: Any) 
         "project_ref": project_ref,
         "workspace": workspace,
         "host_id": str(config.host_id),
+        **({"project_folder": project_folder} if project_folder else {}),
         **(
             {"project_files_missing": [{k: item[k] for k in ("purpose", "alias", "path", "state")} for item in missing]}
             if listed.get("known")
@@ -8356,7 +8366,8 @@ def _knowledge_projects(config: Any, field: SharedFieldStore, identity: Any) -> 
             files = field.read_project_files(project_id)
             workspace = _project_folder(common, channel, project_ref)
             row.update(knowledge_context(workspace, {"files": files.get("files") or [], "knowledge": knowledge},
-                                         str(getattr(channel, "worker_alias", "") or "")))
+                                         str(getattr(channel, "worker_alias", "") or ""),
+                                         this_host=str(getattr(config, "host_id", "") or "")))
             if row["knowledge_state"] == "present" and row["knowledge_kind"] == "git":
                 repos = field.read_project_repositories(project_id)
                 row.update(core_view_sources(workspace, row, repos["repositories"], worker_name=identity.worker_name))
@@ -8734,6 +8745,7 @@ def _worker_project_context(
                 workspace,
                 {"files": files.get("files") or [], "knowledge": knowledge},
                 str(getattr(channel, "worker_alias", "") or ""),
+                this_host=str(getattr(config, "host_id", "") or ""),
             )
         )
         files_fields["knowledge_revision"] = knowledge["knowledge_revision"]
