@@ -156,3 +156,24 @@ def test_with_its_own_index_folder_the_serving_machine_builds_even_a_git_tree_an
     assert mi.index_place(mi.MachinePlace("content", tmp_path / "plain", index_out=out), program="knowledge",
                           package_root="/pkg", run=current) == "current"
     assert [call[1] for call in current.calls] == ["index-check"]
+
+
+def test_a_brand_new_folder_gets_its_first_generation_built(tmp_path, caplog):
+    # W1165 (spark1's walk, 6 Dec): a fresh project folder has no index at all, so the check answers
+    # core_index_missing; with the serving machine's own index folder that is the first build to make, never a refusal.
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    folder = tmp_path / "fresh"
+    folder.mkdir()
+    out = tmp_path / "state" / "index" / "content"
+    run = FakeProgram({"code": "core_index_missing", "reason": "missing"})
+    code = mi.index_place(mi.MachinePlace("content", folder, index_out=out), program="knowledge", package_root="/pkg",
+                          project_ref="p", run=run)
+    assert code == "updated"
+    assert [call[1] for call in run.calls] == ["index-check", "index-update"]
+    assert "outcome=updated code=- step=index project=p place=content folder=own" in caplog.text
+
+    # without its own index folder (an older package) a missing index stays the writer's: logged, nothing built
+    old = FakeProgram({"code": "core_index_missing", "reason": "missing"})
+    assert mi.index_place(mi.MachinePlace("content", folder), program="knowledge", package_root="/pkg",
+                          run=old) == "core_index_missing"
+    assert [call[1] for call in old.calls] == ["index-check"]
