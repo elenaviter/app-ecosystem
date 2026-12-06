@@ -52,7 +52,10 @@ def test_keys_come_from_the_fixed_list_and_the_caps_hold():
     assert terminal.TERMINAL_KEYS_MAX_BYTES + 1024 < LIVE_PUSH_CAP
     assert terminal.TERMINAL_SCREEN_MAX_BYTES < PAGE_EVENT_CAP
     assert terminal.TERMINAL_RENEW_SECONDS < terminal.TERMINAL_TTL_SECONDS
-    assert terminal.TERMINAL_FILES_PER_OPEN == 10 and terminal.TERMINAL_FILE_MAX_BYTES >= 2 * 1024 * 1024
+    # the coordinator's caps (6 Dec 21:18Z): 10 MB per file, 20 files and 30 MB per open terminal
+    assert terminal.TERMINAL_FILE_MAX_BYTES == 10 * 1024 * 1024
+    assert terminal.TERMINAL_FILES_PER_OPEN == 20
+    assert terminal.TERMINAL_FILE_MAX_BYTES < terminal.TERMINAL_FILES_MAX_BYTES_PER_OPEN == 30 * 1024 * 1024
 
 
 def test_the_push_and_the_refusals_are_one_shared_list():

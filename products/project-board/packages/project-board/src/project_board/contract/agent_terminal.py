@@ -31,8 +31,10 @@ TERMINAL_KEYS_MAX_BYTES = 4 * 1024
 # A multi-line paste, in parts under the live push's cap, pasted once all parts arrived (tmux's bracketed paste).
 TERMINAL_PASTE_MAX_BYTES = 64 * 1024
 # A file pasted or dropped, in base64 parts under the live push's cap; any type (the operator, 6 Dec about 21:15Z).
-TERMINAL_FILE_MAX_BYTES = 20 * 1024 * 1024
-TERMINAL_FILES_PER_OPEN = 10
+# The caps are the coordinator's (6 Dec 21:18Z): 10 MB per file, 20 files and 30 MB in all per open terminal.
+TERMINAL_FILE_MAX_BYTES = 10 * 1024 * 1024
+TERMINAL_FILES_PER_OPEN = 20
+TERMINAL_FILES_MAX_BYTES_PER_OPEN = 30 * 1024 * 1024
 # One part's payload as it travels: paste text, or a file's base64 text (about 9 KB of the file), so that a push
 # stays under the live push's 16 KB cap with its envelope.
 TERMINAL_PART_MAX_BYTES = 12 * 1024
@@ -61,7 +63,8 @@ TERMINAL_REFUSALS = (
 )
 
 __all__ = [
-    "TERMINAL_CLOSE_REASONS", "TERMINAL_FILE_MAX_BYTES", "TERMINAL_FILES_PER_OPEN", "TERMINAL_KEYS",
+    "TERMINAL_CLOSE_REASONS", "TERMINAL_FILE_MAX_BYTES", "TERMINAL_FILES_MAX_BYTES_PER_OPEN", "TERMINAL_FILES_PER_OPEN",
+    "TERMINAL_KEYS",
     "TERMINAL_KEYS_MAX_BYTES", "TERMINAL_PART_MAX_BYTES", "TERMINAL_PASTE_MAX_BYTES", "TERMINAL_PUSH_ACTIONS",
     "TERMINAL_PUSH_KIND", "TERMINAL_REFUSALS", "TERMINAL_RENEW_SECONDS", "TERMINAL_SCREEN_MAX_BYTES",
     "TERMINAL_SCREEN_STATES", "TERMINAL_TTL_SECONDS",
