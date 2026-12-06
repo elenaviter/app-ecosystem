@@ -332,7 +332,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     connect.add_argument(
         "endpoint",
-        help="The board address in the copy line, or - to read the whole line from standard input (not shown).",
+        help="The board address in the copy line, or the address you open the board with (this machine joins "
+             "the board), or - to read the whole line from standard input (not shown).",
     )
     connect.add_argument("join_id", nargs="?", default="",
                          help="The join id in the copy line (none with -). Without one, this machine joins the board "

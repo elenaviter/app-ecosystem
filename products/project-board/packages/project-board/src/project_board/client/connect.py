@@ -258,6 +258,8 @@ class Machine:
     register: Callable[[str, str], Awaitable[Mapping[str, Any]]] = None  # type: ignore[assignment]
     # W1174 walk: (usable, detail) of this machine's password store, read before anything is printed or installed.
     password_store: Callable[[], tuple[bool, str]] = lambda: (True, "")
+    # (method, url) -> (status, headers, body): one request with no cookie or token, never following a redirect.
+    fetch: Callable[[str, str], tuple[int, Mapping[str, str], bytes]] = lambda method, url: _fetch(method, url)
     system: Callable[[], str] = lambda: ""
     # W1174: (config) -> this machine's Card, the device link and code printed here (terminal first).
     authorize_machine: Callable[[str], Awaitable[Mapping[str, Any]]] = None  # type: ignore[assignment]
@@ -412,11 +414,117 @@ def machine_step(machine: Machine, *, post: PostJson = post_json) -> Step:
     return step
 
 
+# ---- the board's own address (W1174, KDCube W180) -------------------------------------------------------------------
+# A person knows the address they open the board with, not its endpoint. KDCube answers
+# GET /sites/<alias>/.well-known/application, before any sign-in, for a site that opts in
+# (ui.main_view.site.discovery.mcp_endpoint), with the endpoint's path on the same origin.
+ADDRESS_NOT_FOUND = "This board can't be found from its address yet. Paste the line from the board's Add a machine instead."
+DEFAULT_SITE_ALIAS = "project-board"
+DISCOVERY_PATH = "/sites/{alias}/.well-known/application"
+_SITE_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_FETCH_LIMIT = 65536
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:   # a 3xx comes back as itself
+        return None
+
+
+def _fetch(method: str, url: str) -> tuple[int, Mapping[str, str], bytes]:
+    """One request carrying no cookie or token (this opener has no cookie jar) and following no redirect."""
+
+    body = b"{}" if method == "POST" else None
+    request = urllib.request.Request(url, data=body, method=method,
+                                     headers={"Accept": "application/json", "Content-Type": "application/json"})
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=15) as reply:
+            return int(reply.status), dict(reply.headers.items()), reply.read(_FETCH_LIMIT)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), dict((exc.headers or {}).items()), exc.read(_FETCH_LIMIT)
+
+
+def _not_found(code: str, step: str) -> DomainError:
+    _log("refused", code, "-", step=step)
+    return DomainError(code, ADDRESS_NOT_FOUND, status=404)
+
+
+def _endpoint_path(value: Any, origin: urllib.parse.SplitResult) -> str:
+    """The endpoint's path from the answer, only as a path on the address's own origin."""
+
+    text = str(value or "")
+    parts = urllib.parse.urlsplit(text)
+    if parts.scheme or parts.netloc:
+        # An absolute value is followed only when it names the very origin the person gave (claude-e-main).
+        if (parts.scheme, parts.netloc.lower()) != (origin.scheme, origin.netloc.lower()):
+            raise _not_found("work_connect_board_address_mismatch", "discover")
+        text = parts.path
+    decoded = urllib.parse.unquote(text)
+    if (not text.startswith("/") or "//" in text or "\\" in decoded or "?" in text or "#" in text
+            or any(segment in ("..", ".") for segment in decoded.split("/"))):
+        raise _not_found("work_connect_board_address_invalid", "discover")
+    return text
+
+
+def discover_endpoint(address: str, *, fetch: Callable[[str, str], tuple[int, Mapping[str, str], bytes]]) -> str:
+    """The board's endpoint from the address a person opens it with: ``https://<host>`` or ``…/sites/<alias>/…``.
+
+    Read from the platform's discovery route on that same origin, then checked: it must have the endpoint's shape and
+    answer with its sign-in challenge before any approval link is shown."""
+
+    parts = urllib.parse.urlsplit(str(address or "").strip())
+    secure = parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in _LOOPBACK)
+    if not secure or not parts.hostname or "@" in parts.netloc:
+        _log("refused", "work_connect_endpoint_invalid", "-", step="line")
+        raise DomainError("work_connect_endpoint_invalid", LINE_INCOMPLETE, status=400)
+    path = [segment for segment in parts.path.split("/") if segment]
+    if not path:
+        alias = DEFAULT_SITE_ALIAS
+    elif path[0] == "sites" and len(path) > 1 and _SITE_ALIAS.match(path[1]):
+        alias = path[1]
+    else:
+        _log("refused", "work_connect_endpoint_invalid", "-", step="line")
+        raise DomainError("work_connect_endpoint_invalid", LINE_INCOMPLETE, status=400)
+    origin = parts._replace(path="", query="", fragment="")
+    base = urllib.parse.urlunsplit(origin)
+    try:
+        status, _headers, body = fetch("GET", base + DISCOVERY_PATH.format(alias=alias))
+    except OSError:
+        _log("refused", "work_connect_board_unreachable", "-", step="discover")
+        raise DomainError("work_connect_board_unreachable", BOARD_UNREACHABLE, status=503) from None
+    if status != 200:
+        raise _not_found("work_connect_board_address_unsupported", "discover")
+    try:
+        answer = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise _not_found("work_connect_board_address_invalid", "discover") from None
+    if not isinstance(answer, Mapping):
+        raise _not_found("work_connect_board_address_invalid", "discover")
+    if answer.get("mcp_endpoint_path"):
+        endpoint_path = _endpoint_path(answer.get("mcp_endpoint_path"), origin)
+    else:   # the spec's earlier answer: the app's public base, and the board's endpoint under it
+        endpoint_path = _endpoint_path(answer.get("public_base"), origin).rstrip("/") + "/mcp/problem_board"
+    endpoint = base + endpoint_path
+    if not _ENDPOINT.fullmatch(endpoint):
+        raise _not_found("work_connect_board_address_invalid", "discover")
+    try:
+        status, headers, _body = fetch("POST", endpoint)
+    except OSError:
+        _log("refused", "work_connect_board_unreachable", "-", step="challenge")
+        raise DomainError("work_connect_board_unreachable", BOARD_UNREACHABLE, status=503) from None
+    challenge = {key.lower(): value for key, value in headers.items()}.get("www-authenticate", "")
+    if status != 401 or not challenge:
+        raise _not_found("work_connect_board_address_invalid", "challenge")
+    _log("discovered", "", "-", step="discover")
+    return endpoint
+
+
 async def connect_machine(endpoint: str, *, machine: Machine, say: Callable[[str], None]) -> dict[str, Any]:
     """W1174, terminal first: `pb connect <board>` with no line. Connection Hub's link and code are shown here, the
     person approves on their own device, and the machine registers with its new Card."""
 
     value = str(endpoint or "").strip()
+    if not _ENDPOINT.fullmatch(value):
+        value = discover_endpoint(value, fetch=machine.fetch)   # the address the person opens the board with
     match = _ENDPOINT.fullmatch(value)
     parts = urllib.parse.urlsplit(value) if match else None
     if parts is not None and parts.scheme == "http" and parts.hostname not in _LOOPBACK:
