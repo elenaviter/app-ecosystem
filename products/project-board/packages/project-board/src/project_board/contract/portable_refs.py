@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from typing import Any, Mapping
 
 from .errors import DomainError
 
@@ -91,6 +92,15 @@ def parse_machine_place_ref(value: str, *, field: str = "place_ref") -> MachineP
     return MachinePlaceRef(host=host, path=raw_path.rstrip("/"))
 
 
+def is_machine_place_entry(entry: Any) -> bool:
+    """Whether a repository-preset entry names a folder on a machine (url ``host:<machine id>``), not a repository.
+
+    W1165: only the journal entry may; nothing clones, fetches, pushes, keys or edits it.
+    """
+
+    return isinstance(entry, Mapping) and str(entry.get("url") or "").strip().startswith("host:")
+
+
 def parse_journal_home_ref(value: str, *, field: str = "journal_home_ref") -> RepositoryRef | MachinePlaceRef:
     """A journal home: a folder in a repository (``repo:``) or on one of the project's machines (``host:``, W1165)."""
 
@@ -106,6 +116,7 @@ def normalize_journal_home_ref(value: str, *, field: str = "journal_home_ref") -
 __all__ = [
     "MACHINE_ID_RE",
     "MachinePlaceRef",
+    "is_machine_place_entry",
     "REPOSITORY_ALIAS_RE",
     "RepositoryRef",
     "normalize_journal_home_ref",
