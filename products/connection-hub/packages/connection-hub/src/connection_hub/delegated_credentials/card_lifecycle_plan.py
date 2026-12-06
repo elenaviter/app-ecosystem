@@ -542,7 +542,7 @@ def retired_resident_card(
     original: CardAuthority, *, project_ref: str, decision: ProjectAuthorizationDecision,
     actor_subject: str, request_id: str, now: int, resources_resident: bool,
 ) -> CardAuthority | None:
-    """W1165: a deleted project's resident Card, revoked; ``None`` when this retirement already revoked it.
+    """W1165: a deleted project's resident Card, revoked; ``None`` when it is already not active.
 
     Only the project host's ``project.delete`` decision for this exact project retires it. No field the Hub vouches
     for names a resident Card's project (its id is the grantor's and the client's, and the client's metadata is
@@ -551,18 +551,16 @@ def retired_resident_card(
     scope, whose every resource declares the ``resident`` profile (``resources_resident``, read from the active
     catalog by the caller), so retiring it takes nothing the grantor holds outside this project host's resident
     access. The client's own metadata must also say ``resident``; that is a consistency check, never the authority.
+
+    A resident Card that is already not active (revoked by its person in Connection Hub, or by an earlier retirement)
+    is already applied: the step only takes access away, and that Card holds none. Unlike P, no project identity
+    rides on it, so how it ended does not matter.
     """
     _require_project_delete(decision, project_ref=project_ref, actor_subject=actor_subject, request_id=request_id)
     if not resident_card_shape(original) or not resources_resident:
         raise CardLifecyclePlanRefused("resident_card_not_exact")
-    if original.state == CARD_STATE_REVOKED:
-        # As for P: only this same retirement request counts as already applied.
-        audit = dict(original.provenance or {}).get(PROJECT_RETIREMENT_PROVENANCE) or {}
-        if audit.get("project_ref") != project_ref or audit.get("request_id") != request_id:
-            raise CardLifecyclePlanRefused("card_plan_revoke_not_active")
-        return None
     if original.state != CARD_STATE_ACTIVE:
-        raise CardLifecyclePlanRefused("card_plan_revoke_not_active")
+        return None
     candidate = replace_state(original, CARD_STATE_REVOKED)
     provenance = dict(candidate.provenance or {})
     provenance[PROJECT_RETIREMENT_PROVENANCE] = {
