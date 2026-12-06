@@ -146,16 +146,26 @@ async def test_a_card_named_with_another_grantor_is_not_found():
 
 
 @pytest.mark.asyncio
-async def test_a_replay_is_already_applied_but_only_for_this_projects_retirement():
+async def test_a_card_already_revoked_any_way_is_already_applied():
+    # A replay of this retirement, and a Card its person revoked in Connection Hub, both hold no access: neither
+    # blocks the retirement, and neither is written again.
     card = _resident()
     revoked = replace_state(card, CARD_STATE_REVOKED)
     stamped = dataclasses.replace(revoked, provenance={
         PROJECT_RETIREMENT_PROVENANCE: {"schema": "connection-hub.project-retirement.v1", "project_ref": PROJECT,
                                         "actor_subject": CREATOR, "request_id": REQUEST, "at": 1}})
-    assert await _plan(_CatalogHost(stamped), [_retire(stamped)]) == {
-        "ok": False, "error": "card_plan_already_applied", "status": 409}
-    other = await _plan(_CatalogHost(revoked), [_retire(revoked)])
-    assert other["ok"] is False and other["error"] == "card_plan_revoke_not_active"
+    for ended in (stamped, revoked):
+        assert await _plan(_CatalogHost(ended), [_retire(ended)]) == {
+            "ok": False, "error": "card_plan_already_applied", "status": 409}
+
+
+@pytest.mark.asyncio
+async def test_a_card_its_person_revoked_does_not_hold_back_the_others():
+    ended = replace_state(_resident(), CARD_STATE_REVOKED)
+    live = _resident(access_id="aut_resident_2", client_id="dcr-client-2", delegate_subject="dcr-client-2")
+    result = await _plan(_CatalogHost(ended, live), [_retire(ended), _retire(live)])
+    assert result["ok"] is True, result
+    assert [member["access_id"] for member in result["plan"]["candidate_value"]["cards"]] == ["aut_resident_2"]
 
 
 @pytest.mark.asyncio

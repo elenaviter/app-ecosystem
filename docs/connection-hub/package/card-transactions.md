@@ -492,7 +492,10 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
     Anything else is refused `resident_card_not_exact`, before the catalog is
     read when the Card's own shape is wrong.
   - It is revoked with the same audit as P (`retired_by_project_deletion`),
-    shown in the plan as `resident_card`, and a replay follows P's rule.
+    shown in the plan as `resident_card`. A resident Card that is already not
+    active (revoked by its person, or by an earlier retirement) counts as
+    already applied, so it never holds the retirement back; unlike P, no
+    project identity rides on it.
   - The host sends the resident Cards after P, beside the owner's Cards.
 - **The host keeps P following the catalog (W807).** Project Board itself
   starts an ordinary `reselect_project_control` STAGE, with no Hub-forwarded
