@@ -1,11 +1,11 @@
 package:
   id: service-foundation
-  ref: "2026.12.06.2101"
+  ref: "2026.12.06.2249"
   description: |
-    `pb machines` names the projects a machine serves, and the approval page and the board show the machine under one name, the one its relay was set up with (W1174). `pb connect` accepts the address you open the board with (or a site under it) and finds the board's endpoint from it; when it can't, it asks for the line from the board's Add a machine (W1174). A machine removed from the board comes back through `pb connect` with a new approval instead of reusing the withdrawn one (W1174). After an upgrade with pip, pb says in a sentence which version the machine runs, which one is installed, and the one command that switches to it (`pb source use-release --expect-version <installed>`), instead of printing JSON (W1174). When the board is restarting or asks to wait, `pb connect` says to run the same line again in a minute; when the board refuses the line, it says to get a new one from Add a machine (W1174). For a project with no repository, the agent's setup says there is nothing to clone and names the project's folder on this machine, and the knowledge kept in that folder is found without a list of hosts (W1179).
+    A machine's relay runs, resumes and stops a person's agent when they ask from the board (W1177): Run starts Claude Code or Codex in its own tmux session for a project, Resume reopens an agent in its same session, and Stop ends it; nothing the board sends becomes a command line, and `pb host --agent-line <runtime> <line>` sets the line Run starts on this machine. Run names the account the new agent runs as, by its email: Claude Code's profile folder or a Codex home (`~/.codex-accounts/<email>`, or `~/.codex` when its own login is that email) chosen only from what the machine already has, and refused when that account is not on the machine or not signed in (W1177). A board-started agent's terminal can be opened in the board (W1183): the relay sends the agent's screen while the page is open, pauses (and refuses typing) while another program asks for input, types keys and pastes, and saves a pasted or dropped file in the agent's workspace under a name it chooses and types its path; nothing of the screen or what was typed is logged. The contract names the new operations: machine.agent.request and machine.agent.report (W1177), and machine.agent.terminal.open, close, keys, file and screen (W1183).
 
 components:
   python_package:
     id: service-foundation
     path: packages/service-foundation
-    version: "2026.12.06.2101"
+    version: "2026.12.06.2249"
