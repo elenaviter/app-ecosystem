@@ -79,10 +79,10 @@ class ParserTest(unittest.TestCase):
 
 class DockerDiskTest(unittest.TestCase):
     def test_df_inside_chat_proc_reads_free_gb(self):
-        """The reading of 2026-12-06 16:31Z: 6.4 GB free of 59 GB."""
+        """dev-main's chat-proc, 2026-12-06 about 16:40Z (df -h prints this as 16G, in GiB)."""
         text = ("Filesystem     1024-blocks     Used Available Capacity Mounted on\n"
-                "overlay           61202244 52233920   6234212      89% /\n")
-        self.assertAlmostEqual(checks.parse_df_free_gb(text), 6.38, places=2)
+                "overlay           61202244 42003676  16057244      73% /\n")
+        self.assertAlmostEqual(checks.parse_df_free_gb(text), 16.44, places=2)
 
     def test_unreadable_df_is_unknown(self):
         for text in ("", "Filesystem 1024-blocks Used Available Capacity Mounted on\n", "overlay x y z\n" * 2):

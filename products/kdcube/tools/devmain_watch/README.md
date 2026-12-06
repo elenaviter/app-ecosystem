@@ -16,7 +16,7 @@ incident and alerts. It needs no credential and no third-party package.
 | The board answers: its public endpoint, asked without credentials, returns the board's own 401 (no worker session needed) | `board_down` | none: alert |
 | Host-vault certificates: critical at 7 days or less | `vault_cert_critical` | none: renewal is a person's step |
 | Host-vault certificates: 8 to 30 days left; free disk below 20 GB | warnings `vault_cert_expiring`, `disk_low` | none, ever |
-| Docker's own disk (on Docker Desktop the VM's fixed-size disk), read with `df` inside chat-proc: below 13 GB, the free space a refresh needs before it starts (the runtime profile's pre-refresh gate) | warning `vm_disk_low` | none, ever: reclaiming is the runtime profile's "After a refresh: reclaim and record" |
+| Docker's own disk (on Docker Desktop the VM's fixed-size disk), read with `df` inside chat-proc: below 14 GB (decimal), the free space a refresh needs before it starts (the runtime profile's pre-refresh gate) | warning `vm_disk_low` | none, ever: reclaiming is the runtime profile's "After a refresh: reclaim and record" |
 
 A check that could not be made (for example no `curl`) is unknown, never read as down.
 

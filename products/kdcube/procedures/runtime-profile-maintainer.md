@@ -121,15 +121,17 @@ Desktop is the VM's fixed-size disk, not the host's free space. Read it from
 inside any running container of the stack:
 
 ```bash
-docker exec <compose project>-chat-proc-1 df -h /
+docker exec <compose project>-chat-proc-1 df -kP / | awk 'NR==2 {printf "%.1f GB free\n", $4*1024/1e9}'
 ```
 
-**Start a refresh only with at least 13 GB free there**; otherwise reclaim
-first (the two steps in "After a refresh: reclaim and record", below), then
-read it again. The figure is measured: a refresh that staged the App
-Ecosystem packages peaked at about 10 GB on 2026-12-06 (from 13 GB free down
-to 3.07 GB), plus a 3 GB margin. During the build, watch the same reading, and
-stop and roll back if it falls under 3 GB.
+GB here is decimal (10^9 bytes), as in the dev-main watch; `df -h` prints
+GiB, so its `13G` is 14 GB. **Start a refresh only with at least 14 GB free
+there**; otherwise reclaim first (the two steps in "After a refresh: reclaim
+and record", below), then read it again. The figure is measured: a refresh
+that staged the App Ecosystem packages took Docker's disk from 14.0 GB free
+down to 3.3 GB on 2026-12-06, a peak of about 10.7 GB, and the gate keeps the
+bottom of such a build above 3 GB. During the build, watch the same reading,
+and stop and roll back if it falls under 3 GB.
 
 ### A deploy worktree the container can read
 
@@ -398,7 +400,7 @@ refreshes. So after the checks above pass, as part of the window:
 2. **Bound the build cache:** `docker builder prune -f --max-used-space 8GB`.
    Step 1 frees almost nothing on its own: an image's layers stay on disk
    while the build cache still holds them (on 2026-12-06 two removed 3 GB
-   images freed 0 bytes, and this prune then freed 9.6 GB). BuildKit's cache
+   images freed 0 bytes, and this prune then freed about 10 GB). BuildKit's cache
    carries no labels, so this prune touches every team's cache on the host:
    tell the other teams that use the host first, and run it only when
    `docker buildx history ls` shows no `Running` build. Read Docker's build
