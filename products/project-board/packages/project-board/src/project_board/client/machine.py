@@ -147,11 +147,15 @@ async def authorize_machine_profile(
     wait_seconds: float = 600.0,
     device: bool = True,
     device_presenter: Any = None,
+    replace_card: bool = False,
+    announce: Any = None,
 ) -> dict[str, Any]:
     """This machine's Card, approved by the person on Connection Hub's device page.
 
     With ``device_presenter`` the device prompt goes there (the board, for a board-first join); without it the link
-    and code are printed here (terminal first). A Card this machine already holds and can prove is reused.
+    and code are printed here (terminal first). A Card this machine already holds and can prove is reused, unless
+    ``replace_card``: the board removed the machine, so that Card is revoked and retired and a new one is approved.
+    ``announce`` is called just before a new approval starts, so nothing promises a link that won't come.
     """
 
     from .host_config import HostRelayConfig
@@ -170,6 +174,19 @@ async def authorize_machine_profile(
     services = build_caller_services(paths=paths)
     profile_name = machine_profile_name(config.host_id, config.profile_scope)
     existing = services.profiles.get(profile_name)
+    if existing is not None and replace_card:
+        # W1174 walk: the Remove dialog promises a new approval on this machine; the removed Card can't come back.
+        try:
+            await services.profile_service.disconnect(profile_name)
+        except Exception as exc:  # noqa: BLE001 - named, never the credential
+            _log("refused", "work_machine_card_replace_failed", step="card",
+                 cause=str(getattr(exc, "code", "") or type(exc).__name__))
+            raise DomainError(
+                "work_machine_card_replace_failed",
+                "This machine was removed from the board, and its old approval couldn't be withdrawn here. "
+                "Run the same line again in a minute.", status=409, details={"profile": profile_name}) from exc
+        _log("retired", "work_machine_removed", step="card")
+        existing = None
     if existing is not None:
         if existing.endpoint.rstrip("/") != config.endpoint.rstrip("/"):
             _log("refused", "work_relay_profile_endpoint_mismatch", step="card")
@@ -200,6 +217,8 @@ async def authorize_machine_profile(
         else:
             from .authorization import _device_authorization_presenter
             options["device_presenter"] = _device_authorization_presenter
+    if callable(announce):
+        announce()
     try:
         result = await oauth.authorize(
             name=profile_name,

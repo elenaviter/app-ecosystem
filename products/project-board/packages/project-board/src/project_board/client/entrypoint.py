@@ -128,10 +128,15 @@ def _selected_command(
     selected = effective_selection(root, release_source=observed)
     if selected.get("mode") == "released":
         if not source_matches(observed, selected):
+            installed, chosen = str(observed.get("version") or ""), str(selected.get("version") or "")
+            next_command = (f"pb source use-release --expect-version {installed}" if installed
+                            else "pb source versions")
             raise DomainError(
                 "work_client_release_selection_mismatch",
-                "The installed project-board package differs from the selected released version. Run pb source use-release with the approved installed version.",
-                details={"selected": selected, "installed": observed},
+                (f"This machine runs pb {chosen or 'another version'}, but {installed or 'another version'} is "
+                 f"installed (an upgrade with pip, for example). To run {installed or 'the installed one'}, run: "
+                 f"{next_command}"),
+                details={"selected": selected, "installed": observed, "next_command": next_command},
             )
         return None
     try:
@@ -183,8 +188,13 @@ def _brief_requested(argv: list[str]) -> bool:
 
 def _render_startup_error(error: DomainError, argv: list[str]) -> int:
     envelope = {"ok": False, "error": error.to_dict()}
-    if _brief_requested(argv):
+    in_argv = any(token == "--format" or token.startswith("--format=") for token in argv)
+    chosen = in_argv or bool(os.environ.get("PB_FORMAT"))
+    if _brief_requested(argv) or (not in_argv and os.environ.get("PB_FORMAT") == "brief"):
         print(render_envelope(envelope), end="")
+    elif not chosen and bool(getattr(sys.stderr, "isatty", lambda: False)()):
+        # W1174 walk: a person at a terminal gets the sentence, not an envelope; programs keep the JSON.
+        print(str(error), file=sys.stderr)
     else:
         import json
 
