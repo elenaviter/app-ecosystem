@@ -525,6 +525,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     command.add_argument(
+        "--agent-line",
+        nargs=2,
+        metavar=("RUNTIME", "LINE"),
+        default=None,
+        help=(
+            "The line Run on the board starts for a new agent of RUNTIME (claude-code or codex) on this machine, "
+            "e.g. 'env CLAUDE_CONFIG_DIR=~/.claude-accounts/me claude --dangerously-skip-permissions'. Its program "
+            "must be claude or codex. An empty LINE clears it."
+        ),
+    )
+    command.add_argument(
         "--workspace-sweep-auto-apply",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -2826,6 +2837,7 @@ def _host_command(args: Any) -> dict[str, Any]:
             message_timing_off=bool(getattr(args, "message_timing_off", False)),
             remove_disabled_channels=bool(getattr(args, "remove_disabled_channels", False)),
             transcribe=(None if getattr(args, "transcribe", None) is None else args.transcribe == "on"),
+            agent_line=(tuple(args.agent_line) if getattr(args, "agent_line", None) else None),
         )
         view = _host_view(updated)
         if getattr(args, "remove_disabled_channels", False):

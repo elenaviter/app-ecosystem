@@ -7176,7 +7176,9 @@ class ProblemBoardRelaySupervisor:
         # W1082 v3: the machine's residents (one per served project), each on its own resident Card, independent of
         # every worker channel and turn (relay_resident).
         # W1174: the machine's own Card keeps it On in the board's Resources pool (machine.attachments.list).
-        self._machine_presence = machine_card.Presence()
+        self._machine_presence = machine_card.Presence(on_answer=self._machine_agent_requests)
+        # W1177: Run, Resume and Stop of the person's agents on this machine, asked from the board.
+        self._machine_agents: Any = None
         self._residents = relay_resident.ResidentRunner(connector=self.connector, direct=self._resident_direct_call,
                                                        direct_session=self._resident_direct_session,
                                                        on_card_ended=self._resident_card_ended)
@@ -9184,6 +9186,26 @@ class ProblemBoardRelaySupervisor:
         return await _coordinate_direct(config=host, channel=channel, action=action, object_ref=project_ref,
                                         payload=dict(payload))
 
+    def _machine_agent_requests(self, host: HostRelayConfig, profile: str, answer: Mapping[str, Any]) -> None:
+        """W1177: run each agent request the board listed for this machine, once, and report it with the machine
+        Card (machine.agent.report)."""
+
+        from types import SimpleNamespace
+
+        from . import machine_agents
+
+        requests = [item for item in answer.get("agent_requests") or [] if isinstance(item, Mapping)]
+        if not requests:
+            return
+        if self._machine_agents is None:
+            self._machine_agents = machine_agents.Dispatcher(Path(host.field_root) / "machine-agent-requests.json")
+
+        async def report(payload: Mapping[str, Any]) -> Any:
+            return await self._machine_direct_call(host, SimpleNamespace(profile=profile),
+                                                   machine_agents.REPORT_ACTION, machine_card.MACHINE_OBJECT, payload)
+
+        self._machine_agents.take(host, requests, report)
+
     async def _machine_direct_call(self, host: HostRelayConfig, channel: Any, action: str, object_ref: str,
                                    payload: Mapping[str, Any]) -> Any:
         """W1174: a machine Card's governed call on the direct HTTPS route (work:machine:self)."""
@@ -10186,6 +10208,8 @@ class ProblemBoardRelaySupervisor:
         await self._transcriber.close()
         await self._residents.aclose()
         await self._machine_presence.aclose()
+        if self._machine_agents is not None:
+            await self._machine_agents.aclose()
         # W461: turns still running now are counted once as abandoned at
         # shutdown, before their cancellation below, and the final bucket is
         # handed to the writer with one bounded wait.
