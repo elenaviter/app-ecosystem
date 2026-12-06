@@ -142,6 +142,9 @@ class CoreSource:
     source_pins: Mapping[str, Any] | None = None
     repositories: Mapping[str, str] | None = None
     snapshot_root: str = ""
+    # The places the project keeps on this machine, named by what changes them (W1165): today the built-in origin's
+    # index manifest digest. A machine place has no commit, so a read is warmed again when this changes.
+    machine_digest: str = ""
 
 
 def log_outcome(outcome: str, code: str, step: str, *, project: str, tool: str, request: str, commit: str = "",
@@ -1001,6 +1004,18 @@ def reuse_only_supported() -> bool:
     try:
         module = importlib.import_module(PACKAGE_MODULE)
         return "snapshot_reuse_only" in tuple(getattr(module, "capabilities", lambda: ())())
+    except Exception:  # noqa: BLE001 - an unreadable probe means an older viewer: the field is not sent
+        return False
+
+
+def machine_supported() -> bool:
+    """Whether the installed Project Core's viewer resolves places kept on one of the project's machines (its
+    ``machine`` configuration, W1165). The viewer decodes its configuration strictly, so the field is sent only to a
+    viewer whose ``capabilities()`` names it."""
+
+    try:
+        module = importlib.import_module(PACKAGE_MODULE)
+        return "machine" in tuple(getattr(module, "capabilities", lambda: ())())
     except Exception:  # noqa: BLE001 - an unreadable probe means an older viewer: the field is not sent
         return False
 

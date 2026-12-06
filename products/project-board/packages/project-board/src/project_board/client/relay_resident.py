@@ -35,6 +35,7 @@ from ..contract.errors import DomainError
 from ..contract.resident_view import RESIDENT_VIEW_INPUT_EVENT, RESIDENT_VIEW_INPUT_MAX_BYTES
 from . import machine_folders
 from . import relay_core_view
+from .host_config import is_inside
 from .io import atomic_write_json, exclusive_lock, read_json, utc_now
 
 LOGGER = logging.getLogger("project_board.relay.resident")
@@ -868,7 +869,7 @@ class ResidentServer:
 
         served = self._served
         if (served is None or not source.snapshot_root or not source.source_commit or not self._warmed
-                or source.source_commit == self._warmed or served.source_commit != self._warmed
+                or warm_key(source) == self._warmed or warm_key(served) != self._warmed
                 or self._served_key != self._location_key()):
             return source
         self.warm_soon()
@@ -913,7 +914,8 @@ class ResidentServer:
         try:
             source = await self.source()
             commit = source.source_commit
-            if not commit or commit == self._warmed:
+            key_warmed = warm_key(source)
+            if not commit or key_warmed == self._warmed:
                 return
             request = relay_core_view.CoreViewRequest(request_id=f"warm-{uuid.uuid4().hex[:12]}",
                                                       tool="viewer_bootstrap", input={})
@@ -938,7 +940,7 @@ class ResidentServer:
                            self._warm_failed, self.project_ref, self.relay_label, commit[:12] or "-")
             return
         self._warm_failed = ""
-        self._warmed = commit
+        self._warmed = key_warmed
         self._served, self._served_key = source, key
         LOGGER.info("Problem Board resident outcome=warmed code=- step=warm project=%s relay=%s commit=%s took_ms=%d",
                     self.project_ref, self.relay_label, commit[:12], int((time.monotonic() - started) * 1000))
@@ -1263,6 +1265,10 @@ class ResidentServer:
         if results_label:
             repositories[results_label] = str((await self._results_home(results_label, repository)).resolve())
         config_base = relay_core_view._config_from_settings(settings)
+        machine_digest = ""
+        if relay_core_view.machine_supported():
+            config_base["machine"] = self.machine()
+            machine_digest = await asyncio.to_thread(self._machine_places_digest, settings)
         await self._show_results(settings, repositories, pins, config_base, local=results_label)
         snapshot_root = self.state_root / "pins"
         snapshot_root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1270,7 +1276,7 @@ class ResidentServer:
         return relay_core_view.CoreSource(
             project_root=(clone / Path(*PurePosixPath(core_path).parts)).resolve(), source_commit=commit,
             builtin=False, config_base=config_base, source_pins=pins,
-            repositories=repositories, snapshot_root=str(snapshot_root.resolve()))
+            repositories=repositories, snapshot_root=str(snapshot_root.resolve()), machine_digest=machine_digest)
 
     async def _show_results(self, settings: Mapping[str, Any], repositories: Mapping[str, str],
                             pins: dict[str, Any], config_base: dict[str, Any], *, local: str) -> None:
@@ -1378,11 +1384,46 @@ class ResidentServer:
             raise relay_core_view.CoreViewError("core_view_location_outside_roots",
                                                 "The card's host folder is outside this machine's approved roots.",
                                                 step="location")
+        config_base = relay_core_view.project_config(resolved)
+        if relay_core_view.machine_supported():
+            config_base["machine"] = self.machine()
         return relay_core_view.CoreSource(project_root=resolved, source_commit="", builtin=False,
-                                          config_base=relay_core_view.project_config(resolved))
+                                          config_base=config_base)
+
+    def machine(self) -> dict[str, Any]:
+        """This machine as its own host configuration describes it (W1165): its id, its user's home and the folders
+        its owner approved. The viewer resolves a place kept on one of the project's machines only with it; it is
+        never taken from the board."""
+
+        return {"host": self.host_id, "home": str(Path.home()),
+                "allowed": [str(root) for root in self.allowed_roots if root]}
+
+    def _machine_places_digest(self, settings: Mapping[str, Any]) -> str:
+        """What names the places the project keeps on this machine for the warm (W1165): the built-in origin's
+        index manifest, as the viewer names its snapshot. A place on another machine adds nothing (the viewer
+        refuses it); one outside the approved folders, or with no index yet, is named as such, so a fix rewarms."""
+
+        builtins = settings.get("builtins")
+        if not isinstance(builtins, Mapping) or str(builtins.get("host") or "") != self.host_id:
+            return ""
+        folder = Path(str(builtins.get("path") or "")).expanduser()
+        if not any(is_inside(folder, root) for root in self.allowed_roots if root):
+            return "outside"
+        try:
+            manifest = (folder / "builtins-index" / "manifest.json").read_bytes()
+        except OSError:
+            return "missing"
+        return "builtins:" + hashlib.sha256(manifest).hexdigest()[:16]
 
 
 # --- the supervisor's part ------------------------------------------------------------------------------------------
+
+def warm_key(source: relay_core_view.CoreSource) -> str:
+    """What a warm prepares: the commit, and the places the project keeps on this machine (W1165), which change
+    without a commit."""
+
+    return source.source_commit + (f"+{source.machine_digest}" if source.machine_digest else "")
+
 
 def results_home(config_path: str | Path, field_root: str | Path, project_ref: str) -> dict[str, Any]:
     """The results home this machine's resident uses for one project, for ``pb host resident results-home``.

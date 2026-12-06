@@ -1639,3 +1639,63 @@ def test_a_warm_answered_with_a_refusal_is_a_failed_warm(tmp_path, remotes, pack
     assert reads == [False]                           # the read goes without the flag
     published = [call[1]["answer"] for call in board.calls if call[0] == rr.relay_core_view.PUBLISH_ACTION]
     assert published and published[-1]["structuredContent"]["code"] == "core_index_stale"
+
+
+def test_a_guide_kept_on_this_machine_is_warmed_again_when_its_index_changes(tmp_path, remotes, package, monkeypatch,
+                                                                             caplog):
+    # W1165: a project can keep PM Center's guide (its built-in origin) in a folder on the serving machine. That folder
+    # has no commit, and the viewer names its snapshot by the folder's index manifest. So the resident sends the
+    # viewer this machine's own description, and warms again when that manifest changes, with no new commit.
+    approved = tmp_path / "approved"
+    origin = approved / "guide"
+    (origin / "builtins-index").mkdir(parents=True)
+    manifest = origin / "builtins-index" / "manifest.json"
+    manifest.write_text('{"files": {"wiki/start.md": "a"}}', encoding="utf-8")
+    _commit(remotes["core"].seed, {"pm/data/project.yaml": (
+        f"name: qs\nviewer:\n  tests_visible: true\nbuiltins:\n  host: {HOST}\n  path: {origin}\n")}, "link the guide")
+    monkeypatch.setattr(rr.relay_core_view, "machine_supported", lambda: True)
+    board = Board()
+    clock = [1000.0]
+    server = _server(tmp_path, board, allowed_roots=(str(approved),))
+    server._clones = rr.ResidentClones(server.state_root, clock=lambda: clock[0])
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    warmed: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def recorded(request, source, paths, **kwargs):
+        warmed.append((source.source_commit, source.machine_digest, dict(source.config_base.get("machine") or {})))
+        return {"isError": False, "structuredContent": {}}
+
+    monkeypatch.setattr(rr.relay_core_view, "answer_read", recorded)
+    monkeypatch.setattr(rr, "prune_pins", lambda *a, **k: None)
+
+    async def walk() -> None:
+        await server.register()
+        server.sync_soon()
+        await server._sync                                           # the first pass warms
+        clock[0] += 61
+        server.sync_soon()
+        await server._sync                                           # nothing changed: no second warm
+        manifest.write_text('{"files": {"wiki/start.md": "b"}}', encoding="utf-8")   # the guide reindexed there
+        clock[0] += 61
+        server.sync_soon()
+        await server._sync                                           # the same commit, a new manifest: warmed again
+
+    asyncio.run(walk())
+    assert len(warmed) == 2
+    assert warmed[0][0] == warmed[1][0]
+    assert warmed[0][1].startswith("builtins:") and warmed[1][1].startswith("builtins:") and warmed[0][1] != warmed[1][1]
+    assert warmed[0][2] == {"host": HOST, "home": str(Path.home()), "allowed": [str(approved)]}
+    assert caplog.text.count("outcome=warmed code=- step=warm") == 2
+
+
+def test_a_guide_on_another_machine_or_outside_the_approved_folders_is_named_without_reading_it(tmp_path):
+    server = _server(tmp_path, Board(), allowed_roots=(str(tmp_path / "approved"),))
+    outside = tmp_path / "elsewhere"
+    (outside / "builtins-index").mkdir(parents=True)
+    (outside / "builtins-index" / "manifest.json").write_text("{}", encoding="utf-8")
+    assert server._machine_places_digest({"builtins": {"host": "another-host", "path": str(outside)}}) == ""
+    assert server._machine_places_digest({"builtins": {"host": HOST, "path": str(outside)}}) == "outside"
+    assert server._machine_places_digest({"builtins": {"repository": "core", "path": "pm/data"}}) == ""
+    (tmp_path / "approved" / "guide").mkdir(parents=True)
+    assert server._machine_places_digest({"builtins": {"host": HOST, "path": str(tmp_path / "approved" / "guide")}}) \
+        == "missing"
