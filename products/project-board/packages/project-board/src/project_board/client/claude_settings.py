@@ -420,7 +420,16 @@ def accept_workspace_trust(config_dir: str | Path, *, home: str | Path, folder: 
         raise _invalid(config_path, f"is not valid JSON ({exc})") from exc
     if not isinstance(original, dict) or not isinstance(original.get("projects") or {}, dict):
         raise _invalid(config_path, "does not hold the projects object Claude Code keeps")
-    covering = _trusted(original.get("projects") or {}, folder_path)
+    projects_now = original.get("projects") or {}
+    declined = [key for key in _trust_keys(folder_path)
+                if isinstance(projects_now.get(key), Mapping) and projects_now[key].get("hasTrustDialogAccepted") is False]
+    if declined:
+        # A person answered "No" for this very folder: that stays theirs, and is named.
+        return {"path": str(config_path), "folder": str(folder_path), "changed": False, "state": "declined",
+                "note": f"{declined[0]} is marked not trusted in this profile, so a session started there stops at the "
+                        "trust dialog; set its hasTrustDialogAccepted to true, or remove the entry and run "
+                        "pb procedure install again."}
+    covering = _trusted(projects_now, folder_path)
     if covering:
         return {"path": str(config_path), "folder": str(folder_path), "changed": False, "state": "trusted",
                 "covered_by": covering}
@@ -430,15 +439,28 @@ def accept_workspace_trust(config_dir: str | Path, *, home: str | Path, folder: 
         entry = projects.get(key) if isinstance(projects.get(key), dict) else {}
         projects[key] = {**entry, "hasTrustDialogAccepted": True}
     _write_claude_json(config_path, updated)
-    return {"path": str(config_path), "folder": str(folder_path), "changed": True, "state": "trusted",
-            "covered_by": str(folder_path)}
+    # Claude Code rewrites this file from its own copy while a session runs, so an open session can drop the entry
+    # at its next write; read it back, and say what to do when it did not hold.
+    try:
+        kept = bool(_trusted((json.loads(config_path.read_text(encoding="utf-8")) or {}).get("projects") or {}, folder_path))
+    except (OSError, json.JSONDecodeError):
+        kept = False
+    result = {"path": str(config_path), "folder": str(folder_path), "changed": True,
+              "state": "trusted" if kept else "not_kept", "covered_by": str(folder_path) if kept else "",
+              "note": "Restart any Claude session open on this profile: it keeps its own copy of this file and can "
+                      "write it back without this entry; pb status shows whether the trust held."}
+    return result
 
 
 def _write_claude_json(path: Path, value: Mapping[str, Any]) -> None:
     """Claude Code's own file, rewritten in its own key order (not sorted), private, by an atomic replace."""
 
+    # A symlinked file (kept in a dotfiles repository) stays a link: its target is what is replaced.
+    path = Path(os.path.realpath(path)) if path.is_symlink() else path
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.pb-{os.getpid()}.tmp")
+    if temporary.exists():
+        temporary.unlink()  # a stale one from an earlier run with the same pid
     try:
         with open(temporary, "x", encoding="utf-8") as handle:
             os.chmod(temporary, 0o600)

@@ -250,3 +250,61 @@ def test_procedure_install_before_setup_says_the_workspace_root_is_not_known(tmp
 
     [entry] = result["claude_code_settings_by_dir"]
     assert entry["workspace_trust"]["state"] == "no_workspace_root"
+
+
+# --- claude-e-app's review of #1172 ----------------------------------------------------------------------------------
+
+def test_a_folder_a_person_marked_not_trusted_stays_so_and_is_named(tmp_path):
+    (tmp_path / "ws").mkdir()
+    entry = {"hasTrustDialogAccepted": False, "allowedTools": []}
+    (tmp_path / ".claude.json").write_text(json.dumps({"projects": {str(tmp_path / "ws"): entry}}))
+
+    report = accept_workspace_trust(tmp_path / ".claude", home=tmp_path, folder=tmp_path / "ws")
+
+    assert report["state"] == "declined" and report["changed"] is False
+    assert "marked not trusted" in report["note"]
+    assert json.loads((tmp_path / ".claude.json").read_text())["projects"][str(tmp_path / "ws")] == entry
+
+
+def test_a_symlinked_global_file_stays_a_link_and_its_target_changes(tmp_path):
+    (tmp_path / "ws").mkdir()
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    (dotfiles / "claude.json").write_text(json.dumps({"projects": {}}))
+    (tmp_path / ".claude.json").symlink_to(dotfiles / "claude.json")
+
+    accept_workspace_trust(tmp_path / ".claude", home=tmp_path, folder=tmp_path / "ws")
+
+    assert (tmp_path / ".claude.json").is_symlink()
+    assert json.loads((dotfiles / "claude.json").read_text())["projects"][str(tmp_path / "ws")]["hasTrustDialogAccepted"] is True
+
+
+def test_a_stale_temporary_file_from_the_same_pid_does_not_stop_the_write(tmp_path):
+    import os
+
+    (tmp_path / "ws").mkdir()
+    (tmp_path / f"..claude.json.pb-{os.getpid()}.tmp").write_text("stale")
+
+    report = accept_workspace_trust(tmp_path / ".claude", home=tmp_path, folder=tmp_path / "ws")
+
+    assert report["state"] == "trusted"
+    assert not (tmp_path / f"..claude.json.pb-{os.getpid()}.tmp").exists()
+
+
+def test_an_entry_an_open_session_wrote_away_reads_not_kept_with_what_to_do(tmp_path, monkeypatch):
+    from project_board.client import claude_settings
+
+    (tmp_path / "ws").mkdir()
+    (tmp_path / ".claude.json").write_text(json.dumps({"projects": {}}))
+    real_write = claude_settings._write_claude_json
+
+    def session_writes_back(path, value):  # the write lands, then an open session writes its own copy over it
+        real_write(path, value)
+        Path(path).write_text(json.dumps({"projects": {}}))
+
+    monkeypatch.setattr(claude_settings, "_write_claude_json", session_writes_back)
+
+    report = accept_workspace_trust(tmp_path / ".claude", home=tmp_path, folder=tmp_path / "ws")
+
+    assert report["state"] == "not_kept" and report["changed"] is True
+    assert "Restart any Claude session open on this profile" in report["note"]
