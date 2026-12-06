@@ -62,22 +62,6 @@ EXIT_INPUT = {"claude-code": "/exit", "codex": "/quit"}
 JOIN_FILE = ".pb-join"
 RUN_PROMPT = ("Join the Project Board project you were started for: run `pb connect - < .pb-join`, then delete "
               ".pb-join, then follow the problem-board-worker skill.")
-# W1177 (the operator, 6 Dec 2026: "this is onboarding stuff. how new user will get this"): Run works on a freshly
-# added machine with nothing set by hand. Each runtime has a closed set of named modes, kept here in the client and
-# never in a file the board can write; the board names a mode at most, never a line. A line set by hand with
-# `pb host configure --agent-line` still wins and still passes the program check. "autonomous" is how the board's
-# agents run (no permission prompts): the operator is never expected in an agent's terminal (3 Dec, project facts).
-RUN_MODES: Mapping[str, Mapping[str, tuple[str, ...]]] = {
-    "claude-code": {
-        "autonomous": ("claude", "--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion"),
-        "ask": ("claude",),
-    },
-    "codex": {
-        "autonomous": ("codex", "--sandbox", "danger-full-access", "--ask-for-approval", "never"),
-        "ask": ("codex",),
-    },
-}
-DEFAULT_RUN_MODE = "autonomous"
 STOP_SECONDS = 20.0
 _SESSION_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _SESSION_ID = re.compile(r"\$[0-9]{1,9}\Z")
@@ -128,16 +112,19 @@ def request_from(raw: Mapping[str, Any]) -> AgentRequest:
                         join_id=str(raw.get("join_id") or ""), account=str(raw.get("account") or ""))
 
 
-def run_mode_line(kind: str, mode: str = DEFAULT_RUN_MODE) -> list[str]:
-    """A Run mode's built-in line for the runtime; Claude Code also gets this client's own folder (where pb keeps its
-    state and the agents' workspaces) with --add-dir. An unknown runtime or mode gives no line, never a guess."""
+def run_line(kind: str) -> list[str]:
+    """W1177 (the operator, 6 Dec 2026: "this is onboarding stuff. how new user will get this"; then "thsi all already
+    existed and make sure you do not make up now the command"): Run's line on a machine with none set by hand is the
+    one Set up on a machine gives (the board's connect_machine._runtime_command): the program and the flags pb documents
+    for it (resume_command.DOCUMENTED_FLAGS). Codex also gets -C with its folder, added once the folder exists. tmux
+    runs the words without a shell, so ~ is expanded here. An unknown runtime gives no line."""
 
-    words = list((RUN_MODES.get(kind) or {}).get(mode) or ())
-    if words and kind == "claude-code":
-        from .host_config import client_runtime_root
+    from .resume_command import DOCUMENTED_FLAGS
 
-        words[1:1] = ["--add-dir", str(client_runtime_root().parent)]
-    return words
+    flags = DOCUMENTED_FLAGS.get(kind)
+    if not flags or kind not in PROGRAMS:
+        return []
+    return [PROGRAMS[kind], *(os.path.expanduser(word) if word.startswith("~/") else word for word in flags)]
 
 
 def program_of(argv: Sequence[str]) -> tuple[int, str]:
@@ -501,7 +488,8 @@ class AgentRunner:
         kind = request.kind
         if kind not in PROGRAMS:
             raise _refuse("work_agent_run_program_refused", "Only Claude Code or Codex agents can be run from the board.")
-        line = list((getattr(self.host, "agent_lines", {}) or {}).get(kind) or ()) or run_mode_line(kind)
+        hand_set = list((getattr(self.host, "agent_lines", {}) or {}).get(kind) or ())
+        line = hand_set or run_line(kind)
         if not line:
             raise _refuse("work_agent_run_line_not_set", f"This machine can't start {PROGRAMS[kind]} agents yet.")
         argv = self._resolve_program([str(word) for word in line], kind)   # condition 5: checked again here
@@ -520,6 +508,8 @@ class AgentRunner:
         descriptor = os.open(folder / JOIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(f"{self.host.endpoint} {join_id}\n")
+        if not hand_set and kind == "codex":   # as Set up on a machine gives it: codex -C <its folder> ...
+            argv[index + 1:index + 1] = ["-C", str(folder)]
         return self._start(request, f"run:{folder.name}", kind, folder.name, str(folder), [*argv, RUN_PROMPT],
                            folder=str(folder), env=env, account=account)
 

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from project_board.client import host_config, machine_agents
+from project_board.client import resume_command, host_config, machine_agents
 from project_board.contract.worker_identity import WorkerSessionIdentity
 
 
@@ -205,8 +205,10 @@ def test_stop_ends_the_session_by_id_after_the_wait(tmp_path):
 JOIN = "J" * 32
 
 
-def test_a_fresh_machine_runs_the_built_in_autonomous_line_with_nothing_set_by_hand(tmp_path):
-    # W1177 (the operator, 6 Dec 2026: "this is onboarding stuff. how new user will get this").
+def test_a_fresh_machine_runs_the_line_set_up_on_a_machine_gives_with_nothing_set_by_hand(tmp_path):
+    # W1177 (the operator, 6 Dec 2026: "this is onboarding stuff. how new user will get this"; then "thsi all already
+    # existed and make sure you do not make up now the command"): the line is the documented one, as the board's
+    # Set up on a machine gives it: codex -C <its folder> --sandbox danger-full-access --ask-for-approval never --search.
     host, _channel, program = _host(tmp_path)
     assert not host.agent_lines
     tmux = FakeTmux()
@@ -214,27 +216,18 @@ def test_a_fresh_machine_runs_the_built_in_autonomous_line_with_nothing_set_by_h
         {"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
     assert report == {"request_id": "r1", "state": "running"}
     [session] = tmux.sessions.values()
-    assert session["argv"] == [str(program), "--sandbox", "danger-full-access", "--ask-for-approval", "never",
+    folder = session["cwd"]
+    assert session["argv"] == [str(program), "-C", folder, *resume_command.DOCUMENTED_FLAGS["codex"],
                                machine_agents.RUN_PROMPT]
 
 
-def test_the_built_in_modes_are_a_closed_set_kept_in_the_client(monkeypatch, tmp_path):
-    monkeypatch.setenv("KDCUBE_CLIENT_RUNTIME_HOME", str(tmp_path / ".kdcube" / "client-runtime"))
-    assert machine_agents.DEFAULT_RUN_MODE == "autonomous"
-    assert set(machine_agents.RUN_MODES) == set(machine_agents.PROGRAMS)
-    for kind, modes in machine_agents.RUN_MODES.items():
-        assert set(modes) == {"autonomous", "ask"}
-        for mode in modes:
-            line = machine_agents.run_mode_line(kind, mode)
-            assert machine_agents.program_of(line)[1] == machine_agents.PROGRAMS[kind]
-    # Claude Code also gets this client's own folder; Codex has no such flag.
-    claude = machine_agents.run_mode_line("claude-code")
-    assert claude[:3] == ["claude", "--add-dir", str((tmp_path / ".kdcube").resolve())]
-    assert claude[3:] == ["--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion"]
-    assert machine_agents.run_mode_line("claude-code", "ask")[0] == "claude"
-    # An unknown mode or runtime gives no line, never a guess.
-    assert machine_agents.run_mode_line("codex", "everything") == []
-    assert machine_agents.run_mode_line("bash") == []
+def test_the_run_line_is_the_documented_one_and_claudes_folder_is_expanded(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert machine_agents.run_line("codex") == ["codex", *resume_command.DOCUMENTED_FLAGS["codex"]]
+    claude = machine_agents.run_line("claude-code")
+    flags = resume_command.DOCUMENTED_FLAGS["claude-code"]
+    assert claude == ["claude", *(str(tmp_path / ".kdcube") if word == "~/.kdcube" else word for word in flags)]
+    assert machine_agents.run_line("bash") == []   # an unknown runtime gives no line, never a guess
 
 
 def _with_line(host, runtime, line):
