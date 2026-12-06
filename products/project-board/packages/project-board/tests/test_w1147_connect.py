@@ -537,7 +537,7 @@ def test_pb_connect_dash_takes_the_line_through_a_pipe_never_argv_output_or_log(
 # W1174 walk on spark1 (1956): during the platform's refresh the board isn't answering; that is not a bad answer.
 @pytest.mark.parametrize("status, body", [
     (502, b"<html>Bad Gateway</html>"), (503, b'{"detail": "Service Unavailable"}'), (504, b""),
-    (404, b'{"detail": "Not Found"}'), (404, b"<html>not found</html>")])
+    (404, b'{"detail": "Not Found"}'), (404, b"<html>not found</html>"), (429, b'{"detail": "Too many requests"}')])
 def test_a_restarting_board_says_run_the_line_again_in_a_minute(monkeypatch, status, body):
     import io as _io
     import urllib.error
