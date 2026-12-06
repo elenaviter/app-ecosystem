@@ -24,6 +24,7 @@ from ..contract.delivery_failures import (
     resolve_delivery_failure_target,
 )
 from ..contract.errors import DomainError
+from ..contract.portable_refs import is_machine_place_entry
 from ..contract.assignment_reopen import validated_reopen_evidence
 from ..contract.mail_addresses import resolve_mail_recipient
 from ..contract.mailbox_reconciliation_contract import (
@@ -10371,6 +10372,11 @@ class SharedFieldStore:
                 role = str(raw.get("role") or "work").strip()
                 if not alias or not url or role not in self.PROJECT_REPOSITORY_ROLES:
                     continue
+                if is_machine_place_entry(raw):
+                    # W1165: kept as the board declared it and read apart from the repositories; logged once per
+                    # revision, by alias and machine (never the folder).
+                    _LOGGER.info("project repositories: a journal kept on a machine, not cloned project=%s alias=%s "
+                                 "machine=%s revision=%s", clean_id, alias, url[len("host:"):], int(revision))
                 rows.append(
                     {
                         "alias": alias,
@@ -10392,11 +10398,20 @@ class SharedFieldStore:
             return True
 
     def read_project_repositories(self, project_id: str) -> dict[str, Any]:
+        """The project's repositories as the board last declared them.
+
+        W1165: a journal entry that names a folder on a machine (url ``host:<machine id>``) is not a repository,
+        so it is never in ``repositories``: every reader here (connect-project, workspace-report, the GitHub key
+        and push, the repository map) sees only repositories. It is listed apart, in ``machine_places``.
+        """
+
         path = self._project_dir(component(project_id, field="project_id")) / "repositories.json"
         record = read_json(path, required=False) or {}
+        rows = list(record.get("repositories") or [])
         return {
             "revision": int(record.get("revision") or 0),
-            "repositories": list(record.get("repositories") or []),
+            "repositories": [row for row in rows if not is_machine_place_entry(row)],
+            "machine_places": [row for row in rows if is_machine_place_entry(row)],
             # W368: the email every agent of the project commits with, or "".
             "commit_identity_email": str(record.get("commit_identity_email") or ""),
             # When this host wrote that revision: the project record's arrival (W337).
