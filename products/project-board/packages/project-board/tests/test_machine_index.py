@@ -109,3 +109,25 @@ def test_places_are_indexed_in_turn_each_with_its_own_hash_cache(tmp_path):
                                         run=run))
     assert codes == {"content": "current", "builtins": "current"}
     assert str(tmp_path / "cache" / "content-hashes.json") in run.calls[0]
+
+
+def test_this_machine_names_itself_to_the_writer_only_where_it_reads_a_guide(tmp_path):
+    # W1162: index-update checks a project's links into a guide kept on a machine only on that machine, so the resident
+    # passes its host id there. index-check reads no guide, and a guide's own index names no other machine.
+    project = tmp_path / "project"
+    project.mkdir()
+    run = FakeProgram(STALE)
+    assert mi.index_place(mi.MachinePlace("content", project), program="knowledge", package_root="/pkg",
+                          host="host-1", run=run) == "updated"
+    assert run.calls == [
+        ["knowledge", "index-check", "--package", "/pkg", "--project-root", str(project)],
+        ["knowledge", "index-update", "--package", "/pkg", "--project-root", str(project), "--host", "host-1"],
+    ]
+    origin = tmp_path / "guide"
+    origin.mkdir()
+    run = FakeProgram(STALE)
+    mi.index_place(mi.MachinePlace("builtins", origin), program="knowledge", package_root="/pkg", host="host-1", run=run)
+    assert all("--host" not in call for call in run.calls)
+    run = FakeProgram(STALE)
+    mi.index_place(mi.MachinePlace("content", project), program="knowledge", package_root="/pkg", run=run)
+    assert all("--host" not in call for call in run.calls)   # an older program is never sent the flag

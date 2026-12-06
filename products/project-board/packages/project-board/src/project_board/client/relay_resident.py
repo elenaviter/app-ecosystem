@@ -1587,7 +1587,8 @@ class ResidentServer:
         cache_root = self.state_root / "index-cache"
         cache_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         await machine_index.index_places(places, program=program, package_root=str(paths["package_root"]),
-                                         cache_root=cache_root, project_ref=self.project_ref)
+                                         cache_root=cache_root, project_ref=self.project_ref,
+                                         host=self.host_id if relay_core_view.index_host_supported() else "")
 
     def _machine_places_digest(self, settings: Mapping[str, Any]) -> str:
         """What names the places the project keeps on this machine for the warm (W1165): the built-in origin's
