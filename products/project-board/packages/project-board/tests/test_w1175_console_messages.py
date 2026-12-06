@@ -110,3 +110,63 @@ def test_a_session_without_an_id_is_never_counted():
         return counts.schedule("claude-code", "")
 
     assert asyncio.run(run()) is None
+
+
+def test_the_counter_runs_on_its_own_thread_never_the_channels_store_thread(tmp_path):
+    import threading
+
+    host, identity, field, config = _fresh_host(tmp_path)
+    threads = []
+
+    def count(kind, session, *, now):
+        threads.append(threading.current_thread().name)
+        return {"last_hour": 1, "last_day": 1}
+
+    counts = ConsoleMessageCounts(count=count, now=lambda: NOW)
+    board = Board(identity.worker_name)
+
+    async def poll():
+        adapter = relay.ProblemBoardHostRelayAdapter(
+            config=config, field=field, client=board, console_message_counts=counts)
+        await adapter.poll_attendances_once()
+        for _ in range(50):
+            if threads:
+                break
+            await asyncio.sleep(0.01)
+
+    try:
+        asyncio.run(poll())
+    finally:
+        counts.close()
+    assert threads and all(name.startswith("problem-board-console-messages") for name in threads)
+
+
+def test_a_count_past_its_budget_is_dropped_logged_once_and_tried_next_interval(caplog):
+    import threading
+
+    clock = Clock()
+    release = threading.Event()
+    calls = []
+
+    def count(kind, session, *, now):
+        calls.append(1)
+        if len(calls) == 1:
+            release.wait(5)
+        return {"last_hour": 4, "last_day": 4}
+
+    counts = ConsoleMessageCounts(count=count, clock=clock, now=lambda: NOW, budget_seconds=0.05)
+
+    async def run():
+        await counts.schedule("claude-code", "s3", worker_name="w3")
+        assert counts.last("claude-code", "s3") is None
+        release.set()
+        clock.now += 301
+        await counts.schedule("claude-code", "s3", worker_name="w3")
+
+    with caplog.at_level(logging.INFO):
+        try:
+            asyncio.run(run())
+        finally:
+            counts.close()
+    assert caplog.text.count("code=work_relay_console_messages_slow worker=w3") == 1
+    assert counts.last("claude-code", "s3")["last_hour"] == 4

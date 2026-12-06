@@ -6248,7 +6248,8 @@ class ProblemBoardHostRelayAdapter:
     def _add_console_messages(self, payload: dict[str, Any]) -> None:
         """W1175: how many messages a person typed into this agent's console in the last hour and day.
 
-        The count comes from the session's own transcript on this machine, at most every five minutes, off the loop;
+        The count comes from the session's own transcript on this machine, at most every five minutes, on the
+        counter's own thread (never this channel's store thread);
         the beat carries the last one and never waits (console_messages.py). A board that predates the field
         ignores it.
         """
@@ -6257,8 +6258,7 @@ class ProblemBoardHostRelayAdapter:
         kind = str(getattr(self.config, "runtime_kind", "") or "")
         session = str(getattr(self.config, "runtime_session_id", "") or "")
         try:
-            counts.schedule(kind, session, worker_name=self.config.worker_name,
-                            executor=getattr(self, "_store_executor", None))
+            counts.schedule(kind, session, worker_name=self.config.worker_name)
         except Exception as exc:  # noqa: BLE001 - advisory; the heartbeat goes without it
             logger.warning("Problem Board console messages not scheduled worker=%s "
                            "code=work_relay_console_messages_unscheduled error=%s",
@@ -10187,6 +10187,7 @@ class ProblemBoardRelaySupervisor:
             await self._cancel_notify_beside_turn(worker_name)
         self._store_executors.shutdown()
         self._mail_scan_executors.shutdown()
+        self._console_message_counts.close()
         self._local_work_scanner.close()
         for worker_name in list(self._sessions):
             await self._drop_session(worker_name)

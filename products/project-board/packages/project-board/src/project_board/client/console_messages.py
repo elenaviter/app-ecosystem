@@ -9,26 +9,29 @@ text) and each heartbeat carries the last count:
     "console_messages": {"last_hour": n, "last_day": n, "measured_at": "<ISO UTC>"}
 
 One registry serves every channel on the host, because the relay builds a new adapter per project on every poll
-(the W461 lesson). A session is counted at most once per interval, off the event loop, and a beat never waits for
-it: it carries the last count, or nothing until the first one lands, and nothing when the transcript cannot be
+(the W461 lesson). A session is counted at most once per interval, on the registry's own single thread (never a
+channel's store thread: a day of transcript can take seconds to parse, and that channel's mail would wait behind
+it), within a time budget, and a beat never waits for it: it carries the last count, or nothing until the first one lands, and nothing when the transcript cannot be
 found or read (unknown, never zero). Every outcome is logged with its code, only when it changes.
 """
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import functools
 import logging
 import time
-from concurrent.futures import Executor
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from .console_counts import count_person_messages
-from .off_loop import run_off_loop
 
 logger = logging.getLogger(__name__)
 
 REMEASURE_SECONDS = 300.0
+# A count that takes longer is dropped and tried again next interval.
+BUDGET_SECONDS = 30.0
 
 
 @dataclass
@@ -45,8 +48,12 @@ class ConsoleMessageCounts:
     def __init__(self, *, interval_seconds: float = REMEASURE_SECONDS,
                  count: Callable[..., dict | None] | None = None,
                  clock: Callable[[], float] | None = None,
-                 now: Callable[[], dt.datetime] | None = None) -> None:
+                 now: Callable[[], dt.datetime] | None = None,
+                 budget_seconds: float = BUDGET_SECONDS) -> None:
         self.interval_seconds = float(interval_seconds)
+        self.budget_seconds = float(budget_seconds)
+        # One thread for every count on the host: counts queue behind each other, never behind a channel's mail.
+        self._executor: ThreadPoolExecutor | None = None
         self._count = count or count_person_messages
         self._clock = clock or time.monotonic
         self._now = now or (lambda: dt.datetime.now(dt.timezone.utc))
@@ -56,8 +63,19 @@ class ConsoleMessageCounts:
         entry = self._entries.get((runtime_kind, session_id))
         return None if entry is None or entry.value is None else dict(entry.value)
 
-    def schedule(self, runtime_kind: str, session_id: str, *, worker_name: str = "-",
-                 executor: Executor | None = None) -> asyncio.Task[None] | None:
+    def close(self) -> None:
+        """Stop the counting thread with the relay; a count in progress is abandoned."""
+
+        if self._executor is not None:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+            self._executor = None
+
+    def _thread(self) -> ThreadPoolExecutor:
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="problem-board-console-messages")
+        return self._executor
+
+    def schedule(self, runtime_kind: str, session_id: str, *, worker_name: str = "-") -> asyncio.Task[None] | None:
         """Start a count for this session when it is due; never waits for it."""
 
         if not runtime_kind or not session_id:
@@ -69,16 +87,25 @@ class ConsoleMessageCounts:
             return None
         entry.attempted_at = self._clock()
         entry.task = asyncio.get_running_loop().create_task(
-            self._measure(runtime_kind, session_id, entry, worker_name, executor),
+            self._measure(runtime_kind, session_id, entry, worker_name),
             name="problem-board-console-messages")
         return entry.task
 
-    async def _measure(self, runtime_kind: str, session_id: str, entry: _Entry, worker_name: str,
-                       executor: Executor | None) -> None:
+    async def _measure(self, runtime_kind: str, session_id: str, entry: _Entry, worker_name: str) -> None:
         now = self._now()
         started = time.monotonic()
         try:
-            counts = await run_off_loop(self._count, runtime_kind, session_id, executor=executor, now=now)
+            future = asyncio.get_running_loop().run_in_executor(
+                self._thread(), functools.partial(self._count, runtime_kind, session_id, now=now))
+            done, _ = await asyncio.wait({future}, timeout=self.budget_seconds)
+            if not done:
+                # Not cancelled (a thread cannot be): its late answer is dropped, and any failure retrieved.
+                future.add_done_callback(lambda f: f.cancelled() or f.exception())
+                entry.value = None
+                self._log(entry, "work_relay_console_messages_slow", worker_name,
+                          seconds=time.monotonic() - started)
+                return
+            counts = future.result()
         except Exception as exc:  # noqa: BLE001 - the heartbeat goes on without the field
             entry.value = None
             self._log(entry, "work_relay_console_messages_unread", worker_name, error=type(exc).__name__)
