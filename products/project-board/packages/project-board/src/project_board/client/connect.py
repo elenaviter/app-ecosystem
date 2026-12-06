@@ -159,7 +159,7 @@ def post_json(url: str, body: Mapping[str, Any]) -> Any:
         except ValueError:
             raise OSError(f"http {exc.code}") from None
         if isinstance(body, dict) and set(body) <= {"detail"}:
-            if exc.code == 404:   # the board's routes aren't loaded yet
+            if exc.code in (404, 429):   # the board's routes aren't loaded yet, or the platform asks to wait
                 raise OSError(f"http {exc.code}")
             # claude-e-main: a refusal is not a restart; running the line again in a minute would loop.
             _log("refused", "work_connect_board_refused", "-", step="call", status=str(exc.code))
