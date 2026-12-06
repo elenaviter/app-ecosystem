@@ -1699,3 +1699,42 @@ def test_a_guide_on_another_machine_or_outside_the_approved_folders_is_named_wit
     (tmp_path / "approved" / "guide").mkdir(parents=True)
     assert server._machine_places_digest({"builtins": {"host": HOST, "path": str(tmp_path / "approved" / "guide")}}) \
         == "missing"
+
+
+def test_the_background_pass_indexes_a_guide_kept_on_this_machine_only_when_the_program_can(tmp_path, monkeypatch,
+                                                                                             caplog):
+    # W1165 4b: before it warms, the resident brings the index of a built-in origin kept on this machine current. It
+    # does so only inside an approved folder, and only with a knowledge program that indexes an origin
+    # (builtins_origin); otherwise it says why and the warm goes on.
+    approved = tmp_path / "approved"
+    origin = approved / "guide"
+    origin.mkdir(parents=True)
+    server = _server(tmp_path, Board(), allowed_roots=(str(approved),))
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    seen: list[tuple[list[Any], str, str]] = []
+
+    async def recorded(places, *, program, package_root, cache_root=None, project_ref="", run=None):
+        seen.append(([(p.kind, p.folder) for p in places], program, package_root))
+        return {}
+
+    monkeypatch.setattr(rr.machine_index, "index_places", recorded)
+    monkeypatch.setattr(rr.relay_core_view, "package_paths",
+                        lambda: {"knowledge": "/bin/knowledge", "package_root": "/pkg"})
+    settings = {"builtins": {"host": HOST, "path": str(origin)}}
+
+    monkeypatch.setattr(rr.relay_core_view, "builtins_origin_supported", lambda: False)
+    asyncio.run(server._index_machine_places(settings))
+    assert seen == [] and "outcome=skipped code=builtins_origin_unsupported step=index" in caplog.text
+
+    monkeypatch.setattr(rr.relay_core_view, "builtins_origin_supported", lambda: True)
+    asyncio.run(server._index_machine_places(settings))
+    assert seen == [([("builtins", origin)], "/bin/knowledge", "/pkg")]
+
+    seen.clear()
+    asyncio.run(server._index_machine_places({"builtins": {"host": HOST, "path": str(tmp_path / "elsewhere")}}))
+    asyncio.run(server._index_machine_places({"builtins": {"host": "another-host", "path": str(origin)}}))
+    assert seen == []                                                # outside the approved folders, or another machine
+
+    content = approved / "project"
+    asyncio.run(server._index_machine_places({}, content=content))   # a host: Core's own folder
+    assert seen == [([("content", content)], "/bin/knowledge", "/pkg")]

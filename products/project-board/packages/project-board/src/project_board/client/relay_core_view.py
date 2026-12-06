@@ -1029,6 +1029,17 @@ def machine_supported() -> bool:
         return False
 
 
+def builtins_origin_supported() -> bool:
+    """Whether the installed Project Core's knowledge program indexes a built-in origin kept on a machine
+    (``index-update --builtins --origin``, W1165): its ``capabilities()`` names ``builtins_origin``."""
+
+    try:
+        module = importlib.import_module(PACKAGE_MODULE)
+        return "builtins_origin" in tuple(getattr(module, "capabilities", lambda: ())())
+    except Exception:  # noqa: BLE001 - an unreadable probe means an older program: the origin is not indexed here
+        return False
+
+
 def snapshot_not_ready(answer: Mapping[str, Any]) -> bool:
     """Whether a viewer's answer says the project's prepared copy is not ready yet (a read-only viewer built nothing)."""
 

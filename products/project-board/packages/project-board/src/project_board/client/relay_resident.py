@@ -34,6 +34,7 @@ from typing import Any, Awaitable, Callable, Mapping
 from ..contract.errors import DomainError
 from ..contract.resident_view import RESIDENT_VIEW_INPUT_EVENT, RESIDENT_VIEW_INPUT_MAX_BYTES
 from . import machine_folders
+from . import machine_index
 from . import relay_core_view
 from .host_config import is_inside
 from .io import atomic_write_json, exclusive_lock, read_json, utc_now
@@ -912,7 +913,7 @@ class ResidentServer:
         commit = ""
         key = self._location_key()
         try:
-            source = await self.source()
+            source = await self.source(index_machine=True)
             commit = source.source_commit
             key_warmed = warm_key(source)
             if not commit or key_warmed == self._warmed:
@@ -1200,9 +1201,12 @@ class ResidentServer:
                     str(row.get("repository") or "").lower())
         return ""
 
-    async def source(self) -> relay_core_view.CoreSource:
+    async def source(self, *, index_machine: bool = False) -> relay_core_view.CoreSource:
         """What the viewer reads, from the lease's card settings only: built-ins, a host folder, or the Core pinned
-        at its default branch's newest commit in the resident's own clone, with every linked repository beside it."""
+        at its default branch's newest commit in the resident's own clone, with every linked repository beside it.
+
+        ``index_machine`` (the background warm only, never a read) first brings the index of each place the project
+        keeps on this machine current (W1165, :mod:`machine_index`)."""
 
         lease = self.lease
         knowledge = dict(lease.knowledge) if lease else {}
@@ -1211,7 +1215,11 @@ class ResidentServer:
             # The operator: "Show the package's built-in content until a project's own Core is adopted".
             return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]))
         if kind == "host":
-            return await asyncio.to_thread(self._host_source, str(knowledge.get("path") or ""))
+            hosted = await asyncio.to_thread(self._host_source, str(knowledge.get("path") or ""))
+            if index_machine:
+                settings = relay_core_view._project_settings(hosted.project_root)
+                await self._index_machine_places(settings, content=hosted.project_root)
+            return hosted
         if kind != "git":
             raise relay_core_view.CoreViewError("core_view_location_invalid",
                                                 f"The card's knowledge location kind {kind[:16]!r} is not served.",
@@ -1266,6 +1274,8 @@ class ResidentServer:
             repositories[results_label] = str((await self._results_home(results_label, repository)).resolve())
         config_base = relay_core_view._config_from_settings(settings)
         machine_digest = ""
+        if index_machine:
+            await self._index_machine_places(settings)
         if relay_core_view.machine_supported():
             config_base["machine"] = self.machine()
             machine_digest = await asyncio.to_thread(self._machine_places_digest, settings)
@@ -1398,6 +1408,50 @@ class ResidentServer:
         return {"host": self.host_id, "home": str(Path.home()),
                 "allowed": [str(root) for root in self.allowed_roots if root]}
 
+    def _machine_builtins(self, settings: Mapping[str, Any]) -> Path | None:
+        """The built-in origin's folder when the settings keep it on this machine inside an approved folder."""
+
+        builtins = settings.get("builtins")
+        if not isinstance(builtins, Mapping) or str(builtins.get("host") or "") != self.host_id:
+            return None
+        folder = Path(str(builtins.get("path") or "")).expanduser()
+        if not any(is_inside(folder, root) for root in self.allowed_roots if root):
+            return None
+        return folder
+
+    async def _index_machine_places(self, settings: Mapping[str, Any], *, content: Path | None = None) -> None:
+        """The background pass's index step for the places the project keeps on this machine (W1165 4b): its content
+        folder (a ``host:`` Core) and its built-in origin. A failure is logged by :mod:`machine_index` and the warm
+        goes on; the viewer then refuses what is not current, with its own code."""
+
+        places: list[machine_index.MachinePlace] = []
+        if content is not None:
+            places.append(machine_index.MachinePlace("content", content))
+        origin = self._machine_builtins(settings)
+        if origin is not None and origin.is_dir():
+            if relay_core_view.builtins_origin_supported():
+                places.append(machine_index.MachinePlace("builtins", origin))
+            else:
+                LOGGER.warning("Problem Board resident outcome=skipped code=builtins_origin_unsupported step=index "
+                               "project=%s place=builtins", self.project_ref)
+        if not places:
+            return
+        try:
+            paths = relay_core_view.package_paths()
+        except relay_core_view.CoreViewError as exc:
+            LOGGER.warning("Problem Board resident outcome=skipped code=%s step=index project=%s", exc.code,
+                           self.project_ref)
+            return
+        program = str(paths.get("knowledge") or "")
+        if not program:
+            LOGGER.warning("Problem Board resident outcome=skipped code=knowledge_program_missing step=index project=%s",
+                           self.project_ref)
+            return
+        cache_root = self.state_root / "index-cache"
+        cache_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        await machine_index.index_places(places, program=program, package_root=str(paths["package_root"]),
+                                         cache_root=cache_root, project_ref=self.project_ref)
+
     def _machine_places_digest(self, settings: Mapping[str, Any]) -> str:
         """What names the places the project keeps on this machine for the warm (W1165): the built-in origin's
         index manifest, as the viewer names its snapshot. A place on another machine adds nothing (the viewer
@@ -1406,8 +1460,8 @@ class ResidentServer:
         builtins = settings.get("builtins")
         if not isinstance(builtins, Mapping) or str(builtins.get("host") or "") != self.host_id:
             return ""
-        folder = Path(str(builtins.get("path") or "")).expanduser()
-        if not any(is_inside(folder, root) for root in self.allowed_roots if root):
+        folder = self._machine_builtins(settings)
+        if folder is None:
             return "outside"
         try:
             manifest = (folder / "builtins-index" / "manifest.json").read_bytes()

@@ -1,0 +1,111 @@
+"""W1165 4b: the index step for places a project keeps on this machine (``project_board.client.machine_index``)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import subprocess
+from pathlib import Path
+
+from project_board.client import machine_index as mi
+
+
+class FakeProgram:
+    """Answers index-check and index-update as the knowledge program prints them: one JSON line, exit 1 on a refusal."""
+
+    def __init__(self, check: dict, update: dict | None = None, *, timeout: bool = False):
+        self.check, self.update, self.timeout = check, update or {"state": "updated"}, timeout
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args, **kwargs):
+        self.calls.append(list(args))
+        if self.timeout:
+            raise subprocess.TimeoutExpired(args, kwargs.get("timeout"))
+        answer = self.check if args[1] == "index-check" else self.update
+        status = 1 if answer.get("code") else 0
+        return subprocess.CompletedProcess(args, status, stdout=json.dumps(answer) + "\n", stderr="")
+
+
+STALE = {"code": "core_index_stale", "reason": "stale"}
+
+
+def _git_tree(path: Path) -> Path:
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path
+
+
+def test_a_current_plain_folder_is_only_checked(tmp_path, caplog):
+    run = FakeProgram({"state": "current"})
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    place = mi.MachinePlace("content", tmp_path / "project")
+    place.folder.mkdir()
+    code = mi.index_place(place, program="knowledge", package_root="/pkg", hash_cache=tmp_path / "c.json",
+                          project_ref="p", run=run)
+    assert code == "current"
+    assert run.calls == [["knowledge", "index-check", "--package", "/pkg", "--project-root", str(place.folder),
+                          "--hash-cache", str(tmp_path / "c.json")]]
+    assert "outcome=current code=- step=index project=p place=content folder=plain" in caplog.text
+
+
+def test_a_stale_plain_folder_is_reindexed_and_a_builtins_origin_uses_its_origin(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    origin = tmp_path / "guide"
+    origin.mkdir()
+    run = FakeProgram(STALE)
+    code = mi.index_place(mi.MachinePlace("builtins", origin), program="knowledge", package_root="/pkg",
+                          hash_cache=tmp_path / "c.json", run=run)
+    assert code == "updated"
+    assert run.calls == [
+        ["knowledge", "index-check", "--package", "/pkg", "--builtins", "--origin", str(origin)],
+        ["knowledge", "index-update", "--package", "/pkg", "--builtins", "--origin", str(origin)],
+    ]
+    assert "outcome=updated" in caplog.text and str(origin) not in caplog.text   # the place's kind, never its path
+
+
+def test_a_stale_git_working_tree_is_never_rewritten(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    tree = _git_tree(tmp_path / "project")
+    run = FakeProgram(STALE)
+    assert mi.index_place(mi.MachinePlace("content", tree), program="k", package_root="/pkg", run=run) == "stale_in_git"
+    assert [call[1] for call in run.calls] == ["index-check"]
+    assert "outcome=refused code=stale_in_git step=index project=- place=content folder=git" in caplog.text
+
+
+def test_another_refusal_is_reported_with_its_code_and_nothing_is_written(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    (tmp_path / "p").mkdir()
+    run = FakeProgram({"code": "index_busy"})
+    assert mi.index_place(mi.MachinePlace("content", tmp_path / "p"), program="k", package_root="/pkg",
+                          run=run) == "index_busy"
+    assert len(run.calls) == 1
+    assert "outcome=refused code=index_busy" in caplog.text
+    unreadable = FakeProgram({})
+    unreadable.check = {"state": "unknown"}
+    assert mi.index_place(mi.MachinePlace("content", tmp_path / "p"), program="k", package_root="/pkg",
+                          run=unreadable) == "index_check_failed"
+
+
+def test_a_program_that_hangs_or_fails_is_logged(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="project_board.relay.resident")
+    (tmp_path / "p").mkdir()
+    place = mi.MachinePlace("content", tmp_path / "p")
+    assert mi.index_place(place, program="k", package_root="/pkg", run=FakeProgram({}, timeout=True)) == "index_timeout"
+
+    def broken(args, **kwargs):
+        raise OSError("gone")
+
+    assert mi.index_place(place, program="k", package_root="/pkg", run=broken) == "index_program_failed"
+    assert "code=index_timeout" in caplog.text and "code=index_program_failed" in caplog.text
+
+
+def test_places_are_indexed_in_turn_each_with_its_own_hash_cache(tmp_path):
+    run = FakeProgram({"state": "current"})
+    for name in ("p", "g"):
+        (tmp_path / name).mkdir()
+    places = [mi.MachinePlace("content", tmp_path / "p"), mi.MachinePlace("builtins", tmp_path / "g")]
+    codes = asyncio.run(mi.index_places(places, program="k", package_root="/pkg", cache_root=tmp_path / "cache",
+                                        run=run))
+    assert codes == {"content": "current", "builtins": "current"}
+    assert str(tmp_path / "cache" / "content-hashes.json") in run.calls[0]
