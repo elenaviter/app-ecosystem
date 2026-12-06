@@ -104,3 +104,29 @@ def test_no_credential_ever_leaves_the_file(tmp_path, capsys):
     codex_profile.signed_in(folder, email="ana@example.com")
     out = capsys.readouterr()
     assert SECRET not in out.out + out.err
+
+
+def test_condition_3_a_link_inside_the_root_a_linked_auth_file_and_a_missing_email_claim_are_all_refused(tmp_path):
+    root = tmp_path / ".codex-accounts"
+    real = _login(root / "real-folder", "ana@example.com")
+    os.symlink(real, root / "ana@example.com")  # a link that stays inside the root is still a link
+    assert codex_profile.known_home("ana@example.com", home=tmp_path) is None
+    linked = tmp_path / "linked-auth"
+    linked.mkdir()
+    os.symlink(real / "auth.json", linked / "auth.json")  # the file is read from inside its own folder only
+    assert codex_profile.account(linked) is None and codex_profile.signed_in(linked) is False
+    no_email = tmp_path / "no-email"
+    no_email.mkdir()
+    (no_email / "auth.json").write_text(json.dumps({"tokens": {
+        "id_token": _jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-9"}}),
+        "access_token": SECRET, "account_id": "acct-9"}}), encoding="utf-8")
+    assert codex_profile.signed_in(no_email) is True  # an account, but no email claim to match
+    assert codex_profile.signed_in(no_email, email="ana@example.com") is False
+
+
+def test_no_token_string_in_any_refusal(tmp_path):
+    with pytest.raises(DomainError) as refused:
+        codex_profile.known_home(SECRET, home=tmp_path)
+    assert refused.value.code == "work_codex_profile_email_invalid"
+    folder = _login(tmp_path / ".codex-accounts" / "ana@example.com", "ana@example.com")
+    assert SECRET not in repr(codex_profile.account(folder))

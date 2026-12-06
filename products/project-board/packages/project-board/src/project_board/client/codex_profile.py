@@ -58,10 +58,16 @@ def normalize_email(value: Any) -> str:
 
 
 def account(codex_home: str | Path) -> dict[str, str] | None:
-    """{account_id, email, organization} of the login a Codex home holds, or None (no file, no account, unreadable)."""
+    """{account_id, email, organization} of the login a Codex home holds, or None (no file, no account, unreadable).
 
+    claude-e-main's condition 3 (W1177): the file is read from inside that folder only (never through a link), and only
+    the ID token's claims are decoded; the access and refresh tokens never leave ``_codex_account``."""
+
+    path = Path(codex_home) / AUTH_FILE
+    if path.is_symlink() or not path.is_file():
+        return None
     try:
-        return _codex_account(_read_json_object(Path(codex_home) / AUTH_FILE))
+        return _codex_account(_read_json_object(path))
     except (DomainError, OSError, ValueError):
         return None
 
@@ -83,11 +89,13 @@ def signed_in(codex_home: str | Path, *, email: str = "") -> bool:
 
 
 def _inside(folder: Path, root: Path) -> bool:
-    """The folder, links resolved, is a directory inside ``root`` (links resolved too): never a way out of it."""
+    """A real directory (not a link) directly inside ``root`` (claude-e-main's condition 3): never a way out of it."""
 
     try:
+        if folder.is_symlink() or not folder.is_dir():
+            return False
         real = folder.resolve(strict=True)
-        return real.is_dir() and real.is_relative_to(root.resolve(strict=True))
+        return real.parent == root.resolve(strict=True)
     except (OSError, RuntimeError):
         return False
 
@@ -109,7 +117,7 @@ def _registry_homes(email: str, root: Path) -> list[Path]:
 def known_home(email: Any, *, home: str | Path | None = None) -> Path | None:
     """The Codex home this machine already has for ``email``, or None. Raises ``work_codex_profile_email_invalid`` for
     a malformed email. Chosen from the registry, then the folder names under ``~/.codex-accounts``, then the default
-    home when its own login is that email; never a path built from the input, never a link out of the account root."""
+    home when its own login is that email; never a path built from the input, never a link (claude-e-main's condition 3)."""
 
     wanted = normalize_email(email)
     base = _home(home)
