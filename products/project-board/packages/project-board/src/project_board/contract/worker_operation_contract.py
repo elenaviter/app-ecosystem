@@ -165,6 +165,16 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "description": "W1174: the owner removes a machine: the board refuses its Card at once, asks Connection Hub to revoke it, and detaches it from every project.",
         "grants": ("work:coordinate",),
     },
+    # W1177: Run, Resume and Stop a person's agent on one of their machines. The person asks (work:coordinate, their
+    # own board session only); the machine's own Card reports (work:relay, the machine profile only).
+    "machine.agent.request": {
+        "description": "W1177: the machine's owner asks its relay to run a new agent in a project they belong to, or to resume or stop an agent they granted that runs on this machine; it carries no argv, path or flag.",
+        "grants": ("work:coordinate",),
+    },
+    "machine.agent.report": {
+        "description": "W1177: the machine Card of the request's own machine reports, once, how an open request ended: running, stopped, or refused with its code.",
+        "grants": ("work:relay",),
+    },
     "project.resource.attach": {
         "description": "W1174: attach a resource to this project; the kind is machine (the owner, who is a live member) or agent (project.link_worker's own rules).",
         "grants": ("work:coordinate",),
@@ -969,6 +979,8 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "machine.attach.confirm",
         "machine.list",
         "machine.remove",
+        "machine.agent.request",
+        "machine.agent.report",
     ),
     "work.worker": (
         "worker.publish",
@@ -1067,8 +1079,10 @@ def authorization_operations(operation: str, payload: Mapping[str, Any]) -> tupl
 PERSON_ONLY_OPERATIONS = frozenset({
     "machine.join.create", "machine.join.get", "machine.attach.confirm", "machine.list", "machine.remove",
     "project.resources.list", "project.resource.attach", "project.resource.detach",
+    "machine.agent.request",
 })
-MACHINE_ONLY_OPERATIONS = frozenset({"machine.register", "machine.attachments.list", "machine.attach.request"})
+MACHINE_ONLY_OPERATIONS = frozenset({"machine.register", "machine.attachments.list", "machine.attach.request",
+                                     "machine.agent.report"})
 PERSON_ONLY_HINT = "Only a signed-in person on the board can do this."
 MACHINE_ONLY_HINT = "Only the machine's own Card can do this."
 
