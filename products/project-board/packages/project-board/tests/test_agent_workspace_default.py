@@ -90,6 +90,9 @@ def test_context_with_no_approved_root_says_so_and_names_no_folder(tmp_path):
         allowed_roots=(),
         effective_agent_workspace_root="",
         repository_mapping=config.repository_mapping,
+        # the journals read where a machine place sits from this machine's own id and label (W1165 4c-2)
+        host_id=config.host_id,
+        host_label=config.host_label,
     )
     field = SimpleNamespace(_project_path=lambda _project_id: tmp_path / "no-project-record", worker_board_record=lambda _name: {})
     channel = SimpleNamespace(working_directory="", worker_alias="agent-one", worker_name="claude-code-x")

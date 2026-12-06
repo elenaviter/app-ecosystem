@@ -1051,6 +1051,11 @@ def _render_worker_context(result: Mapping[str, Any]) -> list[str]:
     ):
         if _present(result.get(key)):
             lines.append(f"{key} = {_preview(result[key], maximum_bytes=_LONG_PREVIEW_BYTES)}")
+    warning = result.get("journal_home_warning")
+    if isinstance(warning, Mapping):
+        # W1165 4c: PM Center doesn't show the journal agents write to; one sentence, the code beside it.
+        lines.append(f"journal_home_warning = {_preview(warning.get('message'), maximum_bytes=_PREVIEW_BYTES)} "
+                     f"({warning.get('code') or '-'})")
 
     facts, fact_count = _bounded(result.get("project_facts") or [])
     if facts:

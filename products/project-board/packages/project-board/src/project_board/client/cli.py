@@ -8732,6 +8732,13 @@ def _worker_project_context(
         # Review of #1065: these describe this host's checkout (where its experiments run), not the Core's view at
         # the default branch commit; the output says so.
         files_fields["experiments_settings_source"] = "checkout"
+        # W1165 4c: the card's journal home and PM Center's journals are separate settings; say once, in one
+        # sentence, when PM Center doesn't show the journal this project's agents write to.
+        from .journal_settings import journals_check
+
+        files_fields.update(journals_check(
+            workspace, knowledge=knowledge, journal_home_ref=str(journal.get("journal_home_ref") or ""),
+            project_ref=project_ref))
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
     rules = (_project_files_block(
         workspace, channel, parsed.object_id, files, knowledge=knowledge, knowledge_fields=files_fields,
