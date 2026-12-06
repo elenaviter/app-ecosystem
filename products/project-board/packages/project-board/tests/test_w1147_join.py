@@ -265,9 +265,16 @@ def test_the_attach_wait_runs_between_approval_and_complete(caplog):
     assert "outcome=failed code=work_join_attach_timeout" in caplog.text and "step=attach" in caplog.text
 
 
-def test_add_a_machine_on_a_machine_that_still_holds_its_card_asks_for_a_new_approval():
-    # W1174 walk on 1956: the Card may be one the board removed; Add a machine replaces it with a new approval.
+def test_add_a_machine_on_a_removed_machine_that_still_holds_its_card_asks_for_a_new_approval():
+    # W1174 walk on 1956: the board removed the machine, so the held Card is replaced by a new approval.
     board, calls = Board(), []
+    refusals = [DomainError("work_machine_removed", "This machine was removed from the board.", status=409)]
+    complete_on_board = board.complete
+
+    async def complete(payload):
+        if not payload["join_id"] and refusals:
+            raise refusals.pop()
+        await complete_on_board(payload)
 
     async def authorize(config_path, *, wait_seconds, device, device_presenter, replace_card=False):
         calls.append(replace_card)
@@ -279,9 +286,31 @@ def test_add_a_machine_on_a_machine_that_still_holds_its_card_asks_for_a_new_app
 
     result = asyncio.run(join.authorize_with_join(
         "/nowhere/relay.json", join_id=JOIN_ID, machine_label="studio-mac", report=board.report,
-        complete=board.complete, authorize=authorize, os_user="builder", out=io.StringIO(), kind="machine"))
+        complete=complete, authorize=authorize, os_user="builder", out=io.StringIO(), kind="machine"))
     assert calls == [False, True] and result["joined"] is True
     assert [r["user_code"] for r in board.reports] == ["ABCD-1234"] and board.completes == [{"join_id": JOIN_ID}]
+
+
+@pytest.mark.parametrize("answer", [None, DomainError("work_machine_host_taken", "Taken.", status=409)])
+def test_a_held_machine_card_the_board_did_not_refuse_as_removed_is_kept(answer):
+    # claude-e-main: on a shared OS account, another person's line must never revoke a working Card.
+    board, calls = Board(), []
+
+    async def complete(payload):
+        board.completes.append(dict(payload))
+        if answer is not None:
+            raise answer
+
+    async def authorize(config_path, *, wait_seconds, device, device_presenter, replace_card=False):
+        calls.append(replace_card)
+        return {"action": "already_authorized", "profile": "problem-board-machine-x"}
+
+    with pytest.raises(DomainError) as refused:
+        asyncio.run(join.authorize_with_join(
+            "/nowhere/relay.json", join_id=JOIN_ID, machine_label="studio-mac", report=board.report,
+            complete=complete, authorize=authorize, os_user="builder", out=io.StringIO(), kind="machine"))
+    assert refused.value.code == "work_join_not_prompted" and calls == [False]
+    assert board.completes == [{"join_id": ""}], "the probe closes nothing"
 
 
 def test_a_reused_card_for_an_agent_is_still_not_a_join():

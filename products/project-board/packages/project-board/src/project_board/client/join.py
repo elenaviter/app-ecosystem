@@ -185,6 +185,21 @@ class JoinPresenter:
             raise self.refusal
 
 
+async def _removed_on_board(complete: Complete, join: str) -> bool:
+    """Whether the board refuses this machine's held Card as removed: one registration with no join id, which closes
+    nothing. Any other answer leaves the Card as it is."""
+
+    try:
+        await complete({"join_id": ""})
+    except DomainError as exc:
+        removed = _refusal_code(exc) == "work_machine_removed"
+        _log("refused", _refusal_code(exc), join, step="card")
+        return removed
+    except Exception as exc:  # noqa: BLE001 - logged by code, the Card is kept
+        _log("failed", _refusal_code(exc), join, step="card")
+    return False
+
+
 async def authorize_with_join(
     config_path: str | Path,
     *,
@@ -267,10 +282,11 @@ async def authorize_with_join(
         _log("failed", exc.code, join, step="device")
         raise
     await presenter.reported()
-    if presenter.task is None and machine and not _replacing:
-        # W1174 walk: Add a machine asks for a new approval, as the Remove dialog promises; the Card this machine
-        # still holds may be one the board removed, so it is withdrawn and a new one is approved from the board.
-        _log("replacing", "", join, step="device", kind=kind)
+    if presenter.task is None and machine and not _replacing and await _removed_on_board(complete, join):
+        # W1174 walk: the board removed this machine, so the Card it still holds can't bring it back; it is
+        # withdrawn and a new one is approved from the board, as the Remove dialog promises. Only after the board
+        # itself refused that Card (claude-e-main): a working Card, someone else's on a shared account, is kept.
+        _log("replacing", "work_machine_removed", join, step="device", kind=kind)
         return await authorize_with_join(
             config_path, join_id=join_value, machine_label=machine_label, report=report, complete=complete,
             kind=kind, project_ref=project_ref, host_id=host_id, profile_name=profile_name,
