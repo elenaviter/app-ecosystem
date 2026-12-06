@@ -29,6 +29,9 @@ MAX_ATTEMPTS_PER_INCIDENT = 3
 CERT_WARN_DAYS = 30
 CERT_CRIT_DAYS = 7
 DISK_WARN_GB = 20.0
+# Docker's own disk (on Docker Desktop the VM's fixed-size disk): the free space a refresh needs before it starts, the
+# runtime profile's pre-refresh gate (a package refresh peaked at about 10 GB on 2026-12-06, plus a 3 GB margin).
+VM_DISK_WARN_GB = 13.0
 
 
 @dataclass(frozen=True)
@@ -45,6 +48,7 @@ class Checks:
     pool_exhaustion: bool = False           # "Too many connections" in chat-ingress, last 2 minutes
     cert_days_left: Optional[float] = None  # the nearer of the vault server and client certificates
     disk_free_gb: Optional[float] = None
+    vm_disk_free_gb: Optional[float] = None # Docker's own disk, read inside chat-proc; None: not readable
     memory_pressure: Optional[bool] = False # swap >= 90 %, fseventsd >= 2 GB resident, or kernel level warning+; None: unread
     memory_readings: tuple = ()             # e.g. ("swap_used_pct=92", "fseventsd_mb=7100", "free_mb=50", "pressure_level=4")
 
@@ -98,6 +102,8 @@ def warnings_of(c: Checks) -> list[str]:
         found.append("vault_cert_expiring")
     if c.disk_free_gb is not None and c.disk_free_gb < DISK_WARN_GB:
         found.append("disk_low")
+    if c.vm_disk_free_gb is not None and c.vm_disk_free_gb < VM_DISK_WARN_GB:
+        found.append("vm_disk_low")
     return found
 
 

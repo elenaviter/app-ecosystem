@@ -35,6 +35,15 @@ class HealthyTest(unittest.TestCase):
         self.assertEqual(set(d.warnings), {"vault_cert_expiring", "disk_low"})
         self.assertIsNone(d.action)
 
+    def test_docker_disk_under_the_refresh_gate_warns_and_never_acts(self):
+        """2026-12-06: 6.4 GB free in Docker's disk after the day's refreshes, under the 13 GB a refresh needs."""
+        d = decide(replace(HEALTHY, vm_disk_free_gb=6.4), State())
+        self.assertEqual((d.verdict, d.warnings, d.action), ("warn", ("vm_disk_low",), None))
+
+    def test_docker_disk_at_the_gate_or_unread_is_no_warning(self):
+        for free in (13.0, 16.0, None):
+            self.assertEqual(decide(replace(HEALTHY, vm_disk_free_gb=free), State()).warnings, ())
+
 
 class TodaysOutagesTest(unittest.TestCase):
     def test_docker_vm_network_hang_restarts_docker_desktop_on_the_third_pass(self):

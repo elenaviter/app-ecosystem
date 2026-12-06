@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import checks as checks_mod
-from .decide import Checks, Decision, State, decide
+from .decide import DISK_WARN_GB, VM_DISK_WARN_GB, Checks, Decision, State, decide
 
 ACTION_COMMANDS = {
     "kdcube_start": lambda cfg: ["kdcube", "start", "--workdir", str(cfg.workdir)],
@@ -166,7 +166,10 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
         if current_warnings:
             details = []
             if "disk_low" in current_warnings and observed.disk_free_gb is not None:
-                details.append(f"free disk {observed.disk_free_gb:.1f} GB (< 20 GB; any removal needs the operator's yes)")
+                details.append(f"free disk on the host {observed.disk_free_gb:.1f} GB (< {DISK_WARN_GB:.0f} GB)")
+            if "vm_disk_low" in current_warnings and observed.vm_disk_free_gb is not None:
+                details.append(f"Docker's disk {observed.vm_disk_free_gb:.1f} GB free (< {VM_DISK_WARN_GB:.0f} GB, too little "
+                               "for a refresh): reclaim before the next window (runtime profile, 'After a refresh')")
             if "window_lock_stale" in current_warnings:
                 details.append("the WINDOW lock is 30+ minutes past its expected end; the watch stays observe-only")
             if "vault_cert_expiring" in current_warnings and observed.cert_days_left is not None:
