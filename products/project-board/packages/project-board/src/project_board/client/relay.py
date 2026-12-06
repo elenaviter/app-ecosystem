@@ -7044,6 +7044,7 @@ SCOPE_REPULL_SECONDS = 180.0
 PROJECT_CARD_OPEN_SECONDS = 30.0
 # W1082: the key of the machine's resident links among the per-worker card links (no worker can hold this name).
 RESIDENT_LINKS_KEY = "@resident"
+MACHINE_LINKS_KEY = "@machine"
 # W1116: how long a further project's Card waits between retries inside a live session.
 PROJECT_CARD_RETRY_SECONDS = (30.0, 60.0, 120.0, 300.0, 600.0)
 # W1140: how long a further project's Card must stay failed before its heartbeat reports it (two retries).
@@ -8912,6 +8913,8 @@ class ProblemBoardRelaySupervisor:
             return False, "card link refused: no channel for this worker here", "work_relay_worker_not_enrolled"
         if getattr(link, "kind", "agent") == "resident":
             return self._resident_link_notice(host, channel, link)
+        if getattr(link, "kind", "agent") == "machine":
+            return self._machine_link_notice(host, channel, link)
         async def authorize(*, project_ref: str, device_presenter: Any, card_link_id: str = "",
                             before_card_ready: Any = None) -> Any:
             from .authorization import authorize_worker_profile
@@ -8927,6 +8930,50 @@ class ProblemBoardRelaySupervisor:
         logger.info("Problem Board card link worker=%s link=%s action=%s state=%s",
                     worker_name, link.link_id, link.action, state)
         return True, f"card link {link.action}: {state}", ""
+
+    # --- W1179: Confirm on "Found on your machines": this machine takes its own Card, carried by the person's agent --
+    def _machine_link_notice(self, host: HostRelayConfig, channel: WorkerChannelConfig,
+                             link: Any) -> tuple[bool, str, str]:
+        """Run the machine's own device approval (profile ``machine``) for a link the person started with Confirm,
+        then register with ``card_link_id`` so the board closes it. Refused by code before any device flow when the
+        link names another host, or this host already holds a machine Card (claude-e-main's condition 2: a removed
+        one comes back through pb connect). The prompt and the end go out on the receiving agent's own Card."""
+
+        async def authorize(*, project_ref: str, device_presenter: Any, card_link_id: str = "",
+                            before_card_ready: Any = None) -> Any:
+            from . import machine
+
+            if link.host_id != host.host_id:
+                raise DomainError("work_relay_card_link_host_mismatch", "This link is for another machine.",
+                                  status=409)
+            held = machine.held_machine_card(self.config_path)
+            if held:
+                raise DomainError(f"work_relay_machine_card_{held}",
+                                  "This machine already holds a machine approval.", status=409)
+            await machine.authorize_machine_profile(self.config_path, device=True, device_presenter=device_presenter)
+            if before_card_ready is not None:
+                await before_card_ready()   # every prompt report landed before the board hears the registration
+            answer = await machine.register(self.config_path, card_link_id=card_link_id)
+            logger.info("Problem Board machine link registered link=%s host=%s projects=%d", card_link_id,
+                        host.host_id, len(answer.get("projects") or []))
+            # The machine Card is the machine's, not the link's: a later cancel never disconnects it.
+            return {"project_card": {"access_id": ""}}
+
+        async def keep(_project_ref: str, access_id: str = "", since: str = "") -> Any:
+            return {"disconnected": False}   # nothing of a machine link is ever discarded
+
+        state = self._machine_links_for(host).start(link, authorize=authorize,
+                                                    report=self._card_link_report(host, channel, link.project_ref),
+                                                    discard=keep)
+        logger.info("Problem Board machine link link=%s action=%s state=%s", link.link_id, link.action, state)
+        return True, f"machine link {link.action}: {state}", ""
+
+    def _machine_links_for(self, host: HostRelayConfig) -> card_link.CardLinks:
+        links = self._card_links.get(MACHINE_LINKS_KEY)
+        if links is None:
+            links = card_link.CardLinks(Path(host.field_root) / "card-links" / "machine.json")
+            self._card_links[MACHINE_LINKS_KEY] = links
+        return links
 
     # --- W1082: the PM Center resident, started, renewed, switched and released from the board ----------------
     def _resident_links_for(self, host: HostRelayConfig) -> card_link.CardLinks:
@@ -9283,6 +9330,23 @@ class ProblemBoardRelaySupervisor:
 
                 sweep = asyncio.get_running_loop().create_task(
                     resident.sweep_after_restart(report_resident, self._resident_link_discard(host)))
+                self._card_link_sweeps.add(sweep)
+                sweep.add_done_callback(self._card_link_sweeps.discard)
+        if MACHINE_LINKS_KEY not in self._card_links_swept:
+            # W1179: a machine link's device poll can't resume after a restart; the person asks again.
+            self._card_links_swept.add(MACHINE_LINKS_KEY)
+            machine_links = self._machine_links_for(host)
+            machine_taken = machine_links._taken()
+            if machine_taken or machine_links._pending_cleanups():
+                async def report_machine(payload: Mapping[str, Any]) -> Any:
+                    project_ref = machine_taken.get(str(payload.get("link_id") or ""), "")
+                    return await self._card_link_report(host, channel, project_ref)(payload)
+
+                async def keep(_project_ref: str, access_id: str = "", since: str = "") -> Any:
+                    return {"disconnected": False}
+
+                sweep = asyncio.get_running_loop().create_task(
+                    machine_links.sweep_after_restart(report_machine, keep))
                 self._card_link_sweeps.add(sweep)
                 sweep.add_done_callback(self._card_link_sweeps.discard)
         if channel.worker_name in self._card_links_swept:

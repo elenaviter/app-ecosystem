@@ -697,9 +697,24 @@ def local_machine() -> Machine:
 
     async def authorize_machine(config: str, *, announce: Callable[[], None] | None = None,
                                 replace_card: bool = False) -> Mapping[str, Any]:
-        from .machine import authorize_machine_profile
+        from .authorization import _device_authorization_presenter
+        from .machine import authorize_machine_profile, report_waiting_approval
 
-        return await authorize_machine_profile(config, device=True, announce=announce, replace_card=replace_card)
+        reports: list[asyncio.Task] = []
+
+        def present(prompt: Any) -> None:
+            # The terminal's link first; then, best effort, the board hears it through an agent of this OS user (W1179).
+            _device_authorization_presenter(prompt)
+            reports.append(asyncio.get_running_loop().create_task(report_waiting_approval(config, prompt)))
+
+        try:
+            return await authorize_machine_profile(config, device=True, announce=announce, replace_card=replace_card,
+                                                   device_presenter=present)
+        finally:
+            for task in reports:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*reports, return_exceptions=True)
 
     return Machine(pb=run_pb, targets=configured_targets, channel_profile=channel_profile,
                    authorize=authorize_with_join, complete=complete, session=resolve_agent_session,

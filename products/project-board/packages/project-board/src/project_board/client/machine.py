@@ -23,6 +23,7 @@ join id or device code is printed or logged here.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -30,7 +31,7 @@ import os
 import sys
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Mapping
@@ -43,6 +44,10 @@ logger = logging.getLogger("project_board.relay.machine")
 MACHINE_SCOPE = "work:profile:machine"
 MACHINE_OBJECT = "work:machine:self"
 REGISTER_ACTION = "machine.register"
+# W1179: pb connect tells the board, through an agent already running here for the same person, that this machine
+# waits for its approval, so "Found on your machines" can show it. Public fields only; the board refuses a shared host.
+APPROVAL_REPORT_ACTION = "machine.approval.report"
+APPROVAL_REPORT_SECONDS = 20.0
 ATTACHMENTS_ACTION = "machine.attachments.list"
 ATTACH_ACTION = "machine.attach.request"
 RECORD_FILENAME = "machine.json"
@@ -240,6 +245,66 @@ async def authorize_machine_profile(
     return {"action": "authorized", "profile": profile_name, "access_id": access_id}
 
 
+def held_machine_card(config_path: str | Path) -> str:
+    """W1179: which machine Card this host already holds, for a machine link to refuse before any device flow:
+    ``"other_board"`` (it points at another board), ``"held"``, or ``""`` (none)."""
+
+    from .host_config import HostRelayConfig
+
+    config = HostRelayConfig.load(Path(config_path).expanduser().resolve())
+    from connection_hub.caller.paths import StatePaths
+    from connection_hub.caller.services import build_caller_services
+
+    paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
+             else StatePaths.default())
+    existing = build_caller_services(paths=paths).profiles.get(machine_profile_name(config.host_id,
+                                                                                    config.profile_scope))
+    if existing is None:
+        return ""
+    return "other_board" if existing.endpoint.rstrip("/") != config.endpoint.rstrip("/") else "held"
+
+
+async def report_waiting_approval(config_path: str | Path, prompt: Any, *, direct: Any = None) -> str:
+    """Best effort: report this machine's waiting approval through the first active agent channel in this host's
+    relay config (the same OS user's agent). Returns the outcome code ("" when reported); never raises, so the
+    terminal's link stays the way in. Only the public prompt travels: never the device code."""
+
+    from .host_config import HostRelayConfig
+
+    try:
+        config = HostRelayConfig.load(Path(config_path).expanduser().resolve())
+    except Exception as exc:  # noqa: BLE001 - best effort
+        code = str(getattr(exc, "code", "") or "work_machine_approval_no_config")
+        _log("skipped", code, step=APPROVAL_REPORT_ACTION)
+        return code
+    channel = next((item for item in config.workers if item.state == "active"), None)
+    if channel is None:
+        _log("skipped", "work_machine_approval_no_agent", step=APPROVAL_REPORT_ACTION)
+        return "work_machine_approval_no_agent"
+    expires_in = int(getattr(prompt, "expires_in", 0) or 0)
+    payload = {
+        "host_id": config.host_id,
+        "machine_label": config.host_label or config.host_id,
+        "user_code": str(getattr(prompt, "user_code", "") or ""),
+        "verification_uri": str(getattr(prompt, "verification_uri", "") or ""),
+        "verification_uri_complete": str(getattr(prompt, "verification_uri_complete", "") or ""),
+        "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=max(expires_in, 0))).isoformat(),
+    }
+    if direct is None:
+        from .cli import _coordinate_direct as direct  # lazy: cli imports this module
+    try:
+        await asyncio.wait_for(direct(config=config, channel=channel, action=APPROVAL_REPORT_ACTION,
+                                      object_ref=MACHINE_OBJECT, payload=payload,
+                                      transport_request_id=f"machine-approval-{payload['user_code']}"),
+                               timeout=APPROVAL_REPORT_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - best effort; the board's refusal (a shared host) is final
+        code = str(getattr(exc, "code", "") or type(exc).__name__)
+        _log("skipped", code, step=APPROVAL_REPORT_ACTION, agent=channel.worker_name)
+        return code
+    _log("reported", "", step=APPROVAL_REPORT_ACTION, agent=channel.worker_name)
+    return ""
+
+
 # --- the board calls ----------------------------------------------------------------------------------------------
 
 async def _coordinate(config: Any, profile: str, action: str, object_ref: str, payload: Mapping[str, Any]) -> Any:
@@ -285,8 +350,9 @@ async def call(config_path: str | Path, action: str, payload: Mapping[str, Any],
 
 
 async def register(config_path: str | Path, *, join_id: str = "", coordinate: Coordinate | None = None,
-                   profile: str = "") -> dict[str, Any]:
-    """``machine.register``: the board makes or updates this machine's row; a join id closes a board-first join."""
+                   profile: str = "", card_link_id: str = "") -> dict[str, Any]:
+    """``machine.register``: the board makes or updates this machine's row; a join id closes a board-first join, a
+    card link id the machine link that Confirm on "Found on your machines" started (W1179)."""
 
     from .host_config import HostRelayConfig
 
@@ -294,6 +360,8 @@ async def register(config_path: str | Path, *, join_id: str = "", coordinate: Co
     payload: dict[str, Any] = {"host_id": config.host_id, "host_label": config.host_label or config.host_id}
     if join_id:
         payload["join_id"] = join_id
+    if card_link_id:
+        payload["card_link_id"] = card_link_id
     answer = await call(config_path, REGISTER_ACTION, payload, coordinate=coordinate, profile=profile)
     write_record(config_path, registered_at=str((answer.get("machine") or {}).get("registered_at")
                                                or datetime.now(timezone.utc).isoformat()))
