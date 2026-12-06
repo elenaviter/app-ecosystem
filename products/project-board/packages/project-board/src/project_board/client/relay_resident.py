@@ -25,6 +25,7 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -112,6 +113,12 @@ class ResidentConfig:
     project_ref: str
     profile: str
 
+
+# W1174 part 1: knowledge onboard's limits and checks
+ONBOARDING_RETRY_SECONDS = 600.0
+ONBOARDING_TIMEOUT_SECONDS = 120.0
+ONBOARDING_SLUG = re.compile(r"[a-z][a-z0-9-]{0,127}")
+ONBOARDING_CODE = re.compile(r"[a-z][a-z0-9_]{0,79}")
 
 # W1165: a resident Card that Connection Hub revoked or no longer knows (the project was deleted, or its person
 # revoked it): no retry can succeed. The resident stops once, and the relay forgets it instead of retrying every 30 s.
@@ -244,6 +251,8 @@ class ResidentLease:
     lease_expires_at: str
     knowledge: Mapping[str, Any]
     repositories: tuple[Mapping[str, Any], ...]
+    # W1174 part 1: a new project's first-pages values, only while the board's onboarding is pending
+    onboarding: Mapping[str, Any] | None = None
 
     @classmethod
     def from_answer(cls, answer: Mapping[str, Any]) -> "ResidentLease":
@@ -267,7 +276,8 @@ class ResidentLease:
                    card_revision=revision, renew_token=token,
                    renew_after_seconds=min(max(renew_after, 5.0), 60.0),
                    lease_expires_at=str(body.get("lease_expires_at") or ""), knowledge=dict(knowledge),
-                   repositories=repositories)
+                   repositories=repositories,
+                   onboarding=dict(body["onboarding"]) if isinstance(body.get("onboarding"), Mapping) else None)
 
 
 def _operation_result(answer: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -777,6 +787,10 @@ class ResidentServer:
     _places_elsewhere_logged: tuple[str, tuple[tuple[str, str], ...]] | None = None
     # W1165 PR 5: the places this machine refuses now, sent on every register (an empty list clears the board's).
     places: list[dict[str, str]] = field(default_factory=list)
+    # W1174 part 1: the first-pages report the next register carries, and when each folder was last tried
+    _onboarding_report: dict[str, str] | None = None
+    _onboarding_tried: dict[str, float] = field(default_factory=dict)
+    run_program: Callable[..., Any] = subprocess.run   # knowledge onboard; a test passes its own
     _place_rows: dict[str, dict[str, str] | None] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -801,6 +815,9 @@ class ResidentServer:
 
         async with self._register_lock:
             payload: dict[str, Any] = {"host_id": self.host_id, "places": [dict(row) for row in self.places]}
+            report = self._onboarding_report
+            if report is not None:
+                payload["onboarding"] = dict(report)
             kept = self.lease.renew_token if self.lease is not None else self._kept_token()
             if kept:
                 payload["renew_token"] = kept
@@ -819,6 +836,8 @@ class ResidentServer:
                                "failed" if exc.code == REGISTER_TIMEOUT_CODE else "refused", exc.code,
                                self.project_ref, self.relay_label)
                 raise
+            if report is not None and self._onboarding_report is report:
+                self._onboarding_report = None   # delivered: the board recorded it
             changed = self.lease is None or self.lease.card_revision != lease.card_revision
             moved = self.lease is None or self.lease.knowledge.get("location") != lease.knowledge.get("location")
             self.lease = lease
@@ -1356,6 +1375,9 @@ class ResidentServer:
             # The operator: "Show the package's built-in content until a project's own Core is adopted".
             return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]))
         if kind == "host":
+            if index_machine and lease is not None and lease.onboarding:
+                # W1174 part 1: a new project's first pages, once, before the folder is read (it may not exist yet)
+                await self._onboard(str(knowledge.get("path") or ""), lease.onboarding)
             hosted = await asyncio.to_thread(self._host_source, str(knowledge.get("path") or ""))
             if index_machine:
                 settings = relay_core_view._project_settings(hosted.project_root)
@@ -1520,6 +1542,66 @@ class ResidentServer:
                 value = None
             return dict(value) if isinstance(value, Mapping) else {}
         return {}
+
+    async def _onboard(self, raw: str, values: Mapping[str, Any]) -> None:
+        """W1174 part 1: write a new project's first pages into its content folder with ``knowledge onboard``, once.
+
+        claude-e-main's conditions: the folder is resolved with links followed and must lie inside this machine's
+        approved roots (the program itself refuses a folder that is a link or holds anything); the board's values go
+        to the program as text, the name and namespace checked as slugs; the outcome is reported on the next register
+        and logged with its code, never the folder or the goal. A refused folder is tried again at most every ten
+        minutes, while the board still asks."""
+
+        if not relay_core_view.onboard_supported():
+            return
+        key = raw
+        now = time.monotonic()
+        if now - self._onboarding_tried.get(key, -ONBOARDING_RETRY_SECONDS) < ONBOARDING_RETRY_SECONDS:
+            return
+        self._onboarding_tried[key] = now
+        code = await asyncio.to_thread(self._onboard_folder, raw, values)
+        self._onboarding_report = {"state": "written"} if code == "written" else {"state": "refused", "code": code}
+        (LOGGER.info if code == "written" else LOGGER.warning)(
+            "Problem Board resident outcome=%s code=%s step=onboard project=%s relay=%s",
+            "written" if code == "written" else "refused", "-" if code == "written" else code, self.project_ref,
+            self.relay_label)
+
+    def _onboard_folder(self, raw: str, values: Mapping[str, Any]) -> str:
+        """Run ``knowledge onboard`` for the folder; answer ``written`` or the refusal's code."""
+
+        name, namespace = str(values.get("name") or ""), str(values.get("namespace") or "knowledge")
+        if not raw or not ONBOARDING_SLUG.fullmatch(name) or not ONBOARDING_SLUG.fullmatch(namespace):
+            return "onboarding_value_invalid"
+        resolved = Path(raw).expanduser().resolve(strict=False)
+        roots = [Path(root).expanduser().resolve() for root in self.allowed_roots if root]
+        if not any(resolved == root or root in resolved.parents for root in roots) or resolved in roots:
+            return "onboarding_folder_outside_roots"
+        try:
+            paths = relay_core_view.package_paths()
+        except relay_core_view.CoreViewError as exc:
+            return exc.code
+        program = str(paths.get("knowledge") or "")
+        if not program:
+            return "knowledge_program_missing"
+        args = [program, "onboard", "--package", str(paths["package_root"]), "--folder", str(resolved),
+                "--name", name, "--title", str(values.get("title") or name)[:200],
+                "--summary", str(values.get("goal") or "")[:1000], "--namespace", namespace,
+                "--date", time.strftime("%Y-%m-%d", time.gmtime())]
+        try:
+            done = self.run_program(args, capture_output=True, text=True, timeout=ONBOARDING_TIMEOUT_SECONDS,
+                                    check=False)
+        except subprocess.TimeoutExpired:
+            return "onboarding_timeout"
+        except (OSError, subprocess.SubprocessError):
+            return "onboarding_program_failed"
+        try:
+            answer = json.loads((done.stdout or "").strip().splitlines()[-1]) if (done.stdout or "").strip() else {}
+        except (ValueError, IndexError):
+            answer = {}
+        if done.returncode == 0 and answer.get("record_type") == "project_initialization":
+            return "written"
+        found = str(answer.get("code") or "") if isinstance(answer, Mapping) else ""
+        return found if ONBOARDING_CODE.fullmatch(found) else "onboarding_failed"
 
     def _host_folder(self, raw: str) -> Path:
         """The card's ``host:`` folder resolved on this machine, inside an approved root; refused with the codes the

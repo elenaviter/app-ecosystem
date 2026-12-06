@@ -2069,3 +2069,90 @@ def test_a_machine_folder_is_read_from_the_generation_the_resident_warmed(tmp_pa
     config = rr.relay_core_view.viewer_config(settled, Path(package / "package"), reuse_only=True)
     assert config["index_out"] == str(out) and config["index_generation"] == "gen-aaaaaaaaaaaaaaaa"
     assert config["snapshot_reuse_only"] is True
+
+
+def test_a_new_projects_first_pages_are_written_once_into_an_approved_folder_and_reported(tmp_path, package,
+                                                                                          monkeypatch, caplog):
+    # W1174 part 1: while the board's lease carries onboarding values, the background pass runs knowledge onboard for
+    # the content folder, resolved with links followed and inside the approved roots; the next register reports it.
+    caplog.set_level(logging.INFO, logger=rr.LOGGER.name)
+    approved = tmp_path / "approved"
+    approved.mkdir()
+    folder = approved / "fresh"                        # not there yet: onboarding makes it
+    values = {"name": "fresh", "title": "Fresh", "goal": "Count the saved rows.", "namespace": "knowledge"}
+    answer = _host_answer(folder)
+    answer["object"]["onboarding"] = values
+    board = Board([answer])
+    server = _server(tmp_path, board, allowed_roots=(str(approved),))
+    monkeypatch.setattr(rr.relay_core_view, "onboard_supported", lambda: True)
+    monkeypatch.setattr(rr.relay_core_view, "package_paths", lambda: {"knowledge": "knowledge", "package_root": "/pkg"})
+    ran: list[list[str]] = []
+
+    def program(args, **kwargs):
+        ran.append(list(args))
+        target = Path(args[args.index("--folder") + 1])
+        (target / "data").mkdir(parents=True)
+        return subprocess.CompletedProcess(args, 0, stdout='{"record_type": "project_initialization"}\n', stderr="")
+
+    server.run_program = program
+
+    async def walk():
+        await server.register()
+        await server.source(index_machine=True)
+        await server.register()
+
+    asyncio.run(walk())
+    assert len(ran) == 1 and ran[0][1] == "onboard" and ran[0][ran[0].index("--folder") + 1] == str(folder.resolve())
+    for flag, value in (("--name", "fresh"), ("--title", "Fresh"), ("--summary", "Count the saved rows."),
+                        ("--namespace", "knowledge")):
+        assert ran[0][ran[0].index(flag) + 1] == value
+    registers = [payload for action, payload in board.calls if action == rr.REGISTER_ACTION]
+    assert registers[-1]["onboarding"] == {"state": "written"}
+    assert "onboarding" not in registers[0]
+    assert server._onboarding_report is None, "delivered"
+    assert "outcome=written code=- step=onboard" in caplog.text and str(folder) not in caplog.text
+
+
+def test_onboarding_refuses_a_folder_outside_the_roots_and_reports_the_programs_code(tmp_path, package, monkeypatch):
+    approved, elsewhere = tmp_path / "approved", tmp_path / "elsewhere"
+    approved.mkdir(), elsewhere.mkdir()
+    (approved / "escape").symlink_to(elsewhere, target_is_directory=True)
+    values = {"name": "fresh", "title": "Fresh", "goal": "", "namespace": "knowledge"}
+    monkeypatch.setattr(rr.relay_core_view, "onboard_supported", lambda: True)
+    monkeypatch.setattr(rr.relay_core_view, "package_paths", lambda: {"knowledge": "knowledge", "package_root": "/pkg"})
+    server = _server(tmp_path, Board(), allowed_roots=(str(approved),))
+    ran: list[list[str]] = []
+    server.run_program = lambda args, **kwargs: ran.append(list(args))
+    # a link inside the roots that leads out of them is resolved, and refused before the program runs
+    assert server._onboard_folder(str(approved / "escape" / "new"), values) == "onboarding_folder_outside_roots"
+    assert server._onboard_folder(str(approved), values) == "onboarding_folder_outside_roots", "never a root itself"
+    assert server._onboard_folder(str(approved / "x"), {**values, "name": "Not A Slug"}) == "onboarding_value_invalid"
+    assert ran == []
+
+    def refusing(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout='{"code": "onboarding_folder_not_empty"}\n', stderr="")
+
+    server.run_program = refusing
+    assert server._onboard_folder(str(approved / "busy"), values) == "onboarding_folder_not_empty"
+
+    def garbled(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout='{"code": "Not a code /home/x"}\n', stderr="")
+
+    server.run_program = garbled
+    assert server._onboard_folder(str(approved / "busy"), values) == "onboarding_failed"
+
+
+def test_a_refused_folder_is_tried_again_only_after_ten_minutes(tmp_path, package, monkeypatch):
+    monkeypatch.setattr(rr.relay_core_view, "onboard_supported", lambda: True)
+    server = _server(tmp_path, Board(), allowed_roots=(str(tmp_path),))
+    calls = []
+    monkeypatch.setattr(server, "_onboard_folder", lambda raw, values: calls.append(raw) or "onboarding_folder_not_empty")
+    clock = [1000.0]
+    monkeypatch.setattr(rr.time, "monotonic", lambda: clock[0])
+    values = {"name": "fresh"}
+    asyncio.run(server._onboard("x", values))
+    asyncio.run(server._onboard("x", values))
+    clock[0] += rr.ONBOARDING_RETRY_SECONDS + 1
+    asyncio.run(server._onboard("x", values))
+    assert calls == ["x", "x"]
+    assert server._onboarding_report == {"state": "refused", "code": "onboarding_folder_not_empty"}
