@@ -517,7 +517,10 @@ def _render_first_run_status(result: Mapping[str, Any]) -> list[str]:
     )
     # W1167: a Claude profile where a session nobody watches can still stop at a prompt names its fix.
     for profile in machine.get("claude_unattended") or []:
-        if isinstance(profile, Mapping) and not profile.get("ready"):
+        if isinstance(profile, Mapping) and profile.get("unattended") == "also_used_by_a_person":
+            lines.append(f"claude profile {profile.get('config_dir')}: a person also works here, so pb leaves its prompts alone"
+                         f" · to give it the unattended settings: pb worker claude-profile unattended --config-dir {profile.get('config_dir')} --on")
+        elif isinstance(profile, Mapping) and profile.get("ready") is False:
             settings = profile.get("settings")
             off = [key for key, state in settings.items() if state != "on"] if isinstance(settings, Mapping) else ["settings.json unreadable"]
             if profile.get("workspace_trusted") is False:

@@ -16,6 +16,7 @@ keyed to these names.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -295,10 +296,16 @@ def _claude_unattended(loaded: HostRelayConfig | None, home: Path | None = None)
     from .claude_settings import unattended_state
     from .procedures import claude_config_roots
 
+    from .claude_settings import agent_profiles
+
     home = home or Path.home()
     folder = loaded.effective_agent_workspace_root if loaded is not None else ""
-    return [unattended_state(root, home=home, folder=folder or None)
-            for root in claude_config_roots(home) if Path(root).is_dir()]
+    agents = agent_profiles(loaded.workers if loaded is not None else ())
+    roots = list(claude_config_roots(home))
+    seen = {os.path.realpath(root) for root in roots}
+    roots += [Path(folder_) for folder_ in sorted(agents) if folder_ not in seen]  # every agent profile here
+    return [unattended_state(root, home=home, folder=folder or None, agents=agents)
+            for root in roots if Path(root).is_dir()]
 
 
 def first_run_status(
