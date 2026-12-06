@@ -1058,6 +1058,9 @@ def authorization_observation(error: BaseException) -> dict[str, Any]:
 
 
 RESIDENT_AUTHORIZATION_PROFILE_SCOPE = "work:profile:resident"
+# W1174: one Card per machine, approved by its owner; its profile lists exactly machine.register,
+# machine.attachments.list, machine.attach.request and the resident's serving operations.
+MACHINE_AUTHORIZATION_PROFILE_SCOPE = "work:profile:machine"
 
 
 async def authorize_resident_profile(

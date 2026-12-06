@@ -14,6 +14,8 @@ KINDS = {
     "dependency": "work.dependency",
     "plan": "work.plan",
     "worker": "work.worker",
+    # W1174: a machine's own operations address it as work:machine:self, as a worker's do as work:worker:self.
+    "machine": "work.machine",
     "mail": "work.mail",
     "mail_reconciliation": "work.mail_reconciliation",
     "lease": "work.lease",
