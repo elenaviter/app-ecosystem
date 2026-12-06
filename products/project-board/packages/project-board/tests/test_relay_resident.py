@@ -1878,3 +1878,43 @@ def test_a_built_in_origin_outside_the_approved_roots_or_missing_is_a_refused_pl
     server._note_place("builtins", outside)
     server._note_place("content", rr.refused_place("content", "location_missing", "host:a:/x"))
     assert [row["place"] for row in server.places] == ["content", "builtins"]
+
+
+def test_a_project_folder_kept_on_this_machine_is_warmed_by_its_index_with_a_snapshot_folder(tmp_path, package,
+                                                                                             monkeypatch):
+    # W1165: a host: Core has no commit. The resident gives the viewer a snapshot folder of its own for the layout it
+    # derives from the folder's committed index (never the person's folder), reads reuse-only, and warms the folder,
+    # keyed by its index manifest: once, then again when the index changes.
+    approved = tmp_path / "approved"
+    folder = approved / "pm"
+    (folder / "data" / "index").mkdir(parents=True)
+    manifest = folder / "data" / "index" / "manifest.json"
+    manifest.write_text('{"v": 1}', encoding="utf-8")
+    board = Board([_host_answer(folder)])
+    server = _server(tmp_path, board, allowed_roots=(str(approved),))
+    warmed: list[str] = []
+
+    async def recorded(request, source, paths, **kwargs):
+        warmed.append(source.machine_digest)
+        return {"isError": False, "structuredContent": {}}
+
+    monkeypatch.setattr(rr.relay_core_view, "answer_read", recorded)
+    monkeypatch.setattr(rr, "prune_pins", lambda *a, **k: None)
+
+    async def walk() -> rr.relay_core_view.CoreSource:
+        await server.register()
+        source = await server.source()
+        await server.warm()                                          # the first warm
+        await server.warm()                                          # nothing changed: no second
+        manifest.write_text('{"v": 2}', encoding="utf-8")             # the folder reindexed
+        await server.warm()                                          # warmed again
+        return source
+
+    source = asyncio.run(walk())
+    assert source.source_commit == "" and source.snapshot_root == str((server.state_root / "pins").resolve())
+    assert source.machine_digest.startswith("content:")
+    assert len(warmed) == 2 and warmed[0] != warmed[1]
+    config = rr.relay_core_view.viewer_config(source, Path(package / "package"), reuse_only=True)
+    assert config["snapshot_root"] == source.snapshot_root and config["snapshot_reuse_only"] is True
+    assert "source_pins" not in config
+    assert str(folder) not in source.snapshot_root                    # the layout is never in the person's folder

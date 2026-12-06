@@ -980,7 +980,8 @@ class ResidentServer:
             self._note_place("content", None)
             commit = source.source_commit
             key_warmed = warm_key(source)
-            if not commit or key_warmed == self._warmed:
+            # a git Core is named by its commit; a folder kept on this machine by its index manifest (W1165)
+            if not (commit or source.machine_digest) or key_warmed == self._warmed:
                 return
             request = relay_core_view.CoreViewRequest(request_id=f"warm-{uuid.uuid4().hex[:12]}",
                                                       tool="viewer_bootstrap", input={})
@@ -1503,10 +1504,21 @@ class ResidentServer:
 
         resolved = self._host_folder(raw)
         config_base = relay_core_view.project_config(resolved)
+        # W1165: the folder has no commit, so what names it for the warm is its committed index manifest (and the
+        # guide's, when it links one kept here); the viewer keeps the layout it derives from that index in the
+        # resident's own snapshot folder, never in the person's folder
+        digests = [f"content:{_file_digest(resolved / 'data' / 'index' / 'manifest.json')}"]
         if relay_core_view.machine_supported():
             config_base["machine"] = self.machine()
+            builtins = self._machine_places_digest(relay_core_view._project_settings(resolved))
+            if builtins:
+                digests.append(builtins)
+        snapshot_root = self.state_root / "pins"
+        snapshot_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(snapshot_root, 0o700)
         return relay_core_view.CoreSource(project_root=resolved, source_commit="", builtin=False,
-                                          config_base=config_base)
+                                          config_base=config_base, snapshot_root=str(snapshot_root.resolve()),
+                                          machine_digest="+".join(digests))
 
     def machine(self) -> dict[str, Any]:
         """This machine as its own host configuration describes it (W1165): its id, its user's home and the folders
@@ -1609,6 +1621,15 @@ class ResidentServer:
 
 
 # --- the supervisor's part ------------------------------------------------------------------------------------------
+
+def _file_digest(path: Path) -> str:
+    """A file's sha256, the first 16 hex characters; ``missing`` when it can't be read (the viewer then says why)."""
+
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    except OSError:
+        return "missing"
+
 
 def warm_key(source: relay_core_view.CoreSource) -> str:
     """What a warm prepares: the commit, the places the project keeps on this machine (W1165), which change without a
