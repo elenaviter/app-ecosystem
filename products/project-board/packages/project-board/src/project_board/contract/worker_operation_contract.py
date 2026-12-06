@@ -142,7 +142,7 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "grants": ("work:observe",),
     },
     "machine.register": {
-        "description": "W1174: the machine Card registers or updates its machine (owner = the Card's user, the Card, the host id), closing the join when one is named.",
+        "description": "W1174: the machine Card registers or updates its machine (owner = the Card's user, the Card, the host id), closing the join when one is named; W1178: or the machine card link when one is named and the Card's user is the link's person.",
         "grants": ("work:relay",),
     },
     "machine.attachments.list": {
@@ -163,6 +163,24 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
     },
     "machine.remove": {
         "description": "W1174: the owner removes a machine: the board refuses its Card at once, asks Connection Hub to revoke it, and detaches it from every project.",
+        "grants": ("work:coordinate",),
+    },
+    # W1178: "Found on your machines". A person confirms a host the board already knows through their own agents
+    # (not shared with another person's agents, re-checked here and when machine.register closes the link); the board
+    # sends a card link of kind machine to one of the person's own agents on that host, whose relay runs the machine's
+    # device approval and reports it with project.worker.card_link.report on the project the link came in. A person's
+    # write, granted work:coordinate as the other person writes are; the handler refuses any caller that is not a person.
+    "machine.adopt.request": {
+        "description": "W1178: a signed-in person confirms one of their own unshared hosts from Found on your machines; the board sends a machine card link to one of their agents on that host, and the approval it starts is the person's on Connection Hub.",
+        "grants": ("work:coordinate",),
+    },
+    # W1178: a machine waiting for its person's approval. pb connect on a host that already runs one of the person's
+    # agents reports the Hub's public prompt through that agent's own Card, as the relay's other reports from an agent
+    # Card (card_link.report, machine.settings.report, card_ready) are granted: work:coordinate. The board stores a
+    # display row only for the agent's grantor, refuses a shared host (work_machine_approval_host_shared), and the
+    # report grants nothing.
+    "machine.approval.report": {
+        "description": "W1178: an agent's own Card reports the public device prompt of pb connect on its host, so the board shows the machine as waiting for its person's approval until the code lapses; best effort, never the device code.",
         "grants": ("work:coordinate",),
     },
     "project.resource.attach": {
@@ -969,6 +987,8 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "machine.attach.confirm",
         "machine.list",
         "machine.remove",
+        "machine.adopt.request",
+        "machine.approval.report",
     ),
     "work.worker": (
         "worker.publish",
@@ -1066,7 +1086,7 @@ def authorization_operations(operation: str, payload: Mapping[str, Any]) -> tupl
 # who can (never "Fit to role"): the person's own board session, or the machine's own Card (machine profile).
 PERSON_ONLY_OPERATIONS = frozenset({
     "machine.join.create", "machine.join.get", "machine.attach.confirm", "machine.list", "machine.remove",
-    "project.resources.list", "project.resource.attach", "project.resource.detach",
+    "machine.adopt.request", "project.resources.list", "project.resource.attach", "project.resource.detach",
 })
 MACHINE_ONLY_OPERATIONS = frozenset({"machine.register", "machine.attachments.list", "machine.attach.request"})
 PERSON_ONLY_HINT = "Only a signed-in person on the board can do this."
