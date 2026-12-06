@@ -1,0 +1,708 @@
+"""The agent's terminal in the board: its screen to the person, their keys, pastes and files to it (W1183).
+
+The machine's owner, who also granted the agent, opens a board-started agent's terminal from the board
+(``machine.agent.terminal.open``). The board pushes each input to that agent's own live channel on this relay
+(kind ``project.agent.terminal.input.v1``, never stored), and this module applies it to the tmux session W1177's
+run record names. While the terminal is open, the screen is captured about three times a second and sent, only when
+it changed, with ``machine.agent.terminal.screen`` and the agent's own Card. Closing the page leaves the agent
+running. Manual ``tmux attach`` is unchanged.
+
+claude-e-main's security points (6 Dec 21:08Z, 21:12Z, 21:16Z), the operator's file ruling (21:15Z) and the contract
+agreed with claude-test (21:16Z) hold here:
+
+1. Paused means nothing passes: while the pane's foreground program is not the recorded one (``sudo``, ``ssh``, a
+   password prompt), no screen is sent and keys, pastes and files are refused (``work_agent_terminal_paused``).
+2. The screen, keys, pastes and files are never logged or stored: logs carry the code, the terminal id's first 8
+   characters, sizes, counts and a file's extension and hash prefix.
+3. The board sends only ``worker_name``; the session id, name and program come from this relay's own record and are
+   checked to still hold (tmux reuses ``$N`` ids after a reboot).
+4. Keys: at most 4 KB per batch; text goes in literally (``send-keys -l``) without control characters; named keys
+   come only from ``KEYS``. Nothing from the page is ever a tmux command or option.
+5. A paste: at most 64 KB of UTF-8, every control character except newline and tab removed (ESC could end the
+   bracketed paste early), loaded through stdin into a relay-named buffer and pasted bracketed, the buffer deleted.
+6. A file: any type (the operator: "its only avialble for the logged in user who connects to terminal from ui. this
+   works only via secured channel"), at most ``FILE_MAX`` bytes and ``FILES_PER_OPEN`` / ``OPEN_TOTAL`` per open,
+   written only when complete and its sha256 matches, as ``.pb-paste/paste-<8 hex>-<stem>.<ext>`` inside the
+   agent's recorded folder (the stem and extension reduced from the page's name, never used as a path), created
+   ``O_EXCL`` and ``0600`` without following a link, never opened or run here. Its path is typed in with no Enter.
+   Files are removed on close, on lapse and when the relay starts.
+7. Every push carries ``seq``, counted per terminal from 1: a repeat is dropped, and a gap waits ``GAP_SECONDS``,
+   after which the missing inputs count as lost and later ones go on.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import logging
+import os
+import re
+import secrets
+import shlex
+import stat
+import subprocess
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Mapping, Sequence
+
+from ..contract import agent_terminal as limits
+from ..contract.errors import DomainError
+from .machine_agents import PROGRAMS, AgentRunner, Tmux, _SESSION_ID
+
+logger = logging.getLogger(__name__)
+
+# The limits the board and this relay share live in the contract (agent_terminal).
+INPUT_KIND = limits.TERMINAL_PUSH_KIND
+HOOK_PREFIX = "problem-board.agent-terminal:"
+SCREEN_ACTION = "machine.agent.terminal.screen"
+ACTIONS = limits.TERMINAL_PUSH_ACTIONS
+CLOSE_REASONS = limits.TERMINAL_CLOSE_REASONS
+KEYS = limits.TERMINAL_KEYS
+KEYS_MAX = limits.TERMINAL_KEYS_MAX_BYTES
+PASTE_MAX = limits.TERMINAL_PASTE_MAX_BYTES
+FILE_MAX = limits.TERMINAL_FILE_MAX_BYTES
+FILES_PER_OPEN = limits.TERMINAL_FILES_PER_OPEN
+OPEN_TOTAL = limits.TERMINAL_FILES_MAX_BYTES_PER_OPEN
+FRAME_MAX = limits.TERMINAL_SCREEN_MAX_BYTES
+PARTS_MAX = 2048
+CAPTURE_SECONDS = 0.3
+PART_SECONDS = 60.0
+GAP_SECONDS = 1.0
+EARLY_MAX = 64
+PASTE_FOLDER = ".pb-paste"
+_TERMINAL_ID = re.compile(r"[A-Za-z0-9_-]{8,128}\Z")
+_PART_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+_SAVED = re.compile(r"paste-[0-9a-f]{8}-")
+
+Publish = Callable[[str, str, Mapping[str, Any]], Awaitable[Any]]
+
+
+def _log(outcome: str, code: str, **fields: Any) -> None:
+    extra = "".join(f" {key}={value}" for key, value in fields.items())
+    (logger.info if not code else logger.warning)("Problem Board agent terminal outcome=%s code=%s%s", outcome,
+                                                  code or "-", extra)
+
+
+def _refuse(code: str, message: str) -> DomainError:
+    return DomainError(code, message, status=409)
+
+
+def _short(terminal_id: str) -> str:
+    return terminal_id[:8]
+
+
+# --- what may pass --------------------------------------------------------------------------------------------------
+
+def typed_text(value: str) -> str:
+    """Text for ``send-keys -l``: every control character removed (named keys cover Enter, Tab and the rest)."""
+
+    return "".join(ch for ch in value if unicodedata.category(ch) != "Cc")
+
+
+def pasted_text(value: str) -> str:
+    """A paste's text: every control character except newline and tab removed (ESC and DEL included)."""
+
+    return "".join(ch for ch in value if ch in "\n\t" or unicodedata.category(ch) != "Cc")
+
+
+def saved_name(page_name: str, token: str) -> str:
+    """``paste-<token>-<stem>.<ext>``: the page's name reduced to ``[a-z0-9_-]`` (stem at most 40, extension at most
+    10 characters), display only. Nothing of it survives as a path: no ``/``, no ``..``, no leading dot."""
+
+    base = os.path.basename(str(page_name or "").replace("\\", "/")).lower()
+    stem, dot, ext = base.rpartition(".")
+    if not dot:
+        stem, ext = base, ""
+    stem = re.sub(r"[^a-z0-9_-]+", "-", stem).strip("-_")[:40].strip("-_")
+    ext = re.sub(r"[^a-z0-9]+", "", ext)[:10]
+    name = f"paste-{token}" + (f"-{stem}" if stem else "")
+    return f"{name}.{ext}" if ext else name
+
+
+# --- tmux -----------------------------------------------------------------------------------------------------------
+
+class TerminalTmux(Tmux):
+    """The tmux calls the terminal makes, on top of W1177's; each argv is fixed here, never taken from the board."""
+
+    def __init__(self, run: Callable[..., "subprocess.CompletedProcess[str]"] | None = None) -> None:
+        self._run_input = run or (lambda argv, stdin=None: subprocess.run(
+            list(argv), input=stdin, capture_output=True, text=True, timeout=15, check=False))
+        super().__init__(lambda argv: self._run_input(argv))
+
+    def pane(self, session_id: str) -> tuple[str, int, int] | None:
+        """(foreground program, columns, rows) of the session's active pane, or None when it is gone."""
+
+        result = self._run(["tmux", "display-message", "-p", "-t", session_id,
+                            "#{pane_current_command}\t#{pane_width}\t#{pane_height}"])
+        if result.returncode != 0:
+            return None
+        parts = (result.stdout or "").rstrip("\n").split("\t")
+        if len(parts) != 3:
+            return None
+        try:
+            return parts[0], int(parts[1]), int(parts[2])
+        except ValueError:
+            return None
+
+    def capture(self, session_id: str, *, colours: bool) -> str | None:
+        argv = ["tmux", "capture-pane", "-p", *(["-e"] if colours else []), "-t", session_id]
+        result = self._run(argv)
+        return result.stdout if result.returncode == 0 else None
+
+    def send_text(self, session_id: str, text: str) -> bool:
+        return self._run(["tmux", "send-keys", "-t", session_id, "-l", text]).returncode == 0
+
+    def send_key(self, session_id: str, key: str) -> bool:
+        if key not in KEYS:
+            return False
+        return self._run(["tmux", "send-keys", "-t", session_id, key]).returncode == 0
+
+    def paste(self, session_id: str, buffer: str, text: str) -> bool:
+        """Load ``text`` through stdin into a relay-named buffer, then paste it bracketed and delete the buffer."""
+
+        if self._run_input(["tmux", "load-buffer", "-b", buffer, "-"], stdin=text).returncode != 0:
+            return False
+        return self._run(["tmux", "paste-buffer", "-p", "-d", "-b", buffer, "-t", session_id]).returncode == 0
+
+
+# --- one push -------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class TerminalInput:
+    op: str
+    terminal_id: str
+    seq: int
+    project_ref: str = ""
+    worker_name: str = ""
+    text: str = ""
+    key: str = ""
+    reason: str = ""
+    part_id: str = ""
+    part: int = 0
+    parts: int = 0
+    size: int = 0
+    sha256: str = ""
+    data: str = ""
+    name: str = ""
+
+
+def is_input_event(event: Any) -> bool:
+    try:
+        data = event.get("data") if isinstance(event.get("data"), Mapping) else event
+        return str(data.get("kind") or "") == INPUT_KIND
+    except Exception:  # noqa: BLE001 - not a mapping: not ours
+        return False
+
+
+def _int(value: Any, low: int, high: int, code: str) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise _refuse(code, "The terminal input is malformed.") from None
+    if isinstance(value, bool) or not low <= number <= high:
+        raise _refuse(code, "The terminal input is malformed.")
+    return number
+
+
+def input_from(event: Mapping[str, Any]) -> TerminalInput:
+    """One pushed terminal input, checked, or a refusal by code (nothing is applied)."""
+
+    data = event.get("data") if isinstance(event.get("data"), Mapping) else event
+    body = data.get("payload") if isinstance(data.get("payload"), Mapping) else data
+    if isinstance(body.get("terminal"), Mapping):
+        body = body["terminal"]
+    bad = "work_agent_terminal_input_invalid"
+    op = str(body.get("action") or "")
+    terminal_id = str(body.get("terminal_id") or "")
+    if op not in ACTIONS or not _TERMINAL_ID.match(terminal_id):
+        raise _refuse(bad, "The terminal input is malformed.")
+    seq = _int(body.get("seq"), 1, 2**31, bad)
+    refs = data.get("refs") if isinstance(data.get("refs"), Mapping) else {}
+    project_ref = str(refs.get("project_ref") or body.get("project_ref") or "")
+    common = {"op": op, "terminal_id": terminal_id, "seq": seq, "project_ref": project_ref}
+    if op == "open":
+        worker_name = str(body.get("worker_name") or "")
+        if not worker_name or len(worker_name) > 200:
+            raise _refuse(bad, "The terminal input names no agent.")
+        return TerminalInput(**common, worker_name=worker_name)
+    if op == "close":
+        reason = str(body.get("reason") or "closed")
+        return TerminalInput(**common, reason=reason if reason in CLOSE_REASONS else "closed")
+    if op == "keys":
+        text, key = body.get("text"), body.get("key")
+        if key is not None and str(key) not in KEYS:
+            raise _refuse("work_agent_terminal_key_unknown", "That key can't be sent to the agent.")
+        text = typed_text(str(text or ""))
+        if len(text.encode("utf-8")) > KEYS_MAX:
+            raise _refuse("work_agent_terminal_keys_too_large", "That's too much typing at once.")
+        return TerminalInput(**common, text=text, key=str(key or ""))
+    part_id = str(body.get("paste_id" if op == "paste" else "file_id") or "")
+    if not _PART_ID.match(part_id):
+        raise _refuse(bad, "The terminal input names no part.")
+    parts = _int(body.get("parts"), 1, PARTS_MAX, bad)
+    part = _int(body.get("part"), 1, parts, bad)
+    if op == "paste":
+        return TerminalInput(**common, part_id=part_id, part=part, parts=parts, text=str(body.get("text") or ""))
+    size = _int(body.get("size"), 1, 2**40, bad)
+    if size > FILE_MAX:
+        raise _refuse("work_agent_terminal_file_too_large", "That file is larger than the terminal takes.")
+    sha256 = str(body.get("sha256") or "").lower()
+    if not _SHA256.match(sha256):
+        raise _refuse(bad, "The file has no valid hash.")
+    return TerminalInput(**common, part_id=part_id, part=part, parts=parts, size=size, sha256=sha256,
+                         data=str(body.get("data") or ""), name=str(body.get("name") or body.get("extension") or ""))
+
+
+# --- one open terminal ----------------------------------------------------------------------------------------------
+
+@dataclass
+class _Parts:
+    parts: int
+    started: float
+    chunks: dict[int, Any] = field(default_factory=dict)
+    size: int = 0
+    sha256: str = ""
+    name: str = ""
+
+
+@dataclass
+class Terminal:
+    terminal_id: str
+    worker_name: str
+    project_ref: str
+    session_id: str
+    session_name: str
+    program: str
+    folder: str
+    next_seq: int = 2               # open is seq 1
+    waiting: dict[int, tuple[float, TerminalInput]] = field(default_factory=dict)
+    pastes: dict[str, _Parts] = field(default_factory=dict)
+    files: dict[str, _Parts] = field(default_factory=dict)
+    saved: list[str] = field(default_factory=list)
+    saved_bytes: int = 0
+    last_frame: str = ""
+    state: str = ""                 # what was last sent: frame, paused, refused
+    queue: "asyncio.Queue[TerminalInput]" = field(default_factory=asyncio.Queue)
+    task: Any = None
+
+
+class TerminalHost:
+    """The open terminals of this relay, one per agent; started by the relay with this machine's host config.
+
+    ``publish_for(worker_name)`` gives the agent Card's direct call ``(project_ref, action, payload)``."""
+
+    def __init__(self, host: Any, publish_for: Callable[[str], Publish | None], *, tmux: TerminalTmux | None = None,
+                 clock: Callable[[], float] | None = None, runner: Callable[[Any], AgentRunner] = AgentRunner,
+                 capture_seconds: float = CAPTURE_SECONDS) -> None:
+        self.host = host
+        self.publish_for = publish_for
+        self.tmux = tmux or TerminalTmux()
+        self.clock = clock or time.monotonic
+        self.runner = runner(host)
+        self.capture_seconds = capture_seconds
+        self.terminals: dict[str, Terminal] = {}
+        self._early: dict[str, list[tuple[float, TerminalInput]]] = {}
+        self._tasks: set[Any] = set()
+
+    # --- the relay's hook -------------------------------------------------------------------------------------------
+    def on_input(self, worker_name: str, project_ref: str, event: Mapping[str, Any]) -> bool:
+        """A push for this channel: True when it is a terminal input (consumed, applied or refused by code)."""
+
+        if not is_input_event(event):
+            return False
+        try:
+            item = input_from(event)
+        except DomainError as exc:
+            _log("refused", exc.code, agent=worker_name)
+            return True
+        if item.project_ref and item.project_ref != project_ref:
+            _log("refused", "work_agent_terminal_wrong_project", terminal=_short(item.terminal_id))
+            return True
+        task = asyncio.get_running_loop().create_task(self._take(worker_name, project_ref, item))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return True
+
+    async def _take(self, worker_name: str, project_ref: str, item: TerminalInput) -> None:
+        if item.op == "open":
+            await self._open(worker_name, project_ref, item)
+            return
+        terminal = self.terminals.get(item.terminal_id)
+        if terminal is None:
+            # Arrived before its open: held for GAP_SECONDS, then dropped.
+            held = self._early.setdefault(item.terminal_id, [])
+            if len(held) < EARLY_MAX:
+                held.append((self.clock(), item))
+            return
+        if terminal.worker_name != worker_name:
+            _log("refused", "work_agent_terminal_wrong_agent", terminal=_short(item.terminal_id))
+            return
+        await terminal.queue.put(item)
+
+    # --- open -------------------------------------------------------------------------------------------------------
+    async def _open(self, worker_name: str, project_ref: str, item: TerminalInput) -> None:
+        if item.worker_name != worker_name:
+            _log("refused", "work_agent_terminal_wrong_agent", terminal=_short(item.terminal_id))
+            return
+        if item.terminal_id in self.terminals:
+            return   # a repeat of the open
+        try:
+            terminal = await asyncio.to_thread(self._resolve, item, project_ref)
+        except DomainError as exc:
+            _log("refused", exc.code, terminal=_short(item.terminal_id), agent=worker_name)
+            await self._send(worker_name, project_ref, {"terminal_id": item.terminal_id, "state": "refused",
+                                                        "code": exc.code})
+            return
+        for old in [t for t in self.terminals.values() if t.worker_name == worker_name]:
+            await self._end(old, "replaced")   # one viewer per agent
+        self.terminals[item.terminal_id] = terminal
+        for _, early in sorted(self._early.pop(item.terminal_id, []), key=lambda pair: pair[1].seq):
+            await terminal.queue.put(early)
+        terminal.task = asyncio.get_running_loop().create_task(self._serve(terminal))
+        _log("opened", "", terminal=_short(item.terminal_id), agent=worker_name, session=terminal.session_id)
+
+    def _resolve(self, item: TerminalInput, project_ref: str) -> Terminal:
+        """The agent's board-started session from this relay's own record, checked to still be it."""
+
+        try:
+            channel = self.runner._channel(item.worker_name)
+        except DomainError:
+            raise _refuse("work_agent_terminal_agent_unknown", "That agent isn't recorded on this machine.") from None
+        _, known = self.runner._known(channel)
+        session_id = str(known.get("session_id") or "")
+        name = str(known.get("name") or "")
+        program = str(known.get("program") or PROGRAMS.get(channel.runtime_kind, ""))
+        if not _SESSION_ID.match(session_id):
+            raise _refuse("work_agent_terminal_agent_unknown", "That agent wasn't started from the board here.")
+        if not self.tmux.has_session(session_id) or self.tmux.name_of(session_id) != name \
+                or program not in self.tmux.commands(session_id):
+            raise _refuse("work_agent_terminal_agent_not_running", "That agent isn't running on this machine.")
+        folder = str(known.get("folder") or channel.working_directory or "")
+        return Terminal(terminal_id=item.terminal_id, worker_name=item.worker_name, project_ref=project_ref,
+                        session_id=session_id, session_name=name, program=program,
+                        folder=folder if self.runner._inside_root(folder) else "")
+
+    # --- serving one terminal ---------------------------------------------------------------------------------------
+    async def _serve(self, terminal: Terminal) -> None:
+        try:
+            while terminal.terminal_id in self.terminals:
+                try:
+                    item = await asyncio.wait_for(terminal.queue.get(), timeout=self.capture_seconds)
+                except asyncio.TimeoutError:
+                    item = None
+                if item is not None:
+                    for ready in self._in_order(terminal, item):
+                        if not await self._apply(terminal, ready):
+                            return
+                    if not terminal.queue.empty():
+                        continue
+                for ready in self._gap_passed(terminal):
+                    if not await self._apply(terminal, ready):
+                        return
+                self._expire_parts(terminal)
+                if not await self._screen(terminal):
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one terminal's failure ends it, never the relay
+            _log("failed", str(getattr(exc, "code", "") or type(exc).__name__), terminal=_short(terminal.terminal_id))
+            await self._end(terminal, "failed", code="work_agent_terminal_failed")
+
+    def _in_order(self, terminal: Terminal, item: TerminalInput) -> list[TerminalInput]:
+        if item.seq < terminal.next_seq or item.seq in terminal.waiting:
+            return []   # a repeat
+        if item.seq > terminal.next_seq:
+            terminal.waiting[item.seq] = (self.clock(), item)
+            return []
+        ready = [item]
+        terminal.next_seq += 1
+        while terminal.next_seq in terminal.waiting:
+            ready.append(terminal.waiting.pop(terminal.next_seq)[1])
+            terminal.next_seq += 1
+        return ready
+
+    def _gap_passed(self, terminal: Terminal) -> list[TerminalInput]:
+        if not terminal.waiting:
+            return []
+        oldest = min(at for at, _ in terminal.waiting.values())
+        if self.clock() - oldest < GAP_SECONDS:
+            return []
+        lost = min(terminal.waiting) - terminal.next_seq
+        _log("refused", "work_agent_terminal_keys_out_of_order", terminal=_short(terminal.terminal_id), missing=lost)
+        terminal.next_seq = min(terminal.waiting)
+        ready: list[TerminalInput] = []
+        while terminal.next_seq in terminal.waiting:
+            ready.append(terminal.waiting.pop(terminal.next_seq)[1])
+            terminal.next_seq += 1
+        return ready
+
+    async def _apply(self, terminal: Terminal, item: TerminalInput) -> bool:
+        """Apply one input in order; False when it ended the terminal."""
+
+        if item.op == "close":
+            await self._end(terminal, item.reason, publish=False)
+            return False
+        if item.op == "paste":
+            return await self._paste_part(terminal, item)
+        if item.op == "file":
+            return await self._file_part(terminal, item)
+        if not await self._live(terminal):
+            return terminal.terminal_id in self.terminals
+        sent = True
+        if item.text:
+            sent = await asyncio.to_thread(self.tmux.send_text, terminal.session_id, item.text)
+        if sent and item.key:
+            sent = await asyncio.to_thread(self.tmux.send_key, terminal.session_id, item.key)
+        if not sent:
+            _log("failed", "work_agent_terminal_keys_failed", terminal=_short(terminal.terminal_id))
+        return True
+
+    async def _live(self, terminal: Terminal) -> bool:
+        """Whether input may pass now: the session is still the agent's and its recorded program is in front."""
+
+        pane = await asyncio.to_thread(self.tmux.pane, terminal.session_id)
+        if pane is None:
+            await self._end(terminal, "gone", code="work_agent_terminal_agent_not_running")
+            return False
+        if pane[0] != terminal.program:
+            _log("refused", "work_agent_terminal_paused", terminal=_short(terminal.terminal_id))
+            return False
+        return True
+
+    # --- paste ------------------------------------------------------------------------------------------------------
+    async def _paste_part(self, terminal: Terminal, item: TerminalInput) -> bool:
+        held = terminal.pastes.setdefault(item.part_id, _Parts(parts=item.parts, started=self.clock()))
+        if held.parts != item.parts:
+            terminal.pastes.pop(item.part_id, None)
+            _log("refused", "work_agent_terminal_paste_incomplete", terminal=_short(terminal.terminal_id))
+            return True
+        held.chunks[item.part] = item.text
+        held.size += len(item.text.encode("utf-8"))
+        if held.size > PASTE_MAX:
+            terminal.pastes.pop(item.part_id, None)
+            _log("refused", "work_agent_terminal_paste_too_large", terminal=_short(terminal.terminal_id))
+            return True
+        if len(held.chunks) < held.parts:
+            return True
+        terminal.pastes.pop(item.part_id, None)
+        text = pasted_text("".join(held.chunks[i] for i in range(1, held.parts + 1)))
+        if not text or not await self._live(terminal):
+            return terminal.terminal_id in self.terminals
+        buffer = f"pb-paste-{secrets.token_hex(4)}"
+        if not await asyncio.to_thread(self.tmux.paste, terminal.session_id, buffer, text):
+            _log("failed", "work_agent_terminal_paste_failed", terminal=_short(terminal.terminal_id))
+        else:
+            _log("pasted", "", terminal=_short(terminal.terminal_id), bytes=len(text.encode("utf-8")))
+        return True
+
+    # --- files ------------------------------------------------------------------------------------------------------
+    async def _file_part(self, terminal: Terminal, item: TerminalInput) -> bool:
+        short = _short(terminal.terminal_id)
+        held = terminal.files.get(item.part_id)
+        if held is None:
+            if len(terminal.saved) >= FILES_PER_OPEN:
+                _log("refused", "work_agent_terminal_file_limit", terminal=short)
+                return True
+            held = terminal.files[item.part_id] = _Parts(parts=item.parts, started=self.clock(), size=item.size,
+                                                         sha256=item.sha256, name=item.name)
+        if (held.parts, held.size, held.sha256) != (item.parts, item.size, item.sha256):
+            terminal.files.pop(item.part_id, None)
+            _log("refused", "work_agent_terminal_file_incomplete", terminal=short)
+            return True
+        try:
+            held.chunks[item.part] = base64.b64decode(item.data, validate=True)
+        except ValueError:
+            terminal.files.pop(item.part_id, None)
+            _log("refused", "work_agent_terminal_input_invalid", terminal=short)
+            return True
+        if sum(len(chunk) for chunk in held.chunks.values()) > held.size:
+            terminal.files.pop(item.part_id, None)
+            _log("refused", "work_agent_terminal_file_too_large", terminal=short)
+            return True
+        if len(held.chunks) < held.parts:
+            return True
+        terminal.files.pop(item.part_id, None)
+        content = b"".join(held.chunks[i] for i in range(1, held.parts + 1))
+        digest = hashlib.sha256(content).hexdigest()
+        if len(content) != held.size or digest != held.sha256:
+            _log("refused", "work_agent_terminal_file_hash_mismatch", terminal=short, bytes=len(content))
+            return True
+        if terminal.saved_bytes + len(content) > OPEN_TOTAL:
+            _log("refused", "work_agent_terminal_file_limit", terminal=short)
+            return True
+        if not await self._live(terminal):
+            return terminal.terminal_id in self.terminals
+        try:
+            path = await asyncio.to_thread(self._write, terminal, held.name, content)
+        except DomainError as exc:
+            _log("refused", exc.code, terminal=short, bytes=len(content))
+            return True
+        terminal.saved.append(path)
+        terminal.saved_bytes += len(content)
+        ext = path.rpartition(".")[2] if "." in os.path.basename(path) else ""
+        _log("saved", "", terminal=short, bytes=len(content), ext=ext or "-", sha=digest[:8])
+        typed = path if re.fullmatch(r"[A-Za-z0-9_./-]+", path) else shlex.quote(path)
+        if not await asyncio.to_thread(self.tmux.send_text, terminal.session_id, typed):
+            _log("failed", "work_agent_terminal_keys_failed", terminal=short)
+        return True
+
+    def _write(self, terminal: Terminal, page_name: str, content: bytes) -> str:
+        if not terminal.folder:
+            raise _refuse("work_agent_terminal_file_no_folder", "The agent's folder isn't inside an approved root.")
+        folder = Path(terminal.folder) / PASTE_FOLDER
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:
+            pass
+        except OSError:
+            raise _refuse("work_agent_terminal_file_write_failed", "The file couldn't be saved.") from None
+        info = os.lstat(folder)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise _refuse("work_agent_terminal_file_folder_refused", "The paste folder isn't a plain folder.")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        for _ in range(5):
+            path = folder / saved_name(page_name, secrets.token_hex(4))
+            try:
+                fd = os.open(path, flags, 0o600)
+            except FileExistsError:
+                continue
+            except OSError:
+                raise _refuse("work_agent_terminal_file_write_failed", "The file couldn't be saved.") from None
+            try:
+                os.fchmod(fd, 0o600)
+                view = memoryview(content)
+                while view:
+                    view = view[os.write(fd, view):]
+            except OSError:
+                os.close(fd)
+                _unlink(path)
+                raise _refuse("work_agent_terminal_file_write_failed", "The file couldn't be saved.") from None
+            os.close(fd)
+            return str(path)
+        raise _refuse("work_agent_terminal_file_write_failed", "The file couldn't be saved.")
+
+    def _expire_parts(self, terminal: Terminal) -> None:
+        now = self.clock()
+        for book, code in ((terminal.pastes, "work_agent_terminal_paste_incomplete"),
+                           (terminal.files, "work_agent_terminal_file_incomplete")):
+            for key in [k for k, held in book.items() if now - held.started > PART_SECONDS]:
+                book.pop(key, None)
+                _log("refused", code, terminal=_short(terminal.terminal_id))
+        for key in [k for k, held in self._early.items() if held and now - held[0][0] > GAP_SECONDS]:
+            self._early.pop(key, None)
+
+    # --- the screen -------------------------------------------------------------------------------------------------
+    async def _screen(self, terminal: Terminal) -> bool:
+        pane = await asyncio.to_thread(self.tmux.pane, terminal.session_id)
+        if pane is None:
+            await self._end(terminal, "gone", code="work_agent_terminal_agent_not_running")
+            return False
+        command, cols, rows = pane
+        if command != terminal.program:
+            if terminal.state != "paused":
+                if await self._send_terminal(terminal, {"state": "paused", "code": "work_agent_terminal_paused"}):
+                    terminal.state, terminal.last_frame = "paused", ""
+            return terminal.terminal_id in self.terminals
+        text = await asyncio.to_thread(self.tmux.capture, terminal.session_id, colours=True)
+        if text is not None and len(text.encode("utf-8")) > FRAME_MAX:
+            text = await asyncio.to_thread(self.tmux.capture, terminal.session_id, colours=False)
+        if text is None:
+            return True
+        if len(text.encode("utf-8")) > FRAME_MAX:
+            if terminal.state != "refused":
+                if await self._send_terminal(terminal, {"state": "refused",
+                                                        "code": "work_agent_terminal_screen_too_large"}):
+                    terminal.state, terminal.last_frame = "refused", ""
+            return terminal.terminal_id in self.terminals
+        if terminal.state == "frame" and text == terminal.last_frame:
+            return True
+        if await self._send_terminal(terminal, {"state": "frame", "text": text, "cols": cols, "rows": rows}):
+            terminal.state, terminal.last_frame = "frame", text
+        return terminal.terminal_id in self.terminals
+
+    async def _send_terminal(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
+        answer = await self._send(terminal.worker_name, terminal.project_ref,
+                                  {"terminal_id": terminal.terminal_id, **payload})
+        if answer in {"work_agent_terminal_not_found", "work_agent_terminal_wrong_sender"}:
+            await self._end(terminal, "board", publish=False)
+            return False
+        return answer == ""
+
+    async def _send(self, worker_name: str, project_ref: str, payload: Mapping[str, Any]) -> str:
+        """Publish one screen payload with the agent's own Card: "" on success, else the refusal code."""
+
+        publish = self.publish_for(worker_name)
+        if publish is None:
+            _log("refused", "work_agent_terminal_no_route", agent=worker_name)
+            return "work_agent_terminal_no_route"
+        try:
+            await publish(project_ref, SCREEN_ACTION, dict(payload))
+        except DomainError as exc:
+            _log("refused", exc.code, terminal=_short(str(payload.get("terminal_id") or "")), step="screen")
+            return exc.code
+        except Exception as exc:  # noqa: BLE001 - lost: the next change is sent again
+            _log("failed", type(exc).__name__, terminal=_short(str(payload.get("terminal_id") or "")), step="screen")
+            return "work_agent_terminal_screen_failed"
+        return ""
+
+    # --- ending -----------------------------------------------------------------------------------------------------
+    async def _end(self, terminal: Terminal, reason: str, *, code: str = "", publish: bool = True) -> None:
+        if self.terminals.pop(terminal.terminal_id, None) is None:
+            return
+        removed = await asyncio.to_thread(_remove_all, terminal.saved)
+        if publish and code:
+            await self._send(terminal.worker_name, terminal.project_ref,
+                             {"terminal_id": terminal.terminal_id, "state": "ended", "code": code})
+        _log("closed", code, terminal=_short(terminal.terminal_id), reason=reason, files_removed=removed)
+        current = asyncio.current_task()
+        if terminal.task is not None and terminal.task is not current and not terminal.task.done():
+            terminal.task.cancel()
+
+    def sweep(self) -> int:
+        """At relay start: remove the pasted files a crash left in the recorded agents' folders."""
+
+        folders = {str(row.get("folder") or "") for row in self.runner.record.read().values()}
+        removed = 0
+        for folder in folders:
+            if not folder or not self.runner._inside_root(folder):
+                continue
+            base = Path(folder) / PASTE_FOLDER
+            try:
+                info = os.lstat(base)
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                continue
+            for entry in os.scandir(base):
+                if _SAVED.match(entry.name) and entry.is_file(follow_symlinks=False):
+                    removed += _unlink(Path(entry.path))
+        if removed:
+            _log("swept", "", files_removed=removed)
+        return removed
+
+    async def aclose(self) -> None:
+        for terminal in list(self.terminals.values()):
+            await self._end(terminal, "relay_stopped", publish=False)
+        for task in list(self._tasks):
+            task.cancel()
+
+
+def _unlink(path: Path) -> int:
+    try:
+        os.unlink(path)
+        return 1
+    except OSError:
+        return 0
+
+
+def _remove_all(paths: Sequence[str]) -> int:
+    return sum(_unlink(Path(path)) for path in paths)
+
+
+__all__ = ["ACTIONS", "FILE_MAX", "FRAME_MAX", "HOOK_PREFIX", "INPUT_KIND", "KEYS", "SCREEN_ACTION", "Terminal",
+           "TerminalHost", "TerminalInput", "TerminalTmux", "input_from", "is_input_event", "pasted_text",
+           "saved_name", "typed_text"]
