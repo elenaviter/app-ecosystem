@@ -474,6 +474,26 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
     is refused `card_changed` and is never retired at its new revision. The
     host owns that order and its recovery; the PB side is not active until
     project deletion ships (W805).
+- **A deleted project's resident Cards (`retire_resident_card`, W1165).** A
+  resident Card is the OAuth Card a machine's relay gets from a project admin's
+  device approval, to serve one project's PM Center. One `updates` entry per
+  Card: `kind`, `target_subject` (the project ref), `access_id`, the
+  grantor's `subject_hash`, and `original_revision` (0 reads the current
+  revision, because the host records the id, not the revision). Never a
+  `parent`. Its step is `project.delete`, with the same decision as P's.
+  - No field the Hub vouches for names a resident Card's project: its id is
+    the grantor's and the client's, and the client's `kdcube_project_ref` is
+    self-asserted. So the host names the Card from its own record of the link
+    a project admin confirmed, and the Hub retires only a Card that is exactly
+    a resident Card: `card_kind` `automation`, `source` `oauth`, no Control
+    and no `scope_ref`, at least one resource, every resource declaring the
+    `resident` authorization profile in the active catalog, and the client's
+    metadata saying `resident` (a consistency check, never the authority).
+    Anything else is refused `resident_card_not_exact`, before the catalog is
+    read when the Card's own shape is wrong.
+  - It is revoked with the same audit as P (`retired_by_project_deletion`),
+    shown in the plan as `resident_card`, and a replay follows P's rule.
+  - The host sends the resident Cards after P, beside the owner's Cards.
 - **The host keeps P following the catalog (W807).** Project Board itself
   starts an ordinary `reselect_project_control` STAGE, with no Hub-forwarded
   edit, when an owner's or admin's read of P shows operations new to the

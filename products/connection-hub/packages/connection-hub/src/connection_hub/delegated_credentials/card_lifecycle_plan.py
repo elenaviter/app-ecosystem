@@ -30,6 +30,7 @@ from connection_hub.delegated_credentials.cards.model import (
     CardAuthority,
     ControlCardBinding,
 )
+from connection_hub.delegated_credentials.cards.identity import CARD_KIND_AUTOMATION
 from connection_hub.delegated_credentials.cards.resolver import CardUnavailable
 from connection_hub.delegated_credentials.cards.service import replace_state
 from connection_hub.delegated_credentials.cards.store import subject_hash_for
@@ -496,6 +497,66 @@ def retired_project_control(
     if original.state == CARD_STATE_REVOKED:
         # Scoped replay: only the same retirement request (the host's attempt-bound request_id) counts as
         # already applied; a P revoked any other way, or by another request, is not this request's success.
+        audit = dict(original.provenance or {}).get(PROJECT_RETIREMENT_PROVENANCE) or {}
+        if audit.get("project_ref") != project_ref or audit.get("request_id") != request_id:
+            raise CardLifecyclePlanRefused("card_plan_revoke_not_active")
+        return None
+    if original.state != CARD_STATE_ACTIVE:
+        raise CardLifecyclePlanRefused("card_plan_revoke_not_active")
+    candidate = replace_state(original, CARD_STATE_REVOKED)
+    provenance = dict(candidate.provenance or {})
+    provenance[PROJECT_RETIREMENT_PROVENANCE] = {
+        "schema": "connection-hub.project-retirement.v1", "project_ref": project_ref,
+        "actor_subject": actor_subject, "request_id": request_id, "at": now,
+    }
+    return dataclasses.replace(candidate, provenance=provenance)
+
+
+# W1165: a machine's Problem Board resident Card, which serves one project's PM Center. It is the OAuth Card the
+# machine's relay got from a project admin's device approval: an automation Card (keyed by grantor and client), from
+# OAuth (automation_access.ACCESS_SOURCE_OAUTH), consented under the resources' declared ``resident`` profile.
+RESIDENT_PROFILE = "resident"
+_RESIDENT_CARD_SOURCE = "oauth"
+
+
+def _require_project_delete(decision: ProjectAuthorizationDecision, *, project_ref: str, actor_subject: str,
+                            request_id: str) -> None:
+    """The project host's ``project.delete`` decision for exactly this project, actor and request."""
+    if (not decision.allowed or decision.operation != PROJECT_DELETE or decision.project_ref != project_ref
+            or decision.target_subject != project_ref or decision.actor_subject != actor_subject
+            or decision.request_id != request_id):
+        raise CardLifecyclePlanRefused("card_plan_authorization_invalid", 403)
+
+
+def resident_card_shape(original: CardAuthority) -> bool:
+    """Whether a Card has a resident Card's own shape, before its resources are read from the catalog."""
+    asserted = dict(original.client_metadata or {})
+    nested = asserted.get("client_metadata")
+    profile = str((nested if isinstance(nested, Mapping) else asserted).get("kdcube_authorization_profile") or "")
+    return (original.card_kind == CARD_KIND_AUTOMATION and original.source == _RESIDENT_CARD_SOURCE
+            and original.control_card is None and not original.scope_ref and bool(original.resource_grants)
+            and profile.strip().lower() == RESIDENT_PROFILE)
+
+
+def retired_resident_card(
+    original: CardAuthority, *, project_ref: str, decision: ProjectAuthorizationDecision,
+    actor_subject: str, request_id: str, now: int, resources_resident: bool,
+) -> CardAuthority | None:
+    """W1165: a deleted project's resident Card, revoked; ``None`` when this retirement already revoked it.
+
+    Only the project host's ``project.delete`` decision for this exact project retires it. No field the Hub vouches
+    for names a resident Card's project (its id is the grantor's and the client's, and the client's metadata is
+    self-asserted), so the project host names the Card from its own record of the link a project admin confirmed,
+    and the Hub refuses anything that is not a resident Card: an OAuth automation Card with no Control and no
+    scope, whose every resource declares the ``resident`` profile (``resources_resident``, read from the active
+    catalog by the caller), so retiring it takes nothing the grantor holds outside this project host's resident
+    access. The client's own metadata must also say ``resident``; that is a consistency check, never the authority.
+    """
+    _require_project_delete(decision, project_ref=project_ref, actor_subject=actor_subject, request_id=request_id)
+    if not resident_card_shape(original) or not resources_resident:
+        raise CardLifecyclePlanRefused("resident_card_not_exact")
+    if original.state == CARD_STATE_REVOKED:
+        # As for P: only this same retirement request counts as already applied.
         audit = dict(original.provenance or {}).get(PROJECT_RETIREMENT_PROVENANCE) or {}
         if audit.get("project_ref") != project_ref or audit.get("request_id") != request_id:
             raise CardLifecyclePlanRefused("card_plan_revoke_not_active")
@@ -1104,9 +1165,11 @@ async def plan_card_lifecycle(
             # W661 P4: a person's removal likewise ends the C and My the Hub reads now (PB reads no Card).
             # W1055: an agent's replaced Card likewise ends at the revision the Hub reads now.
             # W1060: a scoped agent Card is linked and ended at the revision the Hub reads now.
+            # W1165: a resident Card too: the project host records its id, never its revision.
             read_current = (raw.get("kind") in {"attach_agent", "detach_agent", "apply_agent_profile",
                                                 "revoke_replaced_agent", "role_selection", "remove_person",
-                                                "attach_scoped_agent", "revoke_scoped_agent"}
+                                                "attach_scoped_agent", "revoke_scoped_agent",
+                                                "retire_resident_card"}
                             and original_revision == 0)
             if type(original_revision) is not int or (original_revision < 1 and not read_current):
                 raise CardLifecyclePlanRefused("card_plan_revision_invalid", 400)
@@ -1136,6 +1199,33 @@ async def plan_card_lifecycle(
                 candidate = retired_project_control(
                     original, project_ref=scope, decision=decision, actor_subject=actor,
                     request_id=request_id, now=now)
+                if candidate is None:
+                    already_applied += 1
+                    continue
+                members.append(group_member(original=original, candidate=candidate, action="revoke"))
+                originals[(subject_hash, access_id)] = original.to_dict()
+                continue
+            if raw["kind"] == "retire_resident_card":
+                # W1165: no parent, the project itself as the target, and every resource it holds declares the
+                # resident profile in the active catalog.
+                if "parent" in raw or target != scope:
+                    raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
+                # The decision first: nothing of the catalog is read for a request this host may not make.
+                _require_project_delete(decision, project_ref=scope, actor_subject=actor, request_id=request_id)
+                if not resident_card_shape(original):
+                    raise CardLifecyclePlanRefused("resident_card_not_exact")
+                if active is None:
+                    raise CardLifecyclePlanRefused("card_plan_catalog_unavailable")
+                config = await host._catalog_config(active, owner_subject=original.grantor_subject)
+                resident = True
+                for key in original.resource_grants:
+                    row = host._configured_resource(key, config=config)
+                    declared = {str(item.name).strip().lower()
+                                for item in (getattr(row, "authorization_profiles", ()) or ())}
+                    resident = resident and row is not None and RESIDENT_PROFILE in declared
+                candidate = retired_resident_card(
+                    original, project_ref=scope, decision=decision, actor_subject=actor,
+                    request_id=request_id, now=now, resources_resident=resident)
                 if candidate is None:
                     already_applied += 1
                     continue
