@@ -446,3 +446,40 @@ def test_the_friendly_name_where_the_system_keeps_one():
     assert connect.friendly_hostname(system=lambda: "Darwin", run=lambda _c: "Studio Mac\n") == "Studio Mac"
     plain = connect.friendly_hostname(system=lambda: "Linux", read=lambda _p: "")
     assert plain and not plain.endswith(".local")
+
+
+# W1174 walk: the board's governed answer carries the operation's answer under "object"; the earlier tests fed it bare.
+def _envelope(action, body):
+    return {"ok": True, "operation": action, "object": body}
+
+
+def test_pb_machines_and_register_read_the_boards_real_envelope(host):
+    machine.write_record(host, profile="problem-board-machine-x", host_id="mint-box")
+    out = []
+    stream = SimpleNamespace(write=out.append, flush=lambda: None)
+    listed = _envelope("machine.attachments.list", {"host_id": "mint-box", "projects": [
+        {"project_ref": "work:project:a", "attached_at": "t"}]})
+    assert machine.machines_command(str(host), out=stream,
+                                    coordinate=Coordinate({"machine.attachments.list": listed})) == 0
+    assert "Mint Box serves 1 project:" in "".join(out)
+    registered = _envelope("machine.register", {"machine": {"host_id": "mint-box", "registered_at": "t2"},
+                                                "projects": [{"project_ref": "work:project:a"}]})
+    answer = run(machine.register(host, coordinate=Coordinate({"machine.register": registered})))
+    assert answer["projects"] == [{"project_ref": "work:project:a"}]
+    assert json.loads(machine.record_path(host).read_text())["registered_at"] == "t2"
+
+
+def test_presence_reads_the_boards_real_envelope(host):
+    machine.write_record(host, profile="problem-board-machine-x", host_id="mint-box")
+
+    async def call(*_args):
+        return _envelope("machine.attachments.list", {"host_id": "mint-box",
+                                                      "projects": [{"project_ref": "work:project:a"}]})
+
+    presence = machine.Presence(clock=Clock())
+
+    async def tick():
+        await presence.tick(None, host, call)
+
+    run(tick())
+    assert presence.projects == ["work:project:a"]
