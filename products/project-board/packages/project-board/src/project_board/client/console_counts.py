@@ -93,12 +93,13 @@ def claude_kind(record: dict) -> str:
         return "commands"
     if tag and tag.group(1).startswith("local-command"):
         return "excluded:command-output"
+    # The person marker decides before the heuristics below: a typed prompt may itself start with a tag (pasted HTML).
+    if origin == "human" or source == "typed":
+        return "typed"
     if record.get("isMeta"):
         return "excluded:injected"
     if NOTIFICATION.match(text) or tag:
         return "excluded:injected"
-    if origin == "human" or source == "typed":
-        return "typed"
     if origin is None and source is None and text.strip():
         return "unmarked"
     return "excluded:other"

@@ -67,6 +67,13 @@ class ConsoleCountsTest(unittest.TestCase):
             "interrupted-marker": 1, "scheduled-prompt": 1, "task-notification": 1, "tool-result": 1})
         self.assertEqual(row["by_hour"]["2026-12-06T13:00Z"], {"commands": 1, "typed": 1})
 
+    def test_a_typed_prompt_that_starts_with_a_tag_is_still_typed(self):
+        rows = cc.read([self.write("s1.jsonl", [
+            claude_user("2026-12-06T13:00:00Z", f"<div>{SECRET}</div> please fix", origin={"kind": "human"}, promptSource="typed"),
+            claude_user("2026-12-06T13:01:00Z", f"<div>{SECRET}</div>"),
+        ])])
+        self.assertEqual((rows[0].counted["typed"], rows[0].excluded["injected"]), (1, 1))
+
     def test_a_plain_prompt_without_the_typed_marker_is_reported_apart(self):
         rows = cc.read([self.write("s1.jsonl", [claude_user("2026-10-05T11:00:00Z", "hello")])])
         self.assertEqual((rows[0].counted["typed"], rows[0].counted["unmarked"]), (0, 1))
