@@ -292,6 +292,11 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
             'file_ref': 'a file_ref the item names',
         },
     },
+    'project.performance': {
+        'description': "Read one project's performance numbers by day and week, recomputed every hour (W1175).",
+        'object_ref': 'work:project:<project_id>',
+        'payload': {},
+    },
     'project.plan.history': {
         'description': 'Read one generation-pinned newest-first action-history page for one work item.',
         'object_ref': 'work:project:<project_id>',
