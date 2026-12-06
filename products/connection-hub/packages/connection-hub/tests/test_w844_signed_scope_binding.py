@@ -159,6 +159,7 @@ def _target_update(kind, card, *, target=TARGET, **extra):
     "control-reselect", "my-reselect", "project-reselect", "agent-reselect", "invitation-reselect",
     "my-reset", "my-settings", "control-remove", "my-remove", "invitation-revoke",
     "control-attach", "agent-detach", "agent-profile", "agent-role-noop", "project-retire",
+    "resident-retire",
 ])
 async def test_every_existing_target_stage_class_refuses_another_projects_scope(path):
     from connection_hub.delegated_credentials.controls.model import new_credentialless_card
@@ -199,6 +200,8 @@ async def test_every_existing_target_stage_class_refuses_another_projects_scope(
                                          profile="worker", resource="problem-board"),
         "agent-role-noop": _role(agent, target_subject=agent.access_id, add_grants=["work:read"]),
         "project-retire": _target_update("retire_project_control", project, target=OTHER_PROJECT),
+        # W1165: a resident Card retired under another project's scope is refused the same way.
+        "resident-retire": _target_update("retire_resident_card", agent, target=OTHER_PROJECT),
     }
     if path == "control-attach":
         host.by_id[control.access_id] = dataclasses.replace(control, control_card=None)

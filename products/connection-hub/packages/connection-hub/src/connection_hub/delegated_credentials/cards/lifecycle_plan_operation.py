@@ -82,7 +82,9 @@ UPDATE_STEPS = {"revoke": PROJECT_INVITATION_CONTROL_REVOKE, "attach": PROJECT_P
                 "reselect_agent_card": PROJECT_AGENT_CARD_UPDATE,
                 "reselect_invitation_control": PROJECT_INVITATION_CONTROL_UPDATE,
                 # W813: a deleted project's own Control P is retired, only by the host's project.delete decision.
-                "retire_project_control": PROJECT_DELETE}
+                "retire_project_control": PROJECT_DELETE,
+                # W1165: the deleted project's resident Cards, under the same project.delete decision.
+                "retire_resident_card": PROJECT_DELETE}
 
 # W639: agent attendance/profile decisions use this same authorized PLAN.
 from ..agent_lifecycle_plan import AGENT_UPDATE_STEPS

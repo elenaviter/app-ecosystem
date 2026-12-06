@@ -93,6 +93,7 @@ CARD_SAVE_CODES = frozenset({
     "card_plan_already_applied",
     "card_plan_accepted_operations_invalid",  # W723: a malformed "Accept update" set
     "card_plan_catalog_moved",  # W723: the catalog an acceptance was reviewed under is no longer active
+    "card_plan_catalog_unavailable",  # W1165: a resident Card's resources are read from the active catalog
     "card_edit_admin_grant_role_only",
     "card_plan_revision_invalid",
     "card_plan_revoke_not_active",
@@ -197,6 +198,7 @@ CARD_SAVE_CODES = frozenset({
     "project_person_my_selection_empty",
     "project_ref",
     "project_target_membership_missing",
+    "resident_card_not_exact",  # W1165: a deleted project retires only an OAuth resident Card whose resources all declare the resident profile
     "resource_acceptance",
     "resource_grants",
     "resource_operations",
