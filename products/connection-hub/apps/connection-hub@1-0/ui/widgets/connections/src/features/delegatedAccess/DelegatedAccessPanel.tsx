@@ -6410,7 +6410,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
 
   const createPane = (
     <section className={`card${oauthDraft ? ' oauth-card-editor' : ''}`}>
-      <form className="form form-flush" onSubmit={submit}>
+      <form id="oauth-card-form" className="form form-flush" onSubmit={submit}>
         {oauthDraft ? <OAuthCardRequest draft={oauthDraft} /> : null}
         <label className="form-field">
           <span className="form-label">Card name</span>
@@ -6501,6 +6501,28 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       </section>
     );
   }
+  // Project Board's walk (6 Dec 2026, "very clear, no technical skill"): a machine joining the board as the person's
+  // own (the machine profile) is one sentence and one button; the Card it saves is exactly the composer's, which stays
+  // under Details for whoever wants to see or narrow it.
+  // claude-e-main's review: decided from what the draft asks for and what is about to be saved (never the client's own
+  // metadata claim); a changed selection falls back to the full composer.
+  const machineJoin = oauthDraft ? machineJoinName(oauthDraft, resourceGrants, resourceOperations) : null;
+  if (oauthDraft && machineJoin !== null) {
+    return (
+      <section className="card oauth-machine-join">
+        <p className="oauth-machine-join__sentence">{machineJoin} wants to join the board as your machine.</p>
+        {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
+        <div className="form-actions">
+          <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
+          <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Cancel</button>
+        </div>
+        <details className="oauth-machine-join__details">
+          <summary>Details</summary>
+          {createPane}
+        </details>
+      </section>
+    );
+  }
   if (oauthDraft) {
     return (
       <PaneGroup panes={[{
@@ -6585,4 +6607,40 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       />
     </>
   );
+}
+
+
+/** Project Board's machine profile, exactly (the board's descriptor, work:profile:machine): the only operations a
+ *  machine Card holds, under work:relay alone. */
+export const MACHINE_PROFILE_SCOPE = 'work:profile:machine';
+export const MACHINE_PROFILE_OPERATIONS = [
+  'machine.attach.request', 'machine.attachments.list', 'machine.register', 'project.core.serving.register',
+  'project.core.view.fail', 'project.core.view.publish', 'project.github.use',
+];
+
+const sameSet = (left: readonly string[], right: readonly string[]) => {
+  const a = [...new Set(left)].sort();
+  const b = [...new Set(right)].sort();
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+};
+
+/** "<label> (<host>)" when this draft is a machine joining as its person's own, or null for anything else. Decided from
+ *  the draft the Hub built and the selection about to be saved: it requests exactly the machine profile's scope, and
+ *  the one resource it grants holds exactly work:relay and the machine profile's operations. The client's metadata
+ *  only names it (its label, and its host so a forwarded link shows a host the person can tell isn't theirs). */
+export function machineJoinName(
+  draft: OAuthConsentDraft,
+  grants: Record<string, string[]>,
+  operations: Record<string, string[]>,
+): string | null {
+  if (!sameSet(draft.oauth.requested_scopes || [], [MACHINE_PROFILE_SCOPE])) return null;
+  const resources = Object.keys(grants).filter((resource) => (grants[resource] || []).length > 0);
+  if (resources.length !== 1) return null;
+  const [resource] = resources;
+  if (!sameSet(grants[resource] || [], ['work:relay'])) return null;
+  if (!sameSet(operations[resource] || [], MACHINE_PROFILE_OPERATIONS)) return null;
+  const metadata = (draft.client.client_metadata || {}) as Record<string, unknown>;
+  const label = String(metadata.kdcube_machine_label || '').trim().slice(0, 80) || 'This machine';
+  const host = String(metadata.kdcube_machine_id || '').trim().slice(0, 64);
+  return host && host !== label ? `${label} (${host})` : label;
 }
