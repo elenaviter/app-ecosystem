@@ -1040,6 +1040,17 @@ def builtins_origin_supported() -> bool:
         return False
 
 
+def onboard_supported() -> bool:
+    """Whether the installed PM Center has ``knowledge onboard`` (W1174 part 1), named ``onboard`` in its
+    ``capabilities()``. An older package has no such operation, so the relay never runs it there."""
+
+    try:
+        module = importlib.import_module(PACKAGE_MODULE)
+        return "onboard" in tuple(getattr(module, "capabilities", lambda: ())())
+    except Exception:  # noqa: BLE001 - an unreadable probe means an older package: no onboarding
+        return False
+
+
 def index_out_supported() -> bool:
     """Whether the installed PM Center keeps a machine folder's index in the serving machine's own folder (W1165):
     ``knowledge index-update/index-check --index-out`` and the viewer's ``index_out``/``index_generation`` settings,
