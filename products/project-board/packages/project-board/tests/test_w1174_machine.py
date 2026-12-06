@@ -267,6 +267,8 @@ def test_the_confirm_link_prefers_the_boards_own_url_and_joins_a_query_to_the_or
                                  "confirm_path": "?machine_request=tok"}, ENDPOINT) == \
         "https://board.example.test/b/?machine_request=tok"
     assert machine.confirm_link({"confirm_url": "http://evil.example.test/x"}, ENDPOINT) == ""
+    assert machine.confirm_link({"confirm_url": "https://other.example.test/b/?machine_request=tok"}, ENDPOINT) == ""
+    assert machine.confirm_link({"confirm_url": "https://board.example.test:8443/b/"}, ENDPOINT) == ""
     assert machine.confirm_link({}, ENDPOINT) == ""
 
 

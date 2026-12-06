@@ -301,11 +301,16 @@ async def attach_request(config_path: str | Path, project_ref: str, *,
 
 
 def confirm_link(answer: Mapping[str, Any], endpoint: str) -> str:
-    """The link the owner opens: the board's own absolute ``confirm_url`` when it sends one, else its board-relative
+    """The link the owner opens: the board's own absolute ``confirm_url`` (on the endpoint's origin only) when it sends
+    one, else its board-relative
     ``confirm_path`` (a path or a query such as ``?machine_request=<token>``) joined to the board's origin. Only an
     https link (or plain http to this machine itself) is printed."""
 
     url = str(answer.get("confirm_url") or "").strip()
+    if url and board_address(url) != board_address(endpoint):
+        # The terminal never prints a link to another site than the board's own.
+        _log("refused", "work_machine_confirm_link_invalid", step=ATTACH_ACTION)
+        return ""
     if not url:
         path = str(answer.get("confirm_path") or "").strip()
         if not path:
