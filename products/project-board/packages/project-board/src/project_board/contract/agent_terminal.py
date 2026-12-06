@@ -64,6 +64,7 @@ TERMINAL_REFUSALS = (
     "work_agent_terminal_file_limit",
     "work_agent_terminal_file_incomplete",
     "work_agent_terminal_screen_too_large",
+    "work_agent_terminal_push_failed",
 )
 
 __all__ = [
