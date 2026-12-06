@@ -980,7 +980,7 @@ def authorization_operations(operation: str, payload: Mapping[str, Any]) -> tupl
         steps.append("work.status.set")
     if "assignee" in payload:
         steps.append("work.assignee.set")
-    if "tags" in payload or "keywords" in payload:
+    if "tags" in payload or "keywords" in payload or "remove_attachments" in payload:
         steps.append("plan.item.update")
     return tuple(steps)
 
