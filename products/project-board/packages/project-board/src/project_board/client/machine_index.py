@@ -54,13 +54,17 @@ def is_git_tree(folder: Path) -> bool:
 
 
 def _arguments(program: str, package_root: str, operation: str, place: MachinePlace,
-               hash_cache: Path | None) -> list[str]:
+               hash_cache: Path | None, host: str = "") -> list[str]:
     args = [program, operation, "--package", package_root]
     if place.kind == "builtins":
         return [*args, "--builtins", "--origin", str(place.folder)]
     args += ["--project-root", str(place.folder)]
     if hash_cache is not None and operation == "index-check":
         args += ["--hash-cache", str(hash_cache)]
+    if host and operation == "index-update":
+        # W1162: the writer checks the project's links into a guide kept on a machine only on that machine, so this
+        # machine names itself; a guide kept on another machine is then refused, never read at a matching path here
+        args += ["--host", host]
     return args
 
 
@@ -77,7 +81,7 @@ Run = Callable[..., subprocess.CompletedProcess]
 
 
 def index_place(place: MachinePlace, *, program: str, package_root: str, hash_cache: Path | None = None,
-                project_ref: str = "", run: Run = subprocess.run) -> str:
+                project_ref: str = "", host: str = "", run: Run = subprocess.run) -> str:
     """Bring one machine place's index current, as this module describes; return the outcome's code.
 
     The codes: ``current`` (nothing to do), ``updated`` (a plain folder reindexed), ``stale_in_git`` (a git working
@@ -87,8 +91,8 @@ def index_place(place: MachinePlace, *, program: str, package_root: str, hash_ca
     write = not is_git_tree(place.folder)
 
     def call(operation: str) -> tuple[int, dict[str, Any]]:
-        process = run(_arguments(program, package_root, operation, place, hash_cache), capture_output=True, text=True,
-                      timeout=INDEX_TIMEOUT_SECONDS, check=False)
+        process = run(_arguments(program, package_root, operation, place, hash_cache, host), capture_output=True,
+                      text=True, timeout=INDEX_TIMEOUT_SECONDS, check=False)
         return process.returncode, _answer(process)
 
     try:
@@ -119,12 +123,12 @@ def index_place(place: MachinePlace, *, program: str, package_root: str, hash_ca
 
 
 async def index_places(places: list[MachinePlace], *, program: str, package_root: str, cache_root: Path | None = None,
-                       project_ref: str = "", run: Run = subprocess.run) -> dict[str, str]:
+                       project_ref: str = "", host: str = "", run: Run = subprocess.run) -> dict[str, str]:
     """Run :func:`index_place` for each place in turn, off the event loop; each place's code by its kind."""
 
     codes: dict[str, str] = {}
     for place in places:
         cache = cache_root / f"{place.kind}-hashes.json" if cache_root is not None else None
         codes[place.kind] = await asyncio.to_thread(index_place, place, program=program, package_root=package_root,
-                                                    hash_cache=cache, project_ref=project_ref, run=run)
+                                                    hash_cache=cache, project_ref=project_ref, host=host, run=run)
     return codes

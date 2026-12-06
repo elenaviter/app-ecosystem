@@ -1040,6 +1040,17 @@ def builtins_origin_supported() -> bool:
         return False
 
 
+def index_host_supported() -> bool:
+    """Whether the installed Project Core's knowledge program takes ``index-update --host`` (W1162): its
+    ``capabilities()`` names ``index_host``. An older program refuses an unknown flag, so it is never sent one."""
+
+    try:
+        module = importlib.import_module(PACKAGE_MODULE)
+        return "index_host" in tuple(getattr(module, "capabilities", lambda: ())())
+    except Exception:  # noqa: BLE001 - an unreadable probe means an older program: the flag is not sent
+        return False
+
+
 def snapshot_not_ready(answer: Mapping[str, Any]) -> bool:
     """Whether a viewer's answer says the project's prepared copy is not ready yet (a read-only viewer built nothing)."""
 

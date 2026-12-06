@@ -1750,9 +1750,11 @@ def test_the_background_pass_indexes_a_guide_kept_on_this_machine_only_when_the_
     server = _server(tmp_path, Board(), allowed_roots=(str(approved),))
     caplog.set_level(logging.INFO, logger="project_board.relay.resident")
     seen: list[tuple[list[Any], str, str]] = []
+    hosts: list[str] = []
 
-    async def recorded(places, *, program, package_root, cache_root=None, project_ref="", run=None):
+    async def recorded(places, *, program, package_root, cache_root=None, project_ref="", host="", run=None):
         seen.append(([(p.kind, p.folder) for p in places], program, package_root))
+        hosts.append(host)
         return {}
 
     monkeypatch.setattr(rr.machine_index, "index_places", recorded)
@@ -1776,6 +1778,14 @@ def test_the_background_pass_indexes_a_guide_kept_on_this_machine_only_when_the_
     content = approved / "project"
     asyncio.run(server._index_machine_places({}, content=content))   # a host: Core's own folder
     assert seen == [([("content", content)], "/bin/knowledge", "/pkg")]
+
+    # W1162: this machine names itself to the writer only when the program takes --host (index_host)
+    hosts.clear()
+    monkeypatch.setattr(rr.relay_core_view, "index_host_supported", lambda: False)
+    asyncio.run(server._index_machine_places({}, content=content))
+    monkeypatch.setattr(rr.relay_core_view, "index_host_supported", lambda: True)
+    asyncio.run(server._index_machine_places({}, content=content))
+    assert hosts == ["", server.host_id]
 
 
 # W1165 PR 5, condition 2 (agreed on W1165): the places this machine refused, said on its register, codes only.
