@@ -626,6 +626,23 @@ def _results_setting(settings: Mapping[str, Any]) -> tuple[str, str, str]:
     return label, str(path), str(results.get("branch") or "")
 
 
+def places_on_other_machines(settings: Mapping[str, Any], host_id: str) -> list[tuple[str, str]]:
+    """The places the project's settings keep on a machine other than ``host_id`` (W1165 4d): ``(kind, machine id)``
+    for each journal, the results home and the built-in origin that names another machine. Only the serving machine
+    can read them, so PM Center does not show them while this machine serves."""
+
+    found: list[tuple[str, str]] = []
+    journals = settings.get("journals") if isinstance(settings.get("journals"), list) else []
+    for row in journals:
+        if isinstance(row, Mapping) and str(row.get("host") or "") not in ("", host_id):
+            found.append(("journals", str(row["host"])))
+    experiments = settings.get("experiments") if isinstance(settings.get("experiments"), Mapping) else {}
+    for kind, place in (("results", experiments.get("results")), ("builtins", settings.get("builtins"))):
+        if isinstance(place, Mapping) and str(place.get("host") or "") not in ("", host_id):
+            found.append((kind, str(place["host"])))
+    return sorted(set(found))
+
+
 def _local_results_label(settings: Mapping[str, Any], card_labels: set[str]) -> str:
     """The results label the project's settings name when no card repository has it (a machine-local folder)."""
 
@@ -690,6 +707,8 @@ class ResidentServer:
     # not told "getting ready" (that would never end); it reads as before and shows the real reason (review, #1684).
     _warm_failed: str = ""
     _failing: str = ""
+    # W1165 4d: the settings commit and places last warned about, so the warning is logged once per commit.
+    _places_elsewhere_logged: tuple[str, tuple[tuple[str, str], ...]] | None = None
 
     def __post_init__(self) -> None:
         if not _PROJECT_REF.fullmatch(self.project_ref):
@@ -1218,6 +1237,7 @@ class ResidentServer:
             hosted = await asyncio.to_thread(self._host_source, str(knowledge.get("path") or ""))
             if index_machine:
                 settings = relay_core_view._project_settings(hosted.project_root)
+                self._log_places_elsewhere(settings, "")
                 await self._index_machine_places(settings, content=hosted.project_root)
             return hosted
         if kind != "git":
@@ -1275,6 +1295,7 @@ class ResidentServer:
         config_base = relay_core_view._config_from_settings(settings)
         machine_digest = ""
         if index_machine:
+            self._log_places_elsewhere(settings, commit)
             await self._index_machine_places(settings)
         if relay_core_view.machine_supported():
             config_base["machine"] = self.machine()
@@ -1418,6 +1439,20 @@ class ResidentServer:
         if not any(is_inside(folder, root) for root in self.allowed_roots if root):
             return None
         return folder
+
+    def _log_places_elsewhere(self, settings: Mapping[str, Any], commit: str) -> None:
+        """The warm's warning for places the settings keep on another machine (W1165 4d): logged once per settings
+        commit (a host folder has none: once per set of places), with the kind and the machine id only, never a
+        path. The board refuses new such places; this names those saved before."""
+
+        found = places_on_other_machines(settings, self.host_id)
+        key = (commit, tuple(found))
+        if not found or key == self._places_elsewhere_logged:
+            return
+        self._places_elsewhere_logged = key
+        for kind, host in found:
+            LOGGER.warning("Problem Board resident outcome=warned code=core_view_place_on_another_machine step=warm "
+                           "project=%s place=%s host=%s relay=%s", self.project_ref, kind, host, self.relay_label)
 
     async def _index_machine_places(self, settings: Mapping[str, Any], *, content: Path | None = None) -> None:
         """The background pass's index step for the places the project keeps on this machine (W1165 4b): its content
