@@ -327,3 +327,67 @@ def test_a_failing_presence_read_is_logged_once_and_its_recovery_too(host, caplo
     run(ticks())
     assert caplog.text.count("code=work_machine_not_registered step=presence") == 1
     assert "outcome=recovered" in caplog.text
+
+
+# W1174 walk (6 Dec 2026): a Linux machine with no systemd user manager gets a sentence that says what to do.
+def _fake_run(stderr: str = "", missing: bool = False):
+    import subprocess as _subprocess
+
+    def run(command, check=True, capture_output=True, text=True):
+        if missing:
+            raise FileNotFoundError(command[0])
+        if check:
+            raise _subprocess.CalledProcessError(1, command, output="", stderr=stderr)
+        return _subprocess.CompletedProcess(command, 1, "", stderr)
+
+    return run
+
+
+def test_no_systemctl_at_all_says_wsl_and_container(monkeypatch):
+    from project_board.client import relay_service
+    from project_board.contract.errors import DomainError
+
+    monkeypatch.setattr(relay_service.subprocess, "run", _fake_run(missing=True))
+    with pytest.raises(DomainError) as failure:
+        relay_service._run(["systemctl", "--user", "daemon-reload"])
+    assert failure.value.code == "work_relay_service_manager_missing"
+    assert "/etc/wsl.conf" in str(failure.value) and "container" in str(failure.value)
+
+
+def test_systemd_not_booted_says_wsl_and_container(monkeypatch):
+    from project_board.client import relay_service
+    from project_board.contract.errors import DomainError
+
+    stderr = "System has not been booted with systemd as init system (PID 1). Can't operate."
+    monkeypatch.setattr(relay_service.subprocess, "run", _fake_run(stderr))
+    with pytest.raises(DomainError) as failure:
+        relay_service._run(["systemctl", "--user", "daemon-reload"])
+    assert failure.value.code == "work_relay_service_manager_missing"
+    assert str(failure.value) == relay_service.NO_SYSTEMD
+
+
+def test_no_user_manager_says_enable_linger_with_the_user(monkeypatch):
+    from project_board.client import relay_service
+    from project_board.contract.errors import DomainError
+
+    monkeypatch.setattr(relay_service, "_user_name", lambda: "pb-user")
+    for stderr in ("Failed to connect to bus: No medium found",
+                   "Failed to connect to user scope bus via local transport: $DBUS_SESSION_BUS_ADDRESS and "
+                   "$XDG_RUNTIME_DIR not defined"):
+        monkeypatch.setattr(relay_service.subprocess, "run", _fake_run(stderr))
+        with pytest.raises(DomainError) as failure:
+            relay_service._run(["systemctl", "--user", "enable", "--now", "x.service"])
+        assert failure.value.code == "work_relay_service_user_manager_not_running"
+        assert "sudo loginctl enable-linger pb-user" in str(failure.value)
+
+
+def test_other_systemctl_failures_and_check_false_are_unchanged(monkeypatch):
+    from project_board.client import relay_service
+    from project_board.contract.errors import DomainError
+
+    monkeypatch.setattr(relay_service.subprocess, "run", _fake_run("Unit x.service not found."))
+    with pytest.raises(DomainError) as failure:
+        relay_service._run(["systemctl", "--user", "start", "x.service"])
+    assert failure.value.code == "work_relay_service_command_failed"
+    monkeypatch.setattr(relay_service.subprocess, "run", _fake_run("Failed to connect to bus: No medium found"))
+    assert relay_service._run(["systemctl", "--user", "is-active", "x"], check=False).returncode == 1
