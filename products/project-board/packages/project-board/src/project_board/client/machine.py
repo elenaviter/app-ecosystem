@@ -231,14 +231,18 @@ async def _coordinate(config: Any, profile: str, action: str, object_ref: str, p
 
 
 def _answer(response: Any, action: str) -> dict[str, Any]:
-    """The operation's own answer: the board wraps it as {"result": ...} or answers it bare."""
+    """The operation's own answer: the board's governed envelope carries it under "object" (W1174 walk: reading the
+    envelope itself left every machine serving no project); an older wrapper used "result"; a bare answer is used as
+    it is."""
 
-    if isinstance(response, Mapping):
-        inner = response.get("result")
-        if isinstance(inner, Mapping):
-            return dict(inner)
-        return dict(response)
-    return {}
+    if not isinstance(response, Mapping):
+        return {}
+    answer: Mapping[str, Any] = response
+    if isinstance(answer.get("result"), Mapping):
+        answer = answer["result"]
+    if isinstance(answer.get("object"), Mapping) and ("ok" in answer or "operation" in answer):
+        answer = answer["object"]
+    return dict(answer)
 
 
 async def call(config_path: str | Path, action: str, payload: Mapping[str, Any], *,
