@@ -494,7 +494,9 @@ def agent_profiles(workers: Sequence[Any]) -> dict[str, set[str]]:
 def interactive_sessions(config_dir: str | Path, agent_session_ids: set[str], *, now: float | None = None,
                          days: int = INTERACTIVE_DAYS) -> int:
     """How many sessions of a profile in the last ``days`` belong to no agent worker of this machine: a person's own
-    sessions there. Reads only the transcript names and times (``projects/*/<session>.jsonl``), never their content."""
+    sessions there. Reads only the transcript names and times (``projects/*/<session>.jsonl``), never their content.
+    A worker removed from the relay configuration owns none, so its recent sessions count here until they age out
+    (claude-test's review of #1175)."""
 
     import time as _time
 
@@ -568,9 +570,10 @@ def unattended_state(config_dir: str | Path, *, home: str | Path, folder: str | 
             # Not an agent's profile, or one a person works in: nothing to fix, and nothing pb writes there.
             result["ready"] = None
             if why == "also_used_by_a_person":
-                result["choice"] = ("A person also works in this profile, so pb leaves its prompts alone. To give it the "
-                                    f"unattended settings anyway: pb worker claude-profile unattended --config-dir "
-                                    f"{shlex.quote(str(config_dir))} --on")
+                result["choice"] = ("A person also works in this profile, so pb leaves its prompts alone (sessions of the "
+                                    "last 14 days that no agent worker here owns count as a person's, a removed agent's "
+                                    "included). To give it the unattended settings anyway: pb worker claude-profile "
+                                    f"unattended --config-dir {shlex.quote(str(config_dir))} --on")
             return result
     if not isinstance(settings, dict):
         result["settings"] = "unreadable"
