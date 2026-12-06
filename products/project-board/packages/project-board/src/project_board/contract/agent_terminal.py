@@ -52,6 +52,7 @@ TERMINAL_REFUSALS = (
     "work_agent_terminal_not_owner",
     "work_agent_terminal_not_found",
     "work_agent_terminal_agent_unknown",
+    "work_agent_terminal_agent_not_running",
     "work_agent_terminal_wrong_sender",
     "work_agent_terminal_paused",
     "work_agent_terminal_key_unknown",

@@ -66,5 +66,6 @@ def test_the_push_and_the_refusals_are_one_shared_list():
     assert len(set(terminal.TERMINAL_REFUSALS)) == len(terminal.TERMINAL_REFUSALS)
     assert all(code.startswith("work_agent_terminal_") for code in terminal.TERMINAL_REFUSALS)
     for code in ("work_agent_terminal_wrong_sender", "work_agent_terminal_paused", "work_agent_terminal_file_too_large",
+                 "work_agent_terminal_agent_not_running",
                  "work_agent_terminal_screen_too_large", "work_agent_terminal_keys_out_of_order"):
         assert code in terminal.TERMINAL_REFUSALS

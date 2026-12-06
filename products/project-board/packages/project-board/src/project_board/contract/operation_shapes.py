@@ -612,7 +612,7 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                         'text': 'the screen, with or without colours (frame only)',
                                                         'cols': 'the pane width (frame)',
                                                         'rows': 'the pane height (frame)',
-                                                        'code': 'the refusal code (refused only)'}},
+                                                        'code': 'why: the refusal code (refused), or why it paused or ended (paused, ended; optional)'}},
     'project.resource.attach': {   'description': 'Attach a resource to this project: kind machine (its owner, a live member) or agent (project.link_worker rules) (W1174).',
                                    'object_ref': 'work:project:<project_id>',
                                    'payload': {   'kind': 'machine | agent',
