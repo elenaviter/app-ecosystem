@@ -170,3 +170,19 @@ def test_a_count_past_its_budget_is_dropped_logged_once_and_tried_next_interval(
             counts.close()
     assert caplog.text.count("code=work_relay_console_messages_slow worker=w3") == 1
     assert counts.last("claude-code", "s3")["last_hour"] == 4
+
+
+def test_the_hours_ride_on_the_beat_as_integers_and_the_heartbeat_accepts_the_field():
+    from project_board.contract.operation_shapes import _ACCEPTED_UNDESCRIBED_FIELDS
+
+    clock = Clock()
+    counts = ConsoleMessageCounts(count=lambda kind, session, *, now: {
+        "last_hour": 1, "last_day": 3, "hours": {"2026-12-06T13": 2, "2026-12-06T14": "1"}}, clock=clock, now=lambda: NOW)
+
+    async def run():
+        await counts.schedule("claude-code", "s4", worker_name="w4")
+
+    asyncio.run(run())
+    assert counts.last("claude-code", "s4") == {"last_hour": 1, "last_day": 3, "measured_at": "2026-12-06T15:00:00Z",
+                                                "hours": {"2026-12-06T13": 2, "2026-12-06T14": 1}}
+    assert "console_messages" in _ACCEPTED_UNDESCRIBED_FIELDS["worker.heartbeat"]

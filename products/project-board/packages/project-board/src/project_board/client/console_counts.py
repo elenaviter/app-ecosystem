@@ -6,7 +6,9 @@ mail and actions; this counts what they typed into the agent's own console, whic
 
 Two uses, one rule:
   - the relay calls ``count_person_messages(runtime_kind, session_id, now=...)`` for a session's heartbeat (W1175) and
-    gets ``{"last_hour": n, "last_day": n}``, or None when the transcript cannot be found or read (never 0 for that);
+    gets ``{"last_hour": n, "last_day": n, "hours": {"2026-12-06T14": n, ...}}`` (the last day's counts per UTC hour,
+    which the board sums exactly into days and weeks), or None when the transcript cannot be found or read (never 0 for
+    that);
   - ``python -m project_board.client.console_counts <transcripts or folders> [--since ISO] [--json]`` reports per
     session and per hour.
 
@@ -34,6 +36,9 @@ import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+
+# A UTC hour as transcripts write it: the first 13 characters of an ISO timestamp.
+HOUR_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}$")
 
 TAG = re.compile(r"^\s*<([a-z][a-z0-9_-]*)>")
 NOTIFICATION = re.compile(r"^\s*\[SYSTEM NOTIFICATION")
@@ -235,7 +240,8 @@ def _tail_records(path: Path, since: str) -> list[dict]:
 
 def count_person_messages(runtime_kind: str, session_id: str, *, now: dt.datetime,
                           transcript: str | Path | None = None, home: str | Path | None = None) -> dict | None:
-    """{"last_hour": n, "last_day": n}: typed prompts and console commands in this session's own transcript; None when the
+    """{"last_hour": n, "last_day": n, "hours": {"YYYY-MM-DDTHH": n}}: typed prompts and console commands in this session's
+    own transcript, the hours keyed by UTC hour over the last day (an hour with none is absent); None when the
     transcript is not found or cannot be read."""
 
     paths = [Path(transcript)] if transcript else _candidate_transcripts(
@@ -245,7 +251,8 @@ def count_person_messages(runtime_kind: str, session_id: str, *, now: dt.datetim
         return None
     day_ago = (now - dt.timedelta(days=1)).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     hour_ago = (now - dt.timedelta(hours=1)).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-    counts = {"last_hour": 0, "last_day": 0}
+    counts: dict = {"last_hour": 0, "last_day": 0}
+    hours: dict[str, int] = {}
     try:
         for path in paths:
             records = _tail_records(path, day_ago)
@@ -257,8 +264,11 @@ def count_person_messages(runtime_kind: str, session_id: str, *, now: dt.datetim
                     counts["last_day"] += 1
                     if when >= hour_ago:
                         counts["last_hour"] += 1
+                    if HOUR_KEY.match(when[:13]):
+                        hours[when[:13]] = hours.get(when[:13], 0) + 1
     except OSError:
         return None
+    counts["hours"] = dict(sorted(hours.items()))
     return counts
 
 

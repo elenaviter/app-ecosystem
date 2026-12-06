@@ -14,6 +14,8 @@ from project_board.client import console_counts as cc
 
 SECRET = "never-print-5e1d"
 NOW = dt.datetime(2026, 12, 6, 14, 0, tzinfo=dt.timezone.utc)
+# The last day's counts per UTC hour: typed at 12:10, typed at 13:20 and /login at 13:21 (W1175).
+CLAUDE_HOURS = {"2026-12-06T12": 1, "2026-12-06T13": 2}
 
 
 def claude_user(when, content, **extra):
@@ -86,9 +88,17 @@ class ConsoleCountsTest(unittest.TestCase):
     def test_the_relay_call_counts_the_last_hour_and_day(self):
         path = self.write("s1.jsonl", CLAUDE)
         self.assertEqual(cc.count_person_messages("claude-code", "s1", now=NOW, transcript=path),
-                         {"last_hour": 2, "last_day": 3})
+                         {"last_hour": 2, "last_day": 3, "hours": CLAUDE_HOURS})
         codex = self.write("rollout-c1.jsonl", CODEX)
-        self.assertEqual(cc.count_person_messages("codex", "c1", now=NOW, transcript=codex), {"last_hour": 1, "last_day": 2})
+        self.assertEqual(cc.count_person_messages("codex", "c1", now=NOW, transcript=codex), {"last_hour": 1, "last_day": 2,
+                                                                                          "hours": {"2026-12-06T12": 1, "2026-12-06T13": 1}})
+
+    def test_a_record_without_a_usable_timestamp_counts_in_the_day_but_in_no_hour(self):
+        records = [claude_user("2026-12-06T13:40:00.000Z", "typed", origin={"kind": "human"}, promptSource="typed"),
+                   claude_user("2026-12-06 13:41", "typed", origin={"kind": "human"}, promptSource="typed")]
+        path = self.write("s1.jsonl", records)
+        counts = cc.count_person_messages("claude-code", "s1", now=NOW, transcript=path)
+        self.assertEqual(counts["hours"], {"2026-12-06T13": 1})
 
     def test_the_relay_call_reads_only_the_tail_in_chunks(self):
         old = [claude_user(f"2026-11-{day:02d}T10:00:00Z", "x" * 500, origin={"kind": "human"}, promptSource="typed")
@@ -98,7 +108,7 @@ class ConsoleCountsTest(unittest.TestCase):
         cc.TAIL_CHUNK = 97  # lines span chunk borders
         try:
             self.assertEqual(cc.count_person_messages("claude-code", "s1", now=NOW, transcript=path),
-                             {"last_hour": 2, "last_day": 3})
+                             {"last_hour": 2, "last_day": 3, "hours": CLAUDE_HOURS})
         finally:
             cc.TAIL_CHUNK = saved
 
@@ -107,7 +117,7 @@ class ConsoleCountsTest(unittest.TestCase):
             folder = Path(home) / ".claude" / "projects" / "-w"
             folder.mkdir(parents=True)
             (folder / "s1.jsonl").write_text("\n".join(json.dumps(r) for r in CLAUDE) + "\n", encoding="utf-8")
-            self.assertEqual(cc.count_person_messages("claude-code", "s1", now=NOW, home=home), {"last_hour": 2, "last_day": 3})
+            self.assertEqual(cc.count_person_messages("claude-code", "s1", now=NOW, home=home), {"last_hour": 2, "last_day": 3, "hours": CLAUDE_HOURS})
             self.assertIsNone(cc.count_person_messages("claude-code", "nobody", now=NOW, home=home))
             self.assertIsNone(cc.count_person_messages("claude-code", "../s1", now=NOW, home=home))
             self.assertIsNone(cc.count_person_messages("codex", "s1", now=NOW, home=home))

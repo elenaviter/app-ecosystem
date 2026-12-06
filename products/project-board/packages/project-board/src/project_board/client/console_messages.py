@@ -6,7 +6,10 @@ only what happens on it; what a person types into an agent's console lives in th
 machine. The relay counts it there (console_counts.count_person_messages: counts and times only, never a message's
 text) and each heartbeat carries the last count:
 
-    "console_messages": {"last_hour": n, "last_day": n, "measured_at": "<ISO UTC>"}
+    "console_messages": {"last_hour": n, "last_day": n, "hours": {"YYYY-MM-DDTHH": n, ...}, "measured_at": "<ISO UTC>"}
+
+``hours`` holds the last day's counts per UTC hour; the board keeps the largest count it has seen for each hour, so the
+sums by day and week are exact however often a beat repeats them (W1175, the coordinator's decision of 6 Dec).
 
 One registry serves every channel on the host, because the relay builds a new adapter per project on every poll
 (the W461 lesson). A session is counted at most once per interval, on the registry's own single thread (never a
@@ -116,6 +119,8 @@ class ConsoleMessageCounts:
             return
         entry.value = {"last_hour": int(counts["last_hour"]), "last_day": int(counts["last_day"]),
                        "measured_at": now.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        if isinstance(counts.get("hours"), dict):
+            entry.value["hours"] = {str(hour): int(n) for hour, n in counts["hours"].items()}
         self._log(entry, "console_messages_counted", worker_name, seconds=time.monotonic() - started)
 
     @staticmethod
