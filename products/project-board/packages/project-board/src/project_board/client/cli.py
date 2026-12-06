@@ -10188,7 +10188,10 @@ def main(argv: list[str] | None = None) -> int:
         # W1174: plain sentences for the person, like connect; the machine's own Card makes the calls.
         from .machine import machines_command
 
-        return machines_command(args.config, attach=str(getattr(args, "attach", "") or ""))
+        # The person reads names; the stored references only when JSON was asked for by name (--format or PB_FORMAT).
+        asked = any(a == "--format" or a.startswith("--format=") for a in raw_argv) or bool(os.environ.get("PB_FORMAT"))
+        return machines_command(args.config, attach=str(getattr(args, "attach", "") or ""),
+                                as_json=asked and output_format == "json")
     try:
         _select_kdcube_profile(args)
     except DomainError as exc:

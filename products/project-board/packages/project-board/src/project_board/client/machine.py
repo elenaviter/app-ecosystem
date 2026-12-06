@@ -420,12 +420,13 @@ def machines_text(answer: Mapping[str, Any], label: str) -> str:
     if not projects:
         return f"{label} is connected to the board and serves no project yet. Attach it to a project on the board."
     lines = [f"{label} serves {len(projects)} project{'s' if len(projects) != 1 else ''}:"]
-    lines += [f"  {p.get('project_ref')}" for p in projects]
+    # The project's name for the person; its reference only when the board sent no name (pb machines --format json).
+    lines += [f"  {p.get('title') or p.get('project_ref')}" for p in projects]
     return "\n".join(lines)
 
 
 def machines_command(config: str = "", *, attach: str = "", out: Any = None,
-                     coordinate: Coordinate | None = None) -> int:
+                     coordinate: Coordinate | None = None, as_json: bool = False) -> int:
     """`pb machines` (and `pb machine projects`): what this machine serves; with ``attach``, ask to serve a project."""
 
     import asyncio
@@ -448,7 +449,12 @@ def machines_command(config: str = "", *, attach: str = "", out: Any = None,
             say(f"Asked to serve {attach}. Open this link on the board to confirm it:\n  {link}" if link
                 else f"Asked to serve {attach}. Confirm it on the board.")
             return 0
-        say(machines_text(asyncio.run(attachments(path, coordinate=coordinate)), label))
+        answer = asyncio.run(attachments(path, coordinate=coordinate))
+        if as_json:
+            say(json.dumps({"ok": True, "machine": {"host_id": host.host_id, "label": label},
+                            "projects": answer.get("projects") or []}, sort_keys=True, default=str))
+            return 0
+        say(machines_text(answer, label))
     except DomainError as exc:
         say(str(exc))
         return 1
