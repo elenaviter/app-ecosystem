@@ -1187,3 +1187,13 @@ def test_the_viewer_gets_only_the_pins_it_takes(tmp_path):
     config = cv.viewer_config(source, tmp_path / "package")
     assert set(config["source_pins"]) == {"core", "results"}
     assert config["repositories"] == {"core": "/clones/core", "linked": "/clones/linked"}
+
+
+def test_a_project_that_does_not_name_tests_visible_shows_its_tests():
+    # W1166: the settings schema's default is true; left unset, the viewer hid every test (Quickstart read 0)
+    from project_board.client.relay_core_view import _config_from_settings
+
+    assert _config_from_settings({"name": "demo"})["tests_visible"] is True
+    assert _config_from_settings({"viewer": {"sources": []}})["tests_visible"] is True
+    assert _config_from_settings({"viewer": {"tests_visible": False}})["tests_visible"] is False
+    assert _config_from_settings({"viewer": {"tests_visible": "no"}})["tests_visible"] is True
