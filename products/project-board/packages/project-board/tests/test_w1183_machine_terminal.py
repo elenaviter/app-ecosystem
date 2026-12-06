@@ -482,3 +482,63 @@ def test_no_screen_typed_text_or_file_name_reaches_a_log(tmp_path, caplog):
     logged = caplog.text
     for secret in (SCREEN_SECRET, TYPED_SECRET, "private-name", "payload-bytes"):
         assert secret not in logged
+
+
+# --- the relay's channel hook -----------------------------------------------------------------------------------
+
+def test_each_project_channel_hooks_terminal_inputs_into_the_machines_terminal_host(tmp_path, monkeypatch):
+    import dataclasses
+
+    from project_board.client import relay
+    from test_w875_push_claim import RecordingBoard
+    from test_project_files import FILES, _host, _seeded_remote
+
+    identity, field, config, _workspace = _host(tmp_path, monkeypatch)
+    remote = _seeded_remote(tmp_path / "remotes", "applications", {"docs/release-notes.md": "# Notes\n"})
+    board = RecordingBoard(identity.worker_name, remote, files=FILES)
+    seen: list[tuple[str, str, dict]] = []
+    config = dataclasses.replace(config, project_id="p1")
+    relay.ProblemBoardHostRelayAdapter(config=config, field=field, client=board,
+                                       terminal_input=lambda name, ref, event: seen.append((name, ref, event)) or True)
+    hook = board.hooks[f"{mt.HOOK_PREFIX}work:project:p1"]
+    event = push("keys", 2, text="x")
+    assert hook(event) is True
+    assert hook({"data": {"kind": "control.available"}}) is False
+    assert seen == [(config.worker_name, "work:project:p1", event)]
+
+
+def test_files_still_arriving_are_capped_per_terminal(tmp_path, monkeypatch):
+    monkeypatch.setattr(mt, "FILES_IN_TRANSIT", 1)
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        first = file_pushes(b"0123456789", "a.txt", 2, part_size=4)
+        world.send(first[0])   # part 1 of 3: still arriving
+        second = [{**e, "data": {**e["data"], "payload": {**e["data"]["payload"], "file_id": "f2"}}}
+                  for e in file_pushes(b"xy", "b.txt", 3, part_size=8)]
+        world.send(second[0])
+        for n, event in enumerate(first[1:]):
+            event["data"]["payload"]["seq"] = 4 + n
+            world.send(event)
+        await settle()
+        terminal = next(iter(world.host.terminals.values()))
+        assert len(terminal.saved) == 1 and terminal.saved[0].endswith("-a.txt")
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_an_unchanged_screen_is_sent_again_after_the_refresh_interval(tmp_path, monkeypatch):
+    monkeypatch.setattr(mt, "REFRESH_SECONDS", 0.05)
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.2)
+        texts = [f["text"] for f in world.frames()]
+        assert len(texts) >= 2 and set(texts) == {world.tmux.screen}
+        await world.host.aclose()
+
+    run(go())

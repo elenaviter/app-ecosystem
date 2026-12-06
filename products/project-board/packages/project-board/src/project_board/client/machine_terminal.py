@@ -68,6 +68,11 @@ FILES_PER_OPEN = limits.TERMINAL_FILES_PER_OPEN
 OPEN_TOTAL = limits.TERMINAL_FILES_MAX_BYTES_PER_OPEN
 FRAME_MAX = limits.TERMINAL_SCREEN_MAX_BYTES
 PARTS_MAX = 2048
+# Files whose parts are still arriving, per terminal (claude-e-main's review of #1241: parts are held in memory).
+FILES_IN_TRANSIT = 3
+# An unchanged screen is sent again this often, so a page that missed a frame (its stream opened after the first one,
+# or reconnected) catches up without waiting for the screen to change.
+REFRESH_SECONDS = 5.0
 CAPTURE_SECONDS = 0.3
 PART_SECONDS = 60.0
 GAP_SECONDS = 1.0
@@ -285,6 +290,7 @@ class Terminal:
     saved: list[str] = field(default_factory=list)
     saved_bytes: int = 0
     last_frame: str = ""
+    last_sent: float = 0.0
     state: str = ""                 # what was last sent: frame, paused, refused
     queue: "asyncio.Queue[TerminalInput]" = field(default_factory=asyncio.Queue)
     task: Any = None
@@ -504,7 +510,7 @@ class TerminalHost:
         short = _short(terminal.terminal_id)
         held = terminal.files.get(item.part_id)
         if held is None:
-            if len(terminal.saved) >= FILES_PER_OPEN:
+            if len(terminal.saved) >= FILES_PER_OPEN or len(terminal.files) >= FILES_IN_TRANSIT:
                 _log("refused", "work_agent_terminal_file_limit", terminal=short)
                 return True
             held = terminal.files[item.part_id] = _Parts(parts=item.parts, started=self.clock(), size=item.size,
@@ -618,10 +624,11 @@ class TerminalHost:
                                                         "code": "work_agent_terminal_screen_too_large"}):
                     terminal.state, terminal.last_frame = "refused", ""
             return terminal.terminal_id in self.terminals
-        if terminal.state == "frame" and text == terminal.last_frame:
+        if terminal.state == "frame" and text == terminal.last_frame \
+                and self.clock() - terminal.last_sent < REFRESH_SECONDS:
             return True
         if await self._send_terminal(terminal, {"state": "frame", "text": text, "cols": cols, "rows": rows}):
-            terminal.state, terminal.last_frame = "frame", text
+            terminal.state, terminal.last_frame, terminal.last_sent = "frame", text, self.clock()
         return terminal.terminal_id in self.terminals
 
     async def _send_terminal(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
