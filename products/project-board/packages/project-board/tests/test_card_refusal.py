@@ -105,3 +105,26 @@ def test_the_cli_output_carries_the_fix_line_and_a_missing_channel_hides_nothing
     )
     assert _channel_profile(unknown) == ""
     assert isinstance(_channel_profile(argparse.Namespace()), str)
+
+
+def test_machine_and_person_operations_name_who_can_do_it_never_fit_to_role():
+    # W1174 (the UX lead, from a check after the platform refresh): no role ever gives an agent these operations, so
+    # the client's refusal (printed before any call reaches the board) names who can, as the board's does.
+    from project_board.contract.worker_operation_contract import (
+        MACHINE_ONLY_HINT, MACHINE_ONLY_OPERATIONS, PERSON_ONLY_HINT, PERSON_ONLY_OPERATIONS, PROBLEM_BOARD_OPERATIONS,
+    )
+
+    assert PERSON_ONLY_OPERATIONS | MACHINE_ONLY_OPERATIONS <= PROBLEM_BOARD_OPERATIONS
+    assert not PERSON_ONLY_OPERATIONS & MACHINE_ONLY_OPERATIONS
+    details = {"operation": "machine.list", "reason": "connection_hub_operation_not_granted"}
+    person = actionable_card_refusal("work_worker_operation_not_granted", details, profile="p")
+    assert person["fix"] == PERSON_ONLY_HINT == "Only a signed-in person on the board can do this."
+    machine = actionable_card_refusal("work_worker_operation_not_granted",
+                                      {**details, "operation": "machine.register"}, profile="p")
+    assert machine["fix"] == MACHINE_ONLY_HINT == "Only the machine's own Card can do this."
+    for name in sorted(PERSON_ONLY_OPERATIONS | MACHINE_ONLY_OPERATIONS):
+        fix = actionable_card_refusal("work_worker_operation_not_granted", {**details, "operation": name}, profile="p")
+        assert "Fit to role" not in fix["fix"], name
+    other = actionable_card_refusal("work_worker_operation_not_granted",
+                                    {**details, "operation": "plan.item.update"}, profile="p")
+    assert other["fix"] == CARD_REFRESH_FIX

@@ -1062,7 +1062,22 @@ def authorization_operations(operation: str, payload: Mapping[str, Any]) -> tupl
     return tuple(steps)
 
 
+# W1174: who may call the Resources pool's operations. No role ever gives an agent any of these, so a refusal names
+# who can (never "Fit to role"): the person's own board session, or the machine's own Card (machine profile).
+PERSON_ONLY_OPERATIONS = frozenset({
+    "machine.join.create", "machine.join.get", "machine.attach.confirm", "machine.list", "machine.remove",
+    "project.resources.list", "project.resource.attach", "project.resource.detach",
+})
+MACHINE_ONLY_OPERATIONS = frozenset({"machine.register", "machine.attachments.list", "machine.attach.request"})
+PERSON_ONLY_HINT = "Only a signed-in person on the board can do this."
+MACHINE_ONLY_HINT = "Only the machine's own Card can do this."
+
+
 __all__ = [
+    "PERSON_ONLY_OPERATIONS",
+    "MACHINE_ONLY_OPERATIONS",
+    "PERSON_ONLY_HINT",
+    "MACHINE_ONLY_HINT",
     "READ_OPERATIONS",
     "operation_is_read",
     "canonical_problem_board_operation",
