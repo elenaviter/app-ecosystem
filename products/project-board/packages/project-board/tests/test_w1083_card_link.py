@@ -1701,3 +1701,76 @@ def test_a_card_not_bound_refusal_names_its_project_and_never_parks_the_channel(
     assert observation["project_ref"] == GAMMA
     # Any other refusal without a project keeps its shape (no project_ref key).
     assert "project_ref" not in authorization_observation(DomainError("delegated_card_expired", "x", status=401))
+
+
+# --- W1179: the machine link ("Found on your machines" -> Confirm) ------------------------------------------------
+
+def _machine_link(**overrides):
+    return {"link_id": "mlink-1", "kind": "machine", "action": "authorize", "host_id": "host-one", "project_ref": B,
+            **overrides}
+
+
+def test_a_machine_link_names_a_host_and_the_project_it_was_delivered_in():
+    assert card_link.notice(_board_notice(_machine_link())) == card_link.CardLinkNotice(
+        link_id="mlink-1", project_ref=B, action="authorize", kind="machine", host_id="host-one")
+    for bad in (_machine_link(project_ref=""), _machine_link(host_id=""), _machine_link(action="release")):
+        with pytest.raises(DomainError) as caught:
+            card_link.notice(_board_notice(bad))
+        assert caught.value.code == "work_relay_card_link_invalid"
+
+
+def _run_machine_link(tmp_path, monkeypatch, link, *, held=""):
+    from project_board.client import cli, machine
+    from relay_helpers import make_host, make_supervisor
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    reported, authorized, registered = [], [], []
+
+    async def fake_direct(*, config, channel, action, object_ref, payload, transport_request_id=""):
+        reported.append({"action": action, "object_ref": object_ref, "payload": payload, "profile": channel.profile})
+        return {"ok": True}
+
+    async def fake_authorize(config_path, *, device, device_presenter, **_):
+        authorized.append(device)
+        device_presenter(_prompt())
+        return {"action": "authorized"}
+
+    async def fake_register(config_path, *, card_link_id="", **_):
+        registered.append(card_link_id)
+        return {"machine": {"registered_at": "2026-12-06T20:00:00Z"}, "projects": []}
+
+    monkeypatch.setattr(cli, "_coordinate_direct", fake_direct)
+    monkeypatch.setattr(machine, "held_machine_card", lambda _path: held)
+    monkeypatch.setattr(machine, "authorize_machine_profile", fake_authorize)
+    monkeypatch.setattr(machine, "register", fake_register)
+
+    async def scenario():
+        handled, summary, reason = supervisor._card_link_notice(channel.worker_name,
+                                                                card_link.notice(_board_notice(link)))
+        assert handled and reason == "" and summary == "machine link authorize: started"
+        await _settle(supervisor._card_links[relay_module.MACHINE_LINKS_KEY].tasks["mlink-1"])
+
+    asyncio.run(scenario())
+    return channel, reported, authorized, registered
+
+
+def test_a_machine_link_approves_this_machine_and_registers_with_the_link(tmp_path, monkeypatch):
+    channel, reported, authorized, registered = _run_machine_link(tmp_path, monkeypatch, _machine_link())
+    assert authorized == [True] and registered == ["mlink-1"]
+    # register with card_link_id is what closes the link on the board; the relay reports nothing after it.
+    assert [r["payload"]["state"] for r in reported] == ["prompted"]
+    assert all(r["action"] == card_link.REPORT_ACTION and r["profile"] == channel.profile for r in reported)
+    assert all(r["object_ref"] == B for r in reported)   # reported on the project the link was delivered in
+    assert "device_code" not in json.dumps(reported)
+
+
+@pytest.mark.parametrize(("link", "held", "code"), [
+    (_machine_link(host_id="host-two"), "", "work_relay_card_link_host_mismatch"),
+    (_machine_link(), "held", "work_relay_machine_card_held"),
+    (_machine_link(), "other_board", "work_relay_machine_card_other_board"),
+])
+def test_a_machine_link_is_refused_by_code_before_any_approval(tmp_path, monkeypatch, link, held, code):
+    _channel, reported, authorized, registered = _run_machine_link(tmp_path, monkeypatch, link, held=held)
+    assert authorized == [] and registered == []
+    assert [r["payload"] for r in reported] == [{"link_id": "mlink-1", "state": "refused", "code": code}]

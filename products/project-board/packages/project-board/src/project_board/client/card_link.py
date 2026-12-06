@@ -44,7 +44,11 @@ ACTIONS = ("authorize", "cancel")
 # W1082: the board starts a machine's PM Center resident the same way; ``release`` ends serving on a host the board
 # moved PM Center away from. ``stand_in`` (W1146) asks an approved stand-by machine to register now, because the chosen
 # machine is off and the person allowed another to take over. A resident link names the host, never a worker.
-KINDS = ("agent", "resident")
+# W1179: "Found on your machines" -> Confirm. A ``machine`` link names this relay's host and the project the board
+# delivered it in (its reports go on that project); the relay runs
+# the machine's own device approval (profile ``machine``) and registers with ``card_link_id``, which closes the link.
+KINDS = ("agent", "resident", "machine")
+MACHINE_ACTIONS = ("authorize", "cancel")
 RESIDENT_ACTIONS = ("authorize", "cancel", "release", "stand_in")
 _HOST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 EXPIRED_CODES = frozenset({"oauth_device_expired"})
@@ -112,12 +116,23 @@ def notice(item: Mapping[str, Any]) -> CardLinkNotice | None:
     action = str(raw.get("action") or "")
     if not _LINK_ID.match(link_id):
         raise DomainError("work_relay_card_link_invalid", "The card link names no valid link id.", status=422)
-    if not _PROJECT.match(project_ref):
-        raise DomainError("work_relay_card_link_invalid", "The card link names no valid project.", status=422)
     kind = str(raw.get("kind") or "agent")
     if kind not in KINDS:
-        raise DomainError("work_relay_card_link_invalid", "The card link kind is agent or resident.",
+        raise DomainError("work_relay_card_link_invalid", "The card link kind is agent, resident or machine.",
                           status=422, details={"kind": kind[:40]})
+    if kind == "machine":
+        host_id = str(raw.get("host_id") or "")
+        if action not in MACHINE_ACTIONS:
+            raise DomainError("work_relay_card_link_invalid", "A machine link's action is authorize or cancel.",
+                              status=422, details={"action": action[:40]})
+        if not _HOST_ID.match(host_id):
+            raise DomainError("work_relay_card_link_invalid", "A machine link names no valid host.", status=422)
+        # The project the board delivered the link in: card_link.report checks its object is the link's project.
+        if not _PROJECT.match(project_ref):
+            raise DomainError("work_relay_card_link_invalid", "The card link names no valid project.", status=422)
+        return CardLinkNotice(link_id=link_id, project_ref=project_ref, action=action, kind=kind, host_id=host_id)
+    if not _PROJECT.match(project_ref):
+        raise DomainError("work_relay_card_link_invalid", "The card link names no valid project.", status=422)
     if kind == "resident":
         host_id = str(raw.get("host_id") or "")
         if action not in RESIDENT_ACTIONS:
