@@ -47,7 +47,9 @@ def test_the_declared_reads_are_contract_operations_named_as_reads():
 
     assert READ_OPERATIONS <= PROBLEM_BOARD_OPERATIONS
     read_suffixes = (".get", ".list", ".read", ".index", ".item", ".search", ".history", ".resolve", ".embedding_status")
-    assert all(operation.endswith(read_suffixes) for operation in READ_OPERATIONS)
+    # W1175: a read named by what it answers, not by a read verb; added here by name, never by a new suffix.
+    named_reads = {"project.performance"}
+    assert all(operation.endswith(read_suffixes) or operation in named_reads for operation in READ_OPERATIONS)
     # In the board's mutation table (W502), so never a declared read.
     assert not operation_is_read("project.references.preview")
     assert not operation_is_read("project.control.update")

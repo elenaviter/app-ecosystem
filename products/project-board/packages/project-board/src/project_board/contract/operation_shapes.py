@@ -1311,7 +1311,7 @@ _ACCEPTED_UNDESCRIBED_FIELDS: dict[str, frozenset[str]] = {
     "project.report.publish": frozenset({"dry_run"}),
     "worker.estimate": frozenset({"worker_name"}),
     "worker.heartbeat": frozenset({
-        "agent_session_times", "assignment_files", "disk_usage", "known_reply",
+        "agent_session_times", "assignment_files", "console_messages", "disk_usage", "known_reply",
         "known_reply_digest", "known_team_revision", "project_record", "reply_protocol",
         "store_reads", "store_reads_changed", "team_protocol", "worker_alias_request",
         "workspace_report",
