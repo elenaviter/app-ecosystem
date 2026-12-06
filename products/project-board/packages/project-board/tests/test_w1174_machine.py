@@ -391,3 +391,41 @@ def test_other_systemctl_failures_and_check_false_are_unchanged(monkeypatch):
     assert failure.value.code == "work_relay_service_command_failed"
     monkeypatch.setattr(relay_service.subprocess, "run", _fake_run("Failed to connect to bus: No medium found"))
     assert relay_service._run(["systemctl", "--user", "is-active", "x"], check=False).returncode == 1
+
+
+# W1174 walk: no usable password store stops pb connect before any approval link is promised or anything is installed.
+def _connect_with_store(tmp_path, store, system="Linux", join=""):
+    import dataclasses
+
+    fake = FakeMachine()
+    machine = dataclasses.replace(fake.machine(tmp_path), password_store=lambda: store, system=lambda: system)
+    out = []
+    code = connect.connect_command(ENDPOINT, join, machine=machine,
+                                   out=SimpleNamespace(write=out.append, flush=lambda: None))
+    return code, "".join(out), fake
+
+
+def test_a_locked_password_store_says_unlock_before_the_approval_link(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    code, text, fake = _connect_with_store(tmp_path, (False, "the Secret Service does not answer in time (a locked store)"))
+    assert code == 1 and fake.ran == [] and fake.authorized == []
+    assert "Approve" not in text and text.strip() == connect.STORE_LOCKED
+    assert "work_connect_password_store_locked" in caplog.text
+
+
+def test_no_password_store_says_install_one_and_shows_no_codes(tmp_path):
+    code, text, fake = _connect_with_store(tmp_path, (False, "no usable password store (keyring.backends.fail.Keyring)"))
+    assert code == 1 and fake.ran == [] and text.strip() == connect.STORE_MISSING
+    assert "keyring.backends" not in text and "code=" not in text
+
+
+def test_the_line_from_the_board_is_checked_the_same_way(tmp_path):
+    code, text, fake = _connect_with_store(tmp_path, (False, "no default store"), join=JOIN)
+    assert code == 1 and fake.ran == [] and text.strip() == connect.STORE_LOCKED
+
+
+def test_a_locked_mac_keychain_and_a_usable_store(tmp_path):
+    code, text, _ = _connect_with_store(tmp_path, (False, "locked"), system="Darwin")
+    assert code == 1 and text.strip() == connect.STORE_MAC
+    code, text, fake = _connect_with_store(tmp_path, (True, ""))
+    assert code == 0 and fake.authorized
