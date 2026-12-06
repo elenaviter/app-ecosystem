@@ -263,3 +263,29 @@ def test_the_attach_wait_runs_between_approval_and_complete(caplog):
         _run(failing, before_complete=never)
     assert stopped.value.code == "work_join_attach_timeout" and failing.completes == []
     assert "outcome=failed code=work_join_attach_timeout" in caplog.text and "step=attach" in caplog.text
+
+
+def test_add_a_machine_on_a_machine_that_still_holds_its_card_asks_for_a_new_approval():
+    # W1174 walk on 1956: the Card may be one the board removed; Add a machine replaces it with a new approval.
+    board, calls = Board(), []
+
+    async def authorize(config_path, *, wait_seconds, device, device_presenter, replace_card=False):
+        calls.append(replace_card)
+        if replace_card:
+            device_presenter(PROMPT)
+            await asyncio.sleep(0.01)
+            return {"action": "authorized", "profile": "problem-board-machine-x"}
+        return {"action": "already_authorized", "profile": "problem-board-machine-x"}
+
+    result = asyncio.run(join.authorize_with_join(
+        "/nowhere/relay.json", join_id=JOIN_ID, machine_label="studio-mac", report=board.report,
+        complete=board.complete, authorize=authorize, os_user="builder", out=io.StringIO(), kind="machine"))
+    assert calls == [False, True] and result["joined"] is True
+    assert [r["user_code"] for r in board.reports] == ["ABCD-1234"] and board.completes == [{"join_id": JOIN_ID}]
+
+
+def test_a_reused_card_for_an_agent_is_still_not_a_join():
+    board = Board()
+    with pytest.raises(DomainError) as refused:
+        _run(board, authorize=_authorize(prompt=None))
+    assert refused.value.code == "work_join_not_prompted"

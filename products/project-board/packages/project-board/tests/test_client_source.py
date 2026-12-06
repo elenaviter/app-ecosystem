@@ -449,6 +449,8 @@ def test_changed_installed_release_requires_explicit_selection(tmp_path: Path) -
         )
 
     assert refusal.value.code == "work_client_release_selection_mismatch"
+    assert str(refusal.value).endswith("run: pb source use-release --expect-version 2026.09.22.2201")
+    assert "runs pb 2026.9.22.2200, but 2026.09.22.2201 is installed" in str(refusal.value)
     # Recovery source commands stay in the released bootstrap even when the
     # recorded version differs or the selected snapshot is broken.
     assert entrypoint._selected_command(
@@ -1105,3 +1107,25 @@ def test_the_snapshot_runs_in_the_environment_the_host_installed_for_it(tmp_path
         ["status"], current_source={"mode": "released", "version": "2026.9.28.307"}, config_path=config
     )
     assert command is not None and command[0] == str(python)
+
+
+# W1174 walk on 1956: after `pip install --upgrade`, a person at a terminal gets one sentence with the next command.
+def test_a_startup_refusal_is_a_sentence_at_a_terminal_and_json_for_programs(monkeypatch, capsys):
+    from project_board.client import entrypoint
+    from project_board.contract.errors import DomainError as Refusal
+
+    error = Refusal("work_client_release_selection_mismatch",
+                    "This machine runs pb 2026.12.6.1910, but 2026.12.6.1956 is installed (an upgrade with pip, for "
+                    "example). To run 2026.12.6.1956, run: pb source use-release --expect-version 2026.12.6.1956")
+    monkeypatch.delenv("PB_FORMAT", raising=False)
+    monkeypatch.setattr(entrypoint.sys.stderr, "isatty", lambda: True, raising=False)
+    assert entrypoint._render_startup_error(error, ["worker", "whoami"]) == 1
+    assert capsys.readouterr().err.strip() == str(error)
+    entrypoint._render_startup_error(error, ["worker", "whoami", "--format", "json"])
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "work_client_release_selection_mismatch"
+    monkeypatch.setattr(entrypoint.sys.stderr, "isatty", lambda: False, raising=False)
+    entrypoint._render_startup_error(error, ["worker", "whoami"])
+    assert json.loads(capsys.readouterr().err)["ok"] is False
+    monkeypatch.setenv("PB_FORMAT", "brief")
+    entrypoint._render_startup_error(error, ["worker", "whoami"])
+    assert capsys.readouterr().out.startswith("ERROR work_client_release_selection_mismatch")

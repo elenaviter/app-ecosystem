@@ -262,7 +262,8 @@ class Machine:
     fetch: Callable[[str, str], tuple[int, Mapping[str, str], bytes]] = lambda method, url: _fetch(method, url)
     system: Callable[[], str] = lambda: ""
     # W1174: (config) -> this machine's Card, the device link and code printed here (terminal first).
-    authorize_machine: Callable[[str], Awaitable[Mapping[str, Any]]] = None  # type: ignore[assignment]
+    # (config, *, announce=None, replace_card=False) -> the Card step's answer (action, profile).
+    authorize_machine: Callable[..., Awaitable[Mapping[str, Any]]] = None  # type: ignore[assignment]
 
 
 def _config_for(line: Line, machine: Machine, say: Callable[[str], None]) -> tuple[str, str]:
@@ -535,9 +536,20 @@ async def connect_machine(endpoint: str, *, machine: Machine, say: Callable[[str
     line = Line(endpoint=value.rstrip("/"), public_base=match.group("base"), join_id="")
     config, label = _config_for(line, machine, say)
     _relay_running(line, machine, config, say)
-    say("Approve this machine on your own device: open the link below and enter the code.")
-    await machine.authorize_machine(config)
-    answer = await machine.register(config, "")
+    def announce() -> None:   # only when a link will come: a Card this machine holds is reused without one
+        say("Approve this machine on your own device: open the link below and enter the code.")
+
+    card = await machine.authorize_machine(config, announce=announce)
+    try:
+        answer = await machine.register(config, "")
+    except DomainError as exc:
+        if exc.code != "work_machine_removed" or card.get("action") != "already_authorized":
+            raise
+        # W1174 walk: removed on the board, so the old Card can't bring it back; a new approval does, as the
+        # Remove dialog promises.
+        say("This machine was removed from the board, so it needs a new approval.")
+        await machine.authorize_machine(config, announce=announce, replace_card=True)
+        answer = await machine.register(config, "")
     count = len([p for p in (answer.get("projects") or []) if p])
     say("Approved. This machine is on the board; choose its projects in the Resources pool." if not count else
         f"Approved. This machine is on the board and serves {count} project{'s' if count != 1 else ''}.")
@@ -669,10 +681,11 @@ def local_machine() -> Machine:
 
         return await machine_register(config, join_id=join_id)
 
-    async def authorize_machine(config: str) -> Mapping[str, Any]:
+    async def authorize_machine(config: str, *, announce: Callable[[], None] | None = None,
+                                replace_card: bool = False) -> Mapping[str, Any]:
         from .machine import authorize_machine_profile
 
-        return await authorize_machine_profile(config, device=True)
+        return await authorize_machine_profile(config, device=True, announce=announce, replace_card=replace_card)
 
     return Machine(pb=run_pb, targets=configured_targets, channel_profile=channel_profile,
                    authorize=authorize_with_join, complete=complete, session=resolve_agent_session,

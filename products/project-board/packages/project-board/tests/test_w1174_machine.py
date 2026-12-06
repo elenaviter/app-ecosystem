@@ -71,9 +71,12 @@ def test_a_machine_join_runs_the_machine_card_flow_and_completes_with_the_join_i
 # --- pb connect -----------------------------------------------------------------------------------------------------
 
 class FakeMachine:
-    def __init__(self, *, targets=(), projects=()):
-        self.ran, self.registered, self.authorized = [], [], []
+    def __init__(self, *, targets=(), projects=(), holds_card=False, removed=False):
+        self.ran, self.registered, self.authorized, self.replaced = [], [], [], []
         self._targets, self._projects = list(targets), list(projects)
+        # holds_card: the machine Card is already in this machine's keyring; removed: the board removed the machine,
+        # so only a new Card registers it again.
+        self.holds_card, self.removed, self._new_card = holds_card, removed, False
 
     def pb(self, *args):
         self.ran.append(args)
@@ -85,10 +88,19 @@ class FakeMachine:
 
     async def register(self, config, join_id):
         self.registered.append((config, join_id))
+        if self.removed and not self._new_card:
+            raise DomainError("work_machine_removed", "This machine was removed from the board. Add it again from "
+                              "the board.", status=409)
         return {"machine": {"host_id": "mint-box", "label": "Mint Box"}, "projects": self._projects}
 
-    async def authorize_machine(self, config):
+    async def authorize_machine(self, config, *, announce=None, replace_card=False):
         self.authorized.append(config)
+        self.replaced.append(replace_card)
+        if self.holds_card and not replace_card:
+            return {"action": "already_authorized", "profile": "problem-board-machine-x"}
+        if announce is not None:
+            announce()
+        self.holds_card = self._new_card = True
         return {"action": "authorized", "profile": "problem-board-machine-x"}
 
     async def authorize(self, config, **kw):
@@ -488,7 +500,9 @@ def test_presence_reads_the_boards_real_envelope(host):
 
 # W1174 walk (dev-main, source 13759b2a): a lapsed approval is said as what to do, and log lines stay off the terminal.
 class _ExpiringMachine(FakeMachine):
-    async def authorize_machine(self, config):
+    async def authorize_machine(self, config, *, announce=None, replace_card=False):
+        if announce is not None:
+            announce()
         # What the Hub's device poll logs while it waits, then the lapse the person sees.
         logging.getLogger("connection_hub.caller.authorization").warning(
             "Connection Hub OAuth request status=400 outcome=oauth_token_request_failed")
@@ -678,3 +692,107 @@ def test_pb_connect_with_the_boards_address_joins_this_machine(tmp_path):
     code = connect.connect_command(BOARD, "", machine=machine_,
                                    out=SimpleNamespace(write=lambda _t: None, flush=lambda: None))
     assert code == 0 and fake.authorized == ["/cfg/old/relay.json"]
+
+
+# W1174 walk on 1956: a removed machine comes back through pb connect, as the board's Remove dialog promises.
+def test_a_removed_machine_withdraws_its_old_card_and_asks_for_a_new_approval(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    fake = FakeMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}],
+                       holds_card=True, removed=True)
+    out = []
+    code = connect.connect_command(ENDPOINT, "", machine=fake.machine(tmp_path),
+                                   out=SimpleNamespace(write=out.append, flush=lambda: None))
+    lines = [line for line in "".join(out).splitlines() if line]
+    assert code == 0
+    assert fake.replaced == [False, True], "the old Card is tried once, then replaced"
+    assert fake.registered == [("/cfg/old/relay.json", ""), ("/cfg/old/relay.json", "")]
+    assert lines[0] == "This machine was removed from the board, so it needs a new approval."
+    assert lines[1].startswith("Approve this machine on your own device")
+    assert lines[-1].startswith("Approved.")
+
+
+def test_a_machine_that_keeps_its_card_is_never_promised_a_link(tmp_path):
+    fake = FakeMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}],
+                       holds_card=True)
+    out = []
+    code = connect.connect_command(ENDPOINT, "", machine=fake.machine(tmp_path),
+                                   out=SimpleNamespace(write=out.append, flush=lambda: None))
+    assert code == 0 and fake.replaced == [False]
+    assert "open the link" not in "".join(out) and "Approved." in "".join(out)
+
+
+def test_a_removed_refusal_with_a_new_card_is_not_retried(tmp_path):
+    fake = FakeMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}])
+
+    async def refused(config, join_id):
+        fake.registered.append((config, join_id))
+        raise DomainError("work_machine_removed", "This machine was removed from the board.", status=409)
+
+    machine_ = dataclasses.replace(fake.machine(tmp_path), register=refused)
+    code = connect.connect_command(ENDPOINT, "", machine=machine_,
+                                   out=SimpleNamespace(write=lambda _t: None, flush=lambda: None))
+    assert code == 1 and fake.replaced == [False] and len(fake.registered) == 1
+
+
+class _Services:
+    """Connection Hub's caller services as the machine Card step uses them."""
+
+    def __init__(self, *, held=True, disconnect_error=None):
+        self.calls = []
+        held_profile = SimpleNamespace(endpoint=ENDPOINT, access_id="aut-old")
+        self.profiles = SimpleNamespace(get=lambda _name: held_profile if held else None)
+
+        async def disconnect(name):
+            self.calls.append(("disconnect", name))
+            if disconnect_error:
+                raise disconnect_error
+
+        async def probe_profile(name):
+            self.calls.append(("probe", name))
+
+        async def authorize(**kw):
+            self.calls.append(("authorize", kw["name"]))
+            return SimpleNamespace(profile=SimpleNamespace(access_id="aut-new"))
+
+        self.profile_service = SimpleNamespace(disconnect=disconnect, probe_profile=probe_profile)
+        self.oauth_profile_sessions = SimpleNamespace(authorize=authorize)
+
+
+@pytest.fixture
+def card_step(monkeypatch):
+    from connection_hub.caller import paths, services as hub_services
+    from project_board.client import host_config
+
+    config = SimpleNamespace(endpoint=ENDPOINT, host_id="mint-box", profile_scope="", connection_hub_state_root=None)
+    monkeypatch.setattr(host_config.HostRelayConfig, "load", staticmethod(lambda _path: config))
+    monkeypatch.setattr(paths.StatePaths, "default", staticmethod(lambda: None))
+    monkeypatch.setattr(machine, "write_record", lambda *_a, **_k: None)
+    monkeypatch.setattr(machine, "machine_client_name", lambda _c: "pb machine")
+    monkeypatch.setattr(machine, "machine_client_metadata", lambda _c: {})
+
+    def use(services):
+        monkeypatch.setattr(hub_services, "build_caller_services", lambda **_k: services)
+        return services
+    return use
+
+
+def test_replacing_a_removed_machines_card_withdraws_it_then_approves_a_new_one(card_step):
+    hub, announced = card_step(_Services()), []
+    answer = asyncio.run(machine.authorize_machine_profile("/cfg/relay.json", replace_card=True,
+                                                           announce=lambda: announced.append(True)))
+    assert [call[0] for call in hub.calls] == ["disconnect", "authorize"]
+    assert answer["action"] == "authorized" and answer["access_id"] == "aut-new" and announced == [True]
+
+
+def test_a_held_card_is_reused_without_announcing_a_link(card_step):
+    hub, announced = card_step(_Services()), []
+    answer = asyncio.run(machine.authorize_machine_profile("/cfg/relay.json", announce=lambda: announced.append(True)))
+    assert [call[0] for call in hub.calls] == ["probe"] and answer["action"] == "already_authorized" and not announced
+
+
+def test_a_card_that_cannot_be_withdrawn_says_run_the_line_again(card_step):
+    hub = card_step(_Services(disconnect_error=OSError("hub down")))
+    with pytest.raises(DomainError) as refused:
+        asyncio.run(machine.authorize_machine_profile("/cfg/relay.json", replace_card=True))
+    assert refused.value.code == "work_machine_card_replace_failed"
+    assert "Run the same line again" in str(refused.value) and [c[0] for c in hub.calls] == ["disconnect"]

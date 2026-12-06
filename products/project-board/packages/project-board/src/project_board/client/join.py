@@ -27,7 +27,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Mapping
 
 from ..contract.errors import DomainError
 
@@ -201,6 +201,7 @@ async def authorize_with_join(
     project_ref: str = "",
     host_id: str = "",
     before_complete: Callable[[], Awaitable[Any]] | None = None,
+    _replacing: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the device flow with its prompt on the board, then close the join with the new Card.
 
@@ -251,7 +252,7 @@ async def authorize_with_join(
                                                device=True, device_presenter=presenter))
     elif machine:
         flow = asyncio.ensure_future(authorize(config_path, wait_seconds=wait_seconds, device=True,
-                                               device_presenter=presenter))
+                                               device_presenter=presenter, **(_replacing or {})))
     else:
         flow = asyncio.ensure_future(authorize(config_path, profile_name=profile_name, wait_seconds=wait_seconds,
                                                device=True, device_presenter=presenter))
@@ -266,6 +267,15 @@ async def authorize_with_join(
         _log("failed", exc.code, join, step="device")
         raise
     await presenter.reported()
+    if presenter.task is None and machine and not _replacing:
+        # W1174 walk: Add a machine asks for a new approval, as the Remove dialog promises; the Card this machine
+        # still holds may be one the board removed, so it is withdrawn and a new one is approved from the board.
+        _log("replacing", "", join, step="device", kind=kind)
+        return await authorize_with_join(
+            config_path, join_id=join_value, machine_label=machine_label, report=report, complete=complete,
+            kind=kind, project_ref=project_ref, host_id=host_id, profile_name=profile_name,
+            wait_seconds=wait_seconds, authorize=authorize, before_complete=before_complete, os_user=os_user,
+            out=out, _replacing={"replace_card": True})
     if presenter.task is None:
         # The Hub never asked for a code (an existing Card was reused): there was nothing to approve on the board.
         _log("refused", "work_join_not_prompted", join, step="device")
