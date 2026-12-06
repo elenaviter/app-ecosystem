@@ -4478,3 +4478,5 @@ fieldset.resource-edit-section__body { border: 0; margin: 0; min-width: 0; }
 .oauth-machine-join__sentence { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
 .oauth-machine-join__details { margin-top: 14px; }
 .oauth-machine-join__details > summary { cursor: pointer; color: var(--muted, #6b7280); font-size: 13px; }
+/* the composer under Details shows no second pair of actions: Approve and Cancel above are the page's only ones */
+.oauth-machine-join__details .form-actions { display: none; }

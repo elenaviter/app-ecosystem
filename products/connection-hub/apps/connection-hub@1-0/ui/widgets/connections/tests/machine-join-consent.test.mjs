@@ -38,3 +38,9 @@ test('a draft that claims machine but asks for more gets the full composer', () 
   // the metadata never decides: a non-machine claim with the machine profile's exact request still names the machine
   assert.equal(machineJoinName(draft(['work:profile:machine'], {}), { [R]: ['work:relay'] }, ops), 'This machine')
 })
+
+
+test('with Details open there is still one pair of actions (claude-dev\'s shots)', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\.oauth-machine-join__details \.form-actions \{ display: none; \}/)
+})
