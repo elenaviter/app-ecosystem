@@ -519,8 +519,10 @@ def test_pb_connect_dash_takes_the_line_through_a_pipe_never_argv_output_or_log(
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     endpoint = f"http://127.0.0.1:{port}/api/integrations/bundles/t1/p1/problem-board@1-0/public/mcp/problem_board"
-    argv = [sys.executable, "-c", "import sys; from project_board.client.cli import main; sys.exit(main(sys.argv[1:]))",
-            "connect", "-"]
+    # The password store is not what this test is about, and CI runners have none: the child sees one (W1174, #1218).
+    child = ("import sys; from project_board.client import connect; connect._local_password_store = lambda: (True, ''); "
+             "from project_board.client.cli import main; sys.exit(main(sys.argv[1:]))")
+    argv = [sys.executable, "-c", child, "connect", "-"]
     env = {**os.environ, "HOME": str(tmp_path), "PYTHONUNBUFFERED": "1"}
     done = subprocess.run(argv, input=f"pb connect '{endpoint}' '{JOIN}'\n", capture_output=True, text=True,
                           timeout=60, env=env)
