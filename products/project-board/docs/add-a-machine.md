@@ -342,8 +342,12 @@ reach the agent, which suits a tab you leave open or a screen you share.
 A machine can also join the board on its own, with no project and no agent,
 so that you can choose on the board which projects it serves (the Resources pool).
 
-- **From the machine:** run `pb connect` with the board's address only. It
-  shows a link and a code; open the link on your own device and approve. The
+- **From the machine:** run `pb connect` with the board's address only: the
+  address you open the board with (`pb connect https://<host>` or
+  `pb connect https://<host>/sites/<site>/`) or the endpoint from Add a machine.
+  pb finds the board's endpoint from that address on the same host, where the
+  platform serves the board's discovery answer; when it can't, it says so and
+  asks for the line from Add a machine instead. It shows a link and a code; open the link on your own device and approve. The
   machine then holds its own Card, which can only register the machine and
   serve the projects you attach it to. If the link expires before you open it,
   run the same line again for a new one. The terminal shows only these

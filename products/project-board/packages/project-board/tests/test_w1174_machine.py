@@ -4,6 +4,7 @@ it serves."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -585,3 +586,95 @@ def test_a_new_relay_asks_for_approval_under_the_machine_name_it_sets_up_with(tm
     assert code == 0 and fake.ran[0][0] == "setup"
     setup = fake.ran[0]
     assert setup[setup.index("--host-label") + 1] == fake.join_authorized[1]["machine_label"] == "Mint Box"
+
+
+# W1174 / KDCube W180: pb connect with the address a person opens the board with.
+BOARD = "https://board.example.test"
+DISCOVERED = BOARD + "/api/integrations/bundles/t/p/problem-board@1-0/public/mcp/problem_board"
+
+
+class Site:
+    """The platform's discovery route and the board's endpoint, as the client sees them."""
+
+    def __init__(self, answer=None, *, status=200, challenge=True, raw=None):
+        self.calls, self._answer, self._status, self._challenge, self._raw = [], answer, status, challenge, raw
+
+    def __call__(self, method, url):
+        self.calls.append((method, url))
+        if method == "GET":
+            body = self._raw if self._raw is not None else json.dumps(self._answer or {}).encode()
+            return self._status, {}, body
+        return (401, {"WWW-Authenticate": 'Bearer resource_metadata="x"'}, b"") if self._challenge else (200, {}, b"{}")
+
+
+def _answer(**fields):
+    return {"schema_version": 1, "tenant": "t", "project": "p", "application_id": "problem-board@1-0",
+            "site_alias": "project-board", **fields}
+
+
+@pytest.mark.parametrize("address, alias", [
+    (BOARD, "project-board"), (BOARD + "/", "project-board"),
+    (BOARD + "/sites/project-board/", "project-board"), (BOARD + "/sites/my-board/some-project?x=1", "my-board")])
+def test_the_boards_own_address_finds_its_endpoint_on_the_same_origin(address, alias):
+    site = Site(_answer(mcp_endpoint_path="/api/integrations/bundles/t/p/problem-board@1-0/public/mcp/problem_board"))
+    assert connect.discover_endpoint(address, fetch=site) == DISCOVERED
+    assert site.calls == [("GET", f"{BOARD}/sites/{alias}/.well-known/application"), ("POST", DISCOVERED)]
+
+
+def test_the_earlier_answer_with_a_public_base_also_works():
+    site = Site(_answer(public_base="/api/integrations/bundles/t/p/problem-board@1-0/public"))
+    assert connect.discover_endpoint(BOARD, fetch=site) == DISCOVERED
+
+
+@pytest.mark.parametrize("path, code", [
+    ("//evil.example/api/integrations/bundles/t/p/problem-board@1-0/public/mcp/problem_board", "mismatch"),
+    ("https://evil.example/api/integrations/bundles/t/p/problem-board@1-0/public/mcp/problem_board", "mismatch"),
+    ("/api/integrations/bundles/t/p/problem-board@1-0/public/../../mcp/problem_board", "invalid"),
+    ("/api/integrations/bundles/t/p/problem-board@1-0/public/%2e%2e/mcp/problem_board", "invalid"),
+    ("/api//integrations/bundles/t/p/problem-board@1-0/public/mcp/problem_board", "invalid"),
+    ("/api\\integrations", "invalid"),
+    ("api/integrations/bundles/t/p/problem-board@1-0/public/mcp/problem_board", "invalid"),
+    ("/somewhere/else", "invalid")])
+def test_an_answer_that_points_anywhere_else_is_refused_before_any_call_to_it(path, code, caplog):
+    caplog.set_level(logging.INFO)
+    site = Site(_answer(mcp_endpoint_path=path))
+    with pytest.raises(DomainError) as refused:
+        connect.discover_endpoint(BOARD, fetch=site)
+    assert refused.value.code == f"work_connect_board_address_{code}"
+    assert str(refused.value) == connect.ADDRESS_NOT_FOUND
+    assert [method for method, _url in site.calls] == ["GET"], "nothing is sent to where the answer points"
+
+
+def test_a_board_address_on_a_platform_without_the_route_says_paste_the_line(caplog):
+    caplog.set_level(logging.INFO)
+    for site in (Site(status=404), Site(status=302), Site(raw=b"<html>sign in</html>")):
+        with pytest.raises(DomainError) as refused:
+            connect.discover_endpoint(BOARD + "/sites/project-board/", fetch=site)
+        assert str(refused.value) == connect.ADDRESS_NOT_FOUND
+    assert "code=work_connect_board_address_unsupported" in caplog.text
+
+
+def test_an_endpoint_without_its_sign_in_challenge_is_not_trusted():
+    site = Site(_answer(mcp_endpoint_path="/api/integrations/bundles/t/p/problem-board@1-0/public/mcp/problem_board"),
+                challenge=False)
+    with pytest.raises(DomainError) as refused:
+        connect.discover_endpoint(BOARD, fetch=site)
+    assert refused.value.code == "work_connect_board_address_invalid"
+
+
+@pytest.mark.parametrize("address", ["http://board.example.test", "https://user@board.example.test",
+                                     "board.example.test", "https://board.example.test/somewhere"])
+def test_an_address_that_is_not_a_board_address_is_refused_before_any_request(address):
+    site = Site(_answer())
+    with pytest.raises(DomainError) as refused:
+        connect.discover_endpoint(address, fetch=site)
+    assert refused.value.code == "work_connect_endpoint_invalid" and site.calls == []
+
+
+def test_pb_connect_with_the_boards_address_joins_this_machine(tmp_path):
+    site = Site(_answer(mcp_endpoint_path="/api/integrations/bundles/t/p/problem-board@1-0/public/mcp/problem_board"))
+    fake = FakeMachine(targets=[{"readable": True, "endpoint": DISCOVERED, "config": "/cfg/old/relay.json"}])
+    machine_ = dataclasses.replace(fake.machine(tmp_path), fetch=site)
+    code = connect.connect_command(BOARD, "", machine=machine_,
+                                   out=SimpleNamespace(write=lambda _t: None, flush=lambda: None))
+    assert code == 0 and fake.authorized == ["/cfg/old/relay.json"]
