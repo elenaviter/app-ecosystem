@@ -19,10 +19,12 @@ def test_a_machine_is_its_own_object_kind():
         PROBLEM_BOARD_OPERATIONS_BY_KIND["work.project"])
 
 
-def test_the_machine_cards_operations_need_the_machine_profile_not_only_relay():
-    # Agent Cards hold work:relay for their own presence; only a machine Card holds work:profile:machine.
+def test_the_machine_cards_operations_need_relay_like_the_residents():
+    # A profile scope is not a grant in this catalog (the resident's serving operations need only work:relay); the
+    # board keeps agent Cards out by name and by the machine profile's operation list (work_machine_card_required).
     for operation in MACHINE_CARD:
-        assert required_grants_for_operation(operation) == {"work:relay", "work:profile:machine"}, operation
+        assert required_grants_for_operation(operation) == {"work:relay"}, operation
+    assert required_grants_for_operation("project.core.serving.register") == {"work:relay"}
 
 
 def test_a_persons_machine_and_resource_writes_are_coordinate_not_the_read_grant_agents_hold():

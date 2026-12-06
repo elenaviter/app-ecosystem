@@ -123,10 +123,12 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
     # reports its device prompt with no Card, the person approves it on the board, and the Card that approval made
     # answers the join.
     # W1174: the Resources pool. A machine joins the board on its own Card (profile machine, scope
-    # work:profile:machine) and is attached to projects by its owner. The machine Card's calls need work:relay
-    # and the machine profile's scope, which agent Cards (which also hold work:relay) do not have. A person's calls
-    # are writes, granted work:coordinate as the person's own writes are (not work:observe, which agents hold), and
-    # the board's handlers also refuse any caller that is not a person, and check ownership or live membership.
+    # work:profile:machine) and is attached to projects by its owner. The machine Card's calls need work:relay, like
+    # the resident's: a profile scope is not a grant in this catalog. Agent Cards also hold work:relay, so the board
+    # keeps them out: only the machine profile carries these operations, machine.register refuses an agent's Card
+    # (work_machine_card_required) and the other two need a registered machine's Card (the coordinator's decision,
+    # 6 Dec 16:47Z). A person's calls are writes, granted work:coordinate as the person's own writes are (not
+    # work:observe, which agents hold), and the handlers also refuse any caller that is not a person.
     "machine.join.create": {
         "description": "W1174: a signed-in person gets a single-use, 30-minute join id and the copy line pb connect '<board>' '<join id>' for one of their own machines, with no project.",
         "grants": ("work:coordinate",),
@@ -141,15 +143,15 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
     },
     "machine.register": {
         "description": "W1174: the machine Card registers or updates its machine (owner = the Card's user, the Card, the host id), closing the join when one is named.",
-        "grants": ("work:relay", "work:profile:machine"),
+        "grants": ("work:relay",),
     },
     "machine.attachments.list": {
         "description": "W1174: the projects this machine is attached to, for its relay, which serves PM Center for each.",
-        "grants": ("work:relay", "work:profile:machine"),
+        "grants": ("work:relay",),
     },
     "machine.attach.request": {
         "description": "W1174: the machine Card asks to be attached to a project; only the owner can confirm it on the board, and it never attaches by itself.",
-        "grants": ("work:relay", "work:profile:machine"),
+        "grants": ("work:relay",),
     },
     "machine.attach.confirm": {
         "description": "W1174: the machine's owner confirms a pending attach request by its token.",
