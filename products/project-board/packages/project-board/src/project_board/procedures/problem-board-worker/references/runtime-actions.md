@@ -74,6 +74,16 @@ under a time limit (for example `timeout 240`, or the host's equivalent) and
 before the checkout, so a dump that hangs stops the window with the runtime
 still at its last deployment point.
 
+When the database runs in a container on a container engine that runs in a
+virtual machine (Docker Desktop on a Mac, for example), the dump is written and
+compressed inside the container, its completeness is checked there (the gzip
+stream and pg_dump's completion marker), and only then is the file copied out
+(`docker cp`). A large dump is never streamed out through `docker exec`
+standard output: on the operator's Mac that stream stalled the virtual machine's
+network transmit queue twice, and the container engine's API answered errors in
+the middle of a reload window (W1171, 4 and 6 Dec 2026). An incomplete dump
+stops the window before the checkout.
+
 1. **Name the file.** `pb worker backup --project-ref <project> --new --dump-format plain-sql-gzip`
    prints where to write it: `<backup root>/<project id>/pb-backup-<UTC time>.sql.gz`,
    in a folder only the host user can read. Write the dump there with the
