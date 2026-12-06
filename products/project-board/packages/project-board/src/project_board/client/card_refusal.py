@@ -20,6 +20,8 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from project_board.contract.worker_operation_contract import (
+    CALLER_SENTENCES,
+    operation_callers,
     required_grants_for_operation,
 )
 
@@ -65,8 +67,8 @@ def actionable_card_refusal(
 ) -> dict[str, Any]:
     """The fields a refused Card operation needs before anyone can act on it.
 
-    Empty for any other error, and when the board marks the operation ``only`` for a person or the machine's own Card
-    (W1174: no role gives it to an agent). For ``work_worker_operation_not_granted`` with
+    Empty for any other error. An operation only a person or the machine's own Card may call (W1174) gets the
+    sentence naming who can, never a Card fix. For ``work_worker_operation_not_granted`` with
     the Card-list reason (or no reason, from an older service) it names the
     operation, the permission group (from the refusal when the service sent
     ``required_grants``, else from this client's own operation policy), an
@@ -78,16 +80,23 @@ def actionable_card_refusal(
     if str(code or "").strip() not in REFUSAL_CODES:
         return {}
     detail_map = dict(details) if isinstance(details, Mapping) else {}
-    if str(detail_map.get("only") or "").strip():
-        # W1174: the board says only a person, or only the machine's own Card, can call this operation; no role ever
-        # gives it to an agent, so Fit to role is no fix. The board's own message names who can.
-        return {}
     reason = str(detail_map.get("reason") or "").strip()
     if reason and reason != CARD_LIST_PREDATES_OPERATION:
         return {}
     operation = str(detail_map.get("operation") or "").strip()
     if not operation:
         return {}
+    caller = operation_callers(operation)
+    if caller:
+        # W1174: only a person, or only the machine's own Card, may call this operation (the contract's
+        # OPERATION_CALLERS, which the board reads too). No role ever gives it to an agent, so Fit to role is no fix.
+        return {
+            "operation": operation,
+            "permission_group": sorted(required_grants_for_operation(operation)),
+            "held_via": [],
+            "why": "no role gives this operation to an agent's Card",
+            "fix": CALLER_SENTENCES[caller],
+        }
     group = _strings(detail_map.get("required_grants")) or sorted(
         required_grants_for_operation(operation)
     )

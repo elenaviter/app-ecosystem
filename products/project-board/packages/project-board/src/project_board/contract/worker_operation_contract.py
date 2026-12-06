@@ -1043,6 +1043,39 @@ WORKER_OPERATION_POLICIES = PROBLEM_BOARD_OPERATION_POLICIES
 WORKER_OPERATIONS = PROBLEM_BOARD_OPERATIONS
 
 
+# W1174: who may call an operation, when it is not an agent's Card. No role ever gives these to an agent, so a refusal
+# names who can (the board's sentence) and never offers Fit to role. The board and the client read this one table;
+# an operation absent from it is an agent's (or anyone's) call as before.
+OPERATION_CALLERS: Mapping[str, str] = {
+    "machine.join.create": "person",
+    "machine.join.get": "person",
+    "machine.attach.confirm": "person",
+    "machine.list": "person",
+    "machine.remove": "person",
+    "project.resources.list": "person",
+    "project.resource.attach": "person",
+    "project.resource.detach": "person",
+    "machine.register": "machine",
+    "machine.attachments.list": "machine",
+    "machine.attach.request": "machine",
+}
+
+CALLER_SENTENCES: Mapping[str, str] = {
+    "person": "Only a signed-in person on the board can do this.",
+    "machine": "Only the machine's own Card can do this.",
+}
+
+
+def operation_callers(operation: str) -> str:
+    """"person" or "machine" when only they may call ``operation``; "" for an agent's (or anyone's) operation."""
+
+    return str(OPERATION_CALLERS.get(canonical_problem_board_operation(operation), ""))
+
+
+if set(OPERATION_CALLERS) - PROBLEM_BOARD_OPERATIONS or set(OPERATION_CALLERS.values()) - set(CALLER_SENTENCES):
+    raise RuntimeError("OPERATION_CALLERS names an unknown operation or caller")
+
+
 def required_grants_for_operation(operation: str) -> frozenset[str]:
     policy = PROBLEM_BOARD_OPERATION_POLICIES.get(str(operation or "").strip(), {})
     return frozenset(policy.get("grants") or ("work:relay",))
@@ -1063,6 +1096,9 @@ def authorization_operations(operation: str, payload: Mapping[str, Any]) -> tupl
 
 
 __all__ = [
+    "CALLER_SENTENCES",
+    "OPERATION_CALLERS",
+    "operation_callers",
     "READ_OPERATIONS",
     "operation_is_read",
     "canonical_problem_board_operation",

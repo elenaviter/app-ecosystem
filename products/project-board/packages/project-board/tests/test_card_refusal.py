@@ -107,13 +107,18 @@ def test_the_cli_output_carries_the_fix_line_and_a_missing_channel_hides_nothing
     assert isinstance(_channel_profile(argparse.Namespace()), str)
 
 
-def test_an_operation_only_a_person_or_the_machine_can_call_gets_no_fit_to_role():
-    """W1174: the board marks such an operation ``only``; its own message names who can, and no Card fix is offered."""
+def test_an_operation_only_a_person_or_the_machine_can_call_names_who_can_never_fit_to_role():
+    """W1174: the contract's OPERATION_CALLERS; the fix is the sentence naming who can, never the Card refresh."""
 
-    for only in ("person", "machine"):
-        details = {"reason": "connection_hub_operation_not_granted", "operation": "machine.register", "only": only}
-        assert actionable_card_refusal(
-            "work_worker_operation_not_granted", details, profile="p") == {}
-        error = {"code": "work_worker_operation_not_granted", "message": "Only the machine's own Card can do this.",
-                 "details": details}
-        assert with_actionable_refusal(error, profile="p") == error
+    cases = {"machine.register": "Only the machine's own Card can do this.",
+             "machine.list": "Only a signed-in person on the board can do this."}
+    for operation, sentence in cases.items():
+        details = {"reason": "connection_hub_operation_not_granted", "operation": operation}
+        refusal = actionable_card_refusal("work_worker_operation_not_granted", details, profile="p")
+        assert refusal["fix"] == sentence and refusal["fix"] != CARD_REFRESH_FIX and refusal["held_via"] == []
+        error = {"code": "work_worker_operation_not_granted", "message": "not granted", "details": details}
+        assert with_actionable_refusal(error, profile="p")["details"]["fix"] == sentence
+    plain = actionable_card_refusal("work_worker_operation_not_granted",
+                                    {"reason": "connection_hub_operation_not_granted", "operation": "work.item.save"},
+                                    profile="p")
+    assert plain["fix"] == CARD_REFRESH_FIX
