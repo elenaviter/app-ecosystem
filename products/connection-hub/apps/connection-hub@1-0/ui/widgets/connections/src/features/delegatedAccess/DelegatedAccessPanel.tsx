@@ -6410,7 +6410,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
 
   const createPane = (
     <section className={`card${oauthDraft ? ' oauth-card-editor' : ''}`}>
-      <form className="form form-flush" onSubmit={submit}>
+      <form id="oauth-card-form" className="form form-flush" onSubmit={submit}>
         {oauthDraft ? <OAuthCardRequest draft={oauthDraft} /> : null}
         <label className="form-field">
           <span className="form-label">Card name</span>
@@ -6501,6 +6501,26 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       </section>
     );
   }
+  // Project Board's walk (6 Dec 2026, "very clear, no technical skill"): a machine joining the board as the person's
+  // own (the machine profile) is one sentence and one button; the Card it saves is exactly the composer's, which stays
+  // under Details for whoever wants to see or narrow it.
+  const machineJoin = oauthDraft ? machineJoinName(oauthDraft) : null;
+  if (oauthDraft && machineJoin !== null) {
+    return (
+      <section className="card oauth-machine-join">
+        <p className="oauth-machine-join__sentence">{machineJoin || 'This machine'} wants to join the board as your machine.</p>
+        {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
+        <div className="form-actions">
+          <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
+          <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Cancel</button>
+        </div>
+        <details className="oauth-machine-join__details">
+          <summary>Details</summary>
+          {createPane}
+        </details>
+      </section>
+    );
+  }
   if (oauthDraft) {
     return (
       <PaneGroup panes={[{
@@ -6585,4 +6605,13 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       />
     </>
   );
+}
+
+
+/** The machine's name when this draft is a machine joining as its person's own (Project Board's machine profile), or
+ *  null for any other client. The name is the machine's own label, never its id. */
+export function machineJoinName(draft: OAuthConsentDraft): string | null {
+  const metadata = (draft.client.client_metadata || {}) as Record<string, unknown>;
+  if (String(metadata.kdcube_authorization_profile || '') !== 'machine') return null;
+  return String(metadata.kdcube_machine_label || '').trim().slice(0, 80);
 }
