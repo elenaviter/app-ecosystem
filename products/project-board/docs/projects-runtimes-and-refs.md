@@ -95,8 +95,31 @@ hold the same fields, so only where they are read from changes.
 | **Repositories of the project** | Aliases, so `repo:<alias>/...` resolves to each worker's own clone, `<workspace>/<alias>`; assignments carry and validate repository plus base commit; each repository's integration ref, from which runtime actions release; a per-host check that the repositories and Git access exist; which repositories are in scope. | assignment bindings and each worker's workspace clones; each runtime action's `releases`: a repository alias and its integration ref |
 | **Additional skills** | Project-specific know-how installed for every participant, such as a runtime profile. | each runtime's `profile_ref`, read from `pb worker context` |
 | **Runtimes** | Where the project's systems run, their actions, who may trigger them, from which ref. | `runtimes` in `project-setup.json` |
-| **Journal home** | Where the project's decisions and history are kept, and where this setup file sits. | a project setting already (`pb worker context`) |
+| **Journal home** | Where the project's decisions and history are kept, and where this setup file sits: a folder in a repository (`repo:<alias>/<path>`), or a folder on one of the project's machines (`host:<machine id>:<path>`, see below). | a project setting already (`pb worker context`) |
 | **Participants' default Card** | The operations a new worker starts with. | the profile the operator authorizes each worker with |
+
+### A journal kept on a machine
+
+A project whose data stays on one machine, with no upstream, keeps its journal
+home in a folder there: `host:<machine id>:<path>`, the path absolute or under
+`~/`.
+
+- **On that machine,** an agent reads and writes the folder in place. No clone
+  is made and nothing is fetched. The machine is the one whose own host id the
+  place names, read from its relay configuration. The folder must be inside the
+  folders the machine's owner approved for project work
+  (`pb host configure --add-allow-root`).
+- **On any other machine,** journal commands are refused as
+  `location_on_another_machine`, with one sentence naming the machine. Nothing
+  is relayed.
+- **A plain folder has no upstream,** so nothing in it was published or
+  verified. Its entries are admitted as written, and the index answer and
+  `pb worker journal-search` mark each one `admitted: written (no upstream)`.
+  A running entry is admitted the same way, since there is no history to check
+  it against. A folder that is a git working tree keeps the usual checks.
+- **Links:** nothing in the folder is read through a link. An entry named
+  through a link is refused (`journal_entry_link_refused`). The index skips a
+  linked file and reports it as an exclusion, never reading what it points to.
 
 ### `project-setup.json`
 

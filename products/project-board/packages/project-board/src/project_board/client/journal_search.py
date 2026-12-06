@@ -78,6 +78,9 @@ class JournalDocument:
     # W220: the entry_ref this entry corrects. It travels into the immutable
     # receipt, so a correction chain is recorded, not only searchable text.
     supersedes_ref: str = ""
+    # W1165: "written (no upstream)" for an entry of a journal kept in a plain folder on a machine: it was neither
+    # published nor verified, and is served as written. Empty for a journal in git.
+    admitted: str = ""
 
     def searchable_text(self) -> str:
         """What a person would search for, in one blob.
@@ -121,6 +124,7 @@ class JournalDocument:
             "recorded_at": self.recorded_at,
             "index_issues": [dict(issue) for issue in self.index_issues],
             "supersedes_ref": self.supersedes_ref,
+            **({"admitted": self.admitted} if self.admitted else {}),
         }
 
 

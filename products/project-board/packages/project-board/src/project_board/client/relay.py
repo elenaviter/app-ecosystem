@@ -67,6 +67,7 @@ from .io import FileLockBusy, content_hash, new_id, parse_utc, read_json, utc_no
 from .journals import (
     JournalRefreshCancelled,
     JournalWorkspace,
+    MachineHere,
     RepositoryMap,
     repository_entries,
     repository_entry,
@@ -1224,7 +1225,8 @@ class RelayConfig:
         # there is reported per project when a journal needs it, and never
         # keeps a channel closed (W304 D13).
         try:
-            repositories = RepositoryMap.for_workspace(self.workspace)
+            repositories = RepositoryMap.for_workspace(self.workspace, machine=MachineHere(
+                host_id=self.host_id, allowed_roots=tuple(self.allowed_roots), label=self.host_label))
         except DomainError:
             repositories = RepositoryMap(roots={})
         return JournalWorkspace(
