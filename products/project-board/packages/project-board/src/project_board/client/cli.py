@@ -339,9 +339,9 @@ def build_parser() -> argparse.ArgumentParser:
                               "itself: approve it on your own device with the link and code shown.")
 
     machines = sub.add_parser(
-        "machines", help="What this machine serves on the board (W1174).")
+        "machines", help="What this machine serves on the board.")
     machines.add_argument("--config", default="", help="This machine's host config, when it has more than one board.")
-    machine = sub.add_parser("machine", help="This machine on the board: its projects (W1174).")
+    machine = sub.add_parser("machine", help="This machine on the board: its projects.")
     machine_sub = machine.add_subparsers(dest="machine_command", required=True)
     machine_projects = machine_sub.add_parser(
         "projects", help="List the projects this machine serves, or ask to serve one (the owner confirms on the board).")
