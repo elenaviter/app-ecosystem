@@ -205,11 +205,36 @@ def test_stop_ends_the_session_by_id_after_the_wait(tmp_path):
 JOIN = "J" * 32
 
 
-def test_run_is_refused_until_a_line_is_set_on_this_machine(tmp_path):
+def test_a_fresh_machine_runs_the_built_in_autonomous_line_with_nothing_set_by_hand(tmp_path):
+    # W1177 (the operator, 6 Dec 2026: "this is onboarding stuff. how new user will get this").
     host, _channel, program = _host(tmp_path)
-    report = _runner(host, FakeTmux(), program).handle(
+    assert not host.agent_lines
+    tmux = FakeTmux()
+    report = _runner(host, tmux, program).handle(
         {"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
-    assert report == {"request_id": "r1", "state": "refused", "code": "work_agent_run_line_not_set"}
+    assert report == {"request_id": "r1", "state": "running"}
+    [session] = tmux.sessions.values()
+    assert session["argv"] == [str(program), "--sandbox", "danger-full-access", "--ask-for-approval", "never",
+                               machine_agents.RUN_PROMPT]
+
+
+def test_the_built_in_modes_are_a_closed_set_kept_in_the_client(monkeypatch, tmp_path):
+    monkeypatch.setenv("KDCUBE_CLIENT_RUNTIME_HOME", str(tmp_path / ".kdcube" / "client-runtime"))
+    assert machine_agents.DEFAULT_RUN_MODE == "autonomous"
+    assert set(machine_agents.RUN_MODES) == set(machine_agents.PROGRAMS)
+    for kind, modes in machine_agents.RUN_MODES.items():
+        assert set(modes) == {"autonomous", "ask"}
+        for mode in modes:
+            line = machine_agents.run_mode_line(kind, mode)
+            assert machine_agents.program_of(line)[1] == machine_agents.PROGRAMS[kind]
+    # Claude Code also gets this client's own folder; Codex has no such flag.
+    claude = machine_agents.run_mode_line("claude-code")
+    assert claude[:3] == ["claude", "--add-dir", str((tmp_path / ".kdcube").resolve())]
+    assert claude[3:] == ["--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion"]
+    assert machine_agents.run_mode_line("claude-code", "ask")[0] == "claude"
+    # An unknown mode or runtime gives no line, never a guess.
+    assert machine_agents.run_mode_line("codex", "everything") == []
+    assert machine_agents.run_mode_line("bash") == []
 
 
 def _with_line(host, runtime, line):

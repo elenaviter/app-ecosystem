@@ -278,6 +278,13 @@ class Machine:
     # W1174: (config) -> this machine's Card, the device link and code printed here (terminal first).
     # (config, *, announce=None, replace_card=False) -> the Card step's answer (action, profile).
     authorize_machine: Callable[..., Awaitable[Mapping[str, Any]]] = None  # type: ignore[assignment]
+    # W1177 tmux at Add a machine: (program) -> its path or None; (question) -> the person's yes, False when no one can
+    # answer (the line came on standard input); (argv) -> exit code of one install the person agreed to;
+    # () -> /etc/os-release's text, for the install line Linux gets.
+    which: Callable[[str], str | None] = lambda name: __import__("shutil").which(name)
+    ask: Callable[[str], bool] = lambda question: _ask_yes(question)
+    install: Callable[[list[str]], int] = lambda argv: _run_install(argv)
+    os_release: Callable[[], str] = lambda: _read_os_release()
 
 
 def _config_for(line: Line, machine: Machine, say: Callable[[str], None]) -> tuple[str, str]:
@@ -344,6 +351,61 @@ def _relay_running(line: Line, machine: Machine, config: str, say: Callable[[str
         _log("relay_started", "", line.join, step="relay")
     else:
         _log("relay_running", "", line.join, step="relay")
+
+
+# W1177 (the operator, 6 Dec 2026: "this is onboarding stuff. how new user will get this"): agents started from the
+# board run in tmux, so Add a machine checks it. On a Mac with Homebrew it offers to install it, in the person's own
+# terminal; on Linux it gives the install line and never runs sudo. The machine connects either way.
+TMUX_ASK = "Agents started from the board run in tmux, which isn't installed. Install it with Homebrew now? [y/N] "
+TMUX_INSTALLED = "tmux is installed."
+TMUX_MAC = "Agents started from the board need tmux. Install it with: brew install tmux"
+TMUX_LINUX = "Agents started from the board need tmux. Install it with: {line}"
+
+
+def _ask_yes(question: str) -> bool:
+    if not sys.stdin.isatty():   # `pb connect -` read the line from standard input: no one can answer here
+        return False
+    try:
+        return input(question).strip().lower() in {"y", "yes"}
+    except EOFError:
+        return False
+
+
+def _run_install(argv: list[str]) -> int:
+    import subprocess
+
+    try:
+        return subprocess.run(argv, check=False, timeout=900).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return 1
+
+
+def _read_os_release() -> str:
+    try:
+        return Path("/etc/os-release").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _tmux_ready(machine: Machine, say: Callable[[str], None], join: str) -> None:
+    from .prerequisites import _linux_family, _package_line
+
+    if machine.which("tmux"):
+        _log("present", "", join, step="tmux")
+        return
+    if machine.system() == "Darwin":
+        if machine.which("brew") and machine.ask(TMUX_ASK):
+            if machine.install(["brew", "install", "tmux"]) == 0 and machine.which("tmux"):
+                _log("installed", "", join, step="tmux")
+                say(TMUX_INSTALLED)
+                return
+            _log("refused", "work_connect_tmux_install_failed", join, step="tmux")
+        else:
+            _log("skipped", "work_connect_tmux_missing", join, step="tmux")
+        say(TMUX_MAC)
+        return
+    _log("skipped", "work_connect_tmux_missing", join, step="tmux")
+    say(TMUX_LINUX.format(line=_package_line(_linux_family(machine.os_release()), "tmux")))
 
 
 def worker_step(machine: Machine, *, post: PostJson = post_json) -> Step:
@@ -419,6 +481,7 @@ def machine_step(machine: Machine, *, post: PostJson = post_json) -> Step:
     async def step(line: Line, info: Mapping[str, Any], say: Callable[[str], None]) -> Mapping[str, Any]:
         config, label = _config_for(line, machine, say)
         _relay_running(line, machine, config, say)
+        _tmux_ready(machine, say, line.join)
         say("Asking the board to approve this machine…")
         result = await machine.authorize(
             config, join_id=line.join_id, machine_label=label, report=report_call(line, post=post),
@@ -550,6 +613,7 @@ async def connect_machine(endpoint: str, *, machine: Machine, say: Callable[[str
     line = Line(endpoint=value.rstrip("/"), public_base=match.group("base"), join_id="")
     config, label = _config_for(line, machine, say)
     _relay_running(line, machine, config, say)
+    _tmux_ready(machine, say, "-")
     def announce() -> None:   # only when a link will come: a Card this machine holds is reused without one
         say("Approve this machine on your own device: open the link below and enter the code.")
 

@@ -37,7 +37,7 @@ Numbers in the first column are the steps of
 | 0. Agree the plan | **You** decide, your agent proposes | One proposal: the machine's name on the board, the Linux user, **the project the agents join**, one workspace per agent, the **agent names**, the coding-agent account, **who may write to your agents**, and worker or coordinator Cards. Nothing changes before you approve it. | These are your choices. The project card's repositories are everything the agents can reach. |
 | 1. Access to the machine | **You** | Give your agent an SSH key and the user the agents run as. | Only you hold that access. |
 | 1. Check the machine | Either | Python, git, sudo, other users, home folder permissions, and `tmux`. | Routine. |
-| 1. Install `tmux` if missing | **The machine's administrator** | `apt install tmux` or `dnf install tmux`. | A system package needs admin rights. |
+| 1. Install `tmux` if missing | **The machine's administrator** | `apt install tmux` or `dnf install tmux`. The board's Add a machine line checks it and prints this line; on a Mac with Homebrew it offers `brew install tmux` in your terminal. | A system package needs admin rights. |
 | 2 to 3. Install and configure `pb` | Either | The client from the approved commits, the same release as your other machines, and the worker procedure. | Routine. |
 | 4. Keep the agents running after logout | **The machine's administrator** | `sudo loginctl enable-linger` for the agents' user, so the relay keeps running when no one is logged in. | A system setting needs admin rights. |
 | 5. Install the coding agent | Either | Node, then Claude Code and, when an agent uses it, Codex, in the user's home folder. | Routine. |

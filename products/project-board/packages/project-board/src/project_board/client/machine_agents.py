@@ -62,6 +62,22 @@ EXIT_INPUT = {"claude-code": "/exit", "codex": "/quit"}
 JOIN_FILE = ".pb-join"
 RUN_PROMPT = ("Join the Project Board project you were started for: run `pb connect - < .pb-join`, then delete "
               ".pb-join, then follow the problem-board-worker skill.")
+# W1177 (the operator, 6 Dec 2026: "this is onboarding stuff. how new user will get this"): Run works on a freshly
+# added machine with nothing set by hand. Each runtime has a closed set of named modes, kept here in the client and
+# never in a file the board can write; the board names a mode at most, never a line. A line set by hand with
+# `pb host configure --agent-line` still wins and still passes the program check. "autonomous" is how the board's
+# agents run (no permission prompts): the operator is never expected in an agent's terminal (3 Dec, project facts).
+RUN_MODES: Mapping[str, Mapping[str, tuple[str, ...]]] = {
+    "claude-code": {
+        "autonomous": ("claude", "--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion"),
+        "ask": ("claude",),
+    },
+    "codex": {
+        "autonomous": ("codex", "--sandbox", "danger-full-access", "--ask-for-approval", "never"),
+        "ask": ("codex",),
+    },
+}
+DEFAULT_RUN_MODE = "autonomous"
 STOP_SECONDS = 20.0
 _SESSION_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _SESSION_ID = re.compile(r"\$[0-9]{1,9}\Z")
@@ -110,6 +126,18 @@ def request_from(raw: Mapping[str, Any]) -> AgentRequest:
     return AgentRequest(request_id=request_id, action=action, worker_name=str(raw.get("worker_name") or ""),
                         kind=str(raw.get("kind") or ""), project_ref=str(raw.get("project_ref") or ""),
                         join_id=str(raw.get("join_id") or ""), account=str(raw.get("account") or ""))
+
+
+def run_mode_line(kind: str, mode: str = DEFAULT_RUN_MODE) -> list[str]:
+    """A Run mode's built-in line for the runtime; Claude Code also gets this client's own folder (where pb keeps its
+    state and the agents' workspaces) with --add-dir. An unknown runtime or mode gives no line, never a guess."""
+
+    words = list((RUN_MODES.get(kind) or {}).get(mode) or ())
+    if words and kind == "claude-code":
+        from .host_config import client_runtime_root
+
+        words[1:1] = ["--add-dir", str(client_runtime_root().parent)]
+    return words
 
 
 def program_of(argv: Sequence[str]) -> tuple[int, str]:
@@ -473,10 +501,9 @@ class AgentRunner:
         kind = request.kind
         if kind not in PROGRAMS:
             raise _refuse("work_agent_run_program_refused", "Only Claude Code or Codex agents can be run from the board.")
-        line = list((getattr(self.host, "agent_lines", {}) or {}).get(kind) or ())
+        line = list((getattr(self.host, "agent_lines", {}) or {}).get(kind) or ()) or run_mode_line(kind)
         if not line:
-            raise _refuse("work_agent_run_line_not_set",
-                          f"Run isn't set up for {PROGRAMS[kind]} on this machine: pb host configure --agent-line.")
+            raise _refuse("work_agent_run_line_not_set", f"This machine can't start {PROGRAMS[kind]} agents yet.")
         argv = self._resolve_program([str(word) for word in line], kind)   # condition 5: checked again here
         index, _ = program_of(argv)
         env, account = self._account(kind, request.account, argv[index])

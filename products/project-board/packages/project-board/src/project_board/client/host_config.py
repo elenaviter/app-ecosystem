@@ -451,7 +451,8 @@ class HostRelayConfig:
     transcribe: bool = TRANSCRIBE_DEFAULT
     # W1177: the line Run starts for a new agent of each runtime, set only on this machine
     # (``pb host configure --agent-line <runtime> "<line>"``); its program is claude or codex, checked when set
-    # and again at run time. Unset, Run on this machine is refused (work_agent_run_line_not_set).
+    # and again at run time. Unset, Run starts the client's built-in line for the runtime
+    # (``machine_agents.RUN_MODES``, the "autonomous" mode by default).
     agent_lines: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     # Paths the sweep never removes, beyond the installed pb client.
     workspace_sweep_protected: tuple[str, ...] = ()

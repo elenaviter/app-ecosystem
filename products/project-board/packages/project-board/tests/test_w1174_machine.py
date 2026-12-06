@@ -115,7 +115,8 @@ class FakeMachine:
         return connect.Machine(pb=self.pb, targets=lambda: self._targets, channel_profile=lambda _c: "",
                                authorize=self.authorize, complete=None, session=lambda: None,
                                hostname=lambda: "Mint Box", workspaces=str(workspaces),
-                               register=self.register, authorize_machine=self.authorize_machine)
+                               register=self.register, authorize_machine=self.authorize_machine,
+                               which=lambda name: f"/usr/bin/{name}")   # W1177: tmux is there; its own tests vary it
 
 
 def test_connect_with_only_the_board_address_joins_this_machine_terminal_first(tmp_path):
