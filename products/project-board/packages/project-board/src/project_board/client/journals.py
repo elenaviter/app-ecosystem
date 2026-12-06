@@ -18,8 +18,11 @@ from app_foundation.index.sqlite import FusionWeights
 from ..contract.errors import DomainError
 from ..contract.portable_refs import (
     REPOSITORY_ALIAS_RE,
+    MachinePlaceRef,
     RepositoryRef,
+    normalize_journal_home_ref,
     normalize_repository_ref,
+    parse_machine_place_ref,
     parse_repository_ref,
 )
 from ..contract.refs import parse_ref
@@ -145,6 +148,54 @@ def repository_entries(
     return entries
 
 
+# W1165: what an entry of a journal kept in a plain folder on a machine is admitted as. That folder has no upstream, so
+# nothing was published or verified: the entry is served as written, and says so.
+ADMITTED_WRITTEN = "written (no upstream)"
+
+
+def _inside(path: Path, root: str | Path) -> bool:
+    """Whether ``path`` resolves to ``root`` or below it, ``..`` and links resolved (host_config.is_inside)."""
+
+    try:
+        resolved = Path(path).expanduser().resolve()
+        base = Path(root).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return resolved == base or resolved.is_relative_to(base)
+
+
+def _read_no_follow(path: Path) -> str:
+    """A machine place's file, opened without following a link (W1165): a link placed in the folder never redirects
+    a read elsewhere."""
+
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(descriptor, "rb") as handle:
+        return handle.read().decode("utf-8")
+
+
+def _git_tree(folder: Path) -> bool:
+    try:
+        answer = subprocess.run(["git", "-C", str(folder), "rev-parse", "--is-inside-work-tree"],
+                                capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return answer.returncode == 0 and answer.stdout.strip() == "true"
+
+
+@dataclass(frozen=True)
+class MachineHere:
+    """This machine, as its own host configuration describes it (W1165): its host id, label and approved roots.
+
+    A journal home kept on a machine (``host:<id>:<path>``) is read and written only by an agent on the machine whose
+    own host id it names, and only inside that machine's approved roots. The id comes from this machine's relay
+    configuration, never from the project's hosts index, which is project data anyone with the project files edits.
+    """
+
+    host_id: str
+    allowed_roots: tuple[str, ...] = ()
+    label: str = ""
+
+
 @dataclass(frozen=True)
 class RepositoryMap:
     roots: Mapping[str, Path]
@@ -162,9 +213,12 @@ class RepositoryMap:
     # to <workspace>/<alias>, the clone project-workspace.md tells the worker
     # to keep, and nothing else is consulted: no host checkout, no read root.
     workspace: Path | None = None
+    # W1165: this machine, for journal homes kept in a folder on one of the project's machines. None: no such home
+    # resolves here, and each is refused as on another machine.
+    machine: MachineHere | None = None
 
     @classmethod
-    def for_workspace(cls, workspace: str | Path) -> "RepositoryMap":
+    def for_workspace(cls, workspace: str | Path, *, machine: MachineHere | None = None) -> "RepositoryMap":
         """Resolve every alias inside one worker's workspace (W343).
 
         A worker reads and writes project state only through its own clone of
@@ -186,7 +240,7 @@ class RepositoryMap:
                 "journal_repository_root_invalid",
                 "A worker workspace must be an absolute path.",
             )
-        return cls(roots={}, workspace=path.resolve())
+        return cls(roots={}, workspace=path.resolve(), machine=machine)
 
     def clone(self, alias: str) -> Path | None:
         """Where the alias lives for this map: the workspace clone, else the mapped root."""
@@ -268,6 +322,8 @@ class RepositoryMap:
         else against its root. Never creates anything.
         """
 
+        if str(value or "").strip().startswith("host:"):
+            return self.resolve(value, require_directory=require_directory)
         reference = parse_repository_ref(value)
         read_root = self.read_root(reference.repository)
         if read_root is None:
@@ -279,6 +335,9 @@ class RepositoryMap:
     def resolve(
         self, value: str, *, create: bool = False, require_directory: bool = True
     ) -> tuple[RepositoryRef, Path]:
+        if str(value or "").strip().startswith("host:"):
+            return self.resolve_machine(parse_machine_place_ref(value), create=create,
+                                        require_directory=require_directory)
         reference = parse_repository_ref(value)
         if self.workspace is not None:
             return reference, self._within(
@@ -313,6 +372,52 @@ class RepositoryMap:
         return reference, self._within(
             reference, root, create=create, require_directory=require_directory
         )
+
+    def resolve_machine(
+        self, reference: MachinePlaceRef, *, create: bool = False, require_directory: bool = True
+    ) -> tuple[MachinePlaceRef, Path]:
+        """A place kept in a folder on a machine (W1165), used in place: no clone, no fetch.
+
+        Only on the machine whose own host id it names, and only inside that machine's approved roots, with ``..``
+        and links resolved. Elsewhere it is refused as on another machine: nothing is relayed.
+        """
+
+        here = self.machine
+        if here is None or reference.host != here.host_id:
+            raise DomainError(
+                "location_on_another_machine",
+                f"This project's journal is kept on the machine {reference.host}; "
+                "an agent on that machine writes and searches it.",
+                status=409,
+                details={"machine": reference.host},
+            )
+        candidate = Path(reference.path).expanduser()
+        if not any(_inside(candidate, root) for root in here.allowed_roots if root):
+            raise DomainError(
+                "location_outside_allowed_roots",
+                f"This project's journal folder is outside the folders {here.label or 'this machine'}'s owner "
+                "approved for project work; the owner adds it with `pb host configure --add-allow-root`.",
+                status=403,
+                details={"machine": reference.host},
+            )
+        resolved = candidate.resolve(strict=False)
+        if create:
+            resolved.mkdir(parents=True, exist_ok=True, mode=0o700)
+            resolved = resolved.resolve()
+            if not any(_inside(resolved, root) for root in here.allowed_roots if root):
+                raise DomainError(
+                    "location_outside_allowed_roots",
+                    "The journal folder resolves through a link outside this machine's approved folders.",
+                    status=403,
+                    details={"machine": reference.host},
+                )
+        elif require_directory and not resolved.is_dir():
+            raise DomainError(
+                "journal_home_missing",
+                "The journal folder is not on this machine yet.",
+                details={"journal_home_ref": str(reference)},
+            )
+        return reference, resolved
 
     def _workspace_clone(self, alias: str) -> Path:
         clone = self.clone(alias)
@@ -512,7 +617,7 @@ class JournalWorkspace:
             raise DomainError(
                 "journal_project_ref_invalid", "Expected a work:project reference."
             )
-        journal_home_ref = normalize_repository_ref(
+        journal_home_ref = normalize_journal_home_ref(
             str(value.get("journal_home_ref") or ""), field="journal_home_ref"
         )
         artifact = str(value.get("project_artifact_ref") or "").strip()
@@ -640,6 +745,8 @@ class JournalWorkspace:
         binding = dict((catalog.get("bindings") or {}).get(project_ref) or {})
         if not binding:
             return {}
+        if str(binding["journal_home_ref"]).startswith("host:"):
+            return {"journal_home_commit": ""}  # W1165: a folder on a machine has no clone and no commit
         alias = parse_repository_ref(str(binding["journal_home_ref"])).repository
         clone = self.repositories.clone(alias)
         stamp: dict[str, Any] = {"journal_home_commit": head_commit(clone)}
@@ -721,7 +828,7 @@ class JournalWorkspace:
         # keeps at its integration ref, when the host maps one. Writes (the
         # journal directory, indexing, reconcile) stay on the root checkout.
         read_home, read_root, read_issues = self._read_home(home_ref, journal_home)
-        used: set[str] = {home_ref.repository}
+        used: set[str] = {home_ref.repository} if home_ref.repository else set()
         # The standing facts of a project (hosts, agents, release), kept at the
         # journal home's root. Named only when the page exists (W262).
         facts = read_home / PROJECT_FACTS_FILE
@@ -759,7 +866,7 @@ class JournalWorkspace:
                 self.repositories.clone(home_ref.repository),
                 branch=journal_branch,
             )
-            if self.repositories.workspace is not None
+            if self.repositories.workspace is not None and home_ref.repository
             else {}
         )
         if clone.get("action"):
@@ -827,8 +934,10 @@ class JournalWorkspace:
         }
 
     @staticmethod
-    def _portable_child(reference: RepositoryRef, relative: PurePosixPath) -> str:
+    def _portable_child(reference: RepositoryRef | MachinePlaceRef, relative: PurePosixPath) -> str:
         path = PurePosixPath(reference.path) / relative
+        if isinstance(reference, MachinePlaceRef):
+            return f"host:{reference.host}:{path.as_posix()}"
         return f"repo:{reference.repository}/{path.as_posix()}"
 
     def index_entry(
@@ -864,6 +973,16 @@ class JournalWorkspace:
         """Parse and validate one authored entry without changing the index."""
 
         _, home_ref, home = self._bound(project_ref, initialize=not readonly)
+        if isinstance(home_ref, MachinePlaceRef) and str(repository_journal_ref).strip().startswith("host:"):
+            # W1165: checked before the path is resolved, which would follow the link
+            named = parse_machine_place_ref(repository_journal_ref, field="repository_journal_ref")
+            if Path(named.path).expanduser().is_symlink():
+                raise DomainError(
+                    "journal_entry_link_refused",
+                    "A journal entry kept on a machine is read only as a file inside its folder, never through a link.",
+                    status=403,
+                    details={"repository_journal_ref": str(named)},
+                )
         reference, path = self.repositories.resolve(
             repository_journal_ref, require_directory=False
         )
@@ -1038,7 +1157,7 @@ class JournalWorkspace:
                 # W448: the walk resolved every directory inside the home, so a
                 # plain file there cannot escape; only a symlink is resolved.
                 metadata = path.lstat()
-                if stat.S_ISLNK(metadata.st_mode):
+                if stat.S_ISLNK(metadata.st_mode) and not isinstance(home_ref, MachinePlaceRef):
                     self._check_document_path(home, path)
                     metadata = path.stat()
                 files.append((path.relative_to(home).as_posix(), metadata.st_size,
@@ -1057,7 +1176,7 @@ class JournalWorkspace:
                 # A changed LOCAL mapping must not reuse the previous index.
                 "source_identity": hashlib.sha256(str(home).encode("utf-8")).hexdigest(),
                 "clone": clone_state(home_ref.repository, clone)
-                if self.repositories.workspace is not None else {},
+                if self.repositories.workspace is not None and home_ref.repository else {},
             }
         return sources
 
@@ -1082,8 +1201,11 @@ class JournalWorkspace:
             journal, followlinks=False, onerror=failed_walk
         ):
             self._check_cancelled()
-            for name in directories:
-                self._check_document_path(home, Path(current) / name)
+            if not isinstance(home_ref, MachinePlaceRef):
+                for name in directories:
+                    self._check_document_path(home, Path(current) / name)
+            # W1165: on a machine, os.walk does not descend a linked folder (followlinks=False); a linked file is
+            # listed and refused as a link where it is read (_document_from_path)
             paths.extend(Path(current) / name for name in files if name.endswith(".md"))
         return sorted(paths)
 
@@ -1210,10 +1332,24 @@ class JournalWorkspace:
         path: Path,
         allow_legacy: bool = False,
     ) -> JournalDocument | JournalIndexExclusion:
-        self._check_document_path(home, path)
-        text = path.read_text(encoding="utf-8")
+        machine = isinstance(home_ref, MachinePlaceRef)
         relative = PurePosixPath(path.relative_to(home).as_posix())
         repository_journal_ref = self._portable_child(home_ref, relative)
+        if machine:
+            # W1165: a journal kept on a machine has no git to catch a stray path. Its entries are read only as
+            # regular files inside the folder, never through a link.
+            if path.is_symlink() or not _inside(path, home):
+                return JournalIndexExclusion(
+                    code="journal_entry_link_refused",
+                    message="A journal entry kept on a machine is read only as a file inside its folder, never through a link.",
+                    details={"repository_journal_ref": repository_journal_ref},
+                )
+            text = _read_no_follow(path)
+        else:
+            self._check_document_path(home, path)
+            text = path.read_text(encoding="utf-8")
+        # W1165: a plain folder on a machine has no upstream; its entries are admitted as written, and say so
+        admitted_as = ADMITTED_WRITTEN if machine and not self._machine_git_tree(home) else ""
         issues: list[dict[str, Any]] = []
         # Evaluate the Git identity index first, whatever the current text says: it
         # loads _running_refs, which ties undetected renames by entry_ref
@@ -1227,7 +1363,7 @@ class JournalWorkspace:
                 message="This journal entry's history is cut by a shallow clone; fetch the full history.",
                 details={"repository_journal_ref": repository_journal_ref, "fix": "git fetch --unshallow"},
             )
-        if published_running or _running_candidate(relative, text):
+        if (published_running or _running_candidate(relative, text)) and not admitted_as:
             # W1031 R2: every reader (explicit index, refresh, catalog search, browse)
             # comes through here, so a running entry's append-only history is enforced
             # once, against the last accepted generation in Git, not only by the
@@ -1374,7 +1510,20 @@ class JournalWorkspace:
             body=body,
             index_issues=tuple(issues),
             supersedes_ref=str(metadata.get("supersedes_ref") or metadata.get("supersedes") or "").strip(),
+            admitted=admitted_as,
         )
+
+    def _machine_git_tree(self, home: Path) -> bool:
+        """Whether a machine home is a git working tree; once per home per pass (W1165)."""
+
+        memo = getattr(self, "_machine_tree_memo", None)
+        if memo is None:
+            memo = {}
+            self._machine_tree_memo = memo
+        key = str(home)
+        if key not in memo:
+            memo[key] = _git_tree(home)
+        return memo[key]
 
     def _published_running_path(self, home: Path, path: Path) -> bool | str:
         """Sticky running status from Git (pb-knowledge, slice 3a finding 2).
@@ -2011,10 +2160,12 @@ class JournalWorkspace:
 
 
 __all__ = [
+    "ADMITTED_WRITTEN",
     "JOURNAL_INDEX_STATUS_SCHEMA",
     "JOURNAL_INDEX_REQUIRED_FRONTMATTER",
     "JOURNAL_RETRIEVAL_FRONTMATTER",
     "JournalWorkspace",
+    "MachineHere",
     "RepositoryMap",
     "WORKSPACE_SCHEMA",
     "parse_source_repositories",

@@ -59,6 +59,7 @@ from .host_config import (
 from .diagnostics import host_relay_diagnostics
 from .journals import (
     JournalWorkspace,
+    MachineHere,
     RepositoryMap,
     parse_source_repositories,
     worker_journal_root,
@@ -8560,7 +8561,8 @@ def _journals_in(
         )
     return JournalWorkspace(
         worker_journal_root(config.journal_workspace_root, worker_name),
-        RepositoryMap.for_workspace(workspace),
+        RepositoryMap.for_workspace(workspace, machine=MachineHere(
+            host_id=config.host_id, allowed_roots=tuple(config.allowed_roots), label=config.host_label)),
     )
 
 
