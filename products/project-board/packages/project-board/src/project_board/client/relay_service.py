@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import getpass
 import hashlib
+import logging
 import os
 import plistlib
 import platform
@@ -70,6 +72,8 @@ LAUNCHD_BOOTSTRAP_RETRY_SECONDS = 0.5
 RELAY_FILE_DESCRIPTOR_LIMIT = 1024
 
 
+_log = logging.getLogger("project_board.relay_service")
+
 def _service_suffix(config_path: Path) -> str:
     return hashlib.sha256(str(config_path).encode("utf-8")).hexdigest()[:12]
 
@@ -100,29 +104,72 @@ def _systemd_value(value: str) -> str:
     return value.replace("%", "%%")
 
 
+# W1174 (a walk on 6 Dec 2026): pb connect stopped on a Linux machine with no systemd user instance with a sentence
+# that said nothing to do. These say what the person does, per case.
+NO_SYSTEMD = (
+    "This machine has no systemd, which Project Board needs to keep running here after you close the terminal. "
+    "On WSL, turn it on: add [boot] systemd=true to /etc/wsl.conf, run wsl --shutdown, open WSL again and paste "
+    "the line again. In a container, Project Board can't run as a service yet: use a machine or VM with systemd."
+)
+NO_USER_MANAGER = (
+    "Your user's service manager isn't running on this machine, so Project Board can't keep running here after you "
+    "log out. Run: sudo loginctl enable-linger {user}, log out and in again, then paste the line again. If you can't "
+    "use sudo here, ask the machine's administrator to run it."
+)
+# What systemctl --user prints when the person's own manager is unreachable, and when the machine runs without systemd.
+_USER_BUS_MISSING = ("failed to connect to bus", "no medium found", "dbus_session_bus_address", "xdg_runtime_dir")
+_NOT_BOOTED_WITH_SYSTEMD = ("not been booted with systemd", "systemd as init system")
+
+
+def _user_name() -> str:
+    try:
+        return getpass.getuser() or "$USER"
+    except Exception:
+        return "$USER"
+
+
+def _systemd_unavailable(command: Sequence[str], stderr: str | None) -> DomainError | None:
+    """The person's sentence when systemctl --user cannot reach a manager; None for any other failure."""
+
+    if not command or Path(command[0]).name != "systemctl" or "--user" not in command:
+        return None
+    text = str(stderr or "").lower()
+    if any(mark in text for mark in _NOT_BOOTED_WITH_SYSTEMD):
+        code, message = "work_relay_service_manager_missing", NO_SYSTEMD
+    elif any(mark in text for mark in _USER_BUS_MISSING):
+        code, message = "work_relay_service_user_manager_not_running", NO_USER_MANAGER.format(user=_user_name())
+    else:
+        return None
+    _log.warning("relay service code=%s step=relay_service command=%s", code, Path(command[0]).name)
+    return DomainError(code, message, details={"command": list(command), "stderr": str(stderr or "").strip()})
+
+
 def _run(
     command: Sequence[str], *, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(
+        result = subprocess.run(
             list(command),
             check=check,
             capture_output=True,
             text=True,
         )
     except FileNotFoundError as exc:
+        name = Path(str(command[0])).name
+        _log.warning("relay service code=work_relay_service_manager_missing step=relay_service command=%s", name)
         raise DomainError(
             "work_relay_service_manager_missing",
-            "This host does not provide the required user service manager.",
+            NO_SYSTEMD if name == "systemctl" else "This host does not provide the required user service manager.",
             details={"command": str(command[0])},
         ) from exc
     except subprocess.CalledProcessError as exc:
-        raise _service_command_error(
+        raise _systemd_unavailable(command, exc.stderr) or _service_command_error(
             command,
             returncode=exc.returncode,
             stdout=exc.stdout,
             stderr=exc.stderr,
         ) from exc
+    return result
 
 
 def _service_command_error(
