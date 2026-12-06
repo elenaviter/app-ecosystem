@@ -28,7 +28,9 @@ from .project_area import git_package_root
 RESULTS_ROLE = "experiment-results"
 
 
-def _settings(workspace: str, knowledge: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+def project_settings(workspace: str, knowledge: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The PM Center package's settings in this worker's checkout: ``("present", settings)`` or a named state."""
+
     located = git_package_root(workspace, knowledge)
     if located is None:
         return "unset" if not str(knowledge.get("location") or "").strip() else "not_git", {}
@@ -46,7 +48,14 @@ def _settings(workspace: str, knowledge: Mapping[str, Any]) -> tuple[str, dict[s
         return "no_settings", {}
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return "settings_unreadable", {}
-    experiments = value.get("experiments") if isinstance(value, Mapping) else None
+    return ("present", dict(value)) if isinstance(value, Mapping) else ("settings_unreadable", {})
+
+
+def _settings(workspace: str, knowledge: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    state, value = project_settings(workspace, knowledge)
+    if state != "present":
+        return state, {}
+    experiments = value.get("experiments")
     return ("present", dict(experiments)) if isinstance(experiments, Mapping) else ("no_experiments", {})
 
 
@@ -173,4 +182,4 @@ def experiments_check(workspace: str, *, knowledge: Mapping[str, Any], files: Se
     return {"experiments_state": "refused" if refusals else "ok", "experiments_refusals": refusals}
 
 
-__all__ = ["RESULTS_ROLE", "core_view_sources", "experiments_check"]
+__all__ = ["RESULTS_ROLE", "core_view_sources", "experiments_check", "project_settings"]
