@@ -20,6 +20,10 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from project_board.contract.worker_operation_contract import (
+    MACHINE_ONLY_HINT,
+    MACHINE_ONLY_OPERATIONS,
+    PERSON_ONLY_HINT,
+    PERSON_ONLY_OPERATIONS,
     required_grants_for_operation,
 )
 
@@ -83,6 +87,16 @@ def actionable_card_refusal(
     operation = str(detail_map.get("operation") or "").strip()
     if not operation:
         return {}
+    if operation in PERSON_ONLY_OPERATIONS | MACHINE_ONLY_OPERATIONS:
+        # W1174 (the UX lead): no role ever gives an agent these, so the fix names who can do it, never Fit to role.
+        person = operation in PERSON_ONLY_OPERATIONS
+        return {
+            "operation": operation,
+            "permission_group": sorted(required_grants_for_operation(operation)),
+            "held_via": [],
+            "why": "no agent's Card ever holds this operation",
+            "fix": PERSON_ONLY_HINT if person else MACHINE_ONLY_HINT,
+        }
     group = _strings(detail_map.get("required_grants")) or sorted(
         required_grants_for_operation(operation)
     )
