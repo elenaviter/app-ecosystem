@@ -175,6 +175,31 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "description": "W1177: the machine Card of the request's own machine reports, once, how an open request ended: running, stopped, or refused with its code.",
         "grants": ("work:relay",),
     },
+    # W1183: a board-started agent's terminal in the board (contract/agent_terminal.py holds the shared limits). The
+    # person who owns the machine and is the agent's grantor opens, renews, types, pastes, drops a file and closes; the
+    # board pushes each to the opened agent's own live channel, numbered per terminal, and never sends a tmux target.
+    # The opened agent Card returns the screen (machine.agent.terminal.screen, a project-scoped call), which the board
+    # publishes to the opener's page session only. Nothing typed, pasted, dropped or shown is stored or logged.
+    "machine.agent.terminal.open": {
+        "description": "W1183: the machine's owner who is the agent's grantor opens a board-started agent's terminal, or renews an open one by its id; every renewal re-checks who may open it.",
+        "grants": ("work:coordinate",),
+    },
+    "machine.agent.terminal.close": {
+        "description": "W1183: the opener closes the terminal; the agent keeps running.",
+        "grants": ("work:coordinate",),
+    },
+    "machine.agent.terminal.keys": {
+        "description": "W1183: the opener types into the terminal: literal text or one key from the fixed list, or a multi-line paste in parts; refused while the terminal is paused.",
+        "grants": ("work:coordinate",),
+    },
+    "machine.agent.terminal.file": {
+        "description": "W1183: the opener pastes or drops a file, in parts; the relay saves it in the agent's workspace under a name it chooses and types its path; never stored on the platform.",
+        "grants": ("work:coordinate",),
+    },
+    "machine.agent.terminal.screen": {
+        "description": "W1183: the opened agent's own Card returns the terminal's screen, or that it is paused, ended or refused; accepted only from the Card chosen at open, published only to the opener's page.",
+        "grants": ("work:relay",),
+    },
     "project.resource.attach": {
         "description": "W1174: attach a resource to this project; the kind is machine (the owner, who is a live member) or agent (project.link_worker's own rules).",
         "grants": ("work:coordinate",),
@@ -966,6 +991,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "journal.view.request",
         "project.core.view.request",
         "project.core.view.publish",
+        "machine.agent.terminal.screen",
         "project.core.view.fail",
         "project.core.serving.register",
         "attachment.request_upload",
@@ -981,6 +1007,10 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "machine.remove",
         "machine.agent.request",
         "machine.agent.report",
+        "machine.agent.terminal.open",
+        "machine.agent.terminal.close",
+        "machine.agent.terminal.keys",
+        "machine.agent.terminal.file",
     ),
     "work.worker": (
         "worker.publish",
@@ -1079,7 +1109,8 @@ def authorization_operations(operation: str, payload: Mapping[str, Any]) -> tupl
 PERSON_ONLY_OPERATIONS = frozenset({
     "machine.join.create", "machine.join.get", "machine.attach.confirm", "machine.list", "machine.remove",
     "project.resources.list", "project.resource.attach", "project.resource.detach",
-    "machine.agent.request",
+    "machine.agent.request", "machine.agent.terminal.open", "machine.agent.terminal.close",
+    "machine.agent.terminal.keys", "machine.agent.terminal.file",
 })
 MACHINE_ONLY_OPERATIONS = frozenset({"machine.register", "machine.attachments.list", "machine.attach.request",
                                      "machine.agent.report"})
