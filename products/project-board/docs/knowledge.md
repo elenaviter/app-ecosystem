@@ -238,6 +238,21 @@ The resident does these things:
   card location (`step=location`, `outcome=kept` with both commits); a
   read never waits for a viewer to start. A changed card location is
   never answered from the old one.
+  A project can keep places on its serving machine: its knowledge (a
+  `host:` location) and PM Center's guide (its built-in origin, `builtins`
+  with this machine's id and a folder). The resident gives the viewer this
+  machine's own description (its id, home and approved folders) when the
+  installed PM Center supports it, and warms again when the guide's index
+  changes with no new commit. Before each warm the resident's background
+  pass, never a read, brings each such place's index current with PM
+  Center's knowledge program. A plain folder is checked, and reindexed only
+  when its index is stale. A git working tree is only checked: its index
+  comes with its commits. Each outcome is logged as `step=index` with the
+  place's kind and folder type, never its path (`outcome=current`,
+  `updated`, or `refused` with its code, for example `stale_in_git`). A
+  guide outside the approved folders is not indexed. When the installed
+  program can't index a guide (`code=builtins_origin_unsupported`) the
+  step is skipped with that code, and the warm goes on either way.
   Each clone also gets a repository-local commit identity after its
   fetch: the name `<machine label> resident` and the commit email the
   resident Card's GitHub key carries, set in the clone's own config, never
