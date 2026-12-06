@@ -509,8 +509,9 @@ def test_the_codex_account_is_a_listed_folder_under_its_root_never_a_built_path(
     assert machine_agents.login_names("codex", root / "ana@example.com", "ana@example.com") is False   # no login yet
 
 
+@pytest.mark.parametrize("board", ["", "dev-x"])
 @pytest.mark.parametrize("runtime", ["claude-code", "codex"])
-def test_resume_from_the_board_runs_exactly_the_line_the_resume_dialog_shows(tmp_path, runtime):
+def test_resume_from_the_board_runs_exactly_the_line_the_resume_dialog_shows(tmp_path, monkeypatch, runtime, board):
     # W1177, the operator (relayed by the coordinator): "same with resume. we already have resume." The Resume
     # dialog's "In tmux" line is build_session_resume_command's command; board Resume must run that very line: the
     # same tmux session, folder and words. The one difference is the program, found here by its path.
@@ -519,10 +520,13 @@ def test_resume_from_the_board_runs_exactly_the_line_the_resume_dialog_shows(tmp
     profile = ({"config_dir": str(tmp_path / "acct"), "executable": str(tmp_path / "bin" / "claude")}
                if runtime == "claude-code" else None)
     host, channel, program = _host(tmp_path, runtime=runtime, profile=profile)
+    # A machine with a named KDCube profile (W913): the dialog's line starts env PB_PROFILE=<name>, and so does Resume.
+    monkeypatch.setattr(host_config, "profile_name_of", lambda path, *, target_id: board)
     shown = resume_command.build_session_resume_command(
         runtime_kind=channel.runtime_kind, runtime_session_id=channel.runtime_session_id,
         working_directory=channel.working_directory, launch=channel.runtime_launch,
-        profile=resume_profile(channel.claude_profile), kdcube_profile=getattr(host, "kdcube_profile", ""))
+        profile=resume_profile(channel.claude_profile), kdcube_profile=board)
+    assert (f"PB_PROFILE={board}" in shown["command"]) == bool(board)
     first = shlex.split(shown["command"].splitlines()[0])
     assert first[:5] == ["tmux", "new-session", "-d", "-s", "codex-one"]
     inner = first[5]
@@ -535,3 +539,27 @@ def test_resume_from_the_board_runs_exactly_the_line_the_resume_dialog_shows(tmp
     assert session["name"] == "codex-one" and session["cwd"] == cwd
     index, _ = machine_agents.program_of(words)
     assert session["argv"] == [*words[:index], str(program), *words[index + 1:]]
+
+
+def test_run_on_a_machine_with_a_named_profile_starts_the_line_the_dialog_gives_for_it(tmp_path, monkeypatch):
+    # claude-e-main's review of #1245: Set up on a machine's Codex line is env PB_PROFILE=<name> codex -C ... on a
+    # machine with a named KDCube profile (W913), so the new agent and every pb it runs reach this board.
+    host, _channel, program = _host(tmp_path)
+    monkeypatch.setattr(host_config, "profile_name_of", lambda path, *, target_id: "dev-x")
+    tmux = FakeTmux()
+    report = _runner(host, tmux, program).handle(
+        {"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
+    assert report["state"] == "running"
+    [session] = tmux.sessions.values()
+    assert session["argv"] == ["env", "PB_PROFILE=dev-x", str(program), "-C", session["cwd"],
+                               *resume_command.DOCUMENTED_FLAGS["codex"], machine_agents.RUN_PROMPT]
+
+
+def test_the_board_profile_goes_before_the_program_once():
+    add = machine_agents.with_board_profile
+    assert add(["codex", "--search"], "dev-x") == ["env", "PB_PROFILE=dev-x", "codex", "--search"]
+    assert add(["env", "CLAUDE_CONFIG_DIR=/a", "claude"], "dev-x") == [
+        "env", "PB_PROFILE=dev-x", "CLAUDE_CONFIG_DIR=/a", "claude"]
+    hand = ["env", "PB_PROFILE=main", "codex"]   # a line set by hand that already names one keeps it
+    assert add(hand, "dev-x") == hand
+    assert add(["codex"], "") == ["codex"]

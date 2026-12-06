@@ -138,6 +138,20 @@ def program_of(argv: Sequence[str]) -> tuple[int, str]:
     return (index, os.path.basename(argv[index])) if index < len(argv) else (index, "")
 
 
+def with_board_profile(argv: Sequence[str], profile: str) -> list[str]:
+    """W913, W1177: the line with ``env PB_PROFILE=<profile>`` before its program, as Set up on a machine and the
+    Resume dialog give it on a machine with a named KDCube profile, so the agent and every pb it runs reach the
+    same board. A line that already sets PB_PROFILE, or no profile, is left as it is."""
+
+    words = list(argv)
+    index, _ = program_of(words)
+    if not profile or any(word.startswith("PB_PROFILE=") for word in words[:index]):
+        return words
+    if words[:1] == ["env"]:
+        return ["env", f"PB_PROFILE={profile}", *words[1:]]
+    return ["env", f"PB_PROFILE={profile}", *words]
+
+
 class Tmux:
     """The tmux calls the runner makes; each argv is fixed here, never taken from the board."""
 
@@ -365,6 +379,14 @@ class AgentRunner:
             return {name: folder}
         return {}
 
+    def _board_profile(self) -> str:
+        """The KDCube profile name that selects this machine's config, or empty (W913), as the dialogs read it."""
+
+        from .host_config import profile_name_of
+
+        path, target = getattr(self.host, "path", None), str(getattr(self.host, "target_id", "") or "")
+        return profile_name_of(path, target_id=target) if path and target else ""
+
     # --- resume -----------------------------------------------------------------------------------------------------
     def resume(self, request: AgentRequest) -> dict[str, Any]:
         from .claude_profile import resume_profile
@@ -378,7 +400,7 @@ class AgentRunner:
         built = build_session_resume_command(
             runtime_kind=channel.runtime_kind, runtime_session_id=channel.runtime_session_id,
             working_directory=channel.working_directory, launch=launch,
-            profile=resume_profile(channel.claude_profile), kdcube_profile=getattr(self.host, "kdcube_profile", ""))
+            profile=resume_profile(channel.claude_profile), kdcube_profile=self._board_profile())
         cwd = str(launch.get("cwd") or channel.working_directory or "")
         if not self._inside_root(cwd):
             raise _refuse("work_agent_run_root_refused", "The agent's folder isn't inside a folder this machine allows.")
@@ -510,6 +532,7 @@ class AgentRunner:
             handle.write(f"{self.host.endpoint} {join_id}\n")
         if not hand_set and kind == "codex":   # as Set up on a machine gives it: codex -C <its folder> ...
             argv[index + 1:index + 1] = ["-C", str(folder)]
+        argv = with_board_profile(argv, self._board_profile())
         return self._start(request, f"run:{folder.name}", kind, folder.name, str(folder), [*argv, RUN_PROMPT],
                            folder=str(folder), env=env, account=account)
 
