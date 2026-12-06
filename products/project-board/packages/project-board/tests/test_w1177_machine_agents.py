@@ -8,6 +8,7 @@ start line (1); stop only a session this relay started, by its recorded id, afte
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -506,3 +507,31 @@ def test_the_codex_account_is_a_listed_folder_under_its_root_never_a_built_path(
     assert machine_agents.known_account_folder("codex", "link@example.com", home=home) is None
     assert machine_agents.known_account_folder("codex", "bob@example.com", home=home) is None
     assert machine_agents.login_names("codex", root / "ana@example.com", "ana@example.com") is False   # no login yet
+
+
+@pytest.mark.parametrize("runtime", ["claude-code", "codex"])
+def test_resume_from_the_board_runs_exactly_the_line_the_resume_dialog_shows(tmp_path, runtime):
+    # W1177, the operator (relayed by the coordinator): "same with resume. we already have resume." The Resume
+    # dialog's "In tmux" line is build_session_resume_command's command; board Resume must run that very line: the
+    # same tmux session, folder and words. The one difference is the program, found here by its path.
+    from project_board.client.claude_profile import resume_profile
+
+    profile = ({"config_dir": str(tmp_path / "acct"), "executable": str(tmp_path / "bin" / "claude")}
+               if runtime == "claude-code" else None)
+    host, channel, program = _host(tmp_path, runtime=runtime, profile=profile)
+    shown = resume_command.build_session_resume_command(
+        runtime_kind=channel.runtime_kind, runtime_session_id=channel.runtime_session_id,
+        working_directory=channel.working_directory, launch=channel.runtime_launch,
+        profile=resume_profile(channel.claude_profile), kdcube_profile=getattr(host, "kdcube_profile", ""))
+    first = shlex.split(shown["command"].splitlines()[0])
+    assert first[:5] == ["tmux", "new-session", "-d", "-s", "codex-one"]
+    inner = first[5]
+    cwd = channel.runtime_launch["cwd"]
+    words = shlex.split(inner.split(" && ", 1)[1]) if inner.startswith("cd ") else shlex.split(inner)
+    tmux = FakeTmux()
+    assert _runner(host, tmux, program).handle(
+        {"request_id": "r1", "action": "resume", "worker_name": channel.worker_name})["state"] == "running"
+    [session] = tmux.sessions.values()
+    assert session["name"] == "codex-one" and session["cwd"] == cwd
+    index, _ = machine_agents.program_of(words)
+    assert session["argv"] == [*words[:index], str(program), *words[index + 1:]]
