@@ -241,7 +241,7 @@ def known_account_folder(kind: str, email: str, *, home: str | Path | None = Non
 
         return _direct_child(profile_root(home), email)
     try:
-        from . import codex_profile  # type: ignore[attr-defined]  # W1177: claude-test's per-account Codex homes
+        from . import codex_profile   # W1177: the per-account Codex homes (app-ecosystem #1239)
     except ImportError:
         return None
     try:
@@ -266,7 +266,7 @@ def login_names(kind: str, folder: Path, email: str) -> bool:
             from .claude_profile import read_profile_account
 
             return str(read_profile_account(folder).get("email") or "").strip().lower() == email
-        from . import codex_profile  # type: ignore[attr-defined]
+        from . import codex_profile
 
         return bool(codex_profile.signed_in(folder, email=email))
     except (DomainError, ImportError, OSError, ValueError):

@@ -472,3 +472,19 @@ def test_a_mismatch_report_names_no_other_account_and_no_token(tmp_path, monkeyp
     assert report == {"request_id": "r1", "state": "refused", "code": "work_agent_account_not_signed_in"}
     text = caplog.text + repr(report)
     assert "bob@example.com" not in text and "token-abc" not in text and ACCOUNT.lower() not in text
+
+
+def test_the_codex_account_is_a_listed_folder_under_its_root_never_a_built_path(tmp_path):
+    from project_board.client.codex_profile import profile_root
+
+    home = tmp_path / "home"
+    root = profile_root(home)
+    (root / "ana@example.com").mkdir(parents=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (root / "link@example.com").symlink_to(outside)
+    assert machine_agents.known_account_folder("codex", "ana@example.com", home=home) == \
+        Path(os.path.realpath(root / "ana@example.com"))
+    assert machine_agents.known_account_folder("codex", "link@example.com", home=home) is None
+    assert machine_agents.known_account_folder("codex", "bob@example.com", home=home) is None
+    assert machine_agents.login_names("codex", root / "ana@example.com", "ana@example.com") is False   # no login yet
