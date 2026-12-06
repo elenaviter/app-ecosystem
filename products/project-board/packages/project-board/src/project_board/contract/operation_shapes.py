@@ -820,7 +820,9 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                         "from the card's keeper host.",
                                          'object_ref': 'work:project:<project_id>',
                                          'payload': {   'host_id': "the card's keeper host id",
-                                                        'renew_token': 'optional: the previous answer\'s token, to renew'}},
+                                                        'renew_token': 'optional: the previous answer\'s token, to renew',
+                                                        'places': 'optional: the places this machine refused, '
+                                                                  '[{place, code, fingerprint}]; codes only'}},
     'journal.view.close': {   'description': 'Erase an expiring journal snapshot after the '
                                              'requesting user closes it.',
                               'object_ref': 'work:journal_view:<created-at>:<view-id>:<semantic-name>',
