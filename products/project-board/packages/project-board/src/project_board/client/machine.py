@@ -297,9 +297,90 @@ async def attach_request(config_path: str | Path, project_ref: str, *,
         raise DomainError("work_machine_project_invalid", "Name the project as work:project:<id>.", status=400)
     answer = await call(config_path, ATTACH_ACTION, {"project_ref": project}, coordinate=coordinate)
     config = HostRelayConfig.load(Path(config_path).expanduser().resolve())
-    path = str(answer.get("confirm_path") or "")
-    link = (board_address(config.endpoint) + (path if path.startswith("/") else "/" + path)) if path else ""
-    return {**answer, "confirm_link": link}
+    return {**answer, "confirm_link": confirm_link(answer, config.endpoint)}
+
+
+def confirm_link(answer: Mapping[str, Any], endpoint: str) -> str:
+    """The link the owner opens: the board's own absolute ``confirm_url`` when it sends one, else its board-relative
+    ``confirm_path`` (a path or a query such as ``?machine_request=<token>``) joined to the board's origin. Only an
+    https link (or plain http to this machine itself) is printed."""
+
+    url = str(answer.get("confirm_url") or "").strip()
+    if not url:
+        path = str(answer.get("confirm_path") or "").strip()
+        if not path:
+            return ""
+        base = board_address(endpoint)
+        url = base + (path if path.startswith(("/", "?")) else "/" + path)
+        if path.startswith("?"):
+            url = base + "/" + path
+    parts = urlsplit(url)
+    local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+    if parts.scheme != "https" and not (parts.scheme == "http" and local):
+        _log("refused", "work_machine_confirm_link_invalid", step=ATTACH_ACTION)
+        return ""
+    return url
+
+
+# --- presence: the relay reads its attachments at least once a minute -----------------------------------------------
+
+PRESENCE_SECONDS = 50.0   # the board shows a machine On while it has read its attachments within 180 s
+
+
+class Presence:
+    """Keeps this machine On in the board's Resources pool: the relay reads ``machine.attachments.list`` with the
+    machine Card about once a minute, off the relay's cycle (a slow board never holds the cycle). A machine with no
+    machine Card does nothing. The last answer is kept for the relay; every outcome is logged with its code, and a
+    repeated failure is logged once until it recovers."""
+
+    def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
+        import time
+
+        self._clock = clock or time.monotonic
+        self._last = float("-inf")
+        self._task: Any = None
+        self._failing = ""
+        self.projects: list[str] = []
+
+    def tick(self, host: Any, config_path: str | Path, call: Callable[..., Awaitable[Any]]) -> Any:
+        """Start one read when it is due and none is running; returns the started task, or None."""
+
+        import asyncio
+
+        if self._task is not None and not self._task.done():
+            return None
+        if self._clock() - self._last < PRESENCE_SECONDS:
+            return None
+        try:
+            record = read_record(config_path)
+        except DomainError:
+            return None
+        profile = str(record.get("profile") or "")
+        if not profile:
+            return None
+        self._last = self._clock()
+        self._task = asyncio.get_running_loop().create_task(self._read(host, profile, call))
+        return self._task
+
+    async def _read(self, host: Any, profile: str, call: Callable[..., Awaitable[Any]]) -> None:
+        try:
+            answer = _answer(await call(host, SimpleNamespace(profile=profile), ATTACHMENTS_ACTION, MACHINE_OBJECT, {}),
+                             ATTACHMENTS_ACTION)
+        except Exception as exc:  # noqa: BLE001 - every outcome is logged; the next tick tries again
+            code = str(getattr(exc, "code", "") or type(exc).__name__)
+            if code != self._failing:
+                _log("failed", code, step="presence")
+            self._failing = code
+            return
+        self.projects = [str(p.get("project_ref") or "") for p in (answer.get("projects") or [])
+                         if isinstance(p, Mapping) and p.get("project_ref")]
+        if self._failing:
+            _log("recovered", "", step="presence", was=self._failing)
+        self._failing = ""
+
+    async def aclose(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
 
 
 # --- the terminal commands ----------------------------------------------------------------------------------------
@@ -363,7 +444,7 @@ def machines_command(config: str = "", *, attach: str = "", out: Any = None,
 
 
 __all__ = [
-    "ATTACHMENTS_ACTION", "ATTACH_ACTION", "MACHINE_OBJECT", "MACHINE_SCOPE", "REGISTER_ACTION", "attach_request",
+    "ATTACHMENTS_ACTION", "ATTACH_ACTION", "MACHINE_OBJECT", "confirm_link", "MACHINE_SCOPE", "REGISTER_ACTION", "attach_request",
     "attachments", "authorize_machine_profile", "board_address", "call", "config_for", "machine_client_metadata",
-    "machine_profile_name", "machines_command", "machines_text", "read_record", "register", "write_record",
+    "machine_profile_name", "machines_command", "machines_text", "Presence", "read_record", "register", "write_record",
 ]

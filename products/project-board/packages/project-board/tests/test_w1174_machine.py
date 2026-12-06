@@ -258,3 +258,70 @@ def test_the_cli_has_the_machine_commands():
     assert (args.command, args.machine_command, args.attach) == ("machine", "projects", "work:project:a")
     assert parser.parse_args(["machines"]).command == "machines"
     assert parser.parse_args(["connect", ENDPOINT]).join_id == ""
+
+
+def test_the_confirm_link_prefers_the_boards_own_url_and_joins_a_query_to_the_origin():
+    assert machine.confirm_link({"confirm_path": "?machine_request=tok"}, ENDPOINT) == \
+        "https://board.example.test/?machine_request=tok"
+    assert machine.confirm_link({"confirm_url": "https://board.example.test/b/?machine_request=tok",
+                                 "confirm_path": "?machine_request=tok"}, ENDPOINT) == \
+        "https://board.example.test/b/?machine_request=tok"
+    assert machine.confirm_link({"confirm_url": "http://evil.example.test/x"}, ENDPOINT) == ""
+    assert machine.confirm_link({}, ENDPOINT) == ""
+
+
+# --- presence ------------------------------------------------------------------------------------------------------
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_presence_reads_the_attachments_about_once_a_minute_and_only_with_a_machine_card(host, caplog):
+    clock, calls = Clock(), []
+
+    async def call(config, channel, action, object_ref, payload):
+        calls.append((channel.profile, action, object_ref))
+        return {"result": {"host_id": "mint-box", "projects": [{"project_ref": "work:project:a"}]}}
+
+    presence = machine.Presence(clock=clock)
+
+    async def ticks():
+        assert presence.tick(None, host, call) is None, "no machine Card yet: nothing is read"
+        machine.write_record(host, profile="problem-board-machine-x", host_id="mint-box")
+        task = presence.tick(None, host, call)
+        await task
+        assert presence.tick(None, host, call) is None, "not due again yet"
+        clock.now += machine.PRESENCE_SECONDS
+        await presence.tick(None, host, call)
+
+    run(ticks())
+    assert calls == [("problem-board-machine-x", "machine.attachments.list", "work:machine:self")] * 2
+    assert presence.projects == ["work:project:a"]
+
+
+def test_a_failing_presence_read_is_logged_once_and_its_recovery_too(host, caplog):
+    machine.write_record(host, profile="problem-board-machine-x", host_id="mint-box")
+    clock, answers = Clock(), [DomainError("work_machine_not_registered", "no"), DomainError("work_machine_not_registered", "no"),
+                               {"result": {"projects": []}}]
+
+    async def call(*_args):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    presence = machine.Presence(clock=clock)
+    caplog.set_level(logging.INFO)
+
+    async def ticks():
+        for _ in range(3):
+            await presence.tick(None, host, call)
+            clock.now += machine.PRESENCE_SECONDS
+
+    run(ticks())
+    assert caplog.text.count("code=work_machine_not_registered step=presence") == 1
+    assert "outcome=recovered" in caplog.text

@@ -42,7 +42,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
-from . import card_link, host_settings, relay_core_view, relay_resident, relay_transcriber
+from . import card_link, host_settings, machine as machine_card, relay_core_view, relay_resident, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .console_messages import ConsoleMessageCounts
 from .worktree_files import (
@@ -7175,6 +7175,8 @@ class ProblemBoardRelaySupervisor:
         self._transcriber_connections: dict[str, tuple[int, int]] = {}
         # W1082 v3: the machine's residents (one per served project), each on its own resident Card, independent of
         # every worker channel and turn (relay_resident).
+        # W1174: the machine's own Card keeps it On in the board's Resources pool (machine.attachments.list).
+        self._machine_presence = machine_card.Presence()
         self._residents = relay_resident.ResidentRunner(connector=self.connector, direct=self._resident_direct_call,
                                                        direct_session=self._resident_direct_session,
                                                        on_card_ended=self._resident_card_ended)
@@ -9182,6 +9184,15 @@ class ProblemBoardRelaySupervisor:
         return await _coordinate_direct(config=host, channel=channel, action=action, object_ref=project_ref,
                                         payload=dict(payload))
 
+    async def _machine_direct_call(self, host: HostRelayConfig, channel: Any, action: str, object_ref: str,
+                                   payload: Mapping[str, Any]) -> Any:
+        """W1174: a machine Card's governed call on the direct HTTPS route (work:machine:self)."""
+
+        from .cli import _coordinate_direct  # lazy: cli imports this module
+
+        return await _coordinate_direct(config=host, channel=channel, action=action, object_ref=object_ref,
+                                        payload=dict(payload))
+
     def _resident_direct_session(self, host: HostRelayConfig, channel: Any) -> Any:
         """A resident's kept governed session on the direct HTTPS route, its own Card (p1, 5 Dec 2026: a session
         per answer cost about a second)."""
@@ -10174,6 +10185,7 @@ class ProblemBoardRelaySupervisor:
         await self.stop_loop_lag_sampler()
         await self._transcriber.close()
         await self._residents.aclose()
+        await self._machine_presence.aclose()
         # W461: turns still running now are counted once as abandoned at
         # shutdown, before their cancellation below, and the final bucket is
         # handed to the writer with one bounded wait.
@@ -11868,6 +11880,7 @@ class ProblemBoardRelaySupervisor:
         self._ensure_loop_lag_sampler()
         self._transcriber.start(self._transcriber_client)
         self._residents.reconcile(host, self.config_path, Path(host.field_root).parent / "core-view" / "residents")
+        self._machine_presence.tick(host, self.config_path, self._machine_direct_call)
         with self._trace.stage(
             "channels.retire_local",
             operation="terminal_listener.reconcile",
