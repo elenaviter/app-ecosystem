@@ -43,6 +43,9 @@ TERMINAL_PART_MAX_BYTES = 12 * 1024
 # still over, state refused with work_agent_terminal_screen_too_large (the page event itself carries far more).
 TERMINAL_SCREEN_MAX_BYTES = 64 * 1024
 TERMINAL_SCREEN_STATES = ("frame", "paused", "ended", "refused")
+# The event the board publishes to the opener's page session, with data {terminal_id, state, text?, cols?, rows?,
+# code?}; text carries the SGR colour sequences capture-pane -e gives (or none, when sent plain).
+TERMINAL_SCREEN_EVENT = "machine.agent.terminal.screen"
 
 # Every refusal, by code. Each is a sentence on the board and a line in the log, never with the text or the screen.
 TERMINAL_REFUSALS = (
@@ -66,6 +69,6 @@ __all__ = [
     "TERMINAL_CLOSE_REASONS", "TERMINAL_FILE_MAX_BYTES", "TERMINAL_FILES_MAX_BYTES_PER_OPEN", "TERMINAL_FILES_PER_OPEN",
     "TERMINAL_KEYS",
     "TERMINAL_KEYS_MAX_BYTES", "TERMINAL_PART_MAX_BYTES", "TERMINAL_PASTE_MAX_BYTES", "TERMINAL_PUSH_ACTIONS",
-    "TERMINAL_PUSH_KIND", "TERMINAL_REFUSALS", "TERMINAL_RENEW_SECONDS", "TERMINAL_SCREEN_MAX_BYTES",
+    "TERMINAL_PUSH_KIND", "TERMINAL_REFUSALS", "TERMINAL_RENEW_SECONDS", "TERMINAL_SCREEN_EVENT", "TERMINAL_SCREEN_MAX_BYTES",
     "TERMINAL_SCREEN_STATES", "TERMINAL_TTL_SECONDS",
 ]
