@@ -1,11 +1,11 @@
 package:
   id: project-board
-  ref: "2026.12.06.1956"
+  ref: "2026.12.06.2101"
   description: |
-    A machine sees the projects it is attached to (W1174): `pb machines`, the relay's list of projects to serve, and `pb connect`'s count now read the board's answer under its envelope. Until now they read it one level too high and always said the machine served no project. `pb connect` says what to do before it promises an approval link (W1174). On a Linux machine with no systemd, or whose user service manager isn't running, it says that Project Board can't keep running there after the terminal closes, and how to turn the manager on (for WSL, `[boot] systemd=true` in /etc/wsl.conf). On a machine with no password store, or a locked one, it says so and how to fix it (install or unlock gnome-keyring or another Secret Service; on a Mac, unlock the login keychain). Connection Hub's approval page and the board show a machine by the name its person gave it (macOS's Computer Name, Linux's PRETTY_HOSTNAME), falling back to the host name (W1174). `pb connect` shows the person only plain sentences, including what to do when the approval link expired or was declined; the codes and details of each step go to an owner-only file, ~/.kdcube/client-runtime/problem-board/logs/connect.log (W1174).
+    `pb machines` names the projects a machine serves, and the approval page and the board show the machine under one name, the one its relay was set up with (W1174). `pb connect` accepts the address you open the board with (or a site under it) and finds the board's endpoint from it; when it can't, it asks for the line from the board's Add a machine (W1174). A machine removed from the board comes back through `pb connect` with a new approval instead of reusing the withdrawn one (W1174). After an upgrade with pip, pb says in a sentence which version the machine runs, which one is installed, and the one command that switches to it (`pb source use-release --expect-version <installed>`), instead of printing JSON (W1174). When the board is restarting or asks to wait, `pb connect` says to run the same line again in a minute; when the board refuses the line, it says to get a new one from Add a machine (W1174). For a project with no repository, the agent's setup says there is nothing to clone and names the project's folder on this machine, and the knowledge kept in that folder is found without a list of hosts (W1179).
 
 components:
   python_package:
     id: project-board
     path: products/project-board/packages/project-board
-    version: "2026.12.06.1956"
+    version: "2026.12.06.2101"
