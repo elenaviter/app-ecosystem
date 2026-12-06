@@ -14,14 +14,21 @@ On the machine this command:
 
 The person sees plain progress lines only: never the join id, a code, a link or an internal address. Every outcome
 is logged with its code and a short hash of the join id (`join.join_fingerprint`), never the id.
+
+`pb connect -` reads the line from standard input instead (W1165): the whole copy line as the board shows it, or just
+its endpoint and join id. The join id then never sits in the process list, which every user of a shared machine can
+read. From a terminal the paste is not shown.
 """
 
 from __future__ import annotations
 
 import asyncio
+import getpass
 import json
 import logging
 import re
+import shlex
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,6 +48,10 @@ _ENDPOINT = re.compile(
 )
 _LOOPBACK = ("localhost", "127.0.0.1", "::1")
 LINE_INCOMPLETE = "This line is not complete. Copy the whole line from the board again."
+# `pb connect -`: the line comes on standard input. A copy line is a few hundred characters; more is not a line.
+STDIN = "-"
+_STDIN_LIMIT = 8192
+_PASTE_PROMPT = "Paste the line from the board (it is not shown): "
 BOARD_UNREACHABLE = "The board did not answer. Check this machine's network and run the line again."
 
 # A refusal whose own sentence does not say what to do next gets this one (reviewer notes on #1123, 5 Dec 2026).
@@ -84,6 +95,35 @@ def read_line(endpoint: str, join_id: str) -> Line:
         _log("refused", "work_connect_endpoint_invalid", "-", step="line")
         raise DomainError("work_connect_endpoint_invalid", LINE_INCOMPLETE, status=400)
     return Line(endpoint=value.rstrip("/"), public_base=match.group("base"), join_id=checked_join_id(join_id))
+
+
+def line_from_text(text: str) -> tuple[str, str]:
+    """The endpoint and join id from a pasted line: the board's copy line, or just its two values.
+
+    The copy line is the board's install, then `<bootstrap>/bin/pb connect '<endpoint>' '<join id>'`: the two words
+    after its last `connect` are the values. Anything else that is not exactly two words is refused, without echoing
+    what was read.
+    """
+
+    try:
+        words = shlex.split(str(text or "")[:_STDIN_LIMIT])
+    except ValueError:   # an unclosed quote: a line cut short
+        words = []
+    if "connect" in words:
+        words = words[len(words) - words[::-1].index("connect"):]
+    if len(words) != 2:
+        _log("refused", "work_connect_line_incomplete", "-", step="stdin")
+        raise DomainError("work_connect_line_incomplete", LINE_INCOMPLETE, status=400)
+    return words[0], words[1]
+
+
+def read_stdin_line(stdin: Any = None) -> str:
+    """The pasted line: from a terminal without echo, otherwise from the pipe, bounded."""
+
+    stream = stdin if stdin is not None else sys.stdin
+    if stdin is None and stream is not None and stream.isatty():
+        return getpass.getpass(_PASTE_PROMPT)
+    return stream.read(_STDIN_LIMIT) if stream is not None else ""
 
 
 def post_json(url: str, body: Mapping[str, Any]) -> Any:
@@ -380,11 +420,12 @@ def local_machine() -> Machine:
                    hostname=hostname, resident_profile=resident_profile)
 
 
-def connect_command(endpoint: str, join_id: str, *, machine: Machine | None = None, out: Any = None,
-                    post: PostJson = post_json) -> int:
-    """`pb connect`: plain progress lines for the person, then one sentence; exit 0 when joined."""
+def connect_command(endpoint: str, join_id: str = "", *, machine: Machine | None = None, out: Any = None,
+                    post: PostJson = post_json, stdin: Any = None) -> int:
+    """`pb connect`: plain progress lines for the person, then one sentence; exit 0 when joined.
 
-    import sys
+    With ``endpoint`` "-" the line is read from standard input (``stdin`` in tests) and ``join_id`` must be empty.
+    """
 
     stream = out or sys.stderr
 
@@ -393,6 +434,14 @@ def connect_command(endpoint: str, join_id: str, *, machine: Machine | None = No
         stream.flush()
 
     try:
+        if str(endpoint or "").strip() == STDIN:
+            if str(join_id or "").strip():
+                _log("refused", "work_connect_line_incomplete", "-", step="stdin")
+                raise DomainError("work_connect_line_incomplete", LINE_INCOMPLETE, status=400)
+            try:
+                endpoint, join_id = line_from_text(read_stdin_line(stdin))
+            except EOFError:
+                endpoint, join_id = line_from_text("")
         line = read_line(endpoint, join_id)
         place = machine or local_machine()
         steps = {"worker": worker_step(place, post=post), "resident": resident_step(place, post=post)}
@@ -406,5 +455,6 @@ def connect_command(endpoint: str, join_id: str, *, machine: Machine | None = No
     return 0
 
 
-__all__ = ["Line", "Machine", "connect", "connect_command", "local_machine", "post_json", "public_call", "read_line",
+__all__ = ["STDIN", "Line", "Machine", "connect", "connect_command", "line_from_text", "local_machine", "post_json",
+           "public_call", "read_line", "read_stdin_line",
            "report_call", "resident_step", "run_pb", "worker_step"]

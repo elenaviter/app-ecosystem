@@ -330,8 +330,11 @@ def build_parser() -> argparse.ArgumentParser:
         "connect",
         help="Join a project from the board's copy line: this agent session, or this machine for PM Center.",
     )
-    connect.add_argument("endpoint", help="The board address in the copy line.")
-    connect.add_argument("join_id", help="The join id in the copy line.")
+    connect.add_argument(
+        "endpoint",
+        help="The board address in the copy line, or - to read the whole line from standard input (not shown).",
+    )
+    connect.add_argument("join_id", nargs="?", default="", help="The join id in the copy line (none with -).")
 
     setup = sub.add_parser(
         "setup", help="Create one machine-scoped Project Board relay and local field."
