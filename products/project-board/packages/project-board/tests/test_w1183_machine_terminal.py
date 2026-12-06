@@ -1,0 +1,544 @@
+"""W1183: the agent's terminal on the relay, with a fake tmux and a fake run record (no tmux, no board)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import logging
+import os
+import stat
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from project_board.client import machine_terminal as mt
+from project_board.contract.errors import DomainError
+
+TID = "term_abcdefgh1234"
+SCREEN_SECRET = "screen-secret-text"
+TYPED_SECRET = "typed-secret-words"
+
+
+def push(action: str, seq: int, **fields):
+    return {"data": {"kind": mt.INPUT_KIND, "refs": {"project_ref": "work:project:p1"},
+                     "payload": {"action": action, "terminal_id": TID, "seq": seq, **fields}}}
+
+
+class FakeTmux(mt.TerminalTmux):
+    def __init__(self):
+        self.command = "claude"
+        self.screen = f"hello {SCREEN_SECRET}"
+        self.alive = True
+        self.name = "claude-one"
+        self.sent: list[tuple[str, str]] = []
+        self.pastes: list[tuple[str, str]] = []
+
+    def has_session(self, target):
+        return self.alive
+
+    def name_of(self, session_id):
+        return self.name if self.alive else ""
+
+    def commands(self, session_id):
+        return [self.command] if self.alive else []
+
+    def pane(self, session_id):
+        return (self.command, 80, 24) if self.alive else None
+
+    def capture(self, session_id, *, colours):
+        return self.screen if self.alive else None
+
+    def send_text(self, session_id, text):
+        self.sent.append(("text", text))
+        return True
+
+    def send_key(self, session_id, key):
+        self.sent.append(("key", key))
+        return True
+
+    def paste(self, session_id, buffer, text):
+        self.pastes.append((buffer, text))
+        return True
+
+
+class FakeRecord:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def read(self):
+        return dict(self.rows)
+
+
+class FakeRunner:
+    def __init__(self, root: Path, folder: Path, row=None):
+        self.root = root
+        self.row = row if row is not None else {"session_id": "$3", "name": "claude-one", "program": "claude",
+                                                "folder": str(folder)}
+        self.record = FakeRecord({"claude-w1183": self.row})
+
+    def _channel(self, worker_name):
+        if worker_name != "claude-w1183":
+            raise DomainError("work_agent_not_recorded_here", "no")
+        return SimpleNamespace(worker_name=worker_name, runtime_kind="claude-code", working_directory="")
+
+    def _known(self, channel):
+        return channel.worker_name, dict(self.row)
+
+    def _inside_root(self, path):
+        return bool(path) and str(path).startswith(str(self.root))
+
+
+class World:
+    def __init__(self, tmp_path: Path, row=None, refuse_screen: str = ""):
+        self.root = tmp_path / "agents"
+        self.folder = self.root / "claude-1"
+        self.folder.mkdir(parents=True)
+        self.tmux = FakeTmux()
+        self.published: list[dict] = []
+        self.refuse_screen = refuse_screen
+        runner = FakeRunner(self.root, self.folder, row)
+
+        async def publish(project_ref, action, payload):
+            assert (project_ref, action) == ("work:project:p1", mt.SCREEN_ACTION)
+            self.published.append(dict(payload))
+            if self.refuse_screen:
+                raise DomainError(self.refuse_screen, "refused")
+
+        self.host = mt.TerminalHost(SimpleNamespace(), lambda name: publish if name == "claude-w1183" else None,
+                                    tmux=self.tmux, runner=lambda host: runner, capture_seconds=0.01)
+
+    def send(self, event):
+        assert self.host.on_input("claude-w1183", "work:project:p1", event) is True
+
+    def frames(self):
+        return [p for p in self.published if p["state"] == "frame"]
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+async def settle(seconds: float = 0.08):
+    await asyncio.sleep(seconds)
+
+
+# --- what may pass ----------------------------------------------------------------------------------------------
+
+def test_typed_text_drops_control_characters_and_paste_keeps_only_newline_and_tab():
+    assert mt.typed_text("a\x1b[2Jb\nc\td\x7f") == "a[2Jbcd"
+    assert mt.pasted_text("one\ntwo\tthree\x1b[201~four\x7f\r") == "one\ntwo\tthree[201~four"
+
+
+@pytest.mark.parametrize("page_name, expected", [
+    ("Report (1).PDF", "paste-0a1b2c3d-report-1.pdf"),
+    ("../../etc/passwd", "paste-0a1b2c3d-passwd"),
+    (".bashrc", "paste-0a1b2c3d.bashrc"),
+    ("run.sh", "paste-0a1b2c3d-run.sh"),
+    ("", "paste-0a1b2c3d"),
+    ("..", "paste-0a1b2c3d"),
+    ("C:\\Users\\x\\shot.png", "paste-0a1b2c3d-shot.png"),
+])
+def test_the_saved_name_is_the_relays_and_never_a_path(page_name, expected):
+    name = mt.saved_name(page_name, "0a1b2c3d")
+    assert name == expected
+    assert "/" not in name and not name.startswith(".") and ".." not in name
+
+
+@pytest.mark.parametrize("payload, code", [
+    ({"action": "jump", "terminal_id": TID, "seq": 1}, "work_agent_terminal_input_invalid"),
+    ({"action": "keys", "terminal_id": "x", "seq": 1}, "work_agent_terminal_input_invalid"),
+    ({"action": "keys", "terminal_id": TID, "seq": 0}, "work_agent_terminal_input_invalid"),
+    ({"action": "keys", "terminal_id": TID, "seq": 2, "key": "C-z"}, "work_agent_terminal_key_unknown"),
+    ({"action": "keys", "terminal_id": TID, "seq": 2, "text": "a" * (mt.KEYS_MAX + 1)},
+     "work_agent_terminal_keys_too_large"),
+    ({"action": "file", "terminal_id": TID, "seq": 2, "file_id": "f1", "part": 1, "parts": 1,
+      "size": mt.FILE_MAX + 1, "sha256": "0" * 64, "data": ""}, "work_agent_terminal_file_too_large"),
+    ({"action": "file", "terminal_id": TID, "seq": 2, "file_id": "f1", "part": 1, "parts": 1, "size": 3,
+      "sha256": "nope", "data": ""}, "work_agent_terminal_input_invalid"),
+    ({"action": "paste", "terminal_id": TID, "seq": 2, "paste_id": "p", "part": 3, "parts": 2, "text": ""},
+     "work_agent_terminal_input_invalid"),
+])
+def test_a_malformed_input_is_refused_by_code(payload, code):
+    with pytest.raises(DomainError) as refused:
+        mt.input_from({"data": {"kind": mt.INPUT_KIND, "payload": payload}})
+    assert refused.value.code == code
+
+
+def test_another_kind_is_not_consumed():
+    world_host = mt.TerminalHost(SimpleNamespace(), lambda name: None, tmux=FakeTmux(),
+                                 runner=lambda host: FakeRunner(Path("/x"), Path("/x/y")))
+
+    async def go():
+        return world_host.on_input("a", "work:project:p1", {"data": {"kind": "core.view.input"}})
+
+    assert run(go()) is False
+
+
+# --- open, screen, pause ----------------------------------------------------------------------------------------
+
+def test_open_sends_the_screen_once_then_only_when_it_changes(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        assert len(world.frames()) == 1
+        first = world.frames()[0]
+        assert first["text"] == world.tmux.screen and (first["cols"], first["rows"]) == (80, 24)
+        world.tmux.screen = "changed"
+        await settle()
+        assert [f["text"] for f in world.frames()] == [first["text"], "changed"]
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_frame_over_the_cap_goes_plain_then_refused(tmp_path, monkeypatch):
+    world = World(tmp_path)
+    monkeypatch.setattr(mt, "FRAME_MAX", 10)
+    world.tmux.screen = "x" * 50
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        assert [p["state"] for p in world.published] == ["refused"]
+        assert world.published[0]["code"] == "work_agent_terminal_screen_too_large"
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_paused_sends_no_screen_and_refuses_keys_then_resumes(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        world.tmux.command = "sudo"
+        await settle()
+        paused = [p for p in world.published if p["state"] == "paused"]
+        assert len(paused) == 1 and "text" not in paused[0]
+        world.send(push("keys", 2, text="password", key="Enter"))
+        await settle()
+        assert world.tmux.sent == []
+        world.tmux.command = "claude"
+        world.tmux.screen = "back"
+        await settle()
+        assert world.frames()[-1]["text"] == "back"
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_an_agent_not_started_from_the_board_or_not_running_is_refused(tmp_path):
+    world = World(tmp_path, row={})
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        assert world.published == [{"terminal_id": TID, "state": "refused",
+                                    "code": "work_agent_terminal_agent_unknown"}]
+
+    run(go())
+    world = World(tmp_path / "b")
+    world.tmux.name = "someone-else"   # $N reused after a reboot
+
+    async def go2():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        assert world.published[0]["code"] == "work_agent_terminal_agent_not_running"
+        assert world.host.terminals == {}
+
+    run(go2())
+
+
+def test_the_session_ending_ends_the_terminal(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        world.tmux.alive = False
+        await settle()
+        assert world.published[-1] == {"terminal_id": TID, "state": "ended",
+                                       "code": "work_agent_terminal_agent_not_running"}
+        assert world.host.terminals == {}
+
+    run(go())
+
+
+def test_a_screen_refused_as_not_found_ends_the_terminal(tmp_path):
+    world = World(tmp_path, refuse_screen="work_agent_terminal_not_found")
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        assert world.host.terminals == {}
+
+    run(go())
+
+
+# --- keys in order ----------------------------------------------------------------------------------------------
+
+def test_keys_go_in_seq_order_a_repeat_is_dropped(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        world.send(push("keys", 3, text="b"))
+        world.send(push("keys", 2, text="a"))
+        world.send(push("keys", 2, text="a"))
+        world.send(push("keys", 4, key="Enter"))
+        await settle()
+        assert world.tmux.sent == [("text", "a"), ("text", "b"), ("key", "Enter")]
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_gap_waits_then_later_keys_go_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(mt, "GAP_SECONDS", 0.05)
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        world.send(push("keys", 3, text="late"))
+        await settle(0.02)
+        assert world.tmux.sent == []
+        await settle(0.1)
+        assert world.tmux.sent == [("text", "late")]
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_another_agents_channel_cannot_type_into_this_terminal(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        assert world.host.on_input("someone-else", "work:project:p1", push("keys", 2, text="x")) is True
+        await settle()
+        assert world.tmux.sent == []
+        await world.host.aclose()
+
+    run(go())
+
+
+# --- paste ------------------------------------------------------------------------------------------------------
+
+def test_a_paste_in_parts_is_pasted_once_bracketed_without_escape(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        world.send(push("paste", 3, paste_id="p1", part=2, parts=2, text="two\x1b[201~\n"))
+        world.send(push("paste", 2, paste_id="p1", part=1, parts=2, text="one\n"))
+        await settle()
+        [(buffer, text)] = world.tmux.pastes
+        assert text == "one\ntwo[201~\n" and buffer.startswith("pb-paste-")
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_paste_over_the_cap_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(mt, "PASTE_MAX", 8)
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        world.send(push("paste", 2, paste_id="p1", part=1, parts=2, text="123456789"))
+        world.send(push("paste", 3, paste_id="p1", part=2, parts=2, text="x"))
+        await settle()
+        assert world.tmux.pastes == []
+        await world.host.aclose()
+
+    run(go())
+
+
+# --- files ------------------------------------------------------------------------------------------------------
+
+def file_pushes(content: bytes, name: str, start_seq: int, *, part_size: int = 4, sha: str | None = None):
+    chunks = [content[i:i + part_size] for i in range(0, len(content), part_size)]
+    digest = sha or hashlib.sha256(content).hexdigest()
+    return [push("file", start_seq + n, file_id="f1", name=name, part=n + 1, parts=len(chunks), size=len(content),
+                 sha256=digest, data=base64.b64encode(chunk).decode()) for n, chunk in enumerate(chunks)]
+
+
+def test_a_file_is_saved_0600_in_the_paste_folder_its_path_typed_and_removed_on_close(tmp_path):
+    world = World(tmp_path)
+    content = b"#!/bin/sh\necho hi\n"
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        for event in file_pushes(content, "../run.sh", 2):
+            world.send(event)
+        await settle()
+        [(kind, typed)] = world.tmux.sent
+        assert kind == "text" and "\n" not in typed
+        saved = Path(typed)
+        assert saved.parent == world.folder / ".pb-paste" and saved.name.endswith("-run.sh")
+        assert saved.read_bytes() == content
+        assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+        assert stat.S_IMODE(saved.parent.stat().st_mode) == 0o700
+        world.send(push("close", 2 + len(file_pushes(content, "x", 0)), reason="closed"))
+        await settle()
+        assert not saved.exists() and world.host.terminals == {}
+
+    run(go())
+
+
+def test_a_file_whose_hash_does_not_match_writes_nothing(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        for event in file_pushes(b"content", "a.txt", 2, sha="0" * 64):
+            world.send(event)
+        await settle()
+        assert world.tmux.sent == []
+        assert not (world.folder / ".pb-paste").exists() or not list((world.folder / ".pb-paste").iterdir())
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_paste_folder_that_is_a_link_is_refused(tmp_path):
+    world = World(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.symlink(elsewhere, world.folder / ".pb-paste")
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        for event in file_pushes(b"data", "a.txt", 2):
+            world.send(event)
+        await settle()
+        assert world.tmux.sent == [] and list(elsewhere.iterdir()) == []
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_files_past_the_per_open_count_are_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(mt, "FILES_PER_OPEN", 1)
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        first = file_pushes(b"one", "a.txt", 2, part_size=8)
+        for event in first:
+            world.send(event)
+        await settle()
+        second = [{**e, "data": {**e["data"], "payload": {**e["data"]["payload"], "file_id": "f2"}}}
+                  for e in file_pushes(b"two", "b.txt", 2 + len(first), part_size=8)]
+        for event in second:
+            world.send(event)
+        await settle()
+        assert len(world.tmux.sent) == 1
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_the_start_sweep_removes_only_pasted_files(tmp_path):
+    world = World(tmp_path)
+    paste = world.folder / ".pb-paste"
+    paste.mkdir()
+    (paste / "paste-0a1b2c3d-x.txt").write_text("left")
+    (paste / "keep.txt").write_text("mine")
+    assert world.host.sweep() == 1
+    assert sorted(p.name for p in paste.iterdir()) == ["keep.txt"]
+
+
+# --- logs -------------------------------------------------------------------------------------------------------
+
+def test_no_screen_typed_text_or_file_name_reaches_a_log(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        world.send(push("keys", 2, text=TYPED_SECRET))
+        for event in file_pushes(b"payload-bytes", "private-name.txt", 3):
+            world.send(event)
+        await settle()
+        await world.host.aclose()
+
+    run(go())
+    logged = caplog.text
+    for secret in (SCREEN_SECRET, TYPED_SECRET, "private-name", "payload-bytes"):
+        assert secret not in logged
+
+
+# --- the relay's channel hook -----------------------------------------------------------------------------------
+
+def test_each_project_channel_hooks_terminal_inputs_into_the_machines_terminal_host(tmp_path, monkeypatch):
+    import dataclasses
+
+    from project_board.client import relay
+    from test_w875_push_claim import RecordingBoard
+    from test_project_files import FILES, _host, _seeded_remote
+
+    identity, field, config, _workspace = _host(tmp_path, monkeypatch)
+    remote = _seeded_remote(tmp_path / "remotes", "applications", {"docs/release-notes.md": "# Notes\n"})
+    board = RecordingBoard(identity.worker_name, remote, files=FILES)
+    seen: list[tuple[str, str, dict]] = []
+    config = dataclasses.replace(config, project_id="p1")
+    relay.ProblemBoardHostRelayAdapter(config=config, field=field, client=board,
+                                       terminal_input=lambda name, ref, event: seen.append((name, ref, event)) or True)
+    hook = board.hooks[f"{mt.HOOK_PREFIX}work:project:p1"]
+    event = push("keys", 2, text="x")
+    assert hook(event) is True
+    assert hook({"data": {"kind": "control.available"}}) is False
+    assert seen == [(config.worker_name, "work:project:p1", event)]
+
+
+def test_files_still_arriving_are_capped_per_terminal(tmp_path, monkeypatch):
+    monkeypatch.setattr(mt, "FILES_IN_TRANSIT", 1)
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        first = file_pushes(b"0123456789", "a.txt", 2, part_size=4)
+        world.send(first[0])   # part 1 of 3: still arriving
+        second = [{**e, "data": {**e["data"], "payload": {**e["data"]["payload"], "file_id": "f2"}}}
+                  for e in file_pushes(b"xy", "b.txt", 3, part_size=8)]
+        world.send(second[0])
+        for n, event in enumerate(first[1:]):
+            event["data"]["payload"]["seq"] = 4 + n
+            world.send(event)
+        await settle()
+        terminal = next(iter(world.host.terminals.values()))
+        assert len(terminal.saved) == 1 and terminal.saved[0].endswith("-a.txt")
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_an_unchanged_screen_is_sent_again_after_the_refresh_interval(tmp_path, monkeypatch):
+    monkeypatch.setattr(mt, "REFRESH_SECONDS", 0.05)
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.2)
+        texts = [f["text"] for f in world.frames()]
+        assert len(texts) >= 2 and set(texts) == {world.tmux.screen}
+        await world.host.aclose()
+
+    run(go())

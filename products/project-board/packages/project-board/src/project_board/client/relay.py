@@ -42,7 +42,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
-from . import card_link, host_settings, machine as machine_card, relay_core_view, relay_resident, relay_transcriber
+from . import card_link, host_settings, machine as machine_card, machine_terminal, relay_core_view, relay_resident, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .console_messages import ConsoleMessageCounts
 from .worktree_files import (
@@ -1582,8 +1582,11 @@ class ProblemBoardHostRelayAdapter:
         host_settings_notice: Callable[[str, Any], tuple[bool, str, str]] | None = None,
         extra_capabilities: Callable[[], Iterable[str]] | None = None,
         project_states: Callable[[], Mapping[str, Mapping[str, str]]] | None = None,
+        terminal_input: Callable[[str, str, Mapping[str, Any]], bool] | None = None,
     ) -> None:
         self.config = config
+        # W1183: the agent's terminal in the board; the supervisor's TerminalHost applies each pushed input.
+        self.terminal_input = terminal_input
         self.field = field
         self.client = client
         # W1060: the client of each further project's own Card; the agent's own Card serves the rest.
@@ -1631,6 +1634,9 @@ class ProblemBoardHostRelayAdapter:
             # W1068: a PM Center console read's input arrives on the live channel only, never in its control.
             set_event_hook(f"{relay_core_view.INPUT_HOOK_PREFIX}work:project:{config.project_id}",
                            self._on_core_view_input)
+            # W1183: the agent's terminal: its inputs arrive on this agent's live channel only, never stored.
+            set_event_hook(f"{machine_terminal.HOOK_PREFIX}work:project:{config.project_id}",
+                           self._on_terminal_input)
         # Files cross the network by signed HTTP links, never inside a
         # control: outbound through an upload slot the control plane mints,
         # inbound by fetching the operator's signed download link. Both are
@@ -2922,6 +2928,19 @@ class ProblemBoardHostRelayAdapter:
         if project_ref == f"work:project:{self.config.project_id}":
             relay_core_view.INPUT_STORE.put(project_ref, request_id, tool, value, size)
         return True
+
+    def _on_terminal_input(self, event: Mapping[str, Any]) -> bool:
+        """W1183: a terminal input pushed to this agent's channel goes to the machine's TerminalHost; True for every
+        terminal input, so the Data Bus client keeps no copy of it in its generic event queue."""
+
+        if not machine_terminal.is_input_event(event):
+            return False
+        handler = getattr(self, "terminal_input", None)
+        if handler is None:
+            machine_terminal.logger.warning("Problem Board agent terminal outcome=refused "
+                                            "code=work_agent_terminal_no_host agent=%s", self.config.worker_name)
+            return True
+        return bool(handler(self.config.worker_name, f"work:project:{self.config.project_id}", event))
 
     def _on_direct_push_event(self, event: Mapping[str, Any]) -> None:
         """W875: a pushed direct control (no project_ref: discards, attendance notices) is claimed in the direct scope."""
@@ -6549,6 +6568,7 @@ class ProblemBoardHostRelayAdapter:
             core_view_direct=getattr(self, "core_view_direct", None),
             host_settings_notice=getattr(self, "_host_settings_notice", None),
             extra_capabilities=self._extra_capabilities,
+            terminal_input=getattr(self, "terminal_input", None),
         )
 
     def _note_project_card_missing(self, project_ref: str, *, missing: bool, cause: str = "") -> None:
@@ -7179,6 +7199,9 @@ class ProblemBoardRelaySupervisor:
         self._machine_presence = machine_card.Presence(on_answer=self._machine_agent_requests)
         # W1177: Run, Resume and Stop of the person's agents on this machine, asked from the board.
         self._machine_agents: Any = None
+        # W1183: the agents' terminals open in the board (one TerminalHost per machine) and each agent's Card route.
+        self._terminals: Any = None
+        self._terminal_routes: dict[str, Any] = {}
         self._residents = relay_resident.ResidentRunner(connector=self.connector, direct=self._resident_direct_call,
                                                        direct_session=self._resident_direct_session,
                                                        on_card_ended=self._resident_card_ended)
@@ -8755,6 +8778,7 @@ class ProblemBoardRelaySupervisor:
                 extra_capabilities=self._transcriber.capabilities,
                 core_view_direct=self._core_view_direct_call(host, channel),
                 project_states=(lambda channel=channel: self.project_states_for(channel)),
+                terminal_input=self._terminal_input_for(host, channel),
             )
         except BaseException as exc:
             self._pacing.record_attempt_ended(channel.worker_name)
@@ -9224,6 +9248,20 @@ class ProblemBoardRelaySupervisor:
 
         return KeptGovernedSession(lambda: _direct_client(config=host, channel=channel),
                                    label=str(getattr(channel, "profile", "") or ""))
+
+    def _terminal_input_for(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
+        """W1183: this channel's hook into the machine's TerminalHost; the screen leaves with this agent's own Card
+        for the project it was opened in (the direct HTTPS route, as console answers)."""
+
+        self._terminal_routes[channel.worker_name] = self._core_view_direct_call(host, channel)
+        if self._terminals is None:
+            self._terminals = machine_terminal.TerminalHost(host, self._terminal_routes.get)
+            try:
+                self._terminals.sweep()
+            except Exception as exc:  # noqa: BLE001 - a failed sweep never stops the relay; logged by code
+                machine_terminal.logger.warning("Problem Board agent terminal outcome=failed code=%s step=sweep",
+                                                getattr(exc, "code", "") or type(exc).__name__)
+        return self._terminals.on_input
 
     def _core_view_direct_call(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
         """W1068: a console answer's direct HTTPS MCP call, with the Card of the project it answers for."""
@@ -10210,6 +10248,8 @@ class ProblemBoardRelaySupervisor:
         await self._machine_presence.aclose()
         if self._machine_agents is not None:
             await self._machine_agents.aclose()
+        if self._terminals is not None:
+            await self._terminals.aclose()
         # W461: turns still running now are counted once as abandoned at
         # shutdown, before their cancellation below, and the final bucket is
         # handed to the writer with one bounded wait.
