@@ -25,6 +25,7 @@ import os
 import shlex
 import shutil
 import sys
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -37,6 +38,15 @@ SETTINGS_RELATIVE_PATH = Path(".claude") / "settings.json"
 STATUS_ARGS = ("worker", "limit-state")
 STOP_FAILURE_ARGS = ("worker", "limit-state", "--source", "stop-failure")
 STOP_ARGS = ("worker", "stop-guard")
+# W1167: a session nobody watches never waits on a prompt (the operator, 6 Dec 2026: "the agent simply stack").
+# denyInsteadOfPrompting turns every prompt a tool call would wait on (Claude Code's own removal check, a hook or
+# plugin that asks) into an immediate denial, tested on the item; the bypass confirmation and the usage-limit
+# dialog are the other two that stop an unattended session.
+UNATTENDED_SETTINGS = (
+    ("permissions.denyInsteadOfPrompting", True),
+    ("skipDangerousModePermissionPrompt", True),
+    ("autoContinueAtUsageLimit", True),
+)
 LAUNCHER_READ_LIMIT = 4096
 # The stable ``pb`` that re-executed a selected release (W304, fable-pub's
 # trace): in the release process argv[0] is the release's code_entrypoint.py,
@@ -290,6 +300,21 @@ def merge_claude_code_settings(
                     change["matcher_to"] = new_matcher
             changes.append(change)
 
+    if settings.get("permissions") is not None and not isinstance(settings.get("permissions"), dict):
+        raise _invalid(path, "has a permissions value that is not an object")
+    for key, value in UNATTENDED_SETTINGS:
+        state = _setting_state(settings, key)
+        if state == "on":
+            kept.append(key)
+        elif state == "off":
+            # A person turned it off in this profile on purpose: it stays theirs, and is named.
+            kept.append(key)
+            notes.append(f"{key} is false in this profile, so a session can wait on a prompt nobody answers; "
+                         f"set it to true, or remove it and run pb procedure install again.")
+        else:
+            _set_setting(settings, key, value)
+            added.append(key)
+
     changed = settings != original
     backup = ""
     if changed:
@@ -314,4 +339,177 @@ def merge_claude_code_settings(
     }
 
 
-__all__ = ["SETTINGS_RELATIVE_PATH", "merge_claude_code_settings", "pb_command"]
+def _setting_state(settings: Mapping[str, Any], key: str) -> str:
+    """``on``, ``off`` or ``missing`` for a dotted settings key."""
+
+    node: Any = settings
+    for part in key.split("."):
+        if not isinstance(node, Mapping) or part not in node:
+            return "missing"
+        node = node[part]
+    return "on" if node is True else ("off" if node is False else "missing")
+
+
+def _set_setting(settings: dict[str, Any], key: str, value: Any) -> None:
+    *parents, last = key.split(".")
+    node = settings
+    for part in parents:
+        if not isinstance(node.get(part), dict):
+            node[part] = {}
+        node = node[part]
+    node[last] = value
+
+
+def claude_global_config(config_dir: str | Path, home: str | Path) -> Path:
+    """The Claude Code global configuration file of a profile: ``<home>/.claude.json`` for the default
+    ``<home>/.claude`` folder, else ``<profile>/.claude.json`` (a ``CLAUDE_CONFIG_DIR`` keeps it inside)."""
+
+    folder = Path(config_dir)
+    if folder == Path(home) / ".claude":
+        return Path(home) / ".claude.json"
+    return folder / ".claude.json"
+
+
+def _trust_keys(folder: Path) -> list[str]:
+    """The keys Claude Code records a folder's trust under: the path as given and its real path, each also in
+    NFC form, as its own runner writes them."""
+
+    keys: list[str] = []
+    real = os.path.realpath(folder)
+    for path in (str(folder), real):
+        for key in (path, unicodedata.normalize("NFC", path)):
+            if key not in keys:
+                keys.append(key)
+    return keys
+
+
+def _trusted(projects: Mapping[str, Any], folder: Path) -> str:
+    """The recorded folder whose trust covers ``folder`` (itself or a folder above it, as Claude Code walks up
+    from a folder outside a git repository), or ""."""
+
+    for key in _trust_keys(folder):
+        current = Path(key)
+        while True:
+            entry = projects.get(str(current))
+            if isinstance(entry, Mapping) and entry.get("hasTrustDialogAccepted") is True:
+                return str(current)
+            if current.parent == current:
+                break
+            current = current.parent
+    return ""
+
+
+def accept_workspace_trust(config_dir: str | Path, *, home: str | Path, folder: str | Path) -> dict[str, Any]:
+    """Record that ``folder`` (the agents' workspace root) is trusted in a profile's global configuration, so a
+    session started there never stops at Claude Code's workspace trust dialog (W1167). Nothing is written when
+    the folder, or a folder above it, is already trusted. The home folder is never recorded: Claude Code holds
+    its trust for one session only."""
+
+    folder_path = Path(folder).expanduser()
+    config_path = claude_global_config(config_dir, home)
+    if not folder_path.is_absolute() or folder_path == Path(home) or os.path.realpath(folder_path) == os.path.realpath(home):
+        return {"path": str(config_path), "folder": str(folder_path), "changed": False, "state": "not_recorded",
+                "note": "The agents' workspace root is the home folder, whose trust Claude Code never records."}
+    if not folder_path.is_dir():
+        return {"path": str(config_path), "folder": str(folder_path), "changed": False, "state": "no_folder",
+                "note": "The agents' workspace root does not exist yet; run pb procedure install again after it does."}
+    existed = config_path.exists()
+    try:
+        original = json.loads(config_path.read_text(encoding="utf-8")) if existed else {}
+    except json.JSONDecodeError as exc:
+        raise _invalid(config_path, f"is not valid JSON ({exc})") from exc
+    if not isinstance(original, dict) or not isinstance(original.get("projects") or {}, dict):
+        raise _invalid(config_path, "does not hold the projects object Claude Code keeps")
+    projects_now = original.get("projects") or {}
+    declined = [key for key in _trust_keys(folder_path)
+                if isinstance(projects_now.get(key), Mapping) and projects_now[key].get("hasTrustDialogAccepted") is False]
+    if declined:
+        # A person answered "No" for this very folder: that stays theirs, and is named.
+        return {"path": str(config_path), "folder": str(folder_path), "changed": False, "state": "declined",
+                "note": f"{declined[0]} is marked not trusted in this profile, so a session started there stops at the "
+                        "trust dialog; set its hasTrustDialogAccepted to true, or remove the entry and run "
+                        "pb procedure install again."}
+    covering = _trusted(projects_now, folder_path)
+    if covering:
+        return {"path": str(config_path), "folder": str(folder_path), "changed": False, "state": "trusted",
+                "covered_by": covering}
+    updated = copy.deepcopy(original)
+    projects = updated.setdefault("projects", {})
+    for key in _trust_keys(folder_path):
+        entry = projects.get(key) if isinstance(projects.get(key), dict) else {}
+        projects[key] = {**entry, "hasTrustDialogAccepted": True}
+    _write_claude_json(config_path, updated)
+    # Claude Code rewrites this file from its own copy while a session runs, so an open session can drop the entry
+    # at its next write; read it back, and say what to do when it did not hold.
+    try:
+        kept = bool(_trusted((json.loads(config_path.read_text(encoding="utf-8")) or {}).get("projects") or {}, folder_path))
+    except (OSError, json.JSONDecodeError):
+        kept = False
+    result = {"path": str(config_path), "folder": str(folder_path), "changed": True,
+              "state": "trusted" if kept else "not_kept", "covered_by": str(folder_path) if kept else "",
+              "note": "Restart any Claude session open on this profile: it keeps its own copy of this file and can "
+                      "write it back without this entry; pb status shows whether the trust held."}
+    return result
+
+
+def _write_claude_json(path: Path, value: Mapping[str, Any]) -> None:
+    """Claude Code's own file, rewritten in its own key order (not sorted), private, by an atomic replace."""
+
+    # A symlinked file (kept in a dotfiles repository) stays a link: its target is what is replaced.
+    path = Path(os.path.realpath(path)) if path.is_symlink() else path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.pb-{os.getpid()}.tmp")
+    if temporary.exists():
+        temporary.unlink()  # a stale one from an earlier run with the same pid
+    try:
+        with open(temporary, "x", encoding="utf-8") as handle:
+            os.chmod(temporary, 0o600)
+            json.dump(dict(value), handle, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def unattended_state(config_dir: str | Path, *, home: str | Path, folder: str | Path | None) -> dict[str, Any]:
+    """Read-only: each unattended setting in a profile (on, off or missing) and whether the agents' workspace root
+    is trusted there, for ``pb status``. Reads only."""
+
+    settings_path = Path(config_dir) / "settings.json"
+    try:
+        settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        settings = None
+    result: dict[str, Any] = {"config_dir": str(config_dir)}
+    if not isinstance(settings, dict):
+        result["settings"] = "unreadable"
+    else:
+        result["settings"] = {key: _setting_state(settings, key) for key, _ in UNATTENDED_SETTINGS}
+    if folder:
+        try:
+            config = json.loads(claude_global_config(config_dir, home).read_text(encoding="utf-8"))
+            projects = config.get("projects") if isinstance(config, dict) else None
+            result["workspace_trusted"] = bool(_trusted(projects or {}, Path(folder).expanduser()))
+        except (OSError, json.JSONDecodeError):
+            result["workspace_trusted"] = False
+    off = [key for key, state in (result["settings"] or {}).items() if state != "on"] if isinstance(result["settings"], dict) else ["settings.json"]
+    if folder and not result.get("workspace_trusted"):
+        off.append("workspace trust")
+    result["ready"] = not off
+    if off:
+        result["fix"] = "pb procedure install --target claude-code" + (
+            "" if Path(config_dir) == Path(home) / ".claude" else f" --claude-config-dir {shlex.quote(str(config_dir))}")
+    return result
+
+
+__all__ = [
+    "SETTINGS_RELATIVE_PATH",
+    "UNATTENDED_SETTINGS",
+    "accept_workspace_trust",
+    "claude_global_config",
+    "merge_claude_code_settings",
+    "pb_command",
+    "unattended_state",
+]

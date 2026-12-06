@@ -287,6 +287,20 @@ def _next_step(state: str, *, config: str, relay: Mapping[str, Any], session: Ma
     return {"step": "none", "command": "", "approval": "none", "explain": ""}
 
 
+def _claude_unattended(loaded: HostRelayConfig | None, home: Path | None = None) -> list[dict[str, Any]]:
+    """W1167: for each Claude profile this machine's install covers, whether a session nobody watches can still
+    stop at a prompt: the unattended settings (on, off or missing) and the agents' workspace trust. Read-only;
+    empty on a machine with no Claude profile."""
+
+    from .claude_settings import unattended_state
+    from .procedures import claude_config_roots
+
+    home = home or Path.home()
+    folder = loaded.effective_agent_workspace_root if loaded is not None else ""
+    return [unattended_state(root, home=home, folder=folder or None)
+            for root in claude_config_roots(home) if Path(root).is_dir()]
+
+
 def first_run_status(
     *,
     config: str | None = None,
@@ -296,8 +310,12 @@ def first_run_status(
     worker_reader: Callable[[HostRelayConfig], Callable[[str], Mapping[str, Any]]] | None = None,
     profile_inspector: Callable[..., Mapping[str, Any]] | None = None,
     prerequisites: Mapping[str, Any] | None = None,
+    claude_home: Path | None = None,
 ) -> dict[str, Any]:
     """Read the machine and session state and name the first-run step. Read-only.
+
+    ``claude_home``, when given, adds ``machine.claude_unattended`` (W1167): each Claude profile's unattended
+    settings and workspace trust under that home.
 
     ``prerequisites`` is the machine's check (prerequisites.check_prerequisites,
     W304): reported under ``machine``, and on a machine not configured yet a
@@ -400,6 +418,9 @@ def first_run_status(
                     + "Fix them, or continue knowingly, then run pb status again."
                 ),
             }
+    unattended = _claude_unattended(loaded, claude_home) if claude_home is not None else []
+    if unattended:
+        result["machine"]["claude_unattended"] = unattended
     if loaded is not None:
         result["machine"]["default_target"] = {
             "target_id": loaded.target_id,
