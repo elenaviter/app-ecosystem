@@ -1197,3 +1197,16 @@ def test_a_project_that_does_not_name_tests_visible_shows_its_tests():
     assert _config_from_settings({"viewer": {"sources": []}})["tests_visible"] is True
     assert _config_from_settings({"viewer": {"tests_visible": False}})["tests_visible"] is False
     assert _config_from_settings({"viewer": {"tests_visible": "no"}})["tests_visible"] is True
+
+
+def test_an_unreadable_capabilities_probe_sends_no_machine_and_says_so_once(monkeypatch, caplog):
+    # W1165 review of #1179: an unreadable probe sends no machine description; a guide kept on this machine would then
+    # be refused with no hint why, so the probe says it once.
+    def broken(_name):
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(cv.importlib, "import_module", broken)
+    monkeypatch.setattr(cv, "_MACHINE_PROBE_LOGGED", False)
+    caplog.set_level(logging.WARNING, logger="project_board.relay.core_view")
+    assert cv.machine_supported() is False and cv.machine_supported() is False
+    assert caplog.text.count("outcome=unsupported code=capabilities_unreadable step=probe capability=machine") == 1

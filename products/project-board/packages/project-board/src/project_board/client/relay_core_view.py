@@ -1008,15 +1008,24 @@ def reuse_only_supported() -> bool:
         return False
 
 
+_MACHINE_PROBE_LOGGED = False
+
+
 def machine_supported() -> bool:
     """Whether the installed Project Core's viewer resolves places kept on one of the project's machines (its
     ``machine`` configuration, W1165). The viewer decodes its configuration strictly, so the field is sent only to a
     viewer whose ``capabilities()`` names it."""
 
+    global _MACHINE_PROBE_LOGGED
     try:
         module = importlib.import_module(PACKAGE_MODULE)
         return "machine" in tuple(getattr(module, "capabilities", lambda: ())())
-    except Exception:  # noqa: BLE001 - an unreadable probe means an older viewer: the field is not sent
+    except Exception as exc:  # noqa: BLE001 - an unreadable probe means an older viewer: the field is not sent
+        # Said once: a guide kept on this machine would otherwise be refused with no hint why (review of #1179).
+        if not _MACHINE_PROBE_LOGGED:
+            _MACHINE_PROBE_LOGGED = True
+            LOGGER.warning("Problem Board core view outcome=unsupported code=capabilities_unreadable step=probe "
+                           "capability=machine error=%s", type(exc).__name__)
         return False
 
 
