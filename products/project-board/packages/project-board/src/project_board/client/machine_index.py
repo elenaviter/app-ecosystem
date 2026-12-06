@@ -33,6 +33,10 @@ LOGGER = logging.getLogger("project_board.relay.resident")
 # The program waits up to two minutes for a folder's lock (indexLockWait); the step allows that plus the work.
 INDEX_TIMEOUT_SECONDS = 300.0
 STALE_CODE = "core_index_stale"
+# with the serving machine's own index folder, a folder with no generation yet is built too: a brand-new project folder
+# has no index at all, and its first build is this step's to make (W1165; spark1's walk, 6 Dec: every read answered
+# core_index_missing because only a stale index was built)
+MISSING_CODE = "core_index_missing"
 
 
 @dataclass(frozen=True)
@@ -108,7 +112,7 @@ def index_place(place: MachinePlace, *, program: str, package_root: str, hash_ca
         status, found = call("index-check")
         if status == 0 and found.get("state") == "current":
             code = "current"
-        elif str(found.get("code") or "") != STALE_CODE:
+        elif str(found.get("code") or "") not in ({STALE_CODE, MISSING_CODE} if place.index_out is not None else {STALE_CODE}):
             code = str(found.get("code") or "index_check_failed")
         elif not write:
             code = "stale_in_git"
