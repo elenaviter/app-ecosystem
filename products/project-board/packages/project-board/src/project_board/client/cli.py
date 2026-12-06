@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -1541,6 +1542,15 @@ def build_parser() -> argparse.ArgumentParser:
     profile_command = profile_commands.add_parser("rollback", help="Remove what one migrate created, if none of it changed.")
     _host_config(profile_command)
     profile_command.add_argument("--runtime-session-id", "--session-id", dest="runtime_session_id", required=True)
+    profile_command = profile_commands.add_parser(
+        "unattended",
+        help="A person's choice for one profile: --on gives it the unattended settings even though a person works in it; "
+             "--off keeps them out of it. pb procedure install applies the choice.",
+    )
+    profile_command.add_argument("--config-dir", required=True, help="The Claude profile folder.")
+    switch = profile_command.add_mutually_exclusive_group(required=True)
+    switch.add_argument("--on", dest="unattended", action="store_true")
+    switch.add_argument("--off", dest="unattended", action="store_false")
 
     command = worker_commands.add_parser(
         "stop-guard",
@@ -7130,6 +7140,12 @@ def _worker_command(args: Any) -> dict[str, Any]:
             "config": str(path),
             "workers": SharedFieldStore(config.field_root).list_workers(),
         }
+    if args.worker_command == "claude-profile" and getattr(args, "claude_profile_command", "") == "unattended":
+        # W1167: the person's choice, recorded in the profile; pb procedure install applies it.
+        from .claude_settings import set_unattended_choice
+
+        chosen = set_unattended_choice(args.config_dir, on=bool(args.unattended), by="person")
+        return {**chosen, "next": "pb procedure install --target claude-code --claude-config-dir " + shlex.quote(chosen["config_dir"])}
     if args.worker_command == "claude-profile":
         from .claude_profile_commands import claude_profile_command
 
@@ -9309,21 +9325,49 @@ def _procedure_command(args: Any) -> dict[str, Any]:
             # stops at Claude Code's workspace trust dialog ("No, exit" is its default).
             from .claude_settings import accept_workspace_trust
 
-            workspace_root = _agent_workspace_root()
+            from .claude_settings import agent_profiles, interactive_sessions, unattended_choice, unattended_decision
+
+            workspace_root, workers = _agent_workspace_root(), _host_workers()
+            agents = agent_profiles(workers)
+            all_agent_sessions = set().union(*agents.values()) if agents else set()
             for config_dir in claude_config_roots(args.home, getattr(args, "claude_config_dir", None)):
-                merged = merge_claude_code_settings(_home_path(args.home), pb=hook_pb, config_dir=config_dir)
-                merged["workspace_trust"] = (
-                    accept_workspace_trust(config_dir, home=_home_path(args.home), folder=workspace_root)
-                    if workspace_root
-                    else {"changed": False, "state": "no_workspace_root",
-                          "note": "This machine's relay configuration names no agents' workspace root yet "
-                                  "(pb setup); run pb procedure install again after it."})
+                # W1167 follow-up (the coordinator, on claude-dev's review of #1172): only a profile an agent worker
+                # is bound to, and not one a person also works in unless that person chose it.
+                bound = bool(agents.get(os.path.realpath(config_dir)))
+                write, why = unattended_decision(
+                    bound=bound, interactive=interactive_sessions(config_dir, all_agent_sessions) if bound else 0,
+                    choice=unattended_choice(config_dir))
+                merged = merge_claude_code_settings(_home_path(args.home), pb=hook_pb, config_dir=config_dir,
+                                                    unattended=write)
+                merged["unattended"] = "written" if write else why
+                if write:
+                    merged["workspace_trust"] = (
+                        accept_workspace_trust(config_dir, home=_home_path(args.home), folder=workspace_root)
+                        if workspace_root
+                        else {"changed": False, "state": "no_workspace_root",
+                              "note": "This machine's relay configuration names no agents' workspace root yet "
+                                      "(pb setup); run pb procedure install again after it."})
                 by_dir.append({"config_dir": str(config_dir), **merged})
                 if config_dir == own or "claude_code_settings" not in result:
                     result["claude_code_settings"] = merged
             result["claude_code_settings_by_dir"] = by_dir
         return result
     raise ValueError(f"unsupported procedure command: {args.procedure_command}")
+
+
+def _host_workers() -> tuple[Any, ...]:
+    """The worker channels this machine's relay configuration names (W1167), or none before setup."""
+
+    from .first_run import _default_config
+    from .host_config import HostRelayConfig
+
+    path = _default_config(None)
+    if not path or not Path(path).is_file():
+        return ()
+    try:
+        return tuple(HostRelayConfig.load(path).workers)
+    except (DomainError, OSError, ValueError):
+        return ()
 
 
 def _agent_workspace_root() -> str:

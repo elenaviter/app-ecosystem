@@ -199,14 +199,18 @@ def test_pb_status_reports_each_profile_only_when_asked_with_a_home(tmp_path):
 
     status = first_run_status(targets_root=tmp_path / "targets", claude_home=home)
     [profile] = status["machine"]["claude_unattended"]
-    assert profile["config_dir"] == str(home / ".claude") and profile["ready"] is False
-    assert profile["fix"] == "pb procedure install --target claude-code"
-
+    # No relay configuration binds an agent to it, so pb writes nothing there and names nothing to fix.
+    assert profile["config_dir"] == str(home / ".claude") and profile["unattended"] == "not_an_agent_profile"
+    assert profile["ready"] is None and "fix" not in profile
     text = render_envelope({"ok": True, "result": status})
-    assert any(line.startswith(f"claude profile {home / '.claude'}: can stop at a prompt (") for line in text.splitlines())
+    assert not any("can stop at a prompt" in line for line in text.splitlines())
 
 
 # --- pb procedure install ------------------------------------------------------------------------------------------
+
+def _worker(config_dir: Path, session: str, kind: str = "claude-code") -> SimpleNamespace:
+    return SimpleNamespace(runtime_kind=kind, runtime_session_id=session, claude_profile={"config_dir": str(config_dir)})
+
 
 def _executable(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -224,6 +228,7 @@ def test_procedure_install_writes_the_settings_and_trusts_the_workspace_root(tmp
     root = home / ".kdcube" / "pb" / "workspaces"
     root.mkdir(parents=True)
     monkeypatch.setattr(cli, "_agent_workspace_root", lambda: str(root))
+    monkeypatch.setattr(cli, "_host_workers", lambda: (_worker(home / ".claude", "s-agent"),))
 
     result = cli._procedure_command(  # noqa: SLF001 - the command under test
         SimpleNamespace(procedure_command="install", target=["claude-code"], home=str(home), force=False,
@@ -242,6 +247,7 @@ def test_procedure_install_before_setup_says_the_workspace_root_is_not_known(tmp
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr(cli, "_agent_workspace_root", lambda: "")
+    monkeypatch.setattr(cli, "_host_workers", lambda: (_worker(tmp_path / "home" / ".claude", "s-agent"),))
 
     result = cli._procedure_command(  # noqa: SLF001 - the command under test
         SimpleNamespace(procedure_command="install", target=["claude-code"], home=str(tmp_path / "home"), force=False,
@@ -308,3 +314,109 @@ def test_an_entry_an_open_session_wrote_away_reads_not_kept_with_what_to_do(tmp_
 
     assert report["state"] == "not_kept" and report["changed"] is True
     assert "Restart any Claude session open on this profile" in report["note"]
+
+
+# --- the coordinator's decision on claude-dev's review of #1172: agent profiles only, never a person's ------------------
+
+from project_board.client.claude_settings import (  # noqa: E402
+    agent_profiles,
+    interactive_sessions,
+    set_unattended_choice,
+    unattended_choice,
+    unattended_decision,
+)
+
+
+def test_the_decision_table():
+    assert unattended_decision(bound=True, interactive=0, choice="") == (True, "agent_profile")
+    assert unattended_decision(bound=True, interactive=2, choice="") == (False, "also_used_by_a_person")
+    assert unattended_decision(bound=True, interactive=2, choice="on") == (True, "opted_in")
+    assert unattended_decision(bound=True, interactive=0, choice="off") == (False, "opted_out")
+    assert unattended_decision(bound=False, interactive=0, choice="") == (False, "not_an_agent_profile")
+    assert unattended_decision(bound=False, interactive=0, choice="on") == (False, "not_an_agent_profile")
+
+
+def test_only_bound_claude_workers_name_a_profile(tmp_path):
+    a, b = tmp_path / "acct-a", tmp_path / "acct-b"
+    workers = [_worker(a, "s1"), _worker(a, "s2"), _worker(b, "s3", kind="codex"),
+               SimpleNamespace(runtime_kind="claude-code", runtime_session_id="s4", claude_profile={})]
+    import os
+
+    assert agent_profiles(workers) == {os.path.realpath(a): {"s1", "s2"}}
+
+
+def test_a_person_s_recent_sessions_are_counted_and_agents_and_old_ones_are_not(tmp_path):
+    import os
+    import time
+
+    project = tmp_path / "acct" / "projects" / "-some-folder"
+    project.mkdir(parents=True)
+    for name in ("agent-1", "person-1", "person-old"):
+        (project / f"{name}.jsonl").write_text("{}\n")
+    old = time.time() - 30 * 86400
+    os.utime(project / "person-old.jsonl", (old, old))
+
+    assert interactive_sessions(tmp_path / "acct", {"agent-1"}) == 1
+
+
+def test_a_person_s_choice_is_recorded_and_read_back(tmp_path):
+    assert unattended_choice(tmp_path) == ""
+    assert set_unattended_choice(tmp_path, on=True, by="person") == {"config_dir": str(tmp_path), "unattended": "on"}
+    assert unattended_choice(tmp_path) == "on"
+    set_unattended_choice(tmp_path, on=False, by="person")
+    assert unattended_choice(tmp_path) == "off"
+
+
+def test_a_choice_for_a_folder_that_is_not_there_is_refused(tmp_path):
+    with pytest.raises(DomainError) as refused:
+        set_unattended_choice(tmp_path / "nope", on=True, by="person")
+    assert refused.value.code == "work_claude_profile_missing"
+
+
+def _install(tmp_path, monkeypatch, workers):
+    running = _executable(tmp_path / "bin" / "pb")
+    monkeypatch.setattr(sys, "argv", [str(running), "procedure", "install"])
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(cli, "_agent_workspace_root", lambda: "")
+    monkeypatch.setattr(cli, "_host_workers", lambda: workers)
+    return cli._procedure_command(  # noqa: SLF001 - the command under test
+        SimpleNamespace(procedure_command="install", target=["claude-code"], home=str(tmp_path / "home"), force=False,
+                        allow_downgrade=False, config=None)
+    )
+
+
+def test_a_profile_no_agent_is_bound_to_gets_only_pb_s_hooks(tmp_path, monkeypatch):
+    result = _install(tmp_path, monkeypatch, ())
+
+    [entry] = result["claude_code_settings_by_dir"]
+    settings = _settings(tmp_path / "home" / ".claude")
+    assert entry["unattended"] == "not_an_agent_profile" and "workspace_trust" not in entry
+    assert "permissions" not in settings and "skipDangerousModePermissionPrompt" not in settings
+    assert settings["hooks"]["Stop"]  # pb's own hooks still go in
+
+
+def test_an_agent_profile_a_person_also_works_in_is_left_alone_until_they_choose(tmp_path, monkeypatch):
+    profile = tmp_path / "home" / ".claude"
+    (profile / "projects" / "-x").mkdir(parents=True)
+    (profile / "projects" / "-x" / "person-session.jsonl").write_text("{}\n")
+    workers = (_worker(profile, "agent-session"),)
+
+    first = _install(tmp_path, monkeypatch, workers)
+    assert first["claude_code_settings_by_dir"][0]["unattended"] == "also_used_by_a_person"
+    assert "permissions" not in _settings(profile)
+
+    set_unattended_choice(profile, on=True, by="person")
+    second = _install(tmp_path, monkeypatch, workers)
+    assert second["claude_code_settings_by_dir"][0]["unattended"] == "written"
+    assert _settings(profile)["permissions"]["denyInsteadOfPrompting"] is True
+
+
+def test_pb_worker_claude_profile_unattended_records_the_choice(tmp_path):
+    parser = cli.build_parser()
+    args = parser.parse_args(["worker", "claude-profile", "unattended", "--config-dir", str(tmp_path), "--off"])
+
+    result = cli._worker_command(args)  # noqa: SLF001 - the command under test
+
+    assert result["unattended"] == "off" and unattended_choice(tmp_path) == "off"
+    assert result["next"] == f"pb procedure install --target claude-code --claude-config-dir {tmp_path}"

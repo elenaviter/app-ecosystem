@@ -28,7 +28,7 @@ import sys
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from ..contract.errors import DomainError
 from .io import atomic_write_json
@@ -215,7 +215,7 @@ def _invalid(path: Path, reason: str) -> DomainError:
 
 
 def merge_claude_code_settings(
-    home: str | Path, *, pb: str | None = None, config_dir: str | Path | None = None
+    home: str | Path, *, pb: str | None = None, config_dir: str | Path | None = None, unattended: bool = True
 ) -> dict[str, Any]:
     """Add or update the worker's status line and hooks in ``<home>/.claude/settings.json``, keeping the rest.
 
@@ -302,7 +302,7 @@ def merge_claude_code_settings(
 
     if settings.get("permissions") is not None and not isinstance(settings.get("permissions"), dict):
         raise _invalid(path, "has a permissions value that is not an object")
-    for key, value in UNATTENDED_SETTINGS:
+    for key, value in (UNATTENDED_SETTINGS if unattended else ()):
         state = _setting_state(settings, key)
         if state == "on":
             kept.append(key)
@@ -473,7 +473,83 @@ def _write_claude_json(path: Path, value: Mapping[str, Any]) -> None:
             temporary.unlink()
 
 
-def unattended_state(config_dir: str | Path, *, home: str | Path, folder: str | Path | None) -> dict[str, Any]:
+CHOICE_FILE = "pb-unattended.json"
+INTERACTIVE_DAYS = 14
+
+
+def agent_profiles(workers: Sequence[Any]) -> dict[str, set[str]]:
+    """{profile folder (real path): the session ids of the agent workers bound to it} from this machine's relay
+    configuration (W763's ``claude_profile``). A worker with no binding names no profile: pb never assumes one."""
+
+    found: dict[str, set[str]] = {}
+    for worker in workers:
+        if getattr(worker, "runtime_kind", "") != "claude-code":
+            continue
+        folder = str((getattr(worker, "claude_profile", None) or {}).get("config_dir") or "")
+        if folder:
+            found.setdefault(os.path.realpath(os.path.expanduser(folder)), set()).add(str(getattr(worker, "runtime_session_id", "")))
+    return found
+
+
+def interactive_sessions(config_dir: str | Path, agent_session_ids: set[str], *, now: float | None = None,
+                         days: int = INTERACTIVE_DAYS) -> int:
+    """How many sessions of a profile in the last ``days`` belong to no agent worker of this machine: a person's own
+    sessions there. Reads only the transcript names and times (``projects/*/<session>.jsonl``), never their content."""
+
+    import time as _time
+
+    cutoff = (now if now is not None else _time.time()) - days * 86400
+    count = 0
+    for transcript in Path(config_dir).glob("projects/*/*.jsonl"):
+        try:
+            if transcript.stat().st_mtime >= cutoff and transcript.stem not in agent_session_ids:
+                count += 1
+        except OSError:
+            continue
+    return count
+
+
+def unattended_choice(config_dir: str | Path) -> str:
+    """The person's choice for a profile: ``on``, ``off`` or "" when they made none."""
+
+    try:
+        value = json.loads((Path(config_dir) / CHOICE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return "on" if isinstance(value, dict) and value.get("unattended") is True else (
+        "off" if isinstance(value, dict) and value.get("unattended") is False else "")
+
+
+def set_unattended_choice(config_dir: str | Path, *, on: bool, by: str) -> dict[str, Any]:
+    """Record the person's choice for one profile (``pb worker claude-profile unattended``)."""
+
+    folder = Path(config_dir).expanduser()
+    if not folder.is_dir():
+        raise DomainError("work_claude_profile_missing", f"{folder} is not a Claude profile folder on this machine.",
+                          status=404, details={"config_dir": str(folder)})
+    atomic_write_json(folder / CHOICE_FILE, {"unattended": on, "set_by": by,
+                                              "set_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")})
+    return {"config_dir": str(folder), "unattended": "on" if on else "off"}
+
+
+def unattended_decision(*, bound: bool, interactive: int, choice: str) -> tuple[bool, str]:
+    """Whether pb writes the unattended settings into a profile, and why (W1167, the coordinator's decision on
+    claude-dev's review of #1172): only a profile an agent worker is bound to, and never one a person also works in,
+    unless that person chose it; their choice wins either way."""
+
+    if choice == "off":
+        return False, "opted_out"
+    if not bound:
+        return False, "not_an_agent_profile"
+    if choice == "on":
+        return True, "opted_in"
+    if interactive:
+        return False, "also_used_by_a_person"
+    return True, "agent_profile"
+
+
+def unattended_state(config_dir: str | Path, *, home: str | Path, folder: str | Path | None,
+                     agents: Mapping[str, set[str]] | None = None, now: float | None = None) -> dict[str, Any]:
     """Read-only: each unattended setting in a profile (on, off or missing) and whether the agents' workspace root
     is trusted there, for ``pb status``. Reads only."""
 
@@ -483,6 +559,19 @@ def unattended_state(config_dir: str | Path, *, home: str | Path, folder: str | 
     except (OSError, json.JSONDecodeError):
         settings = None
     result: dict[str, Any] = {"config_dir": str(config_dir)}
+    if agents is not None:
+        sessions = agents.get(os.path.realpath(config_dir), set())
+        others = interactive_sessions(config_dir, set().union(*agents.values()) if agents else set(), now=now)
+        write, why = unattended_decision(bound=bool(sessions), interactive=others, choice=unattended_choice(config_dir))
+        result.update({"agents": len(sessions), "person_sessions": others, "unattended": "written" if write else why})
+        if not write:
+            # Not an agent's profile, or one a person works in: nothing to fix, and nothing pb writes there.
+            result["ready"] = None
+            if why == "also_used_by_a_person":
+                result["choice"] = ("A person also works in this profile, so pb leaves its prompts alone. To give it the "
+                                    f"unattended settings anyway: pb worker claude-profile unattended --config-dir "
+                                    f"{shlex.quote(str(config_dir))} --on")
+            return result
     if not isinstance(settings, dict):
         result["settings"] = "unreadable"
     else:
@@ -505,7 +594,13 @@ def unattended_state(config_dir: str | Path, *, home: str | Path, folder: str | 
 
 
 __all__ = [
+    "CHOICE_FILE",
     "SETTINGS_RELATIVE_PATH",
+    "agent_profiles",
+    "interactive_sessions",
+    "set_unattended_choice",
+    "unattended_choice",
+    "unattended_decision",
     "UNATTENDED_SETTINGS",
     "accept_workspace_trust",
     "claude_global_config",
