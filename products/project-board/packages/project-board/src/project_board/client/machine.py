@@ -295,7 +295,8 @@ async def report_waiting_approval(config_path: str | Path, prompt: Any, *, direc
     try:
         await asyncio.wait_for(direct(config=config, channel=channel, action=APPROVAL_REPORT_ACTION,
                                       object_ref=MACHINE_OBJECT, payload=payload,
-                                      transport_request_id=f"machine-approval-{payload['user_code']}"),
+                                      transport_request_id="machine-approval-" + hashlib.sha256(
+                                          payload["user_code"].encode("utf-8")).hexdigest()[:16]),
                                timeout=APPROVAL_REPORT_SECONDS)
     except Exception as exc:  # noqa: BLE001 - best effort; the board's refusal (a shared host) is final
         code = str(getattr(exc, "code", "") or type(exc).__name__)

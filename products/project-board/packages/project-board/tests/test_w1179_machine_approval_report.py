@@ -36,7 +36,7 @@ def test_the_waiting_approval_goes_through_this_hosts_agent_with_public_fields_o
                                     "verification_uri_complete", "expires_at"}
     assert call["payload"]["host_id"] == "host-one" and call["payload"]["user_code"] == "AB-12"
     assert "SECRET-DEVICE-CODE" not in json.dumps(calls)
-    assert call["id"] == "machine-approval-AB-12"
+    assert call["id"].startswith("machine-approval-") and "AB-12" not in call["id"]   # never the code in a log
 
 
 def test_a_refusal_or_no_agent_is_an_outcome_code_never_an_error(tmp_path):
