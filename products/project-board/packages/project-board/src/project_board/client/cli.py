@@ -2497,9 +2497,11 @@ def _status_command(args: Any) -> dict[str, Any]:
             # id explicitly): report the machine, and say how to name one.
             identity = None
     from .prerequisites import check_prerequisites
+    from .procedures import _home_path
 
     status = first_run_status(
-        config=getattr(args, "config", None), identity=identity, prerequisites=check_prerequisites()
+        config=getattr(args, "config", None), identity=identity, prerequisites=check_prerequisites(),
+        claude_home=_home_path(getattr(args, "home", None)),
     )
     status["kdcube_profile"] = _kdcube_profile_view(args)
     return status
@@ -9289,14 +9291,41 @@ def _procedure_command(args: Any) -> dict[str, Any]:
             # and claude_code_settings_by_dir names each directory written.
             own = claude_config_root(args.home, None)
             by_dir = []
+            # W1167: the agents' workspace root is trusted in each profile, so a session started there never
+            # stops at Claude Code's workspace trust dialog ("No, exit" is its default).
+            from .claude_settings import accept_workspace_trust
+
+            workspace_root = _agent_workspace_root()
             for config_dir in claude_config_roots(args.home, getattr(args, "claude_config_dir", None)):
                 merged = merge_claude_code_settings(_home_path(args.home), pb=hook_pb, config_dir=config_dir)
+                merged["workspace_trust"] = (
+                    accept_workspace_trust(config_dir, home=_home_path(args.home), folder=workspace_root)
+                    if workspace_root
+                    else {"changed": False, "state": "no_workspace_root",
+                          "note": "This machine's relay configuration names no agents' workspace root yet "
+                                  "(pb setup); run pb procedure install again after it."})
                 by_dir.append({"config_dir": str(config_dir), **merged})
                 if config_dir == own or "claude_code_settings" not in result:
                     result["claude_code_settings"] = merged
             result["claude_code_settings_by_dir"] = by_dir
         return result
     raise ValueError(f"unsupported procedure command: {args.procedure_command}")
+
+
+def _agent_workspace_root() -> str:
+    """The agents' workspace root this machine's relay configuration names (W1167), or "" before setup."""
+
+    from .first_run import _default_config
+    from .host_config import HostRelayConfig
+
+    path = _default_config(None)
+    if not path or not Path(path).is_file():
+        return ""
+    try:
+        return HostRelayConfig.load(path).effective_agent_workspace_root
+    except (DomainError, OSError, ValueError):
+        # An unreadable relay configuration is pb status's to report; the install says the root is unknown.
+        return ""
 
 
 def _installed_source_checkout() -> dict[str, Any] | None:

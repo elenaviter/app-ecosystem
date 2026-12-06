@@ -42,7 +42,7 @@ def test_a_fresh_host_gets_the_status_line_and_both_hooks(tmp_path):
     assert failure["matcher"] == "rate_limit|billing_error|account_on_hold|authentication_failed|oauth_org_not_allowed|overloaded|server_error"
     assert failure["hooks"] == [{"type": "command", "command": f"{PB} worker limit-state --source stop-failure"}]
     assert settings["hooks"]["Stop"] == [{"hooks": [{"type": "command", "command": f"{PB} worker stop-guard"}]}]
-    assert report["added"] == ["statusLine", "hooks.StopFailure", "hooks.Stop"]
+    assert report["added"][:3] == ["statusLine", "hooks.StopFailure", "hooks.Stop"]
     assert report["backup"] == ""
 
 
@@ -197,7 +197,8 @@ def test_bare_pb_entries_move_to_this_host_s_pb_and_then_stay(tmp_path):
          "to": "/opt/problem-board/bin/pb worker limit-state --source stop-failure"},
         {"key": "hooks.Stop", "from": "pb worker stop-guard", "to": "/opt/problem-board/bin/pb worker stop-guard"},
     ]
-    assert report["added"] == []
+    # W1167: only the unattended settings are new here; the status line and hooks were updated in place.
+    assert [key for key in report["added"] if key == "statusLine" or key.startswith("hooks.")] == []
     assert merge_claude_code_settings(tmp_path, pb="/opt/problem-board/bin/pb")["changed"] is False
 
 

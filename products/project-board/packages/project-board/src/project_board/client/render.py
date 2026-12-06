@@ -515,6 +515,14 @@ def _render_first_run_status(result: Mapping[str, Any]) -> list[str]:
             else "DIFFERS from the relay" if relay_commit and client_commit else "relay source unknown",
         )
     )
+    # W1167: a Claude profile where a session nobody watches can still stop at a prompt names its fix.
+    for profile in machine.get("claude_unattended") or []:
+        if isinstance(profile, Mapping) and not profile.get("ready"):
+            settings = profile.get("settings")
+            off = [key for key, state in settings.items() if state != "on"] if isinstance(settings, Mapping) else ["settings.json unreadable"]
+            if profile.get("workspace_trusted") is False:
+                off.append("workspace trust")
+            lines.append(f"claude profile {profile.get('config_dir')}: can stop at a prompt ({', '.join(off)}) · fix: {profile.get('fix')}")
     prerequisites = _mapping(machine.get("prerequisites"))
     checked = [item for item in prerequisites.get("checked") or [] if isinstance(item, Mapping)]
     keyring = next((item for item in checked if item.get("name") == "keyring"), {})
