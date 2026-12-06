@@ -263,13 +263,16 @@ class Machine:
     authorize_machine: Callable[[str], Awaitable[Mapping[str, Any]]] = None  # type: ignore[assignment]
 
 
-def _config_for(line: Line, machine: Machine, say: Callable[[str], None]) -> str:
-    """This machine's relay config for the board in the line: the one already there, else a new setup."""
+def _config_for(line: Line, machine: Machine, say: Callable[[str], None]) -> tuple[str, str]:
+    """This machine's relay config for the board in the line, and the machine's name on the board.
+
+    A config already there is reused with the name it was set up with, so the approval shows the same name the board
+    lists the machine under (W1174 walk: a reused relay registered its old label while the approval showed another)."""
 
     for target in machine.targets():
         if target.get("readable") and str(target.get("endpoint") or "").rstrip("/") == line.endpoint:
             _log("reused", "", line.join, step="setup")
-            return str(target["config"])
+            return str(target["config"]), str(target.get("host_label") or target.get("host_id") or machine.hostname())
     say("Connecting this machine to the board…")
     # `pb setup` refuses an approved root that does not exist yet, and a new machine has none: make it, owner-only.
     root = Path(machine.workspaces).expanduser()
@@ -282,7 +285,7 @@ def _config_for(line: Line, machine: Machine, say: Callable[[str], None]) -> str
                         "--host-id", _slug(host, "machine"), "--host-label", host or "This machine",
                         "--allow-root", str(root))
     _log("set_up", "", line.join, step="setup")
-    return str(result["config"])
+    return str(result["config"]), host or "This machine"
 
 
 def _release_active(line: Line, machine: Machine, config: str, say: Callable[[str], None]) -> None:
@@ -335,7 +338,7 @@ def worker_step(machine: Machine, *, post: PostJson = post_json) -> Step:
         except DomainError:
             _log("refused", "work_connect_agent_session_required", line.join, step="session")
             raise DomainError("work_connect_agent_session_required", NO_AGENT, status=409) from None
-        config = _config_for(line, machine, say)
+        config, label = _config_for(line, machine, say)
         machine.pb("worker", "listen", "--config", config)
         profile = machine.channel_profile(config)
         project_ref = str(info["project_ref"])
@@ -361,7 +364,7 @@ def worker_step(machine: Machine, *, post: PostJson = post_json) -> Step:
 
         say("Asking the board to approve this machine…")
         result = await machine.authorize(
-            config, profile_name=profile, join_id=line.join_id, machine_label=machine.hostname(),
+            config, profile_name=profile, join_id=line.join_id, machine_label=label,
             report=report_call(line, post=post), kind="worker", project_ref=project_ref,
             complete=lambda payload: machine.complete(config, profile, project_ref, payload),
             before_complete=attached)
@@ -376,13 +379,13 @@ def resident_step(machine: Machine, *, post: PostJson = post_json) -> Step:
     The board answers its completion by the Card alone, so no attach wait is needed."""
 
     async def step(line: Line, info: Mapping[str, Any], say: Callable[[str], None]) -> Mapping[str, Any]:
-        config = _config_for(line, machine, say)
+        config, label = _config_for(line, machine, say)
         _relay_running(line, machine, config, say)
         project_ref = str(info["project_ref"])
         host_id, profile = machine.resident_profile(config, project_ref)
         say("Asking the board to approve this machine…")
         result = await machine.authorize(
-            config, join_id=line.join_id, machine_label=machine.hostname(), report=report_call(line, post=post),
+            config, join_id=line.join_id, machine_label=label, report=report_call(line, post=post),
             kind="resident", project_ref=project_ref, host_id=host_id,
             complete=lambda payload: machine.complete(config, profile, project_ref, payload))
         say("Approved. This machine is connected.")
@@ -397,11 +400,11 @@ def machine_step(machine: Machine, *, post: PostJson = post_json) -> Step:
     board."""
 
     async def step(line: Line, info: Mapping[str, Any], say: Callable[[str], None]) -> Mapping[str, Any]:
-        config = _config_for(line, machine, say)
+        config, label = _config_for(line, machine, say)
         _relay_running(line, machine, config, say)
         say("Asking the board to approve this machine…")
         result = await machine.authorize(
-            config, join_id=line.join_id, machine_label=machine.hostname(), report=report_call(line, post=post),
+            config, join_id=line.join_id, machine_label=label, report=report_call(line, post=post),
             kind="machine", complete=lambda payload: machine.register(config, str(payload.get("join_id") or "")))
         say("Approved. This machine is on the board; choose its projects in the Resources pool.")
         return {"joined": bool(result.get("joined")), "config": config}
@@ -422,7 +425,7 @@ async def connect_machine(endpoint: str, *, machine: Machine, say: Callable[[str
         _log("refused", "work_connect_endpoint_invalid", "-", step="line")
         raise DomainError("work_connect_endpoint_invalid", LINE_INCOMPLETE, status=400)
     line = Line(endpoint=value.rstrip("/"), public_base=match.group("base"), join_id="")
-    config = _config_for(line, machine, say)
+    config, label = _config_for(line, machine, say)
     _relay_running(line, machine, config, say)
     say("Approve this machine on your own device: open the link below and enter the code.")
     await machine.authorize_machine(config)

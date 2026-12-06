@@ -543,3 +543,45 @@ def test_an_existing_logs_folder_is_tightened_to_the_owner(tmp_path, monkeypatch
     connect.connect_command(ENDPOINT, "", machine=_ExpiringMachine(targets=[
         {"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json"}]).machine(tmp_path / "ws"))
     assert stat.S_IMODE(os.stat(logs).st_mode) == 0o700
+
+
+# W1174 walk on dev-main: the person reads the project's name, and the machine has one name on the approval and the board.
+def test_pb_machines_names_the_projects_and_keeps_references_for_json(host):
+    machine.write_record(host, profile="problem-board-machine-x", host_id="mint-box")
+    listed = _envelope("machine.attachments.list", {"host_id": "mint-box", "projects": [
+        {"project_ref": "work:project:project-2d3fead0", "title": "test", "attached_at": "t"},
+        {"project_ref": "work:project:untitled"}]})
+    out = []
+    stream = SimpleNamespace(write=out.append, flush=lambda: None)
+    assert machine.machines_command(str(host), out=stream,
+                                    coordinate=Coordinate({"machine.attachments.list": listed})) == 0
+    text = "".join(out)
+    assert "  test\n" in text and "work:project:project-2d3fead0" not in text
+    assert "work:project:untitled" in text, "no name from the board: the reference, never an empty line"
+    out.clear()
+    assert machine.machines_command(str(host), out=stream, as_json=True,
+                                    coordinate=Coordinate({"machine.attachments.list": listed})) == 0
+    answer = json.loads("".join(out))
+    assert [p["project_ref"] for p in answer["projects"]] == ["work:project:project-2d3fead0", "work:project:untitled"]
+
+
+def test_a_reused_relay_asks_for_approval_under_the_name_the_board_lists(tmp_path):
+    fake = FakeMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": "/cfg/old/relay.json",
+                                 "host_label": "Primary development Mac", "host_id": "dev-main"}])
+    board = Board({"project_join_info": {"ok": True, "state": "open", "kind": "machine", "project_ref": ""},
+                   "project_join_report": {"ok": True, "state": "prompted"}})
+    code = connect.connect_command(ENDPOINT, JOIN, machine=fake.machine(tmp_path), post=board,
+                                   out=SimpleNamespace(write=lambda _t: None, flush=lambda: None))
+    assert code == 0
+    assert fake.join_authorized[1]["machine_label"] == "Primary development Mac"
+
+
+def test_a_new_relay_asks_for_approval_under_the_machine_name_it_sets_up_with(tmp_path):
+    fake = FakeMachine()
+    board = Board({"project_join_info": {"ok": True, "state": "open", "kind": "machine", "project_ref": ""},
+                   "project_join_report": {"ok": True, "state": "prompted"}})
+    code = connect.connect_command(ENDPOINT, JOIN, machine=fake.machine(tmp_path / "ws"), post=board,
+                                   out=SimpleNamespace(write=lambda _t: None, flush=lambda: None))
+    assert code == 0 and fake.ran[0][0] == "setup"
+    setup = fake.ran[0]
+    assert setup[setup.index("--host-label") + 1] == fake.join_authorized[1]["machine_label"] == "Mint Box"
