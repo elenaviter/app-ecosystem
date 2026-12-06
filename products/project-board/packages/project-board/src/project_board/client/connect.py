@@ -389,7 +389,7 @@ def machine_step(machine: Machine, *, post: PostJson = post_json) -> Step:
         result = await machine.authorize(
             config, join_id=line.join_id, machine_label=machine.hostname(), report=report_call(line, post=post),
             kind="machine", complete=lambda payload: machine.register(config, str(payload.get("join_id") or "")))
-        say("Approved. This machine is on the board; choose its projects in Resources.")
+        say("Approved. This machine is on the board; choose its projects in the Resources pool.")
         return {"joined": bool(result.get("joined")), "config": config}
 
     return step
@@ -414,7 +414,7 @@ async def connect_machine(endpoint: str, *, machine: Machine, say: Callable[[str
     await machine.authorize_machine(config)
     answer = await machine.register(config, "")
     count = len([p for p in (answer.get("projects") or []) if p])
-    say("Approved. This machine is on the board; choose its projects in Resources." if not count else
+    say("Approved. This machine is on the board; choose its projects in the Resources pool." if not count else
         f"Approved. This machine is on the board and serves {count} project{'s' if count != 1 else ''}.")
     _log("done", "", "-", step="machine")
     return {"joined": True, "config": config, "kind": "machine"}
