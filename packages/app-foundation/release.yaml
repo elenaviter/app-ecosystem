@@ -1,17 +1,11 @@
 package:
   id: app-foundation
-  ref: "2026.12.07.0720"
+  ref: "2026.12.07.0901"
   description: |
-    Run can sign the account in on the machine first (W1177). Asked with sign-in, Run opens the account's own login (Claude Code's or Codex's) in the new agent's tmux session before the agent starts; the board shows that session in its terminal while signing in, through the machine's Card. After the login, `pb machine account-check` makes sure the machine is signed in as that very account, and the session's history is cleared before the agent starts, so the agent never reads the sign-in link or code. Sign-in is never offered on another person's machine.
-
-    Run starts cleanly (W1177). Claude Code is started with `--add-dir ~/.kdcube/pb/workspaces`, the agents' workspace root, instead of all of `~/.kdcube`, and Run records that root as trusted in the account's Claude settings before the start, so no trust question stops it. The first prompt now follows `--`, so the agent starts with its task. Stop and the agent's terminal find the agent when it runs under the start lines' shell, and the terminal knows an agent Run started after the relay did. A second person the owner approved in advance is told so when they connect.
-
-    The board worker skill is at revision 2026.12.07.4.
-
-    This set carries project-board with the changes above: the previous set's project-board was not published, because a test's stand-in program could not run on the release runner; that test now works on Linux and macOS alike.
+    The agent's terminal on the board stays live while the agent works (W1177). It no longer pauses the screen when tmux names the start lines' shell or Claude Code's version in front: it looks for the agent in the pane's process tree, as Stop does, and pauses only for another program. Resume starts the agent in a tmux session named after its alias, as Run does, and a resumed agent is not given its first task again. Retiring an agent removes it from the machine's relay configuration.
 
 components:
   python_package:
     id: app-foundation
     path: packages/app-foundation
-    version: "2026.12.07.0720"
+    version: "2026.12.07.0901"
