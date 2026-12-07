@@ -44,6 +44,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import time
 from dataclasses import dataclass
@@ -64,6 +65,18 @@ JOIN_FILE = ".pb-join"
 RUN_PROMPT = ("Join the Project Board project you were started for: run `pb connect - < .pb-join`, then delete "
               ".pb-join, then follow the problem-board-worker skill.")
 STOP_SECONDS = 20.0
+# W1177 sign-in. The operator, 7 Dec 2026 about 01:54Z: "we must have the smooth and intuitive story for any kind of
+# user in UI. including the case when on machine no yet p;rofile for claude code and for codex and one should be
+# creted for user account". claude-e-main's security GO (7 Dec 02:01Z) sets the conditions below. Run with
+# ``sign_in`` makes the account's folder when it is missing and starts the runtime's own login in the agent's session,
+# then this machine's account check, then clears the session's history, then the agent as Run starts it.
+SIGN_IN_SECONDS = 900.0           # the login lapses after 15 minutes: the session is killed by its exact id
+SIGNING_OPTION = "@pb_signing_in"  # 1 while the login runs, 0 once the account check passed, OTHER_ACCOUNT if it failed
+OTHER_ACCOUNT = "other_account"
+ACCOUNT_ROOT = {"claude-code": ".claude-accounts", "codex": ".codex-accounts"}
+NOT_SIGNED_IN = ("work_agent_account_not_on_machine", "work_agent_account_not_signed_in")
+MISMATCH = "You signed in as a different account. Sign in again with {email}."
+NOT_YOUR_MACHINE = "Sign in on your own machine, or ask its owner to."
 _SESSION_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _SESSION_ID = re.compile(r"\$[0-9]{1,9}\Z")
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}\Z")
@@ -97,6 +110,7 @@ class AgentRequest:
     project_ref: str = ""
     join_id: str = ""
     account: str = ""
+    sign_in: bool = False
     alias: str = ""
 
 
@@ -112,6 +126,7 @@ def request_from(raw: Mapping[str, Any]) -> AgentRequest:
     return AgentRequest(request_id=request_id, action=action, worker_name=str(raw.get("worker_name") or ""),
                         kind=str(raw.get("kind") or ""), project_ref=str(raw.get("project_ref") or ""),
                         join_id=str(raw.get("join_id") or ""), account=str(raw.get("account") or ""),
+                        sign_in=raw.get("sign_in") is True,
                         alias=str(raw.get("alias") or ""))
 
 
@@ -171,13 +186,30 @@ def _in_double_quotes(text: str) -> str:
     return "'" + re.sub(r'([\\"$`])', r"\\\1", text) + "'"
 
 
-def run_script(kind: str, *, profile: str = "", codex_home: str = "") -> str:
-    """The shell lines Run starts the agent with: the board's, plus the first prompt (and Codex's account home)."""
+def _sign_in_steps(kind: str, login: str, email: str, word: Callable[[str], str]) -> str:
+    """Before the agent starts: the runtime's own login, this machine's account check, then the session's history
+    cleared, so the agent never reads the sign-in link or the pasted code (claude-e-main's conditions 1 and 2)."""
 
+    return (f"tmux set-option {SIGNING_OPTION} 1 && {login} && pb machine account-check {kind} {word(email)} "
+            f"&& tmux set-option {SIGNING_OPTION} 0 && tmux clear-history && clear && ")
+
+
+def run_script(kind: str, *, profile: str = "", codex_home: str = "", sign_in_email: str = "") -> str:
+    """The shell lines Run starts the agent with: the board's, plus the first prompt (and Codex's account home).
+    With ``sign_in_email``, the sign-in steps come first in the same session (W1177 sign-in)."""
+
+    if sign_in_email and not _PLAIN_ACCOUNT.match(sign_in_email):
+        raise ValueError("not a plain address")
     if kind == "claude-code":
         line = with_profile(CLAUDE_TMUX, profile)
         flags = "--disallowedTools AskUserQuestion"
-        return line.replace(f"{flags};", f"{flags} {_in_double_quotes(RUN_PROMPT)};", 1)
+        line = line.replace(f"{flags};", f"{flags} {_in_double_quotes(RUN_PROMPT)};", 1)
+        if sign_in_email:
+            login = (f"env CLAUDE_CONFIG_DIR='$HOME/.claude-accounts/$ACCOUNT' claude auth login --claudeai "
+                     f"--email {_in_double_quotes(sign_in_email)}")
+            steps = _sign_in_steps(kind, login, sign_in_email, _in_double_quotes)
+            line = line.replace("&& env ", f"&& {steps}env ", 1)
+        return line
     if kind == "codex":
         keep = KEEP_SHELL.replace("exec ", f"exec env PB_PROFILE={profile} ") if profile else KEEP_SHELL
         inner = codex_command(workspace=".", profile=profile)
@@ -185,6 +217,11 @@ def run_script(kind: str, *, profile: str = "", codex_home: str = "") -> str:
             home = f"CODEX_HOME={shlex.quote(codex_home)}"
             inner = (inner.replace("env ", f"env {home} ", 1) if inner.startswith("env ") else f"env {home} {inner}")
         inner = f"{inner} {shlex.quote(RUN_PROMPT)}{keep}"
+        if sign_in_email:
+            if not codex_home:
+                raise ValueError("a Codex sign-in needs the account home")
+            login = f"env CODEX_HOME={shlex.quote(codex_home)} codex login --device-auth"
+            inner = _sign_in_steps(kind, login, sign_in_email, shlex.quote) + inner
         return f"mkdir -p {WORKSPACE} && tmux new-session -d -s \"$ALIAS\" -c {WORKSPACE} {shlex.quote(inner)}"
     raise ValueError(kind)
 
@@ -256,6 +293,12 @@ class Tmux:
 
     def kill(self, session_id: str) -> None:
         self._run(["tmux", "kill-session", "-t", session_id])
+
+    def option(self, session_id: str, name: str) -> str:
+        """A session's user option (``@name``), or empty when it is unset or the session is gone."""
+
+        result = self._run(["tmux", "show-options", "-q", "-v", "-t", session_id, name])
+        return (result.stdout or "").strip() if result.returncode == 0 else ""
 
 
 class Record:
@@ -358,6 +401,61 @@ def known_account_folder(kind: str, email: str, *, home: str | Path | None = Non
     return Path(os.path.realpath(path))
 
 
+def make_account_folder(kind: str, email: Any, *, home: str | Path | None = None) -> Path:
+    """The sign-in folder for ``email``, made when missing (W1177 sign-in, claude-e-main's answer 1): the address is
+    checked before any path is built, the folder is a direct child of the account root made with plain mkdir, and
+    whatever is there afterwards passes the link checks. An existing root is never chmod'ed or chown'ed."""
+
+    address = account_shape(email)
+    if not _PLAIN_ACCOUNT.match(address) or address.startswith(".") or "\x00" in address:
+        raise _refuse("work_agent_account_not_on_machine", "That account isn't set up on this machine.")
+    root = Path(os.path.abspath(Path(home).expanduser() if home is not None else Path.home())) / ACCOUNT_ROOT[kind]
+    refused = _refuse("work_agent_sign_in_folder_refused", "This machine's account folder can't be used.")
+    try:
+        root.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        raise refused from exc
+    if root.is_symlink() or not root.is_dir():
+        raise refused
+    mode = stat.S_IMODE(os.lstat(root).st_mode)
+    if mode & 0o077:
+        _log("noted", "work_agent_sign_in_root_open", mode=oct(mode))   # left as it is
+    try:
+        (root / address).mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        raise refused from exc
+    found = _direct_child(root, address)
+    if found is None:
+        raise refused
+    return found
+
+
+def account_check(kind: str, email: Any, *, runner: "AgentRunner | None" = None) -> tuple[bool, str]:
+    """``pb machine account-check``: after a login in a Run's session, whether this machine's folder for ``email`` is
+    signed in to that very account (the same check Run makes). Answers (ok, the sentence to show)."""
+
+    if kind not in PROGRAMS:
+        return False, "Only Claude Code or Codex accounts can be checked."
+    try:
+        address = account_shape(email)
+    except DomainError:
+        return False, "That account isn't set up on this machine."
+    program = shutil.which(PROGRAMS[kind]) or PROGRAMS[kind]
+    folder = known_account_folder(kind, address)
+    checker = runner.signed_in if runner is not None else AgentRunner._signed_in
+    if folder is None or not checker(kind, program, folder, address):
+        # The pane shows only the sentence; the relay logs the outcome from this mark when the login lapses.
+        if os.environ.get("TMUX"):
+            subprocess.run(["tmux", "set-option", SIGNING_OPTION, OTHER_ACCOUNT], capture_output=True, check=False,
+                           timeout=10)
+        return False, MISMATCH.format(email=address)
+    return True, ""
+
+
 def login_names(kind: str, folder: Path, email: str) -> bool:
     """Whether the login inside ``folder`` is ``email`` (lower-cased both sides), through the existing readers only:
     claude_profile's ``.claude.json`` account for Claude Code, codex_profile's ID-token claims for Codex. A missing
@@ -381,8 +479,15 @@ class AgentRunner:
     def __init__(self, host: Any, *, tmux: Tmux | None = None, which: Callable[[str], str | None] | None = None,
                  sleep: Callable[[float], None] | None = None, clock: Callable[[], float] | None = None,
                  accounts: Callable[[str, str], Path | None] | None = None,
-                 signed_in: Callable[[str, str, Path, str], bool] | None = None) -> None:
+                 signed_in: Callable[[str, str, Path, str], bool] | None = None,
+                 extra_person: bool = False, account_folders: Callable[..., Path] | None = None,
+                 wall: Callable[[], float] | None = None) -> None:
         self.host = host
+        # W1177: this request came through another person's Card on this machine, whose relay runs as the owner's
+        # OS user: a sign-in here would put that person's login in the owner's home (claude-e-main's point 3).
+        self.extra_person = extra_person
+        self.account_folders = account_folders or make_account_folder
+        self.wall = wall or time.time
         self.accounts = accounts or known_account_folder
         self.signed_in = signed_in or self._signed_in
         self.tmux = tmux or Tmux()
@@ -489,7 +594,8 @@ class AgentRunner:
 
     def _start(self, request: AgentRequest, worker_name: str, runtime_kind: str, name: str, cwd: str,
                argv: list[str], *, folder: str = "", env: Mapping[str, str] | None = None,
-               account: str = "", script: str = "", words: Mapping[str, str] | None = None) -> dict[str, Any]:
+               account: str = "", script: str = "", words: Mapping[str, str] | None = None,
+               sign_in: bool = False) -> dict[str, Any]:
         if not self.tmux.available():
             raise _refuse("work_agent_run_tmux_missing", "tmux isn't installed on this machine.")
         known = self.record.read().get(worker_name) or {}
@@ -503,16 +609,66 @@ class AgentRunner:
         session_id = (self.tmux.start_shell(name, script, words or {}) if script
                       else self.tmux.start(name, cwd, argv, env or {}))
         row = {"session_id": session_id, "name": name, "program": PROGRAMS[runtime_kind],
-               "runtime_kind": runtime_kind, "request_id": request.request_id, "folder": folder or cwd}
+               "runtime_kind": runtime_kind, "request_id": request.request_id, "folder": folder or cwd,
+               "project_ref": request.project_ref}
         for key, value in (env or {}).items():
             row.update({"account_env": key, "account_dir": value})
         if account:
             row["account"] = account
+        if sign_in:
+            row["sign_in_until"] = self.wall() + SIGN_IN_SECONDS
         self.record.put(worker_name, row)
         _log("running", "", action=request.action, request=request.request_id, agent=worker_name, session=session_id,
-             account=account or "-")
+             account=account or "-", sign_in=int(sign_in))
         # A new agent has no name until it listens; the board shows it Starting until then.
         return {"state": "running", **({} if worker_name.startswith("run:") else {"worker_name": worker_name})}
+
+    def held_sign_ins(self) -> dict[str, dict[str, Any]]:
+        """The Run sessions whose login is still open, by request id: started with Sign in, inside their 15 minutes,
+        whose recorded id still names the session and whose sign-in mark still reads 1. Only these take terminal input
+        through the machine's own Card, and the machine's live connection stays open only while there is one
+        (claude-e-main's limits for the sign-in terminal)."""
+
+        held: dict[str, dict[str, Any]] = {}
+        now = self.wall()
+        for key, row in self.record.read().items():
+            until = row.get("sign_in_until")
+            rid = str(row.get("request_id") or "")
+            if not key.startswith("run:") or not rid or not isinstance(until, (int, float)) or now >= until:
+                continue
+            session_id = str(row.get("session_id") or "")
+            if not (_SESSION_ID.match(session_id) and self.tmux.has_session(session_id)
+                    and self.tmux.name_of(session_id) == str(row.get("name") or "")):
+                continue
+            if self.tmux.option(session_id, SIGNING_OPTION) != "1":
+                continue
+            held[rid] = {"key": key, "session_id": session_id, "name": str(row.get("name") or ""),
+                         "program": str(row.get("program") or ""), "project_ref": str(row.get("project_ref") or "")}
+        return held
+
+    def lapse_sign_ins(self) -> int:
+        """Kill each Run session whose login is still open after its 15 minutes, by its recorded id, only when that
+        id still names the recorded session and its sign-in option still reads 1 (claude-e-main's answer 4)."""
+
+        killed = 0
+        now = self.wall()
+        for key, row in self.record.read().items():
+            until = row.get("sign_in_until")
+            if not isinstance(until, (int, float)) or now < until:
+                continue
+            session_id = str(row.get("session_id") or "")
+            still = (_SESSION_ID.match(session_id) and self.tmux.has_session(session_id)
+                     and self.tmux.name_of(session_id) == str(row.get("name") or ""))
+            mark = self.tmux.option(session_id, SIGNING_OPTION) if still else ""
+            if mark in ("1", OTHER_ACCOUNT):
+                self.tmux.kill(session_id)
+                killed += 1
+                code = "work_agent_sign_in_other_account" if mark == OTHER_ACCOUNT else "work_agent_sign_in_lapsed"
+                _log("lapsed", code, request=row.get("request_id") or "-", session=session_id)
+                self.record.put(key, None)
+                continue
+            self.record.put(key, {k: v for k, v in row.items() if k != "sign_in_until"})
+        return killed
 
     def _known(self, channel: Any) -> tuple[str, dict[str, Any]]:
         """The session this relay recorded for an agent: by its name, or, for an agent Run started, by its folder."""
@@ -593,7 +749,16 @@ class AgentRunner:
             raise _refuse("work_agent_run_alias_invalid",
                           "Name the new agent with letters, digits, dashes or @, up to 64.")
         program = self._resolve_program([PROGRAMS[kind]], kind)[0]   # condition 5: installed here
-        env, account = self._account(kind, request.account, program)
+        signing = False
+        try:
+            env, account = self._account(kind, request.account, program)
+        except DomainError as exc:
+            if not request.sign_in or exc.code not in NOT_SIGNED_IN:
+                raise
+            if self.extra_person:
+                raise _refuse("work_agent_sign_in_not_your_machine", NOT_YOUR_MACHINE) from exc
+            made = self.account_folders(kind, request.account)
+            env, account, signing = {ACCOUNT_ENV[kind]: str(made)}, account_hash(account_shape(request.account)), True
         folder_of_account = Path(next(iter(env.values())))
         words = {"ALIAS": alias, "HOME": str(Path.home()), "SHELL": _login_shell(),
                  "PATH": os.pathsep.join([os.path.dirname(program), os.environ.get("PATH") or "/usr/bin:/bin"])}
@@ -626,9 +791,10 @@ class AgentRunner:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(f"{self.host.endpoint} {join_id}\n")
         script = run_script(kind, profile=self._board_profile(),
-                            codex_home=str(folder_of_account) if kind == "codex" else "")
+                            codex_home=str(folder_of_account) if kind == "codex" else "",
+                            sign_in_email=account_shape(request.account) if signing else "")
         return self._start(request, f"run:{alias}", kind, alias, str(folder), [], folder=str(folder), env=env,
-                           account=account, script=script, words=words)
+                           account=account, script=script, words=words, sign_in=signing)
 
 
 class Dispatcher:
@@ -660,8 +826,12 @@ class Dispatcher:
         os.replace(tmp, self.path)
 
     def take(self, host: Any, requests: Sequence[Mapping[str, Any]], report: Callable[[Mapping[str, Any]], Any],
-             *, runner: Callable[[Any], AgentRunner] = AgentRunner) -> list[Any]:
+             *, runner: Callable[[Any], AgentRunner] = AgentRunner, extra_person: bool = False) -> list[Any]:
         import asyncio
+        import functools
+
+        if extra_person:   # W1177: the requests another person's Card read on this machine
+            runner = functools.partial(runner, extra_person=True)
 
         started = []
         done = self._done()

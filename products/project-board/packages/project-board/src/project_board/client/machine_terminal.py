@@ -79,6 +79,10 @@ GAP_SECONDS = 1.0
 EARLY_MAX = 64
 PASTE_FOLDER = ".pb-paste"
 _TERMINAL_ID = re.compile(r"[A-Za-z0-9_-]{8,128}\Z")
+_REQUEST_ID = re.compile(r"ar_[A-Za-z0-9_-]{8,64}\Z")
+# W1177 sign-in: the route of the machine's own Card, for the terminals of its owner's sign-in Runs (before any agent).
+SIGN_IN_KEY = "machine:sign-in"
+HELD_CHECK_SECONDS = 2.0
 _PART_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _SAVED = re.compile(r"paste-[0-9a-f]{8}-")
@@ -209,6 +213,7 @@ class TerminalInput:
     name: str = ""
     cols: int = 0
     rows: int = 0
+    request_id: str = ""     # W1177 sign-in: an open for the person's own sign-in Run, through the machine's Card
 
 
 def is_input_event(event: Any) -> bool:
@@ -249,7 +254,10 @@ def input_from(event: Mapping[str, Any]) -> TerminalInput:
         worker_name = str(body.get("worker_name") or "")
         if not worker_name or len(worker_name) > 200:
             raise _refuse(bad, "The terminal input names no agent.")
-        return TerminalInput(**common, worker_name=worker_name)
+        request_id = str(body.get("request_id") or "")
+        if request_id and not _REQUEST_ID.match(request_id):
+            raise _refuse(bad, "The terminal input is malformed.")
+        return TerminalInput(**common, worker_name=worker_name, request_id=request_id)
     if op == "close":
         reason = str(body.get("reason") or "closed")
         return TerminalInput(**common, reason=reason if reason in CLOSE_REASONS else "closed")
@@ -313,6 +321,8 @@ class Terminal:
     last_sent: float = 0.0
     state: str = ""                 # what was last sent: frame, paused, refused
     resized: bool = False           # the page sized the window: its own size goes back when the terminal ends
+    request_id: str = ""            # W1177 sign-in: the Run whose login this terminal shows, until it is done
+    held_at: float = 0.0            # when that login was last seen still open
     queue: "asyncio.Queue[TerminalInput]" = field(default_factory=asyncio.Queue)
     task: Any = None
 
@@ -354,6 +364,40 @@ class TerminalHost:
         task.add_done_callback(self._tasks.discard)
         return True
 
+    def on_sign_in_input(self, event: Mapping[str, Any]) -> bool:
+        """W1177 sign-in: a push to the machine's own Card. Applied only for a terminal opened for a sign-in Run this
+        relay holds (its login still open); anything else is refused by code."""
+
+        if not is_input_event(event):
+            return False
+        try:
+            item = input_from(event)
+        except DomainError as exc:
+            _log("refused", exc.code, agent=SIGN_IN_KEY)
+            return True
+        task = asyncio.get_running_loop().create_task(self._take(SIGN_IN_KEY, item.project_ref, item))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return True
+
+    async def end_sign_ins(self) -> None:
+        """The machine's connection closed: every sign-in terminal ends, and nothing more reaches them."""
+
+        for terminal in [t for t in self.terminals.values() if t.worker_name == SIGN_IN_KEY]:
+            await self._end(terminal, "sign_in_over", publish=False)
+
+    def _still_held(self, terminal: Terminal) -> bool:
+        if not terminal.request_id:
+            return True
+        now = self.clock()
+        if now - terminal.held_at < HELD_CHECK_SECONDS:
+            return True
+        row = self.runner.held_sign_ins().get(terminal.request_id)
+        if row is None or row["session_id"] != terminal.session_id:
+            return False
+        terminal.held_at = now
+        return True
+
     async def _take(self, worker_name: str, project_ref: str, item: TerminalInput) -> None:
         if item.op == "open":
             await self._open(worker_name, project_ref, item)
@@ -372,20 +416,24 @@ class TerminalHost:
 
     # --- open -------------------------------------------------------------------------------------------------------
     async def _open(self, worker_name: str, project_ref: str, item: TerminalInput) -> None:
-        if item.worker_name != worker_name:
+        signing = worker_name == SIGN_IN_KEY
+        if signing != bool(item.request_id) or (not signing and item.worker_name != worker_name):
+            # an agent's channel never opens a sign-in, and the machine's Card opens nothing else
             _log("refused", "work_agent_terminal_wrong_agent", terminal=_short(item.terminal_id))
             return
         if item.terminal_id in self.terminals:
             return   # a repeat of the open
         try:
-            terminal = await asyncio.to_thread(self._resolve, item, project_ref)
+            resolve = self._resolve_sign_in if signing else self._resolve
+            terminal = await asyncio.to_thread(resolve, item, project_ref)
         except DomainError as exc:
             _log("refused", exc.code, terminal=_short(item.terminal_id), agent=worker_name)
             await self._send(worker_name, project_ref, {"terminal_id": item.terminal_id, "state": "refused",
                                                         "code": exc.code})
             return
-        for old in [t for t in self.terminals.values() if t.worker_name == worker_name]:
-            await self._end(old, "replaced")   # one viewer per agent
+        for old in [t for t in self.terminals.values()
+                    if t.worker_name == worker_name and t.request_id == terminal.request_id]:
+            await self._end(old, "replaced")   # one viewer per agent, and per sign-in
         self.terminals[item.terminal_id] = terminal
         for _, early in sorted(self._early.pop(item.terminal_id, []), key=lambda pair: pair[1].seq):
             await terminal.queue.put(early)
@@ -412,6 +460,17 @@ class TerminalHost:
         return Terminal(terminal_id=item.terminal_id, worker_name=item.worker_name, project_ref=project_ref,
                         session_id=session_id, session_name=name, program=program,
                         folder=folder if self.runner._inside_root(folder) else "")
+
+    def _resolve_sign_in(self, item: TerminalInput, project_ref: str) -> Terminal:
+        """W1177 sign-in: the Run session this relay holds for that request, its login still open, for the Run's own
+        name and project; nothing else is ever opened through the machine's Card."""
+
+        row = self.runner.held_sign_ins().get(item.request_id)
+        if row is None or row["key"] != f"run:{item.worker_name}" or (row["project_ref"] and row["project_ref"] != project_ref):
+            raise _refuse("work_agent_terminal_sign_in_not_held", "That sign-in isn't open on this machine.")
+        return Terminal(terminal_id=item.terminal_id, worker_name=SIGN_IN_KEY, project_ref=project_ref,
+                        session_id=row["session_id"], session_name=row["name"], program=row["program"], folder="",
+                        request_id=item.request_id, held_at=self.clock())
 
     # --- serving one terminal ---------------------------------------------------------------------------------------
     async def _serve(self, terminal: Terminal) -> None:
@@ -473,6 +532,12 @@ class TerminalHost:
         if item.op == "close":
             await self._end(terminal, item.reason, publish=False)
             return False
+        if not await asyncio.to_thread(self._still_held, terminal):   # the login is done, or its time is up
+            await self._end(terminal, "sign_in_over", code="work_agent_terminal_sign_in_over")
+            return False
+        if item.op == "file" and terminal.request_id:   # files go to the agent once it has joined
+            _log("refused", "work_agent_terminal_sign_in_no_files", terminal=_short(terminal.terminal_id))
+            return True
         if item.op == "paste":
             return await self._paste_part(terminal, item)
         if item.op == "file":
@@ -632,6 +697,9 @@ class TerminalHost:
 
     # --- the screen -------------------------------------------------------------------------------------------------
     async def _screen(self, terminal: Terminal) -> bool:
+        if not await asyncio.to_thread(self._still_held, terminal):   # nothing is shown after the login
+            await self._end(terminal, "sign_in_over", code="work_agent_terminal_sign_in_over")
+            return False
         pane = await asyncio.to_thread(self.tmux.pane, terminal.session_id)
         if pane is None:
             await self._end(terminal, "gone", code="work_agent_terminal_agent_not_running")
