@@ -184,3 +184,37 @@ def test_a_report_refused_for_a_missing_operation_marks_it_on_that_card(tmp_path
     asyncio.run(go())
     assert supervisor._machine_presence.access_missing == {"card-a": {"machine.agent.report"}}
     assert supervisor._machine_agents.kept("card-a") == ["ar_r"]           # kept, listed with the next read
+
+
+def test_only_an_unnamed_update_card_is_swept_at_start(tmp_path, monkeypatch):
+    # claude-e-main's note on #1284: a crash between approval and swap leaves an approved, unused .u<time> profile.
+    named = "problem-board-machine-aaaaaaaaaaaa.u20261207120000"
+    orphan = "problem-board-machine-aaaaaaaaaaaa.u20261207115900"
+    gone = []
+
+    class Profiles:
+        def list(self):
+            return [SimpleNamespace(name=n) for n in (named, orphan, "problem-board-machine-aaaaaaaaaaaa",
+                                                       "problem-board-machine-bbbbbbbbbbbb.user1",
+                                                       "agent-profile.u20261207115900")]
+
+        def get(self, name):
+            return SimpleNamespace(name=name)
+
+    class ProfileService:
+        async def disconnect(self, name):
+            gone.append(name)
+
+    monkeypatch.setattr(machine_card, "cards", lambda path: [{"profile": named, "host_id": "mint"}])
+    monkeypatch.setattr(machine_card, "_caller_services",
+                        lambda config: SimpleNamespace(profiles=Profiles(), profile_service=ProfileService()))
+    from project_board.client import host_config
+    monkeypatch.setattr(host_config.HostRelayConfig, "load", classmethod(lambda cls, path: SimpleNamespace()))
+    assert asyncio.run(machine_card.sweep_access_update_orphans(tmp_path / "relay.json")) == 1
+    assert gone == [orphan]
+
+
+def test_the_new_name_cuts_only_an_earlier_update_suffix():
+    assert machine_card._UPDATE_SUFFIX.sub("", "problem-board-machine-aaaa.u20261207120000") == \
+        "problem-board-machine-aaaa"
+    assert machine_card._UPDATE_SUFFIX.sub("", "mac.user1") == "mac.user1"     # a plain split would cut it

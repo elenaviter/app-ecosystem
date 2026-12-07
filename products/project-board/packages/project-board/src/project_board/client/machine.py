@@ -343,6 +343,9 @@ ACCESS_UPDATE_EXPIRED = "work_machine_access_update_expired"
 ACCESS_UPDATE_FAILED = "work_machine_access_update_failed"
 _ACCESS_UPDATE_CODES = {"oauth_device_access_denied": ACCESS_UPDATE_DECLINED,
                         "oauth_device_expired": ACCESS_UPDATE_EXPIRED}
+# An access update's profile name: the base name, then .u<UTC time> (only that exact suffix is ever cut or swept;
+# claude-e-main's review of #1284: a plain split would also cut a name like mac.user1).
+_UPDATE_SUFFIX = re.compile(r"\.u\d{14}$")
 
 
 def _caller_services(config: Any) -> Any:
@@ -369,7 +372,7 @@ async def approve_access_update(config_path: str | Path, *, profile: str, presen
     if oauth is None or not profile:
         raise DomainError(ACCESS_UPDATE_FAILED, "This machine's access can't be updated here.", status=500)
     # a name Connection Hub accepts (letters, digits, '.', '_', '-'; at most 64): the base name, then .u<UTC time>
-    new_profile = f"{profile.split('.u', 1)[0]}.u{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    new_profile = f"{_UPDATE_SUFFIX.sub('', profile)}.u{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
     _log("access_update", "", step="approval_started")
     try:
         result = await oauth.authorize(
@@ -387,6 +390,29 @@ async def approve_access_update(config_path: str | Path, *, profile: str, presen
         raise DomainError(code, "This machine's access wasn't updated.", status=409) from exc
     _log("access_update", "", step="approved")
     return {"profile": new_profile, "access_id": str(result.profile.access_id or "")}
+
+
+async def sweep_access_update_orphans(config_path: str | Path) -> int:
+    """At relay start: withdraw an access update's new Card that a crash left between approval and swap (approved,
+    named by neither the machine's record nor another person's row). Returns how many (claude-e-main, #1284)."""
+
+    from .host_config import HostRelayConfig
+
+    path = Path(config_path).expanduser().resolve()
+    try:
+        named = {row["profile"] for row in cards(path)}
+        services = _caller_services(HostRelayConfig.load(path))
+        orphans = [profile.name for profile in services.profiles.list()
+                   if str(profile.name).startswith("problem-board-machine-") and _UPDATE_SUFFIX.search(profile.name)
+                   and profile.name not in named]
+    except Exception as exc:  # noqa: BLE001 - logged by code; the relay goes on
+        _log("failed", str(getattr(exc, "code", "") or type(exc).__name__), step="access_update_sweep")
+        return 0
+    for name in orphans:
+        await _disconnect_quietly(services, name)
+    if orphans:
+        _log("access_update", "", step="orphans_withdrawn", count=len(orphans))
+    return len(orphans)
 
 
 async def finish_access_update(config_path: str | Path, *, old_profile: str, new_profile: str,
@@ -604,6 +630,7 @@ class Presence:
         self.access_missing: dict[str, set[str]] = {}
         self.access_update: dict[str, dict[str, Any]] = {}
         self.kept: Callable[[str], list[str]] | None = None
+        self._swept = False                      # the access update's orphan sweep, once per relay start
 
     def tick(self, host: Any, config_path: str | Path, call: Callable[..., Awaitable[Any]]) -> Any:
         """Start one read when it is due and none is running; returns the started task, or None."""
@@ -635,6 +662,9 @@ class Presence:
         """W1177: every person's Card on this machine, one after another; each answer goes to the runner with the Card
         that read it, so each request is run and reported for its own person."""
 
+        if not self._swept and config_path is not None:
+            self._swept = True
+            await sweep_access_update_orphans(config_path)
         projects: list[str] = []
         for profile in profiles:
             found = await self._read(host, profile, call, slot=(slots or {}).get(profile, ""),
