@@ -34,6 +34,8 @@ class FakeTmux(mt.TerminalTmux):
         self.name = "claude-one"
         self.sent: list[tuple[str, str]] = []
         self.pastes: list[tuple[str, str]] = []
+        self.cursor: tuple[int, int] | None = None
+        self.sizes: list[tuple[int, int]] = []
 
     def has_session(self, target):
         return self.alive
@@ -45,7 +47,13 @@ class FakeTmux(mt.TerminalTmux):
         return [self.command] if self.alive else []
 
     def pane(self, session_id):
-        return (self.command, 80, 24) if self.alive else None
+        if not self.alive:
+            return None
+        return (self.command, 80, 24) if self.cursor is None else (self.command, 80, 24, *self.cursor)
+
+    def resize(self, session_id, cols, rows):
+        self.sizes.append((cols, rows))
+        return True
 
     def capture(self, session_id, *, colours):
         return self.screen if self.alive else None
@@ -542,3 +550,89 @@ def test_an_unchanged_screen_is_sent_again_after_the_refresh_interval(tmp_path, 
         await world.host.aclose()
 
     run(go())
+
+
+def test_the_terminal_keys_include_the_editing_ones_and_never_suspend_freeze_or_quit():
+    # the operator, 7 Dec 2026 (relayed on W1183): the terminal "should be like in terminal"
+    for key in ("C-d", "C-r", "C-a", "C-e", "C-k", "C-l", "C-u", "C-w", "PPage", "NPage", "Home", "End", "DC",
+                "M-Enter"):
+        assert key in mt.KEYS, key
+    for key in ("C-z", "C-s", "C-q", "C-\\", "C-x", "M-x", "F1"):
+        assert key not in mt.KEYS, key
+        with pytest.raises(DomainError) as refused:
+            mt.input_from(push("keys", 2, key=key))
+        assert refused.value.code == "work_agent_terminal_key_unknown"
+
+
+@pytest.mark.parametrize("cols,rows", [(19, 24), (401, 24), (80, 4), (80, 201), ("80", None), (True, 24)])
+def test_a_resize_outside_the_bounds_is_refused(cols, rows):
+    with pytest.raises(DomainError) as refused:
+        mt.input_from(push("resize", 2, cols=cols, rows=rows))
+    assert refused.value.code == "work_agent_terminal_input_invalid"
+
+
+def test_a_resize_fits_the_agents_window_in_order_and_sends_the_screen_at_once(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        sent = len(world.frames())
+        world.send(push("resize", 2, cols=120, rows=40))
+        world.send(push("keys", 3, key="C-r"))
+        await settle()
+        assert world.tmux.sizes == [(120, 40)]
+        assert world.tmux.sent == [("key", "C-r")]
+        assert len(world.frames()) > sent      # the unchanged screen goes again, at the new size
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_resize_while_paused_does_nothing(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        world.tmux.command = "sudo"
+        world.send(push("resize", 2, cols=100, rows=30))
+        await settle()
+        assert world.tmux.sizes == []
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_the_frame_carries_the_cursor_and_a_cursor_move_alone_sends_a_frame(tmp_path):
+    world = World(tmp_path)
+    world.tmux.cursor = (3, 1)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        assert (world.frames()[-1]["cursor_x"], world.frames()[-1]["cursor_y"]) == (3, 1)
+        before = len(world.frames())
+        world.tmux.cursor = (4, 1)
+        await settle(0.03)
+        assert len(world.frames()) > before and world.frames()[-1]["cursor_x"] == 4
+        world.tmux.cursor = (5, 99)            # off the pane: no cursor sent
+        await settle(0.03)
+        assert "cursor_y" not in world.frames()[-1]
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_the_pane_query_reads_the_cursor_and_the_resize_argv_is_fixed():
+    calls = []
+
+    def fake(argv, stdin=None):
+        calls.append(list(argv))
+        out = "claude\t80\t24\t7\t2\n" if argv[1] == "display-message" else ""
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    tmux = mt.TerminalTmux(fake)
+    assert tmux.pane("$3") == ("claude", 80, 24, 7, 2)
+    assert tmux.resize("$3", 120, 40) is True
+    assert calls[-1] == ["tmux", "resize-window", "-t", "$3", "-x", "120", "-y", "40"]

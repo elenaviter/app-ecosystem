@@ -16,7 +16,7 @@ from __future__ import annotations
 # The live push that carries a terminal's input to the opened agent's relay channel.
 TERMINAL_PUSH_KIND = "project.agent.terminal.input.v1"
 # What one push carries in its ``terminal`` payload, by ``action``.
-TERMINAL_PUSH_ACTIONS = ("open", "keys", "paste", "file", "close")
+TERMINAL_PUSH_ACTIONS = ("open", "keys", "paste", "file", "close", "resize")
 # Why a terminal closed, as the close push says.
 TERMINAL_CLOSE_REASONS = ("closed", "lapsed", "removed")
 
@@ -24,8 +24,13 @@ TERMINAL_CLOSE_REASONS = ("closed", "lapsed", "removed")
 TERMINAL_TTL_SECONDS = 45
 TERMINAL_RENEW_SECONDS = 20
 
-# Named keys, the only ones a page may send (tmux key names); text goes in literally (send-keys -l).
-TERMINAL_KEYS = ("Enter", "Escape", "Tab", "BTab", "BSpace", "Up", "Down", "Left", "Right", "C-c")
+# Named keys, the only ones a page may send (tmux key names); text goes in literally (send-keys -l). The operator, 7 Dec
+# 2026 (relayed on W1183): the terminal "should be like in terminal": Ctrl-D, Ctrl-R, the editing Ctrl letters, PgUp
+# and PgDn, Home, End, Delete, and Alt-Enter (a new line in Claude Code's prompt). Ctrl-Z, Ctrl-S, Ctrl-Q and Ctrl-\
+# are not on the list: they would suspend, freeze or quit the agent's program, out of the page's sight.
+TERMINAL_KEYS = ("Enter", "Escape", "Tab", "BTab", "BSpace", "Up", "Down", "Left", "Right", "C-c",
+                 "C-a", "C-b", "C-d", "C-e", "C-f", "C-g", "C-k", "C-l", "C-n", "C-o", "C-p", "C-r", "C-t", "C-u",
+                 "C-w", "C-y", "PPage", "NPage", "Home", "End", "DC", "M-Enter")
 TERMINAL_KEYS_MAX_BYTES = 4 * 1024
 
 # A multi-line paste, in parts under the live push's cap, pasted once all parts arrived (tmux's bracketed paste).
@@ -43,8 +48,12 @@ TERMINAL_PART_MAX_BYTES = 12 * 1024
 # still over, state refused with work_agent_terminal_screen_too_large (the page event itself carries far more).
 TERMINAL_SCREEN_MAX_BYTES = 64 * 1024
 TERMINAL_SCREEN_STATES = ("frame", "paused", "ended", "refused")
+# The page fits the agent's window to its own: a resize names columns and rows within these bounds.
+TERMINAL_COLS_MIN, TERMINAL_COLS_MAX = 20, 400
+TERMINAL_ROWS_MIN, TERMINAL_ROWS_MAX = 5, 200
 # The event the board publishes to the opener's page session, with data {terminal_id, state, text?, cols?, rows?,
-# code?}; text carries the SGR colour sequences capture-pane -e gives (or none, when sent plain).
+# cursor_x?, cursor_y?, code?}; text carries the SGR colour sequences capture-pane -e gives (or none, when sent
+# plain), and the cursor is the pane's, counted from 0.
 TERMINAL_SCREEN_EVENT = "machine.agent.terminal.screen"
 
 # Every refusal, by code. Each is a sentence on the board and a line in the log, never with the text or the screen.
@@ -65,12 +74,14 @@ TERMINAL_REFUSALS = (
     "work_agent_terminal_file_incomplete",
     "work_agent_terminal_screen_too_large",
     "work_agent_terminal_push_failed",
+    "work_agent_terminal_size_invalid",
 )
 
 __all__ = [
-    "TERMINAL_CLOSE_REASONS", "TERMINAL_FILE_MAX_BYTES", "TERMINAL_FILES_MAX_BYTES_PER_OPEN", "TERMINAL_FILES_PER_OPEN",
+    "TERMINAL_CLOSE_REASONS", "TERMINAL_COLS_MAX", "TERMINAL_COLS_MIN", "TERMINAL_FILE_MAX_BYTES", "TERMINAL_FILES_MAX_BYTES_PER_OPEN", "TERMINAL_FILES_PER_OPEN",
     "TERMINAL_KEYS",
     "TERMINAL_KEYS_MAX_BYTES", "TERMINAL_PART_MAX_BYTES", "TERMINAL_PASTE_MAX_BYTES", "TERMINAL_PUSH_ACTIONS",
-    "TERMINAL_PUSH_KIND", "TERMINAL_REFUSALS", "TERMINAL_RENEW_SECONDS", "TERMINAL_SCREEN_EVENT", "TERMINAL_SCREEN_MAX_BYTES",
+    "TERMINAL_PUSH_KIND", "TERMINAL_REFUSALS", "TERMINAL_RENEW_SECONDS", "TERMINAL_ROWS_MAX", "TERMINAL_ROWS_MIN",
+    "TERMINAL_SCREEN_EVENT", "TERMINAL_SCREEN_MAX_BYTES",
     "TERMINAL_SCREEN_STATES", "TERMINAL_TTL_SECONDS",
 ]
