@@ -7376,6 +7376,7 @@ class ProblemBoardRelaySupervisor:
         # turn (W456). A turn that ends after its cycle returned sets the event,
         # which wakes the next cycle at once.
         self._channel_turns: dict[str, asyncio.Task] = {}
+        self._profile_requests: Any = None   # W1177: the built-in sampling profiler, only when asked
         # W1177, the relay's idle cost (7 Dec 2026: about 47% of a core at idle on dev-main, every channel turning every
         # ~8 s): each channel turns when its own next poll is due (the next_poll_seconds its turn returned), or at once
         # when a push reached its own session. A push to one channel, or another channel's heartbeat, no longer turns
@@ -12439,6 +12440,12 @@ class ProblemBoardRelaySupervisor:
         self._machine_presence.tick(host, self.config_path, self._machine_direct_call)
         self._machine_wake_host = host            # W1177 pushed control: the wake reads with the cycle's own config
         self._keep_machine_streams(host)
+        # W1177: a profile request (pb relay-profile) is noticed here, one stat a cycle, and runs beside the cycle
+        if self._profile_requests is None:
+            from .relay_profiler import ProfileRequests
+
+            self._profile_requests = ProfileRequests(Path(self.config_path).parent, log=logger.info)
+        self._profile_requests.check()
         with self._trace.stage(
             "channels.retire_local",
             operation="terminal_listener.reconcile",
