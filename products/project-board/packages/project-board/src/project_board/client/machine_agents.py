@@ -42,6 +42,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -96,6 +97,7 @@ class AgentRequest:
     project_ref: str = ""
     join_id: str = ""
     account: str = ""
+    alias: str = ""
 
 
 def request_from(raw: Mapping[str, Any]) -> AgentRequest:
@@ -109,22 +111,78 @@ def request_from(raw: Mapping[str, Any]) -> AgentRequest:
         raise _refuse("work_agent_request_invalid", "The request's action is run, resume or stop.")
     return AgentRequest(request_id=request_id, action=action, worker_name=str(raw.get("worker_name") or ""),
                         kind=str(raw.get("kind") or ""), project_ref=str(raw.get("project_ref") or ""),
-                        join_id=str(raw.get("join_id") or ""), account=str(raw.get("account") or ""))
+                        join_id=str(raw.get("join_id") or ""), account=str(raw.get("account") or ""),
+                        alias=str(raw.get("alias") or ""))
 
 
-def run_line(kind: str) -> list[str]:
-    """W1177 (the operator, 6 Dec 2026: "this is onboarding stuff. how new user will get this"; then "thsi all already
-    existed and make sure you do not make up now the command"): Run's line on a machine with none set by hand is the
-    one Set up on a machine gives (the board's connect_machine._runtime_command): the program and the flags pb documents
-    for it (resume_command.DOCUMENTED_FLAGS). Codex also gets -C with its folder, added once the folder exists. tmux
-    runs the words without a shell, so ~ is expanded here. An unknown runtime gives no line."""
+# W1177, the operator (7 Dec 2026 about 00:00Z, relayed by the coordinator): "this wont work. the command to start the
+# agent makes the workdir for it named aftre its alas". Run starts a new agent with the very lines the board's
+# Set up on a machine prints for a machine reached over SSH (kdcube/applications, the board's
+# services/connect_machine.py: CLAUDE_TMUX and _with_profile for Claude Code, the tmux worker start for Codex), with
+# ALIAS and ACCOUNT filled. They are copied here word for word; kdcube/applications'
+# tests/test_w1177_run_line_equals_setup.py fails when the two differ. Two words are added for Run, and only these:
+# the first prompt that tells the agent to join (the join line itself stays in a file), and for Codex the account's
+# home (CODEX_HOME), since the dialog has no Codex account to choose.
+WORKSPACE = '"$HOME/.kdcube/pb/workspaces/$ALIAS"'
+CLAUDE_TMUX = (
+    'tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '
+    "'$HOME/.claude-accounts/$ACCOUNT' && cd ~/.kdcube/pb/workspaces/$ALIAS "
+    "&& env CLAUDE_CONFIG_DIR='$HOME/.claude-accounts/$ACCOUNT' "
+    'claude --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"'
+)
+KEEP_SHELL = '; exec "$SHELL" -l'
+# The name tmux and the folder both take: letters, digits, '_', '-' and '@' (tmux does not allow '.' and ':').
+RUN_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_@-]{0,63}\Z")
 
-    from .resume_command import DOCUMENTED_FLAGS
 
-    flags = DOCUMENTED_FLAGS.get(kind)
-    if not flags or kind not in PROGRAMS:
-        return []
-    return [PROGRAMS[kind], *(os.path.expanduser(word) if word.startswith("~/") else word for word in flags)]
+def codex_command(workspace: str = WORKSPACE, profile: str = "") -> str:
+    """The board's connect_machine._runtime_command for Codex, word for word."""
+
+    board = f"env PB_PROFILE={profile} " if profile else ""
+    return f"{board}codex -C {workspace} --sandbox danger-full-access --ask-for-approval never --search"
+
+
+def with_profile(command: str, profile: str) -> str:
+    """The board's connect_machine._with_profile, word for word: a Claude line whose env also sets PB_PROFILE."""
+
+    if not profile:
+        return command
+    command = command.replace("env CLAUDE_CONFIG_DIR=", f"env PB_PROFILE={profile} CLAUDE_CONFIG_DIR=")
+    return command.replace("; exec $SHELL -l", f"; exec env PB_PROFILE={profile} $SHELL -l")
+
+
+def codex_tmux(profile: str = "") -> str:
+    """The board's tmux worker start for Codex (connect_machine._guided_steps, worker_start), word for word."""
+
+    keep = KEEP_SHELL.replace("exec ", f"exec env PB_PROFILE={profile} ") if profile else KEEP_SHELL
+    return (f'tmux new-session -d -s "$ALIAS" -c {WORKSPACE} '
+            f"{shlex.quote(codex_command(workspace='.', profile=profile) + keep)}")
+
+
+def _in_double_quotes(text: str) -> str:
+    """``text`` as a single-quoted word placed inside CLAUDE_TMUX's double quotes: the outer shell keeps it as is."""
+
+    if "'" in text:
+        raise ValueError("a word with a single quote")
+    return "'" + re.sub(r'([\\"$`])', r"\\\1", text) + "'"
+
+
+def run_script(kind: str, *, profile: str = "", codex_home: str = "") -> str:
+    """The shell lines Run starts the agent with: the board's, plus the first prompt (and Codex's account home)."""
+
+    if kind == "claude-code":
+        line = with_profile(CLAUDE_TMUX, profile)
+        flags = "--disallowedTools AskUserQuestion"
+        return line.replace(f"{flags};", f"{flags} {_in_double_quotes(RUN_PROMPT)};", 1)
+    if kind == "codex":
+        keep = KEEP_SHELL.replace("exec ", f"exec env PB_PROFILE={profile} ") if profile else KEEP_SHELL
+        inner = codex_command(workspace=".", profile=profile)
+        if codex_home:
+            home = f"CODEX_HOME={shlex.quote(codex_home)}"
+            inner = (inner.replace("env ", f"env {home} ", 1) if inner.startswith("env ") else f"env {home} {inner}")
+        inner = f"{inner} {shlex.quote(RUN_PROMPT)}{keep}"
+        return f"mkdir -p {WORKSPACE} && tmux new-session -d -s \"$ALIAS\" -c {WORKSPACE} {shlex.quote(inner)}"
+    raise ValueError(kind)
 
 
 def program_of(argv: Sequence[str]) -> tuple[int, str]:
@@ -136,20 +194,6 @@ def program_of(argv: Sequence[str]) -> tuple[int, str]:
         while index < len(argv) and _ENV_WORD.match(argv[index]):
             index += 1
     return (index, os.path.basename(argv[index])) if index < len(argv) else (index, "")
-
-
-def with_board_profile(argv: Sequence[str], profile: str) -> list[str]:
-    """W913, W1177: the line with ``env PB_PROFILE=<profile>`` before its program, as Set up on a machine and the
-    Resume dialog give it on a machine with a named KDCube profile, so the agent and every pb it runs reach the
-    same board. A line that already sets PB_PROFILE, or no profile, is left as it is."""
-
-    words = list(argv)
-    index, _ = program_of(words)
-    if not profile or any(word.startswith("PB_PROFILE=") for word in words[:index]):
-        return words
-    if words[:1] == ["env"]:
-        return ["env", f"PB_PROFILE={profile}", *words[1:]]
-    return ["env", f"PB_PROFILE={profile}", *words]
 
 
 class Tmux:
@@ -177,6 +221,20 @@ class Tmux:
                             *extra, "--", *argv])
         session_id = (result.stdout or "").strip()
         if result.returncode != 0 or not _SESSION_ID.match(session_id):
+            raise _refuse("work_agent_run_tmux_failed", "tmux could not start the session.")
+        return session_id
+
+    def start_shell(self, name: str, script: str, words: Mapping[str, str]) -> str:
+        """Runs the board's start lines in /bin/sh with these variables (checked values only), then reads the new
+        session's id by its exact name."""
+
+        assigned = [f"{key}={value}" for key, value in words.items()]
+        result = self._run(["env", *assigned, "/bin/sh", "-c", script])
+        if result.returncode != 0:
+            raise _refuse("work_agent_run_tmux_failed", "tmux could not start the session.")
+        shown = self._run(["tmux", "display-message", "-p", "-t", f"={name}:", "#{session_id}"])
+        session_id = (shown.stdout or "").strip()
+        if shown.returncode != 0 or not _SESSION_ID.match(session_id):
             raise _refuse("work_agent_run_tmux_failed", "tmux could not start the session.")
         return session_id
 
@@ -227,6 +285,17 @@ def _session_name(recorded: str, alias: str, worker_name: str) -> str:
             return candidate
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", alias or worker_name).strip("-")[:64]
     return slug or "agent"
+
+
+def _login_shell() -> str:
+    """The person's login shell, for the shell the board's lines keep after the agent exits."""
+
+    import pwd
+
+    shell = os.environ.get("SHELL") or ""
+    if not (os.path.isabs(shell) and os.path.isfile(shell)):
+        shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
+    return shell
 
 
 def account_hash(email: str) -> str:
@@ -413,7 +482,7 @@ class AgentRunner:
 
     def _start(self, request: AgentRequest, worker_name: str, runtime_kind: str, name: str, cwd: str,
                argv: list[str], *, folder: str = "", env: Mapping[str, str] | None = None,
-               account: str = "") -> dict[str, Any]:
+               account: str = "", script: str = "", words: Mapping[str, str] | None = None) -> dict[str, Any]:
         if not self.tmux.available():
             raise _refuse("work_agent_run_tmux_missing", "tmux isn't installed on this machine.")
         known = self.record.read().get(worker_name) or {}
@@ -423,7 +492,9 @@ class AgentRunner:
                 known = self._known(channel)[1]
         if self.tmux.has_session(name) or (known.get("session_id") and self.tmux.has_session(known["session_id"])):
             raise _refuse("work_agent_already_running", "That agent is already running on this machine.")
-        session_id = self.tmux.start(name, cwd, argv, env or {})
+        # Run: the board's start lines in a shell (they name the account folder themselves); Resume: one argv.
+        session_id = (self.tmux.start_shell(name, script, words or {}) if script
+                      else self.tmux.start(name, cwd, argv, env or {}))
         row = {"session_id": session_id, "name": name, "program": PROGRAMS[runtime_kind],
                "runtime_kind": runtime_kind, "request_id": request.request_id, "folder": folder or cwd}
         for key, value in (env or {}).items():
@@ -499,10 +570,10 @@ class AgentRunner:
 
     # --- run --------------------------------------------------------------------------------------------------------
     def run(self, request: AgentRequest) -> dict[str, Any]:
-        """A new agent: this machine's own Run line for the runtime, in a new folder inside the approved root, told
-        by a fixed first prompt to join the project with the board's join (W1147). The join line is in a file only
-        the person can read, never in argv (the process list) or a log. The new agent's Card is approved by the
-        person on the board, as for any agent."""
+        """A new agent, started with the lines Set up on a machine prints (``run_script``), in its own folder
+        ~/.kdcube/pb/workspaces/<its name>, told by a fixed first prompt to join the project with the board's join
+        (W1147). The join line is in a file only the person can read, never in argv (the process list) or a log.
+        The new agent's Card is approved by the person on the board, as for any agent."""
 
         from .host_config import is_inside
         from .join import checked_join_id
@@ -510,42 +581,45 @@ class AgentRunner:
         kind = request.kind
         if kind not in PROGRAMS:
             raise _refuse("work_agent_run_program_refused", "Only Claude Code or Codex agents can be run from the board.")
-        hand_set = list((getattr(self.host, "agent_lines", {}) or {}).get(kind) or ())
-        line = hand_set or run_line(kind)
-        if not line:
-            raise _refuse("work_agent_run_line_not_set", f"This machine can't start {PROGRAMS[kind]} agents yet.")
-        argv = self._resolve_program([str(word) for word in line], kind)   # condition 5: checked again here
-        index, _ = program_of(argv)
-        env, account = self._account(kind, request.account, argv[index])
+        alias = request.alias
+        if not RUN_ALIAS.match(alias):
+            raise _refuse("work_agent_run_alias_invalid",
+                          "Name the new agent with letters, digits, dashes or @, up to 64.")
+        program = self._resolve_program([PROGRAMS[kind]], kind)[0]   # condition 5: installed here
+        env, account = self._account(kind, request.account, program)
+        folder_of_account = Path(next(iter(env.values())))
+        words = {"ALIAS": alias, "HOME": str(Path.home()), "SHELL": _login_shell(),
+                 "PATH": os.pathsep.join([os.path.dirname(program), os.environ.get("PATH") or "/usr/bin:/bin"])}
+        if kind == "claude-code":
+            # ACCOUNT is the name of the account folder this machine has, never the request's string (condition 2).
+            if folder_of_account.parent != (Path.home() / ".claude-accounts").resolve():
+                raise _refuse("work_agent_account_not_on_machine", "That account isn't set up on this machine.")
+            words["ACCOUNT"] = folder_of_account.name
         try:
             join_id = checked_join_id(request.join_id)
         except DomainError as exc:
             raise _refuse("work_agent_request_invalid", "The request carries no valid join.") from exc
-        root = str(self.host.effective_agent_workspace_root or "")
-        if not self._inside_root(root):
-            raise _refuse("work_agent_run_root_refused", "This machine has no folder allowed for new agents.")
-        folder = self._new_folder(Path(root).expanduser(), PROGRAMS[kind])
-        if folder.is_symlink() or not is_inside(folder, root):
-            raise _refuse("work_agent_run_root_refused", "The new agent's folder isn't inside the allowed folder.")
+        workspaces = Path.home() / ".kdcube" / "pb" / "workspaces"
+        folder = workspaces / alias
+        if not self._inside_root(str(folder)):
+            raise _refuse("work_agent_run_root_refused", "This machine doesn't allow new agents in its agent folder.")
+        if self.tmux.has_session(alias):
+            raise _refuse("work_agent_already_running", "That agent is already running on this machine.")
+        workspaces.mkdir(parents=True, exist_ok=True)
+        try:
+            folder.mkdir(mode=0o700)
+        except FileExistsError as exc:
+            raise _refuse("work_agent_run_folder_taken",
+                          "An agent with that name already has a folder on this machine.") from exc
+        if folder.is_symlink() or not is_inside(folder, str(workspaces)):
+            raise _refuse("work_agent_run_root_refused", "The new agent's folder isn't inside the agent folder.")
         descriptor = os.open(folder / JOIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(f"{self.host.endpoint} {join_id}\n")
-        if not hand_set and kind == "codex":   # as Set up on a machine gives it: codex -C <its folder> ...
-            argv[index + 1:index + 1] = ["-C", str(folder)]
-        argv = with_board_profile(argv, self._board_profile())
-        return self._start(request, f"run:{folder.name}", kind, folder.name, str(folder), [*argv, RUN_PROMPT],
-                           folder=str(folder), env=env, account=account)
-
-    @staticmethod
-    def _new_folder(root: Path, program: str) -> Path:
-        for number in range(1, 1000):
-            folder = root / f"{program}-{number}"
-            try:
-                folder.mkdir(mode=0o700)
-            except FileExistsError:
-                continue
-            return folder
-        raise _refuse("work_agent_run_root_refused", "No free folder name for a new agent.")
+        script = run_script(kind, profile=self._board_profile(),
+                            codex_home=str(folder_of_account) if kind == "codex" else "")
+        return self._start(request, f"run:{alias}", kind, alias, str(folder), [], folder=str(folder), env=env,
+                           account=account, script=script, words=words)
 
 
 class Dispatcher:

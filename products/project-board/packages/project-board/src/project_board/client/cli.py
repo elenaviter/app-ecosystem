@@ -530,10 +530,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar=("RUNTIME", "LINE"),
         default=None,
         help=(
-            "The line Run on the board starts for a new agent of RUNTIME (claude-code or codex) on this machine, "
-            "e.g. 'env CLAUDE_CONFIG_DIR=~/.claude-accounts/me claude --dangerously-skip-permissions'. Its program "
-            "must be claude or codex. An empty LINE clears it, and Run goes back to the line Set up on a machine "
-            "gives, which starts the agent without permission prompts."
+            "Stores a start line for RUNTIME (claude-code or codex) on this machine. Run on the board no longer "
+            "uses it: it starts the lines Set up on a machine prints, in a folder named after the agent. An empty "
+            "LINE clears it."
         ),
     )
     command.add_argument(

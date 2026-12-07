@@ -25,6 +25,7 @@ class FakeTmux:
         self.installed, self.exits_on = installed, exits_on
         self.sessions: dict[str, dict] = {}
         self.calls: list[list[str]] = []
+        self.shell_calls: list[dict] = []
         self._next = 1
 
     def __call__(self, argv):
@@ -32,9 +33,24 @@ class FakeTmux:
         self.calls.append(argv)
         ok = lambda out="": subprocess.CompletedProcess(argv, 0, out, "")   # noqa: E731
         bad = subprocess.CompletedProcess(argv, 1, "", "no")
-        verb = argv[1]
         if not self.installed:
             raise FileNotFoundError("tmux")
+        if argv[0] == "env":   # Run: the board's start lines, run by a real /bin/sh against the stub tmux below
+            log = Path(os.environ["FAKE_TMUX_LOG"])
+            log.unlink(missing_ok=True)
+            done = subprocess.run(argv, capture_output=True, text=True, check=False)
+            if done.returncode != 0:
+                return subprocess.CompletedProcess(argv, done.returncode, "", done.stderr)
+            words = [w.decode() for w in log.read_bytes().split(b"\0")[:-1]]
+            self.shell_calls.append({"argv": argv, "tmux": words})
+            sid = f"${self._next}"
+            self._next += 1
+            window = words[-1]
+            self.sessions[sid] = {"name": words[words.index("-s") + 1], "tmux": words, "window": window,
+                                  "cwd": words[words.index("-c") + 1] if "-c" in words else "",
+                                  "commands": ["codex" if " codex -C " in f" {window}" else "claude"]}
+            return ok()
+        verb = argv[1]
         if verb == "-V":
             return ok("tmux 3.4")
         if verb == "has-session":
@@ -52,6 +68,9 @@ class FakeTmux:
             return ok(sid + "\n")
         if verb == "display-message":
             sid = argv[argv.index("-t") + 1]
+            if sid.startswith("="):   # by its exact name: answer the session's id
+                found = [k for k, v in self.sessions.items() if f"={v['name']}:" == sid]
+                return ok(found[0] + "\n") if found else bad
             return ok(self.sessions[sid]["name"] + "\n") if sid in self.sessions else bad
         if verb == "list-panes":
             sid = argv[argv.index("-t") + 1]
@@ -91,6 +110,23 @@ def _host(tmp_path: Path, *, launch=None, cwd=None, runtime="codex", profile=Non
 
 
 ACCOUNT = "Ana@Example.com"   # typed by the person; the machine lower-cases it and compares it with its own folders
+
+
+@pytest.fixture(autouse=True)
+def _home_and_stub_tmux(tmp_path, monkeypatch):
+    """HOME inside the approved root (tmp_path/agents), and a tmux on PATH that only records its words."""
+
+    home = tmp_path / "agents" / "home"
+    home.mkdir(parents=True)
+    stub = tmp_path / "stub-bin"
+    stub.mkdir()
+    (stub / "tmux").write_text('#!/bin/sh\nfor a in "$@"; do printf \'%s\\0\' "$a"; done > "$FAKE_TMUX_LOG"\n')
+    os.chmod(stub / "tmux", 0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    monkeypatch.setenv("FAKE_TMUX_LOG", str(tmp_path / "tmux-words"))
+    monkeypatch.setenv("PATH", f"{stub}{os.pathsep}{os.environ.get('PATH', '')}")
+    return home
 
 
 def _runner(host, tmux, program=None, **kw):
@@ -206,31 +242,6 @@ def test_stop_ends_the_session_by_id_after_the_wait(tmp_path):
 JOIN = "J" * 32
 
 
-def test_a_fresh_machine_runs_the_line_set_up_on_a_machine_gives_with_nothing_set_by_hand(tmp_path):
-    # W1177 (the operator, 6 Dec 2026: "this is onboarding stuff. how new user will get this"; then "thsi all already
-    # existed and make sure you do not make up now the command"): the line is the documented one, as the board's
-    # Set up on a machine gives it: codex -C <its folder> --sandbox danger-full-access --ask-for-approval never --search.
-    host, _channel, program = _host(tmp_path)
-    assert not host.agent_lines
-    tmux = FakeTmux()
-    report = _runner(host, tmux, program).handle(
-        {"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
-    assert report == {"request_id": "r1", "state": "running"}
-    [session] = tmux.sessions.values()
-    folder = session["cwd"]
-    assert session["argv"] == [str(program), "-C", folder, *resume_command.DOCUMENTED_FLAGS["codex"],
-                               machine_agents.RUN_PROMPT]
-
-
-def test_the_run_line_is_the_documented_one_and_claudes_folder_is_expanded(monkeypatch, tmp_path):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    assert machine_agents.run_line("codex") == ["codex", *resume_command.DOCUMENTED_FLAGS["codex"]]
-    claude = machine_agents.run_line("claude-code")
-    flags = resume_command.DOCUMENTED_FLAGS["claude-code"]
-    assert claude == ["claude", *(str(tmp_path / ".kdcube") if word == "~/.kdcube" else word for word in flags)]
-    assert machine_agents.run_line("bash") == []   # an unknown runtime gives no line, never a guess
-
-
 def _with_line(host, runtime, line):
     return host_config.update_host_config(host.path, agent_line=(runtime, line))
 
@@ -244,55 +255,6 @@ def test_the_run_line_is_checked_against_the_allow_list_when_set(tmp_path):
     updated = _with_line(host, "codex", f"env RUST_LOG=warn {program} --full-auto")
     assert updated.agent_lines["codex"] == ("env", "RUST_LOG=warn", str(program), "--full-auto")
     assert "codex" not in _with_line(host, "codex", "").agent_lines   # an empty line clears it
-
-
-def test_run_starts_the_machines_line_in_a_new_folder_with_the_join_in_a_private_file(tmp_path):
-    host, _channel, program = _host(tmp_path)
-    host = _with_line(host, "codex", f"{program} --full-auto")
-    tmux = FakeTmux()
-    report = _runner(host, tmux, program).handle(
-        {"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN, "project_ref": "work:project:p"})
-    assert report == {"request_id": "r1", "state": "running"}   # no name until the new agent listens
-    [session] = tmux.sessions.values()
-    folder = Path(session["cwd"])
-    assert folder.parent == tmp_path / "agents" and folder.name == "codex-1" and session["name"] == "codex-1"
-    assert session["argv"] == [str(program), "--full-auto", machine_agents.RUN_PROMPT]
-    assert JOIN not in " ".join(session["argv"])   # never in the process list
-    join_file = folder / machine_agents.JOIN_FILE
-    assert join_file.read_text().split() == [host.endpoint, JOIN]
-    assert oct(join_file.stat().st_mode & 0o777) == "0o600"
-    # A second Run gets its own folder; the first is never reused.
-    _runner(host, tmux, program).handle({"request_id": "r2", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
-    assert sorted(s["name"] for s in tmux.sessions.values()) == ["codex-1", "codex-2"]
-
-
-def test_run_refuses_a_bad_join_or_a_line_whose_program_went_missing(tmp_path):
-    host, _channel, program = _host(tmp_path)
-    host = _with_line(host, "codex", f"{program}")
-    tmux = FakeTmux()
-    runner = _runner(host, tmux, program)
-    assert runner.handle({"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": "short"})["code"] == \
-        "work_agent_request_invalid"
-    program.unlink()
-    assert runner.handle({"request_id": "r2", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})["code"] == \
-        "work_agent_run_runtime_missing"
-    assert tmux.sessions == {} and not (tmp_path / "agents" / "codex-1").exists()
-
-
-def test_an_agent_run_from_the_board_is_stopped_by_its_folder_once_it_has_a_name(tmp_path):
-    host, channel, program = _host(tmp_path)
-    host = _with_line(host, "codex", f"{program}")
-    tmux = FakeTmux()
-    _runner(host, tmux, program).handle({"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
-    # The new agent listened in its folder: its channel now names that folder.
-    new = WorkerSessionIdentity.create("codex", "22222222-2222-4222-8222-222222222222")
-    folder = tmp_path / "agents" / "codex-1"
-    channel2 = host_config.enroll_worker_channel(host.path, identity=new, profile="problem-board-codex-two",
-                                                 authorized=True, working_directory=str(folder))
-    host = host_config.HostRelayConfig.load(host.path)
-    report = _runner(host, tmux, program).handle(
-        {"request_id": "r2", "action": "stop", "worker_name": channel2.worker_name})
-    assert report["state"] == "stopped" and tmux.sessions == {}
 
 
 def test_a_recorded_program_other_than_claude_or_codex_is_refused(tmp_path):
@@ -377,24 +339,6 @@ def test_stop_leaves_a_reused_session_id_alone_when_its_name_differs(tmp_path):
 
 # ---- W1177 [5]-[7]: Run takes the account by email (claude-e-main's conditions of 6 Dec 20:46Z) ----
 
-def test_run_starts_the_agent_with_the_found_accounts_folder_and_records_it_for_resume(tmp_path):
-    host, _channel, program = _host(tmp_path)
-    host = _with_line(host, "codex", f"{program}")
-    tmux = FakeTmux()
-    seen = []
-    runner = _runner(host, tmux, program, signed_in=lambda kind, prog, home, email: seen.append((kind, prog, home, email)) or True)
-    report = runner.handle({"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
-    assert report["state"] == "running"
-    [call] = [c for c in tmux.calls if c[1] == "new-session"]
-    folder = str(Path(host.field_root) / "account-home")
-    assert call[call.index("-e") + 1] == f"CODEX_HOME={folder}"   # the found folder, never the request's string
-    assert ACCOUNT not in " ".join(call) and ACCOUNT.lower() not in " ".join(call)
-    assert seen == [("codex", str(program), Path(folder), ACCOUNT.lower())]
-    [row] = machine_agents.Record(Path(host.field_root) / "machine-agents.json").read().values()
-    assert row["account_env"] == "CODEX_HOME" and row["account_dir"] == folder
-    assert row["account"] == machine_agents.account_hash(ACCOUNT.lower()) and "@" not in row["account"]
-
-
 @pytest.mark.parametrize("email", ["", "ana", "a@b@c", "../x@y.z", "ana@ex ample.com", "an/a@x.y", "ana@x..y",
                                    "a\\b@x.y", "ana@x.y\n", "unknown@example.com", "a" * 250 + "@x.yz"])
 def test_a_malformed_or_unknown_email_reads_the_same_and_starts_nothing(tmp_path, email):
@@ -403,7 +347,7 @@ def test_a_malformed_or_unknown_email_reads_the_same_and_starts_nothing(tmp_path
     tmux = FakeTmux()
     asked = []
     report = _runner(host, tmux, program, accounts=lambda kind, address: asked.append(address)).handle(
-        {"request_id": "r1", "action": "run", "kind": "codex", "account": email, "join_id": JOIN})
+        {"request_id": "r1", "action": "run", "alias": "cx@mint", "kind": "codex", "account": email, "join_id": JOIN})
     assert report == {"request_id": "r1", "state": "refused", "code": "work_agent_account_not_on_machine"}
     assert not any(c[1] == "new-session" for c in tmux.calls)
     assert all("/" not in a and ".." not in a for a in asked)   # a bad shape never reaches the lookup
@@ -414,7 +358,7 @@ def test_an_account_not_signed_in_is_refused_and_starts_nothing(tmp_path):
     host = _with_line(host, "codex", f"{program}")
     tmux = FakeTmux()
     report = _runner(host, tmux, program, signed_in=lambda *a: False).handle(
-        {"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
+        {"request_id": "r1", "action": "run", "alias": "cx@mint", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
     assert report["code"] == "work_agent_account_not_signed_in"
     assert not any(c[1] == "new-session" for c in tmux.calls)
 
@@ -484,9 +428,11 @@ def test_a_mismatch_report_names_no_other_account_and_no_token(tmp_path, monkeyp
     _claude_login(folder, "bob@example.com")
     monkeypatch.setattr(machine_agents.subprocess, "run",
                         lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout="token-abc", stderr=""))
-    runner = machine_agents.AgentRunner(host, tmux=machine_agents.Tmux(FakeTmux()), which=lambda n: None,
-                                        sleep=lambda s: None, accounts=lambda kind, email: folder)
-    report = runner.handle({"request_id": "r1", "action": "run", "kind": "claude-code", "account": ACCOUNT,
+    runner = machine_agents.AgentRunner(host, tmux=machine_agents.Tmux(FakeTmux()),
+                                        which=lambda n: str(program.parent / n), sleep=lambda s: None,
+                                        accounts=lambda kind, email: folder)
+    report = runner.handle({"request_id": "r1", "action": "run", "alias": "ana@mint", "kind": "claude-code",
+                            "account": ACCOUNT,
                             "join_id": JOIN})
     assert report == {"request_id": "r1", "state": "refused", "code": "work_agent_account_not_signed_in"}
     text = caplog.text + repr(report)
@@ -541,25 +487,133 @@ def test_resume_from_the_board_runs_exactly_the_line_the_resume_dialog_shows(tmp
     assert session["argv"] == [*words[:index], str(program), *words[index + 1:]]
 
 
-def test_run_on_a_machine_with_a_named_profile_starts_the_line_the_dialog_gives_for_it(tmp_path, monkeypatch):
-    # claude-e-main's review of #1245: Set up on a machine's Codex line is env PB_PROFILE=<name> codex -C ... on a
-    # machine with a named KDCube profile (W913), so the new agent and every pb it runs reach this board.
-    host, _channel, program = _host(tmp_path)
-    monkeypatch.setattr(host_config, "profile_name_of", lambda path, *, target_id: "dev-x")
+
+
+# ---- W1177: Run starts the agent with the lines Set up on a machine prints, in a folder named after it ----------
+# The operator, 7 Dec 2026 about 00:00Z (relayed by the coordinator): "this wont work. the command to start the agent
+# makes the workdir for it named aftre its alas".
+
+EMAIL = "ana@example.com"
+
+
+def _claude_runner(host, tmux, program, home):
+    account = home / ".claude-accounts" / EMAIL
+    account.mkdir(parents=True)
+    return _runner(host, tmux, program, accounts=lambda kind, email: account.resolve() if email == EMAIL else None)
+
+
+def _run(runner, kind, alias, **extra):
+    return runner.handle({"request_id": "r1", "action": "run", "alias": alias, "kind": kind, "account": EMAIL,
+                          "join_id": JOIN, **extra})
+
+
+def test_run_starts_claude_with_the_boards_tmux_line_filled_for_its_name_and_account(tmp_path, _home_and_stub_tmux):
+    home = _home_and_stub_tmux
+    host, _channel, program = _host(tmp_path, runtime="claude-code")
     tmux = FakeTmux()
-    report = _runner(host, tmux, program).handle(
-        {"request_id": "r1", "action": "run", "kind": "codex", "account": ACCOUNT, "join_id": JOIN})
-    assert report["state"] == "running"
+    report = _run(_claude_runner(host, tmux, program, home), "claude-code", "ana@mint")
+    assert report == {"request_id": "r1", "state": "running"}
     [session] = tmux.sessions.values()
-    assert session["argv"] == ["env", "PB_PROFILE=dev-x", str(program), "-C", session["cwd"],
-                               *resume_command.DOCUMENTED_FLAGS["codex"], machine_agents.RUN_PROMPT]
+    profile = f"{home}/.claude-accounts/{EMAIL}"
+    # What tmux received once the shell expanded the board's CLAUDE_TMUX: the session named after the agent, and the
+    # window's command (its own shell expands ~ there), with Run's first prompt after the documented flags.
+    assert session["tmux"] == [
+        "new-session", "-d", "-s", "ana@mint",
+        f"mkdir -p ~/.kdcube/pb/workspaces/ana@mint '{profile}' && cd ~/.kdcube/pb/workspaces/ana@mint "
+        f"&& env CLAUDE_CONFIG_DIR='{profile}' claude --add-dir ~/.kdcube --dangerously-skip-permissions "
+        f"--disallowedTools AskUserQuestion '{machine_agents.RUN_PROMPT}'; exec /bin/sh -l"]
+    folder = home / ".kdcube" / "pb" / "workspaces" / "ana@mint"
+    join_file = folder / machine_agents.JOIN_FILE   # written before the agent starts, only the person can read it
+    assert join_file.read_text().split() == [host.endpoint, JOIN]
+    assert oct(join_file.stat().st_mode & 0o777) == "0o600"
+    assert JOIN not in " ".join(tmux.shell_calls[0]["argv"] + session["tmux"])   # never in a process list
+    # The relay's own shell gets only checked values: the name, the account folder's own name, home, shell, PATH.
+    assert [w.split("=", 1)[0] for w in tmux.shell_calls[0]["argv"][1:5]] == ["ALIAS", "HOME", "SHELL", "PATH"]
+    assert f"ACCOUNT={EMAIL}" in tmux.shell_calls[0]["argv"]
+    [row] = machine_agents.Record(Path(host.field_root) / "machine-agents.json").read().values()
+    assert row["name"] == "ana@mint" and row["folder"] == str(folder) and row["account_env"] == "CLAUDE_CONFIG_DIR"
 
 
-def test_the_board_profile_goes_before_the_program_once():
-    add = machine_agents.with_board_profile
-    assert add(["codex", "--search"], "dev-x") == ["env", "PB_PROFILE=dev-x", "codex", "--search"]
-    assert add(["env", "CLAUDE_CONFIG_DIR=/a", "claude"], "dev-x") == [
-        "env", "PB_PROFILE=dev-x", "CLAUDE_CONFIG_DIR=/a", "claude"]
-    hand = ["env", "PB_PROFILE=main", "codex"]   # a line set by hand that already names one keeps it
-    assert add(hand, "dev-x") == hand
-    assert add(["codex"], "") == ["codex"]
+def test_run_starts_codex_with_the_boards_worker_line_and_its_account_home(tmp_path, _home_and_stub_tmux):
+    home = _home_and_stub_tmux
+    host, _channel, program = _host(tmp_path)
+    tmux = FakeTmux()
+    assert _run(_runner(host, tmux, program), "codex", "cx@mint")["state"] == "running"
+    [session] = tmux.sessions.values()
+    folder = home / ".kdcube" / "pb" / "workspaces" / "cx@mint"
+    codex_home = Path(host.field_root) / "account-home"
+    assert session["tmux"] == [
+        "new-session", "-d", "-s", "cx@mint", "-c", str(folder),
+        f"env CODEX_HOME={codex_home} codex -C . --sandbox danger-full-access --ask-for-approval never --search "
+        f"{shlex.quote(machine_agents.RUN_PROMPT)}; exec \"$SHELL\" -l"]
+    assert (folder / machine_agents.JOIN_FILE).is_file()
+
+
+def test_on_a_machine_with_a_named_profile_both_lines_set_pb_profile_as_the_dialog_does(tmp_path, monkeypatch,
+                                                                                       _home_and_stub_tmux):
+    home = _home_and_stub_tmux
+    monkeypatch.setattr(host_config, "profile_name_of", lambda path, *, target_id: "dev-x")
+    host, _channel, program = _host(tmp_path, runtime="claude-code")
+    tmux = FakeTmux()
+    _run(_claude_runner(host, tmux, program, home), "claude-code", "ana@mint")
+    window = next(iter(tmux.sessions.values()))["window"]
+    assert "&& env PB_PROFILE=dev-x CLAUDE_CONFIG_DIR=" in window and window.endswith("; exec env PB_PROFILE=dev-x /bin/sh -l")
+    assert machine_agents.run_script("codex", profile="dev-x").count("env PB_PROFILE=dev-x") == 2
+
+
+@pytest.mark.parametrize(("alias", "code"), [("", "work_agent_run_alias_invalid"), ("a.b", "work_agent_run_alias_invalid"),
+                                             ("a:b", "work_agent_run_alias_invalid"), ("../x", "work_agent_run_alias_invalid"),
+                                             ("-x", "work_agent_run_alias_invalid"), ("a" * 65, "work_agent_run_alias_invalid")])
+def test_a_name_tmux_or_a_folder_cannot_take_is_refused_and_nothing_is_made(tmp_path, _home_and_stub_tmux, alias, code):
+    host, _channel, program = _host(tmp_path)
+    tmux = FakeTmux()
+    assert _run(_runner(host, tmux, program), "codex", alias)["code"] == code
+    assert tmux.sessions == {} and not (_home_and_stub_tmux / ".kdcube").exists()
+
+
+def test_a_name_whose_folder_exists_or_whose_session_runs_is_refused_never_reused(tmp_path, _home_and_stub_tmux):
+    host, _channel, program = _host(tmp_path)
+    tmux = FakeTmux()
+    taken = _home_and_stub_tmux / ".kdcube" / "pb" / "workspaces" / "cx@mint"
+    taken.mkdir(parents=True)
+    assert _run(_runner(host, tmux, program), "codex", "cx@mint")["code"] == "work_agent_run_folder_taken"
+    assert not (taken / machine_agents.JOIN_FILE).exists() and tmux.sessions == {}
+    tmux.sessions["$9"] = {"name": "cy@mint", "commands": ["codex"]}
+    assert _run(_runner(host, tmux, program), "codex", "cy@mint")["code"] == "work_agent_already_running"
+
+
+def test_run_refuses_a_bad_join_or_a_missing_program_and_makes_no_folder(tmp_path, _home_and_stub_tmux):
+    host, _channel, program = _host(tmp_path)
+    tmux = FakeTmux()
+    runner = _runner(host, tmux, program)
+    assert _run(runner, "codex", "cx@mint", join_id="short")["code"] == "work_agent_request_invalid"
+    program.unlink()
+    assert _run(runner, "codex", "cx@mint")["code"] == "work_agent_run_runtime_missing"
+    assert tmux.sessions == {} and not (_home_and_stub_tmux / ".kdcube" / "pb" / "workspaces" / "cx@mint").exists()
+
+
+def test_an_agent_run_from_the_board_is_stopped_by_its_folder_once_it_has_a_name(tmp_path, _home_and_stub_tmux):
+    host, _channel, program = _host(tmp_path)
+    tmux = FakeTmux()
+    _run(_runner(host, tmux, program), "codex", "cx@mint")
+    new = WorkerSessionIdentity.create("codex", "22222222-2222-4222-8222-222222222222")
+    folder = _home_and_stub_tmux / ".kdcube" / "pb" / "workspaces" / "cx@mint"
+    channel2 = host_config.enroll_worker_channel(host.path, identity=new, profile="problem-board-codex-two",
+                                                 authorized=True, working_directory=str(folder))
+    host = host_config.HostRelayConfig.load(host.path)
+    report = _runner(host, tmux, program).handle({"request_id": "r2", "action": "stop", "worker_name": channel2.worker_name})
+    assert report["state"] == "stopped" and tmux.sessions == {}
+
+
+def test_the_found_account_folder_never_the_request_string_and_logs_only_its_hash(tmp_path, _home_and_stub_tmux):
+    host, _channel, program = _host(tmp_path)
+    tmux = FakeTmux()
+    seen = []
+    runner = _runner(host, tmux, program, signed_in=lambda kind, prog, home, email: seen.append((kind, email)) or True)
+    assert runner.handle({"request_id": "r1", "action": "run", "alias": "cx@mint", "kind": "codex", "account": ACCOUNT,
+                          "join_id": JOIN})["state"] == "running"
+    window = next(iter(tmux.sessions.values()))["window"]
+    assert f"CODEX_HOME={Path(host.field_root) / 'account-home'}" in window and ACCOUNT not in window
+    assert seen == [("codex", ACCOUNT.lower())]
+    [row] = machine_agents.Record(Path(host.field_root) / "machine-agents.json").read().values()
+    assert row["account"] == machine_agents.account_hash(ACCOUNT.lower()) and "@" not in row["account"]

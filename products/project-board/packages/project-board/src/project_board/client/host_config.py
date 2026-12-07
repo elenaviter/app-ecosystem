@@ -449,10 +449,9 @@ class HostRelayConfig:
     # W1086: whether this machine transcribes its person's recordings. The operator: "transcription capability is on
     # by default and can be off" (``pb host configure --transcribe off``).
     transcribe: bool = TRANSCRIBE_DEFAULT
-    # W1177: the line Run starts for a new agent of each runtime, set only on this machine
-    # (``pb host configure --agent-line <runtime> "<line>"``); its program is claude or codex, checked when set
-    # and again at run time. Unset, Run starts the line Set up on a machine gives for the runtime
-    # (``machine_agents.run_line``: the program and ``resume_command.DOCUMENTED_FLAGS``).
+    # W1177: a line set by hand with ``pb host configure --agent-line``. Run no longer reads it: it starts the
+    # lines Set up on a machine prints (``machine_agents.run_script``). Kept until the machine row's own choice
+    # (W1177 B3) replaces it, then removed with its option.
     agent_lines: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     # Paths the sweep never removes, beyond the installed pb client.
     workspace_sweep_protected: tuple[str, ...] = ()
