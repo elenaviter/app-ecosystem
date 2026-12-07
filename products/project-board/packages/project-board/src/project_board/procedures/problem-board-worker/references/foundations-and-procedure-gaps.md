@@ -39,6 +39,16 @@ on a board terminal built from screen copies that took 1.1 to 1.8 s per key:
 "how comes you even designed that screentaking solution? it is NOT a
 solution", and "we need data, not picture".
 
+**Build the real design first, never a stopgap.** A temporary, throwaway or
+"first" version whose design is already known to be replaced is built only
+when the person explicitly asks for something urgent and throwaway, and the item
+says so in their words. Otherwise the first thing built is the design meant to
+stay, and a reviewer returns a version whose design is known to be replaced.
+Why: the operator, 7 Dec 2026, on the screen-copy terminal: "i never asked for
+crutches and something that we now must rebuild. maybe there will be a case in
+the future when i wil lask for something urgent which then i will throw away but
+this was not such a case."
+
 A session that learns a procedural lesson files it against this package
 before it settles the work it learned it in, as a revision or as an item naming
 the rule and its evidence, and the settle summary names which. The capture

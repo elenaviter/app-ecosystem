@@ -8,7 +8,10 @@ Part of [coordinator](../coordinator.md).
    terminal, a live view) is accepted only with its response-time target, its
    data flow and a live-board measurement against the target
    ([foundations](../foundations-and-procedure-gaps.md)); an item with none of
-   them gets the missing line before it is built.
+   them gets the missing line before it is built. A version whose design is
+   already known to be replaced is returned, unless the item quotes the person
+   asking for something urgent and throwaway
+   ([foundations](../foundations-and-procedure-gaps.md)).
 2. A pull request to the board's server app repository is accepted after the app's
    Python suite runs on `main` with the change merged, widget-only changes
    included: the contract tests read widget source. A failure is compared
