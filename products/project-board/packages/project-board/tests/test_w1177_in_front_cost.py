@@ -2,9 +2,9 @@
 
 in_front read the whole process table on every screen tick and every input: about 55 ms with 989 processes on dev-main,
 some 1/6 of a core per open terminal. It now keeps a "yes" while the pane's terminal has the same foreground group
-(the pane process's tpgid from /proc on Linux, microseconds) and the agent's process is still in it, for at most
+(the pane process's tpgid: /proc on Linux, one small ps on macOS) and the agent's process is still in it, for at most
 FRONT_RECHECK_SECONDS, and reads the table again otherwise. A "no" is never kept, so a password prompt or an exited
-agent is seen at the next tick. Where /proc is missing (macOS) the table is read each time, as before.
+agent is seen at the next tick. Where /proc is missing (macOS) one ``ps -o tpgid= -p`` (about 2 ms) reads the group.
 """
 
 from __future__ import annotations
@@ -90,9 +90,42 @@ def test_the_real_foreground_group_reader():
 
     import pytest
 
-    assert machine_terminal.TerminalTmux._front_group(2 ** 22 + 12345) == -1          # no such process
+    assert machine_terminal.TerminalTmux()._front_group(2 ** 22 + 12345) == -1        # no such process
     if not sys.platform.startswith("linux"):
         pytest.skip("/proc is Linux's")
     # the same number ps -o tpgid gives for this process (-1 under a runner without a terminal)
     ps = subprocess.run(["ps", "-o", "tpgid=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
-    assert machine_terminal.TerminalTmux._front_group(os.getpid()) == int(ps)
+    assert machine_terminal.TerminalTmux()._front_group(os.getpid()) == int(ps)
+
+
+def test_without_proc_one_small_ps_reads_the_group_and_the_cache_holds(tmp_path, monkeypatch):
+    # macOS (dev-main): no /proc, so ps -o tpgid= -p <pane pid> reads the group; the whole table is read once.
+    monkeypatch.setattr(machine_terminal, "PROC_ROOT", tmp_path / "no-proc")
+    calls = []
+
+    def run(argv, stdin=None):
+        calls.append(argv)
+        if argv[:2] == ["tmux", "display-message"]:
+            return subprocess.CompletedProcess(argv, 0, "100\n", "")
+        if argv == ["ps", "-o", "tpgid=", "-p", "100"]:
+            return subprocess.CompletedProcess(argv, 0, "  100\n", "")
+        if argv[0] == "ps":
+            return subprocess.CompletedProcess(argv, 0, RUN, "")
+        return subprocess.CompletedProcess(argv, 1, "", "")
+
+    tmux = machine_terminal.TerminalTmux(run)
+    tmux._group_of = lambda pid: 100 if pid in (100, 101) else -1
+    assert all(tmux.in_front("$1", "claude") for _ in range(10))
+    assert sum(1 for argv in calls if argv[:2] == ["ps", "-A"]) == 1
+    assert sum(1 for argv in calls if argv[:3] == ["ps", "-o", "tpgid="]) == 10
+
+
+def test_the_real_small_ps_gives_this_processs_group(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setattr(machine_terminal, "PROC_ROOT", tmp_path / "no-proc")
+    ps = subprocess.run(["ps", "-o", "tpgid=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
+    # its own runner: the default one reads (and caches for the process) the person's PATH, which later tests stub
+    tmux = machine_terminal.TerminalTmux(
+        lambda argv, stdin=None: subprocess.run(list(argv), capture_output=True, text=True))
+    assert tmux._front_group(os.getpid()) == int(ps)

@@ -137,6 +137,7 @@ def saved_name(page_name: str, token: str) -> str:
 
 # The longest in_front keeps a "yes" without reading the process table again (claude-e-main's review of #1270).
 FRONT_RECHECK_SECONDS = 5.0
+PROC_ROOT = Path("/proc")
 
 
 class TerminalTmux(Tmux):
@@ -167,22 +168,26 @@ class TerminalTmux(Tmux):
         except ValueError:
             return None
 
-    @staticmethod
-    def _front_group(pid: int) -> int:
+    def _front_group(self, pid: int) -> int:
         """The process group in the foreground of the terminal of process ``pid`` (its tpgid), or -1 when it can't be
-        read cheaply.
+        read.
 
-        Linux gives it in /proc/<pid>/stat, in microseconds where one ps costs 15 to 55 ms (claude-e-main's review of
-        #1270). tcgetpgrp can't serve: it answers only for the caller's own controlling terminal. Elsewhere (macOS)
-        this is -1 and in_front reads the process table each time, as before."""
+        Linux gives it in /proc/<pid>/stat, in microseconds; elsewhere (macOS) one ``ps -o tpgid= -p <pid>`` gives it,
+        about 2 ms on dev-main, where the whole table took about 55 ms (claude-e-main's reviews of #1270 and #1272).
+        tcgetpgrp can't serve: it answers only for the caller's own controlling terminal."""
 
+        if PROC_ROOT.is_dir():
+            try:
+                stat_line = (PROC_ROOT / str(int(pid)) / "stat").read_text(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                return -1
+            fields = stat_line.rpartition(")")[2].split()   # after "pid (comm)": state ppid pgrp session tty_nr tpgid
+            value = fields[5] if len(fields) > 5 else ""
+        else:
+            result = self._run(["ps", "-o", "tpgid=", "-p", str(int(pid))])
+            value = (result.stdout or "").strip() if result.returncode == 0 else ""
         try:
-            stat_line = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8", errors="replace")
-        except (OSError, ValueError):
-            return -1
-        fields = stat_line.rpartition(")")[2].split()   # after "pid (comm)": state ppid pgrp session tty_nr tpgid
-        try:
-            return int(fields[5]) if len(fields) > 5 else -1
+            return int(value)
         except ValueError:
             return -1
 
