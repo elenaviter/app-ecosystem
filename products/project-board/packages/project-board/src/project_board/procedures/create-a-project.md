@@ -115,7 +115,7 @@ exact list. *The agent* creates any listed file that does not exist yet in
 its repository, each section with its fact or `Not known yet`, and commits
 it; `pb worker connect-project` then names any listed file still missing.
 
-Then the **knowledge package** (W1062), in the Project dialog under **Project Core**,
+Then the **knowledge package**, in the Project dialog under **Project Center**,
 or by the agent with `pb coordinate project.knowledge.set` when its Card holds it
 and the person said yes:
 - **Location:** where the person wants the project's knowledge. The default is
@@ -131,6 +131,19 @@ and the person said yes:
   keeper to work, a host id from `hosts/hosts.yaml`. For a host location it is
   that location's host, so the board fills it in; for a git location the person
   picks one of the project's machines, or leaves it unset.
+
+Then *the agent* fills that location with the project's first data. It follows
+PM Center's skill `use-pm-center`, "Start a project"
+(`knowledge:skill:pm-center/use-pm-center`, installed with the package):
+`knowledge init` creates the project's `project.yaml`, its root product node
+and the package's built-ins. It commits and pushes them (for a git
+location), and checks with `pb worker context` that PM Center now reads ready,
+not unset or not initialized.
+
+Then *the person* names the project's **keeper**, the agent who keeps its
+knowledge from now on: under **Team**, **Roles**, "Use a knowledge keeper in
+this project", then add the agent. Until one is named, hand-overs go to the
+coordinator.
 
 The same dialog has **Voice input** for recordings and audio transcription in
 the project's Inbox composer and **Retention days** for how long activity and

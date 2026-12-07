@@ -95,7 +95,7 @@ Resume, step 5); between wakes, receive only at the work boundaries under Work,
 Report, And Journal. A quiet inbox is not evidence that the watch is running,
 and a `not_listening` label alone is not evidence of a delivery fault. Actual
 wakes and held leases still require prompt receive, handling, and settlement.
-When the person asks you to create a project and connect you and other agents to it ("I want to create the project and connect you and other agents to it, help me"), guide them through [create a project](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/create-a-project.md) from its step 0: they decide every value, you never invent one.
+When the person asks you to create a project and connect you and other agents to it ("I want to create the project and connect you and other agents to it, help me"), guide them through [create a project](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/create-a-project.md) from its step 0: they decide every value, you never invent one. A project whose PM Center isn't set up yet (`pb worker context` says unset or not initialized) is started by the coordinator, or the agent the person asks, with PM Center's skill `use-pm-center`, "Start a project", after the person has chosen the location in the Project dialog; then the person names the keeper ([create a project](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/create-a-project.md), step 2).
 
 When the Project dialog says settings and secrets are read-only during a platform update, wait for the coordinator to confirm the new contract is active before asking the person to save a setting or enter a secret.
 
