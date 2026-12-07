@@ -111,8 +111,10 @@ tree, which stages whatever it holds at that instant.
 7. **Run the project's end-to-end check, if it has one, before the ALL CLEAR.**
    The project's runtime-window page names its command. A step that ran and
    failed stops the ALL CLEAR: report the step and keep the rollback. A step
-   the check can't run without a person's action is skipped with its code and
-   reported, never a hold on the ALL CLEAR (Always-On Rule 7). Why: on 7 Dec 2026
+   the check can't run without a person's action (an approval, a password, a
+   device) is skipped with its code and reported, never waited on and never a
+   reason to hold the ALL CLEAR (Always-On Rule 7); only a step that ran and
+   failed stops it. Why: on 7 Dec 2026
    reloads passed their checks while a person's journey still broke, until an
    end-to-end rerun found it.
 8. **Say what loaded**: the pid or the profile's receipt, the ref and the
