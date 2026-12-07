@@ -2930,6 +2930,10 @@ def test_scripts_land_with_their_utility_record_and_tasks_start_in_pm_center() -
     assert "10. **A reusable script lands with its utility record.** No task is\n   expected to build a utility." in gate
     assert "One-off commands, test\n   helpers and a package's own build scripts need none." in gate
     skill = (root / "SKILL.md").read_text(encoding="utf-8")
-    assert "first what PM Center holds on its product-tree node, its utilities included" in skill
+    assert "It is one targeted lookup, never a read-through: first PM Center's index for its product-tree node" in skill
+    assert "not at all for a small change inside an area you already know" in skill
+    assert "only when that did not answer, `project.plan.search`" in skill
     routing = (root / "references/coordinator/keep-the-work-moving.md").read_text(encoding="utf-8")
     assert "a routing\n  request names the task's product-tree node" in routing
+    essentials = (root / "references/essentials.md").read_text(encoding="utf-8")
+    assert "The index exists so an agent reads less, not more." in essentials
