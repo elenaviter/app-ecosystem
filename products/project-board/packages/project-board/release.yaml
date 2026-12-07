@@ -1,11 +1,15 @@
 package:
   id: project-board
-  ref: "2026.12.07.0124"
+  ref: "2026.12.07.0311"
   description: |
-    Run on the board starts a new agent with the board's own setup lines, the ones Set up on a machine prints, in a tmux session and a folder named after the agent, with its first prompt and, for Codex, its account home; a line stored with `pb host configure --agent-line` is no longer used (W1177). Run and Resume start those lines with `env PB_PROFILE=<name>` on a machine with a named KDCube profile, as the board's dialogs do. Run refuses an account that is not a plain email address before anything is made, and leaves out a profile name that is not a plain name (W1177). `pb connect` checks for tmux, which agents started from the board need: on a Mac it offers to install it with Homebrew, elsewhere it says the line to install it (W1177).
+    One machine serves many board users (W1177). When a second person runs `pb connect` on a machine that is already on the board, pb asks the board to approve them on it too and gives them their own machine Card there; nothing runs for them until the machine's owner lets them use it from the board, and the first person's Card is never changed. The relay serves every person's Card on the machine, so each Run, Resume and Stop is run and reported for its own person. A person already on the machine is told nothing changed. The contract gains `machine.person.approve`, the owner's approval of another person on their machine.
+
+    The agent's terminal on the board behaves more like a terminal (W1183). It takes more keys: Ctrl-A, B, D, E, F, G, K, L, N, O, P, R, T, U, W and Y, Page Up and Page Down, Home, End, Delete, and Alt-Enter (a new line in Claude Code's prompt); Ctrl-Z, Ctrl-S, Ctrl-Q and Ctrl-\ stay off the list, since they would suspend, freeze or quit the agent's program out of the page's sight. The screen carries the cursor, the page fits the agent's window to its own size (20 to 400 columns, 5 to 200 rows), and when the terminal closes the window gets its own size back.
+
+    A project's team-grown skills reach its agents (W1190). `pb worker context` links a project's skills from its PM Center data place into each of the project's agents' own workspaces (`.claude/skills`, `.agents/skills` for Codex), also when the project's card lists its own files, and finds skills at any depth under their owner. Only skills the project's keeper has verified in the data place's `data/skills/verified.yaml` are linked; an entry names the skill and holds its folder's digest, so a changed skill waits for the keeper again. The rest are listed as not installed, with the reason. A data place's copy of the board worker skill is never linked over pb's own. The board worker skill gains "How the project's essentials grow", the team's working loop.
 
 components:
   python_package:
     id: project-board
     path: products/project-board/packages/project-board
-    version: "2026.12.07.0124"
+    version: "2026.12.07.0311"
