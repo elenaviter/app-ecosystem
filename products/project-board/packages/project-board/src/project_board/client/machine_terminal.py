@@ -50,7 +50,7 @@ from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from ..contract import agent_terminal as limits
 from ..contract.errors import DomainError
-from .machine_agents import PROGRAMS, AgentRunner, Tmux, _SESSION_ID
+from .machine_agents import PROGRAMS, AgentRunner, Tmux, _SESSION_ID, is_program
 from .person_path import subprocess_env
 
 logger = logging.getLogger(__name__)
@@ -159,6 +159,51 @@ class TerminalTmux(Tmux):
             return parts[0], int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4])
         except ValueError:
             return None
+
+    def in_front(self, session_id: str, program: str) -> bool:
+        """Whether ``program`` is in the foreground of the session's active pane: in the process group that owns the
+        pane's terminal (its ``tpgid``), within that pane's process tree.
+
+        The coordinator's decision after #1264 (7 Dec 2026): "The screen and keys pause when the pane's FOREGROUND
+        process group (tcgetpgrp of #{pane_tty}, or ps -o tpgid) does not contain the agent's process; keep Tmux.runs
+        (whole tree) for Stop." Under Run's start lines the wrapper shell and the agent share one group, and after
+        Resume the agent leads it, so the agent is live; a program it starts in a foreground group of its own (a sudo
+        or ssh password prompt) owns the terminal, and the screen and keys pause. Only the active pane counts: that is
+        where capture-pane and send-keys go (claude-e-main's review of #1264)."""
+
+        pane = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{pane_pid}"])
+        root = (pane.stdout or "").strip() if pane.returncode == 0 else ""
+        if not root.isdigit():
+            return False
+        table = self._run(["ps", "-A", "-ww", "-o", "pid=,ppid=,pgid=,tpgid=,args="])
+        if table.returncode != 0:
+            return False
+        children: dict[int, list[int]] = {}
+        rows: dict[int, tuple[int, int, str]] = {}
+        for line in (table.stdout or "").splitlines():
+            parts = line.split(None, 4)
+            if len(parts) < 4 or not all(part.lstrip("-").isdigit() for part in parts[:4]):
+                continue
+            pid, ppid, pgid, tpgid = (int(part) for part in parts[:4])
+            children.setdefault(ppid, []).append(pid)
+            rows[pid] = (pgid, tpgid, parts[4] if len(parts) > 4 else "")
+        if int(root) not in rows:
+            return False
+        front = rows[int(root)][1]                 # the foreground group of the pane's terminal
+        if front <= 0:
+            return False
+        seen: set[int] = set()
+        todo = [int(root)]
+        while todo:
+            pid = todo.pop()
+            if pid in seen or pid not in rows:
+                continue
+            seen.add(pid)
+            pgid, _tpgid, args = rows[pid]
+            if pgid == front and is_program(args, program):
+                return True
+            todo.extend(children.get(pid, []))
+        return False
 
     def resize(self, session_id: str, cols: int, rows: int) -> bool:
         """Fit the agent's window to the page's (the bounds are checked before); tmux keeps that size while no client
@@ -578,10 +623,8 @@ class TerminalHost:
         if pane is None:
             await self._end(terminal, "gone", code="work_agent_terminal_agent_not_running")
             return False
-        # End-to-end rerun 2: under the board's start lines tmux names the wrapper shell, so the agent is looked for
-        # in the pane's process tree too.
-        if pane[0] != terminal.program and not await asyncio.to_thread(self.tmux.runs, terminal.session_id,
-                                                                      terminal.program):
+        # Input passes only while the agent holds the pane's foreground group (in_front): never into a password prompt.
+        if not await asyncio.to_thread(self.tmux.in_front, terminal.session_id, terminal.program):
             _log("refused", "work_agent_terminal_paused", terminal=_short(terminal.terminal_id))
             return False
         return True
@@ -717,13 +760,12 @@ class TerminalHost:
         if pane is None:
             await self._end(terminal, "gone", code="work_agent_terminal_agent_not_running")
             return False
-        command, cols, rows = pane[0], pane[1], pane[2]
+        cols, rows = pane[1], pane[2]
         cursor = (pane[3], pane[4]) if len(pane) >= 5 else None
-        # End-to-end rerun 4: after Run tmux names the wrapper shell, after Resume Claude Code shows as its version
-        # (2.1.337); the agent is in front when it runs in the pane's process tree (as Stop checks), and the screen
-        # pauses only for a program that isn't the agent.
-        if command != terminal.program and not await asyncio.to_thread(self.tmux.runs, terminal.session_id,
-                                                                      terminal.program):
+        # Rerun 4: tmux's front name is the wrapper shell after Run and Claude Code's version after Resume, so it
+        # can't decide. The coordinator's decision after #1264: the screen pauses when the pane's foreground process
+        # group doesn't hold the agent (in_front), so a sudo or ssh password prompt it starts is never shown.
+        if not await asyncio.to_thread(self.tmux.in_front, terminal.session_id, terminal.program):
             if terminal.state != "paused":
                 if await self._send_terminal(terminal, {"state": "paused", "code": "work_agent_terminal_paused"}):
                     terminal.state, terminal.last_frame = "paused", ""

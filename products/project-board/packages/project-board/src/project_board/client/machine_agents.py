@@ -65,6 +65,10 @@ EXIT_INPUT = {"claude-code": "/exit", "codex": "/quit"}
 JOIN_FILE = ".pb-join"
 RUN_PROMPT = ("Join the Project Board project you were started for: run `pb connect - < .pb-join`, then delete "
               ".pb-join, then follow the problem-board-worker skill.")
+# Resume: a resumed Claude Code session has lost its board mail watch (its Monitor ended with the old process), so the
+# board's Resume gives it this one line to start it again. Codex needs none: the relay's queue wake reaches it.
+# The coordinator, rerun 5 (7 Dec 2026): "Please make Resume type one short resume line ... Claude Code only".
+RESUME_PROMPT = "You were resumed from the board: restart your Problem Board watch and receive."
 STOP_SECONDS = 20.0
 # W1177 sign-in. The operator, 7 Dec 2026 about 01:54Z: "we must have the smooth and intuitive story for any kind of
 # user in UI. including the case when on machine no yet p;rofile for claude code and for codex and one should be
@@ -241,6 +245,14 @@ def program_of(argv: Sequence[str]) -> tuple[int, str]:
     return (index, os.path.basename(argv[index])) if index < len(argv) else (index, "")
 
 
+
+def is_program(args: str, program: str) -> bool:
+    """Whether a process's command line runs ``program``: the program itself, or a script runtime running it
+    (node /…/claude)."""
+
+    names = [os.path.basename(w) for w in (args or "").split()[:2]]
+    return bool(program) and (names[:1] == [program] or (names[:1] in (["node"], ["bun"]) and names[1:2] == [program]))
+
 class Tmux:
     """The tmux calls the runner makes; each argv is fixed here, never taken from the board."""
 
@@ -327,10 +339,7 @@ class Tmux:
             if pid in seen:
                 continue
             seen.add(pid)
-            words = args.get(pid, "").split()
-            names = [os.path.basename(w) for w in words[:2]]
-            # the program itself, or a script runtime running it (node /…/claude)
-            if names[:1] == [program] or (names[:1] in (["node"], ["bun"]) and names[1:2] == [program]):
+            if is_program(args.get(pid, ""), program):
                 return True
             todo.extend(children.get(pid, []))
         return False
@@ -642,6 +651,8 @@ class AgentRunner:
         if not self._inside_root(cwd):
             raise _refuse("work_agent_run_root_refused", "The agent's folder isn't inside a folder this machine allows.")
         argv = self._resolve_program([str(a) for a in built["argv"]], channel.runtime_kind)
+        if channel.runtime_kind == "claude-code":
+            argv += ["--", RESUME_PROMPT]          # after "--", so no variadic option (--disallowedTools) takes it
         name = _session_name(str(built.get("tmux_session") or ""), channel.worker_alias, channel.worker_name)
         # A Claude agent's own profile is already in its resume line; an agent Run started also gets the account
         # folder recorded then (never a fresh email from the board).
@@ -948,5 +959,5 @@ class Dispatcher:
             task.cancel()
 
 
-__all__ = ["Dispatcher", "ACTIONS", "AgentRequest", "AgentRunner", "Record", "REPORT_ACTION", "Tmux", "program_of",
-           "request_from"]
+__all__ = ["Dispatcher", "ACTIONS", "AgentRequest", "AgentRunner", "Record", "REPORT_ACTION", "Tmux", "is_program",
+           "program_of", "request_from"]

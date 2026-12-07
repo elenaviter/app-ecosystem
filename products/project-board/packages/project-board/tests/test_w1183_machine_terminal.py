@@ -50,6 +50,9 @@ class FakeTmux(mt.TerminalTmux):
     def runs(self, session_id, program):
         return self.alive and self.command == program
 
+    def in_front(self, session_id, program):
+        return self.alive and self.command == program
+
     def pane(self, session_id):
         if not self.alive:
             return None
