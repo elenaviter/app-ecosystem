@@ -5739,6 +5739,8 @@ class ProblemBoardHostRelayAdapter:
             )
             <= 0
         )
+        if heartbeat_sent and self._program_gone():
+            heartbeat_sent = False             # W1177: the agent quit; the board shows it stopped and offers Resume
         heartbeat_payload: dict[str, Any] = {}
         team_request = None
         reply_request = None
@@ -6475,6 +6477,27 @@ class ProblemBoardHostRelayAdapter:
                 force_heartbeat=True,
             )
 
+    def _program_gone(self) -> bool:
+        """W1177: True only when this channel's agent program clearly doesn't run on this machine.
+
+        The coordinator, 7 Dec 2026 about 10:32Z: an agent quit by hand kept its heartbeat, so the board never showed
+        it Stopped or offered Resume. An unknown answer (the process table unreadable) keeps the heartbeat: a running
+        agent is never shown stopped because of a failed read. Mail delivery doesn't depend on it.
+        """
+
+        from .agent_process import program_runs
+
+        config = self.config
+        runs = program_runs(str(getattr(config, "runtime_kind", "") or ""),
+                            str(getattr(config, "runtime_session_id", "") or ""),
+                            str(getattr(config, "workspace", "") or getattr(config, "working_directory", "") or ""))
+        gone = runs is False
+        if gone != getattr(self, "_program_was_gone", False):
+            self._program_was_gone = gone
+            logger.info("Problem Board agent program worker=%s state=%s", getattr(config, "worker_name", ""),
+                        "gone_no_heartbeat" if gone else "running")
+        return gone
+
     def _prepare_discovery_heartbeat(
         self, sessions: Sequence[Mapping[str, Any]]
     ) -> tuple[Any, str, Any, Any, bool, dict[str, Any]]:
@@ -6493,6 +6516,9 @@ class ProblemBoardHostRelayAdapter:
             or alias_pending
             or self._discovery_heartbeat_wait(sessions) <= 0
         )
+        # W1177: no presence for an agent that quit, except the bootstrap that tells this relay its projects.
+        if sent and self._attendance_cache.get("initialized") and self._program_gone():
+            sent = False
         heartbeat_payload: dict[str, Any] = {}
         if sent:
             heartbeat_payload = {"availability": "available"}
