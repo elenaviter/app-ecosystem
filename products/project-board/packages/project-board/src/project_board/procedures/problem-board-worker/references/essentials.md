@@ -19,9 +19,12 @@ this from other locations (machine:<machine id>) or repo: for git."
 ## The working loop
 
 1. A task lands on a part of the product tree.
-2. You start from what the project already has there: search the node in PM Center first (the built-in
-   `find-a-resource` skill), its utilities included. The installed skill that matches the task opens itself, and its
-   If-links lead you to that node's wiki pages, utilities and tests.
+2. You start from what the project already has there, with one targeted lookup: PM Center's index for the node (the
+   built-in `find-a-resource` skill), its utilities included, opening only what matches. A small change inside an
+   area you already know skips it. The installed skill that matches the task opens itself, and its If-links lead you
+   to that node's wiki pages, utilities and tests. The index exists so an agent reads less, not more. Operator,
+   2026-12-07 (W1206): "i am afraid that such instructions will let the agents re-read the tons of information even
+   when thats not needed."
 3. You do the work, using those utilities and tests, and improving them where they fall short.
 4. At a milestone you hand off what changed, signed ([knowledge keeper](knowledge-keeper.md)).
 5. The keeper folds it into that node's knowledge and skills, and verifies the skills.
