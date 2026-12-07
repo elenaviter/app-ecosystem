@@ -48,6 +48,7 @@ import stat
 import subprocess
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -301,6 +302,18 @@ class Tmux:
         result = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{session_name}"])
         return (result.stdout or "").strip() if result.returncode == 0 else ""
 
+    def name_and_created(self, session_id: str) -> tuple[str, int] | None:
+        """W1177: the session's name and when tmux created it (epoch seconds), in one call; None when it is gone."""
+
+        result = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{session_name}\t#{session_created}"])
+        if result.returncode != 0:
+            return None
+        name, _, created = (result.stdout or "").strip().partition("\t")
+        try:
+            return name, int(created)
+        except ValueError:
+            return (name, 0) if name else None
+
     def commands(self, session_id: str) -> list[str]:
         result = self._run(["tmux", "list-panes", "-s", "-t", session_id, "-F", "#{pane_current_command}"])
         return (result.stdout or "").split() if result.returncode == 0 else []
@@ -381,6 +394,40 @@ class Record:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(rows, sort_keys=True), encoding="utf-8")
         os.replace(tmp, self.path)
+
+
+def board_start(path: str | Path, worker_name: str, working_directory: str = "", *,
+                tmux: "Tmux | None" = None) -> dict[str, str]:
+    """W1177, the missing Stop: this relay's durable record of the running session it started for an agent, as every
+    heartbeat sends it (``board_start``): ``{session_name, started_at}``, or ``{}`` when it started none or that session
+    no longer runs. The board shows Stop from it, so a Resume whose report the machine's Card could not send still
+    leaves Stop on the board.
+
+    Found as Stop finds it (AgentRunner._known): by the agent's name, or, for an agent Run started before it had one,
+    by its folder. Reported only while that session runs, with Stop's own identity checks (claude-e-main's fix after
+    claude-app-eg's review of #1303): the recorded id is a tmux id, the session exists, and it still has the recorded
+    name; a session that ended outside the board (exit, crash, reboot) sends ``{}``, so the board offers Resume. A
+    record from before ``started_at`` was kept takes tmux's own creation time of that session, which never moves."""
+
+    rows = Record(path).read()
+    row = rows.get(worker_name)
+    if row is None:
+        folder = str(working_directory or "")
+        row = next((value for key, value in rows.items()
+                    if key.startswith("run:") and folder and value.get("folder") == folder), None)
+    name = str((row or {}).get("name") or "").strip()
+    session_id = str((row or {}).get("session_id") or "")
+    if not name or len(name) > 128 or not name.isprintable() or not _SESSION_ID.match(session_id):
+        return {}
+    shown = (tmux or Tmux()).name_and_created(session_id)
+    if shown is None or shown[0] != name:
+        return {}   # gone, or tmux reused the id for another session after a restart: not this relay's session
+    started = str(row.get("started_at") or "")
+    if not started:
+        if shown[1] <= 0:
+            return {}
+        started = datetime.fromtimestamp(shown[1], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"session_name": name, "started_at": started}
 
 
 def _session_name(recorded: str, alias: str, worker_name: str) -> str:
@@ -678,7 +725,9 @@ class AgentRunner:
                       else self.tmux.start(name, cwd, argv, env or {}))
         row = {"session_id": session_id, "name": name, "program": PROGRAMS[runtime_kind],
                "runtime_kind": runtime_kind, "request_id": request.request_id, "folder": folder or cwd,
-               "project_ref": request.project_ref}
+               "project_ref": request.project_ref,
+               # W1177, the missing Stop: when this relay started the session; every heartbeat carries it (board_start)
+               "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
         for key, value in (env or {}).items():
             row.update({"account_env": key, "account_dir": value})
         if account:

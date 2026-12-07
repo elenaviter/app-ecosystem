@@ -6071,6 +6071,7 @@ class ProblemBoardHostRelayAdapter:
         if heartbeat_sent:
             heartbeat_payload = prepared["heartbeat_payload"]
             await self._add_disk_usage(heartbeat_payload)
+            await self._add_board_start(heartbeat_payload)
             self._add_console_messages(heartbeat_payload)
             await self._add_runtime_account(heartbeat_payload)
             self._add_project_states(heartbeat_payload)
@@ -6355,6 +6356,28 @@ class ProblemBoardHostRelayAdapter:
         if sweep is not None:
             report["sweep"] = sweep
         payload["disk_usage"] = report
+
+    async def _add_board_start(self, payload: dict[str, Any]) -> None:
+        """W1177, the missing Stop: every heartbeat carries this relay's durable record of the running session it
+        started for the agent (``{session_name, started_at}``, or ``{}`` for none), so the board shows Stop even when a
+        Resume's report could not be sent (the machine Card lacked the report operation, 7 Dec 2026). A board that
+        predates the field ignores it. An unreadable record sends nothing, and the board keeps its last value."""
+
+        from . import machine_agents
+
+        root = getattr(getattr(self, "field", None), "root", None)
+        if root is None:
+            return
+        try:
+            value = await run_off_loop(
+                machine_agents.board_start, Path(root) / "machine-agents.json", self.config.worker_name,
+                str(getattr(self.config, "working_directory", "") or ""),
+                executor=getattr(self, "_store_executor", None))
+        except Exception as exc:  # noqa: BLE001 - logged by code; the heartbeat goes without the field
+            logger.warning("Problem Board relay board_start outcome=failed code=%s worker=%s",
+                           type(exc).__name__, self.config.worker_name)
+            return
+        payload["board_start"] = value
 
     def _add_console_messages(self, payload: dict[str, Any]) -> None:
         """W1175: how many messages a person typed into this agent's console in the last hour and day.
