@@ -34,6 +34,66 @@ def _agent_program_unknown(monkeypatch, request):
         monkeypatch.setattr(agent_process, "program_runs", lambda *args, **kwargs: None)
 
 
+# The live agent programs no test may ever start (W1177, the coordinator 7 Dec 2026): at 10:21Z a test run on dev-main
+# reached the live tmux server and started a real claude with the join prompt, because a cached PATH skipped the stub.
+REAL_AGENT_PROGRAMS = frozenset({"tmux", "claude", "codex"})
+
+
+def _started_program(argv, env) -> str:
+    """The program an argv starts, resolved as the child would find it; ``env NAME=VALUE ... program`` included."""
+
+    import shutil
+
+    words = [str(word) for word in ([argv] if isinstance(argv, (str, bytes, os.PathLike)) else list(argv or []))]
+    if words and os.path.basename(words[0]) == "env":
+        words = words[1:]
+        while words and (words[0].startswith("-") or "=" in words[0]):
+            words = words[1:]
+    if not words:
+        return ""
+    name = words[0]
+    if os.path.basename(name) not in REAL_AGENT_PROGRAMS:
+        return ""
+    path = (env or os.environ).get("PATH", os.defpath)
+    found = name if os.sep in name else (shutil.which(name, path=path) or "")
+    if not found:
+        return ""
+    # Only the folder is resolved, never the file: a stub in tmp_path may be a link named like the agent to another
+    # binary (#1276's real-table test), while the real ~/.local/bin/claude still sits outside the temp folder.
+    return os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(found))), os.path.basename(found))
+
+
+@pytest.fixture(autouse=True)
+def _never_a_real_agent_program(monkeypatch):
+    """A test that would execute a real tmux, claude or codex fails instead; a stub under the temp folder is fine."""
+
+    import subprocess
+    import tempfile
+
+    temp = os.path.realpath(tempfile.gettempdir())
+    real_init = subprocess.Popen.__init__
+
+    def guarded(self, args, *rest, **kwargs):
+        program = _started_program(args, kwargs.get("env"))
+        if program and not program.startswith(temp + os.sep):
+            raise AssertionError(f"a test tried to start the real {os.path.basename(program)} ({program}); "
+                                 "stub it under tmp_path (W1177 test guard)")
+        return real_init(self, args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", guarded)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_person_path():
+    """The relay's cached person PATH never crosses a test (the 10:21Z incident): cleared before and after each."""
+
+    from project_board.client import person_path
+
+    person_path._cache.clear()
+    yield
+    person_path._cache.clear()
+
+
 @pytest.fixture(autouse=True)
 def _no_host_git_config(monkeypatch):
     """The host's global and system Git configuration never reaches a test.
