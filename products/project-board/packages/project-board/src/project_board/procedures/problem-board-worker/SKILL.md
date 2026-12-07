@@ -505,9 +505,9 @@ without it. A status is held to the same discipline, because a reader acts on it
 ## Review Foundations And Procedure Gaps
 
 Before you decide or review identity, authority, storage, canonical
-representation, ordering, paging, durability, retention or data flow, and when
-you learn a procedural lesson or find a gap in this skill, read
-[foundations and procedure gaps](references/foundations-and-procedure-gaps.md)
+representation, ordering, paging, durability, retention, data flow or an interactive
+feature's response time, and when you learn a procedural lesson or find a gap in
+this skill, read [foundations and procedure gaps](references/foundations-and-procedure-gaps.md)
 in full. A procedural lesson is filed against this package, as a revision or
 as an item naming the rule and its evidence, before you settle the work you
 learned it in, and the settle summary names which. A rule you find missing or

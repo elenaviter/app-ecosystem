@@ -30,7 +30,9 @@ A change moves through the same steps every time, each one starting from what th
    glances at the version first, and if it is older, says so instead of testing. A change a person sees is proven by
    walking it on the live board signed in as the project's test user, the way a person would, with screenshots; the
    test user's password is read inside the checking program from the machine's password store, never printed, passed on
-   a command line or written down. The project's files name its test users and where their passwords are kept.
+   a command line or written down. The project's files name its test users and where their passwords are kept. An
+   interactive feature is also measured there against its response-time target
+   ([foundations](foundations-and-procedure-gaps.md)).
 7. **Release** it for everyone, when it is wanted beyond our machines.
 8. **Capture** what changed: the author hands it to the keeper, who updates the area's knowledge
    ([knowledge keeper](knowledge-keeper.md)).
