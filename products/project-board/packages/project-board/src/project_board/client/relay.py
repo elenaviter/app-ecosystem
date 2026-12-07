@@ -9692,10 +9692,13 @@ class ProblemBoardRelaySupervisor:
             client = None
             if session is not None:
                 clients = getattr(session, "project_clients", None) or {}
-                own = f"work:project:{getattr(getattr(adapter, 'config', None), 'project_id', '')}"
+                # As the outbox chooses (W1183 fix, the keeper's terminal on 7 Dec): a project with its own Card uses
+                # that Card's client, and refuses while it isn't connected; any other project the agent attends is
+                # served by its base Card. The base session's project id is "attendance", never the terminal's
+                # project, so comparing with it left an agent without a per-project Card with no live connection.
                 if project_ref in clients:
                     client = clients[project_ref]
-                elif project_ref == own:
+                elif project_ref not in channel.project_profiles:
                     client = getattr(adapter, "own_client", None) or getattr(adapter, "client", None)
             if client is None or not getattr(client, "connected", False) or not callable(getattr(client, "action", None)):
                 # Review of #1283: never a web call per chunk (the flow the operator rejected); the terminal goes back
