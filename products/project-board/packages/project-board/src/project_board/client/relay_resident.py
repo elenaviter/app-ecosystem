@@ -68,6 +68,11 @@ LEASE_FILE = "lease.json"
 MISMATCH_CODE = "work_core_view_serving_host_mismatch"
 MISMATCH_BACKOFF_AFTER = 3
 MISMATCH_BACKOFF_SECONDS = 600.0
+# W1177 machine-flow merge: a machine switched on for a project serves only when nothing is chosen and its owner is a
+# project admin; otherwise the board answers "no serving host" until someone chooses it in PM Center. After a few in a
+# row it asks every 5 minutes, logged once, so a member's switched-on machine does not log twice a minute forever.
+NOT_CHOSEN_CODE = "work_core_view_no_serving_host"
+NOT_CHOSEN_BACKOFF_SECONDS = 300.0
 # W1146: an approved stand-by machine (the person allowed another to take over while the chosen one is off) hears
 # "serving standby" while the chosen machine serves. It keeps its resident and Card, serves nothing, and asks again
 # every 5 minutes; the board wakes it at once (``stand_in``) when the chosen machine is off. The stand-in is handed
@@ -112,6 +117,9 @@ _REQUEST_ID = re.compile(r"^cv_[0-9a-f]{8,64}$")
 class ResidentConfig:
     project_ref: str
     profile: str
+    # W1177 machine-flow merge: served with the machine's own Card because the person switched the machine on for the
+    # project (machine.attachments.list), not from residents.json; such a resident never touches that file or its Card.
+    machine: bool = False
 
 
 # W1174 part 1: knowledge onboard's limits and checks
@@ -763,6 +771,7 @@ class ResidentServer:
     lease: ResidentLease | None = None
     last_code: str = ""
     mismatches: int = 0
+    last_waiting: str = ""   # the "not the serving machine" code the mismatch count is for
     standby: bool = False
     _register_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _reads: set[asyncio.Task[Any]] = field(default_factory=set)
@@ -934,7 +943,10 @@ class ResidentServer:
                     if self._sync is not None:
                         self._sync.cancel()
                     raise ResidentCardEnded(ended) from exc
-                self.mismatches = self.mismatches + 1 if exc.code == MISMATCH_CODE else 0
+                waiting = exc.code in (MISMATCH_CODE, NOT_CHOSEN_CODE)
+                self.mismatches = self.mismatches + 1 if waiting and exc.code == self.last_waiting else (
+                    1 if waiting else 0)
+                self.last_waiting = exc.code if waiting else ""
                 delay = RETRY_SECONDS
                 if exc.code != STANDBY_CODE:
                     self._failing = exc.code
@@ -948,11 +960,11 @@ class ResidentServer:
                                     "relay=%s retry_s=%d", STANDBY_CODE, self.project_ref, self.relay_label,
                                     int(STANDBY_SECONDS))
                 if self.mismatches >= MISMATCH_BACKOFF_AFTER:
-                    delay = MISMATCH_BACKOFF_SECONDS
+                    delay = MISMATCH_BACKOFF_SECONDS if exc.code == MISMATCH_CODE else NOT_CHOSEN_BACKOFF_SECONDS
                     if self.mismatches == MISMATCH_BACKOFF_AFTER:
                         LOGGER.warning("Problem Board resident outcome=backoff code=%s step=register project=%s "
-                                       "relay=%s mismatches=%d retry_s=%d", MISMATCH_CODE, self.project_ref,
-                                       self.relay_label, self.mismatches, int(MISMATCH_BACKOFF_SECONDS))
+                                       "relay=%s mismatches=%d retry_s=%d", exc.code, self.project_ref,
+                                       self.relay_label, self.mismatches, int(delay))
             except Exception as exc:  # noqa: BLE001 - a transport failure keeps the loop, logged by type only
                 ended = resident_card_ended(exc)
                 if ended:
@@ -1945,10 +1957,18 @@ class ResidentRunner:
         server.wake()
         return True
 
-    def reconcile(self, host: Any, config_path: str | Path, state_root: Path) -> None:
-        """Start a task for each resident in ``residents.json``; stop the ones no longer named there."""
+    def reconcile(self, host: Any, config_path: str | Path, state_root: Path,
+                  attached: tuple[ResidentConfig, ...] = ()) -> None:
+        """Start a task for each resident in ``residents.json`` and each project the machine is switched on for
+        (``attached``, W1177 machine-flow merge); stop the ones no longer named. A project in ``residents.json`` keeps
+        its own resident Card: the machine Card does not serve it a second time."""
 
         wanted = {(row.project_ref, row.profile): row for row in load_residents(config_path)}
+        named = {project for project, _profile in wanted}
+        for row in attached:
+            if row.project_ref not in named and _PROJECT_REF.fullmatch(row.project_ref):
+                wanted[(row.project_ref, row.profile)] = row
+                named.add(row.project_ref)
         for key, task in list(self._tasks.items()):
             if key not in wanted or task.done():
                 if key not in wanted:
@@ -1972,6 +1992,11 @@ class ResidentRunner:
         self._ended.add((resident.project_ref, resident.profile))
         self.servers.pop(resident.project_ref, None)
         forgotten = False
+        if resident.machine:
+            # The machine's own Card: its presence read withdraws it when the board removed it; nothing to forget here
+            LOGGER.warning("Problem Board resident outcome=stopped code=%s step=forget project=%s relay=%s reason=%s "
+                           "machine=true", RESIDENT_CARD_ENDED_LOG_CODE, resident.project_ref, relay, code)
+            return
         if self._on_card_ended is not None:
             try:
                 await self._on_card_ended(host, resident)

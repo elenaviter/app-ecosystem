@@ -500,6 +500,9 @@ class Presence:
         self._task: Any = None
         self._failing: dict[str, str] = {}   # the last failure code per Card, logged once until it recovers
         self.projects: list[str] = []
+        # W1177 machine-flow merge: the projects each Card's machine is switched on for, from its last answer; a failed
+        # read keeps the last list, so a slow board does not stop PM Center serving.
+        self.attached: dict[str, list[str]] = {}
 
     def tick(self, host: Any, config_path: str | Path, call: Callable[..., Awaitable[Any]]) -> Any:
         """Start one read when it is due and none is running; returns the started task, or None."""
@@ -549,13 +552,17 @@ class Presence:
                 await withdraw_machine_profile(config_path, slot_host=slot)
                 _log("withdrawn", code, step="presence")
                 self._failing.pop(profile, None)
+                self.attached.pop(profile, None)
                 return []
+            if code == "work_machine_removed":
+                self.attached.pop(profile, None)   # the first person's machine is gone: it serves nothing
             if code != self._failing.get(profile):
                 _log("failed", code, step="presence")
             self._failing[profile] = code
             return []
         projects = [str(p.get("project_ref") or "") for p in (answer.get("projects") or [])
                     if isinstance(p, Mapping) and p.get("project_ref")]
+        self.attached[profile] = list(projects)
         if self._failing.get(profile):
             _log("recovered", "", step="presence", was=self._failing[profile])
         self._failing.pop(profile, None)
@@ -565,6 +572,21 @@ class Presence:
             except Exception as exc:  # noqa: BLE001 - presence never stops for the runner
                 _log("failed", str(getattr(exc, "code", "") or type(exc).__name__), step="agent_requests")
         return projects
+
+    def residents(self) -> tuple[Any, ...]:
+        """W1177 machine-flow merge: a PM Center resident for each project a Card's machine is switched on for, with
+        that machine Card; a project two people switched on is served with the first person's Card."""
+
+        from .relay_resident import ResidentConfig
+
+        rows: list[Any] = []
+        seen: set[str] = set()
+        for profile, projects in self.attached.items():
+            for project in projects:
+                if project not in seen:
+                    seen.add(project)
+                    rows.append(ResidentConfig(project_ref=project, profile=profile, machine=True))
+        return tuple(rows)
 
     async def aclose(self) -> None:
         if self._task is not None and not self._task.done():
