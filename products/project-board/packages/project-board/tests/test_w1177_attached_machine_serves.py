@@ -190,3 +190,17 @@ def test_with_no_allowed_folders_a_resident_lists_makes_and_serves_no_folder(tmp
     asyncio.run(server.register())
     assert asyncio.run(server.serve(rr.parse_input(_push()))) == (False, "core_view_location_outside_roots")
     assert cv.FAIL_ACTION in [action for action, _ in board.calls]
+
+
+def test_a_second_persons_card_without_a_row_serves_nothing_and_says_so_once(tmp_path, caplog):
+    # Review (claude-e-main on #1266): never fall back to the machine's id and the owner's folders
+    config = _config(tmp_path)
+    machine.add_user(config, profile="second", host_id="mint-box-2")
+    presence = machine.Presence(clock=lambda: 1000.0)
+    _read(presence, config, {"first": {"projects": [{"project_ref": PROJECT_REF}]},
+                             "second": {"projects": [{"project_ref": OTHER}]}})
+    presence.slots["second"] = ""   # its row unreadable
+    caplog.set_level(logging.INFO, logger="project_board.relay.machine")
+    assert presence.residents() == (rr.ResidentConfig(PROJECT_REF, "first", machine=True),)
+    assert presence.residents() == (rr.ResidentConfig(PROJECT_REF, "first", machine=True),)
+    assert caplog.text.count("work_machine_slot_unknown") == 1
