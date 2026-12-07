@@ -457,8 +457,10 @@ class Terminal:
     resized: bool = False           # the page sized the window: its own size goes back when the terminal ends
     request_id: str = ""            # W1177 sign-in: the Run whose login this terminal shows, until it is done
     chunks: Any = None              # W1183 stream: the ChunkQueue, when the page asked for the stream
-    output: Any = None              # W1183 stream: the OutputStream reading the pane
     front_checked: float = 0.0      # W1183 stream: when the foreground group was last checked
+    stream_retry_at: float = 0.0    # W1183 stream: while the Data Bus is down, when to try again
+    stream_delay: float = 0.0       # W1183 stream: the current backoff
+    stream_down: bool = False       # W1183 stream: the panel was told the live connection is unavailable
     held_at: float = 0.0            # when that login was last seen still open
     queue: "asyncio.Queue[TerminalInput]" = field(default_factory=asyncio.Queue)
     task: Any = None
@@ -482,6 +484,8 @@ class TerminalHost:
         self.runner = runner(host)
         self.capture_seconds = capture_seconds
         self.terminals: dict[str, Terminal] = {}
+        # W1183 stream: one pipe per agent pane, shared by every open terminal of it (the coordinator's decision)
+        self._streams: dict[str, dict[str, Any]] = {}
         self._early: dict[str, list[tuple[float, TerminalInput]]] = {}
         self._tasks: set[Any] = set()
 
@@ -602,7 +606,10 @@ class TerminalHost:
         for _, early in sorted(self._early.pop(item.terminal_id, []), key=lambda pair: pair[1].seq):
             await terminal.queue.put(early)
         if item.mode == "stream":
-            self._start_stream(terminal)
+            refusal = self._start_stream(terminal)
+            if refusal:
+                await self._end(terminal, "refused", code=refusal)   # the panel says why; never screen copies instead
+                return
         terminal.task = asyncio.get_running_loop().create_task(self._serve(terminal))
         _log("opened", "", terminal=_short(item.terminal_id), agent=worker_name, session=terminal.session_id,
              mode=item.mode or "screen")
@@ -910,7 +917,9 @@ class TerminalHost:
         return terminal.terminal_id in self.terminals
 
     # --- W1183: the program's output as a stream ----------------------------------------------------------------------
-    def _start_stream(self, terminal: Terminal) -> None:
+    def _start_stream(self, terminal: Terminal) -> str:
+        """Join the pane's shared stream, or start it: "" when streaming, else the refusal code for the panel."""
+
         from .terminal_stream import ChunkQueue, OutputStream, stream_folder
 
         async def send(payload: dict[str, Any]) -> bool:
@@ -920,17 +929,41 @@ class TerminalHost:
             return await asyncio.to_thread(self._full_screen, terminal)
 
         terminal.chunks = ChunkQueue(send=send, full_screen=full_screen, clock=self.clock)
+        shared = self._streams.get(terminal.session_id)
+        if shared is not None:
+            shared["terminals"].add(terminal.terminal_id)
+            return ""
         try:
             folder = stream_folder(getattr(self.host, "field_root", "") or Path.home() / ".kdcube")
         except OSError:
-            folder = None
-        output = OutputStream(self.tmux, terminal.session_id, folder, terminal.terminal_id,
-                              terminal.chunks.add) if folder is not None else None
-        if output is not None and output.start():
-            terminal.output = output
-        else:
-            _log("failed", "work_agent_terminal_stream_unavailable", terminal=_short(terminal.terminal_id))
-            terminal.chunks = None        # the page still gets screen copies
+            terminal.chunks = None
+            return "work_agent_terminal_stream_unavailable"
+        session = terminal.session_id
+
+        def fan_out(data: bytes) -> None:
+            for tid in list(self._streams.get(session, {}).get("terminals", ())):
+                viewer = self.terminals.get(tid)
+                if viewer is not None and viewer.chunks is not None:
+                    viewer.chunks.add(data)
+
+        output = OutputStream(self.tmux, session, folder, terminal.terminal_id, fan_out)
+        if not output.start():
+            terminal.chunks = None
+            busy = self.tmux.pane_piped(session) is not False
+            return "work_agent_terminal_stream_pipe_busy" if busy else "work_agent_terminal_stream_unavailable"
+        self._streams[session] = {"output": output, "terminals": {terminal.terminal_id}}
+        return ""
+
+    def _leave_stream(self, terminal: Terminal) -> None:
+        """This terminal leaves the pane's stream; the pipe closes when the last of ours leaves (and it is ours)."""
+
+        shared = self._streams.get(terminal.session_id)
+        if shared is not None:
+            shared["terminals"].discard(terminal.terminal_id)
+            if not shared["terminals"]:
+                self._streams.pop(terminal.session_id, None)
+                shared["output"].stop()
+        terminal.chunks = None
 
     def _full_screen(self, terminal: Terminal) -> dict[str, Any] | None:
         """The whole screen, ready to write to a reset terminal: clear, the lines, then the cursor where tmux has it."""
@@ -944,18 +977,13 @@ class TerminalHost:
         body = "\x1b[H\x1b[2J" + "\r\n".join(text.split("\n")[:rows]) + f"\x1b[{cursor[1] + 1};{cursor[0] + 1}H"
         return {"raw": body.encode("utf-8"), "cols": cols, "rows": rows, "cursor_x": cursor[0], "cursor_y": cursor[1]}
 
-    def _stop_stream(self, terminal: Terminal) -> None:
-        if terminal.output is not None:
-            terminal.output.stop()
-            terminal.output = None
-        terminal.chunks = None
-        terminal.last_frame = ""        # the next screen copy goes out at once
-
     async def _stream_step(self, terminal: Terminal) -> bool:
         """One tick of the stream: the pause rule at most every FRONT_SECONDS, then what waits goes out in order."""
 
         chunks = terminal.chunks
         now = self.clock()
+        if terminal.stream_down and now < terminal.stream_retry_at:
+            return terminal.terminal_id in self.terminals      # backing off; the next try sends a full screen
         if now - terminal.front_checked >= STREAM_FRONT_SECONDS:
             terminal.front_checked = now
             pane = await asyncio.to_thread(self.tmux.pane, terminal.session_id)
@@ -975,30 +1003,51 @@ class TerminalHost:
         return terminal.terminal_id in self.terminals
 
     async def _send_stream(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
-        """One stream message with the agent's own Card: over its Data Bus socket when the relay gives one, else the
-        screen's own route. False when the board ended the terminal."""
+        """One stream message with the agent's own Card over its Data Bus socket. False stops this tick's sending.
+
+        Without the socket (the coordinator's decision, no stopgaps): the panel is told once that the live connection
+        is unavailable, and the stream tries again after a backoff (1 s, doubling, at most 15 s) with a full screen;
+        nothing is sent by HTTPS per chunk."""
 
         route = self.stream_for(terminal.worker_name)
-        if route is None:
-            return await self._send_terminal(terminal, payload)
         try:
+            if route is None:
+                raise DomainError("work_agent_terminal_stream_no_socket", "No live connection for this agent.",
+                                  status=503)
             await route(terminal.project_ref, SCREEN_ACTION, {"terminal_id": terminal.terminal_id, **payload})
         except DomainError as exc:
-            _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="stream")
             if exc.code in {"work_agent_terminal_not_found", "work_agent_terminal_wrong_sender"}:
+                _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="stream")
                 await self._end(terminal, "board", publish=False)
                 return False
             if exc.code == "work_agent_terminal_stream_no_socket":
-                self._stop_stream(terminal)         # back to screen copies, never a web call per chunk
-                return True
-            terminal.chunks.resync() if terminal.chunks is not None else None
-            return True
+                self._stream_backoff(terminal)
+                if not terminal.stream_down:
+                    terminal.stream_down = True
+                    _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="stream")
+                    # one message, with the code the page shows ("That machine's live connection isn't available...")
+                    await self._send_terminal(terminal, {"state": "unavailable",
+                                                         "code": "work_agent_terminal_stream_unavailable"})
+                return False
+            _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="stream")
+            if terminal.chunks is not None:
+                terminal.chunks.resync()
+            return False
         except Exception as exc:  # noqa: BLE001 - a lost message: a full screen follows
             _log("failed", type(exc).__name__, terminal=_short(terminal.terminal_id), step="stream")
             if terminal.chunks is not None:
                 terminal.chunks.resync()
-            return True
+            return False
+        if terminal.stream_down:
+            terminal.stream_down, terminal.stream_delay = False, 0.0
+            _log("resumed", "", terminal=_short(terminal.terminal_id), step="stream")
         return True
+
+    def _stream_backoff(self, terminal: Terminal) -> None:
+        terminal.stream_delay = min(15.0, max(1.0, terminal.stream_delay * 2))
+        terminal.stream_retry_at = self.clock() + terminal.stream_delay
+        if terminal.chunks is not None:
+            terminal.chunks.resync()
 
     async def _send_terminal(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
         answer = await self._send(terminal.worker_name, terminal.project_ref,
@@ -1029,12 +1078,10 @@ class TerminalHost:
     async def _end(self, terminal: Terminal, reason: str, *, code: str = "", publish: bool = True) -> None:
         if self.terminals.pop(terminal.terminal_id, None) is None:
             return
-        if terminal.output is not None:
-            terminal.output.stop()
-            terminal.output = None
         if terminal.chunks is not None:
             _log("stream", "", terminal=_short(terminal.terminal_id), messages=terminal.chunks.sent_messages,
                  dropped=terminal.chunks.dropped)
+            self._leave_stream(terminal)
         removed = await asyncio.to_thread(_remove_all, terminal.saved)
         if terminal.resized:
             try:

@@ -179,6 +179,8 @@ class ChunkQueue:
             self.window_start, self.window_bytes = now, 0
         self.window_bytes += len(data)
         if self.window_bytes > RATE_MAX:
+            if not self.need_screen:
+                _log("capped", "work_agent_terminal_stream_rate_capped", bytes_per_second=self.window_bytes)
             self.dropped += len(data)
             self.pending.clear()
             self.need_screen = True       # condition 2: a fresh screen instead of the burst

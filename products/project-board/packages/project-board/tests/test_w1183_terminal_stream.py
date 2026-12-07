@@ -214,18 +214,27 @@ def test_stop_closes_only_the_pipe_this_stream_started(tmp_path):
     assert len(tmux.piped) == 1 and tmux.piped[0]    # only the start, never a close of someone else's state
 
 
-def test_without_a_data_bus_socket_the_terminal_goes_back_to_screen_copies(tmp_path):
-    # Review of #1283: never a web call per chunk; no socket means screen copies.
-    from project_board.contract.errors import DomainError
-    from test_w1183_machine_terminal import World, push, run, settle
+def _world(tmp_path):
+    from test_w1183_machine_terminal import World
 
     world = World(tmp_path)
     world.host.host.field_root = str(tmp_path)
     world.tmux.pipe = lambda session_id, command: True
     world.tmux.pane_piped = lambda session_id: False
     world.tmux.in_front = lambda session_id, program: True
+    return world
+
+
+def test_without_a_data_bus_socket_the_panel_is_told_once_and_nothing_streams_by_https(tmp_path):
+    # The coordinator's decision on #1283: no screen-copy fallback, no web call per chunk; the panel says so, it retries.
+    from project_board.contract.errors import DomainError
+    from test_w1183_machine_terminal import push, run, settle
+
+    world = _world(tmp_path)
+    tries = []
 
     async def no_socket(project_ref, action, payload):
+        tries.append(payload["state"])
         raise DomainError("work_agent_terminal_stream_no_socket", "no socket", status=503)
 
     world.host.stream_for = lambda name: no_socket
@@ -236,4 +245,51 @@ def test_without_a_data_bus_socket_the_terminal_goes_back_to_screen_copies(tmp_p
         await world.host.aclose()
 
     run(go())
-    assert world.frames()                            # screen copies, through the screen's own route
+    told = [p for p in world.published if p.get("state") == "unavailable"]
+    assert told == [{"terminal_id": told[0]["terminal_id"], "state": "unavailable",
+                     "code": "work_agent_terminal_stream_unavailable"}]
+    assert not world.frames()                         # no screen copies
+    assert len(tries) <= 2                            # backing off, not one try per 25 ms tick
+
+
+def test_a_busy_pane_refuses_the_terminal_with_its_reason(tmp_path):
+    from test_w1183_machine_terminal import push, run, settle
+
+    world = _world(tmp_path)
+    world.tmux.pane_piped = lambda session_id: True   # someone else's pipe
+    world.host.stream_for = lambda name: None
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        await settle(0.2)
+        await world.host.aclose()
+
+    run(go())
+    assert [p.get("code") for p in world.published] == ["work_agent_terminal_stream_pipe_busy"]
+    assert not world.frames()
+
+
+def test_two_terminals_of_one_pane_share_its_pipe_and_the_last_one_closes_it(tmp_path):
+    world = _world(tmp_path)
+    started, closed = [], []
+    world.tmux.pipe = lambda session_id, command: (started if command else closed).append(session_id) or True
+    world.tmux.pane_piped = lambda session_id: bool(started) and not closed
+
+    class Viewer:
+        def __init__(self, tid):
+            self.terminal_id, self.session_id, self.chunks = tid, "$9", None
+
+    host = world.host
+
+    async def go():
+        a, b = Viewer("term_aaaaaaaaaaaa"), Viewer("term_bbbbbbbbbbbb")
+        for viewer in (a, b):
+            host.terminals[viewer.terminal_id] = viewer
+            assert host._start_stream(viewer) == ""
+        assert started == ["$9"]                      # one pipe for both
+        host._leave_stream(a)
+        assert closed == []                           # b still follows it
+        host._leave_stream(b)
+        assert closed == ["$9"]
+
+    asyncio.run(go())
