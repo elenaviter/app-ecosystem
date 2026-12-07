@@ -1,8 +1,9 @@
 product:
   id: connection-hub
-  ref: "2026.12.07.1612"
+  ref: "2026.12.07.1728"
   description: |
     The relay uses far less CPU at idle: its context check and program-state log keep their state per channel; a skipped heartbeat passes its interval like a sent one, so a quit agent's channel no longer cycles every second; a times-only session change rides the next heartbeat instead of forcing a cycle. Built-in PM Center skills reach the agents from where the project's data place binds its built-ins, verified by the keeper, and agents are told when their data place moved on. Retire stops the session the relay started for the agent first. The running-agent check never touches a path outside the agent's own workspace, so no macOS privacy prompts.
+     An agent's terminal never closes another: every view stays live, a resize refreshes all of them, and the window's size comes back after the last view ends.
   documentation: docs/connection-hub
 
 components:
@@ -14,7 +15,7 @@ components:
     distribution: connection-hub
     import_name: connection_hub
     path: products/connection-hub/packages/connection-hub
-    version: "2026.12.07.1612"
+    version: "2026.12.07.1728"
     version_source: products/connection-hub/packages/connection-hub/pyproject.toml
     workflow: .github/workflows/publish-python-package.yml
   cli_package:
@@ -26,4 +27,4 @@ components:
     workflow: .github/workflows/publish-python-package.yml
 
 config:
-  version: "2026.12.07.1612"
+  version: "2026.12.07.1728"
