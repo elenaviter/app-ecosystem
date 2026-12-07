@@ -1,15 +1,13 @@
 package:
   id: service-foundation
-  ref: "2026.12.07.0311"
+  ref: "2026.12.07.0433"
   description: |
-    One machine serves many board users (W1177). When a second person runs `pb connect` on a machine that is already on the board, pb asks the board to approve them on it too and gives them their own machine Card there; nothing runs for them until the machine's owner lets them use it from the board, and the first person's Card is never changed. The relay serves every person's Card on the machine, so each Run, Resume and Stop is run and reported for its own person. A person already on the machine is told nothing changed. The contract gains `machine.person.approve`, the owner's approval of another person on their machine.
+    Run and the agent's terminal work on a relay started by launchd or systemd (W1177). Such a relay has only the system folders on its PATH, so Claude Code in `~/.local/bin` or tmux in Homebrew's folder were reported as not installed (`work_agent_run_runtime_missing`). The relay now finds the person's programs as their login shell would: it reads the login shell's PATH once, then adds its own PATH and the usual install folders that exist, and uses that to find Claude Code or Codex, to run tmux, and as the PATH a newly run agent starts with. When the board says a second person was taken off a machine, their Card there is withdrawn; the first person's Card is never touched. A second person waiting for the owner is told plainly that nothing runs for them until the owner lets them in. If the login shell is slow, it is stopped after 10 seconds together with anything its startup files began, and a program installed after the relay started is found on the next Run without a restart.
 
-    The agent's terminal on the board behaves more like a terminal (W1183). It takes more keys: Ctrl-A, B, D, E, F, G, K, L, N, O, P, R, T, U, W and Y, Page Up and Page Down, Home, End, Delete, and Alt-Enter (a new line in Claude Code's prompt); Ctrl-Z, Ctrl-S, Ctrl-Q and Ctrl-\ stay off the list, since they would suspend, freeze or quit the agent's program out of the page's sight. The screen carries the cursor, the page fits the agent's window to its own size (20 to 400 columns, 5 to 200 rows), and when the terminal closes the window gets its own size back.
-
-    A project's team-grown skills reach its agents (W1190). `pb worker context` links a project's skills from its PM Center data place into each of the project's agents' own workspaces (`.claude/skills`, `.agents/skills` for Codex), also when the project's card lists its own files, and finds skills at any depth under their owner. Only skills the project's keeper has verified in the data place's `data/skills/verified.yaml` are linked; an entry names the skill and holds its folder's digest, so a changed skill waits for the keeper again. The rest are listed as not installed, with the reason. A data place's copy of the board worker skill is never linked over pb's own. The board worker skill gains "How the project's essentials grow", the team's working loop.
+    The board worker skill is at revision 2026.12.07.2 (habits that keep the work moving, project files, corrections, proving a UI change, machines).
 
 components:
   python_package:
     id: service-foundation
     path: packages/service-foundation
-    version: "2026.12.07.0311"
+    version: "2026.12.07.0433"
