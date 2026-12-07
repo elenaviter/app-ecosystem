@@ -12032,7 +12032,9 @@ class ProblemBoardRelaySupervisor:
         self._ensure_local_state_maintenance(host.field_root)
         self._ensure_loop_lag_sampler()
         self._transcriber.start(self._transcriber_client)
-        self._residents.reconcile(host, self.config_path, Path(host.field_root).parent / "core-view" / "residents")
+        # W1177 machine-flow merge: also each project the machine is switched on for, with the machine's own Card
+        self._residents.reconcile(host, self.config_path, Path(host.field_root).parent / "core-view" / "residents",
+                                  attached=self._machine_presence.residents())
         self._machine_presence.tick(host, self.config_path, self._machine_direct_call)
         with self._trace.stage(
             "channels.retire_local",
