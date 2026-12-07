@@ -8,6 +8,8 @@ its instructions and skills are behind until ``pb worker context`` reads the new
 from __future__ import annotations
 
 import asyncio
+
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -178,3 +180,56 @@ def test_a_card_that_lists_its_files_publishes_its_view_so_the_check_has_a_basel
     assert signals and signals[0]["newest_commit"] == newer
     _card_block(world, lambda: _snapshot(world))
     assert _context_behind_signals(str(world.workspace), config, identity, "work:project:demo", "demo") == []
+
+
+def test_a_rebuilt_adapter_neither_checks_again_nor_logs_again(world, monkeypatch, caplog):
+    """dev-main, 7 Dec 2026 about 14:24Z: the relay rebuilds a channel's adapter often; kept on the adapter, the
+    throttle and the last outcome reset each time, about 10 checks a second at 106-122% CPU."""
+
+    calls = []
+
+    async def check(self):
+        calls.append(1)
+        return "no_git_core"
+
+    monkeypatch.setattr(relay_module.ProblemBoardHostRelayAdapter, "_context_check", check)
+    clock = [5000.0]
+    monkeypatch.setattr(relay_module.time, "monotonic", lambda: clock[0])
+
+    async def run():
+        for _ in range(50):                               # fifty rebuilt adapters of the same channel
+            _adapter(world, monkeypatch)._schedule_context_check()
+            await asyncio.sleep(0)
+            clock[0] += 1.0
+
+    asyncio.run(run())
+    assert len(calls) == 1
+
+
+def test_one_outcome_is_logged_once_across_rebuilt_adapters(world, monkeypatch, caplog):
+    monkeypatch.setattr(cv, "core_location", lambda *a, **k: {"knowledge_state": "unset"})
+    caplog.set_level("INFO", logger=relay_module.logger.name)
+    for _ in range(5):
+        adapter = relay_module.ProblemBoardHostRelayAdapter.__new__(relay_module.ProblemBoardHostRelayAdapter)
+        adapter.config = SimpleNamespace(project_id="demo", worker_alias="alias", worker_name="w-1",
+                                         workspace=str(world.workspace), workspace_layout="")
+        adapter.field = _Field(world.workspace.parent)
+        adapter.client = SimpleNamespace()
+        adapter.project_profiles = {}
+        assert asyncio.run(adapter._context_check()) == "no_git_core"
+    assert len([r for r in caplog.records if "context check" in r.getMessage()]) == 1
+
+
+@pytest.mark.agent_process_real
+def test_the_program_state_is_logged_once_across_rebuilt_adapters(monkeypatch, caplog):
+    from project_board.client import agent_process
+
+    monkeypatch.setattr(agent_process, "program_runs", lambda *a, **k: False)
+    caplog.set_level("INFO", logger=relay_module.logger.name)
+    for _ in range(5):
+        adapter = relay_module.ProblemBoardHostRelayAdapter.__new__(relay_module.ProblemBoardHostRelayAdapter)
+        adapter.config = SimpleNamespace(runtime_kind="claude-code", runtime_session_id="s", workspace="/w",
+                                         worker_name="w-1")
+        assert adapter._program_gone() is True
+    lines = [r.getMessage() for r in caplog.records if "agent program" in r.getMessage()]
+    assert lines == ["Problem Board agent program worker=w-1 state=gone_no_heartbeat"]

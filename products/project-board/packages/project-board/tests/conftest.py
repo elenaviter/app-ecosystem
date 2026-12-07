@@ -24,6 +24,20 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_relay_channel_state():
+    """The relay's per-channel state that outlives an adapter (throttle, last outcome, program state) starts empty in
+    every test, so no test sees another's."""
+
+    from project_board.client import relay
+
+    for table in (relay._CONTEXT_CHECKED_AT, relay._CONTEXT_OUTCOME, relay._CONTEXT_TASKS, relay._PROGRAM_GONE):
+        table.clear()
+    yield
+    for table in (relay._CONTEXT_CHECKED_AT, relay._CONTEXT_OUTCOME, relay._CONTEXT_TASKS, relay._PROGRAM_GONE):
+        table.clear()
+
+
+@pytest.fixture(autouse=True)
 def _agent_program_unknown(monkeypatch, request):
     """The relay's heartbeat gate (W1177) answers unknown in tests, so a test channel with no real agent process
     keeps its heartbeat as before. Tests of the gate itself mark themselves ``agent_process_real``."""

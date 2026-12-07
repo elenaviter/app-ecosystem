@@ -139,6 +139,14 @@ from .store import WAKE_OVERDUE_GRACE_SECONDS, SharedFieldStore, _seconds_since
 
 logger = logging.getLogger(__name__)
 
+# Per-channel state that must outlive the channel's adapter object, which the relay rebuilds often (dev-main, 7 Dec
+# 2026 about 14:24Z: kept on the adapter, the context check ran about 10 times a second across channels and both logs
+# repeated, at 106-122% CPU). Keyed by worker name and project id; touched only on the event loop.
+_CONTEXT_CHECKED_AT: dict[tuple[str, str], float] = {}
+_CONTEXT_OUTCOME: dict[tuple[str, str], str] = {}
+_CONTEXT_TASKS: dict[tuple[str, str], "asyncio.Task[str]"] = {}
+_PROGRAM_GONE: dict[str, bool] = {}
+
 
 CONFIG_SCHEMA = "problem-board.host-relay-config.v1"
 # W370: the card's view of one listed project file, read from this agent's clone.
@@ -3813,14 +3821,15 @@ class ProblemBoardHostRelayAdapter:
         Runs beside the cycle, never in it: a slow fetch never delays a heartbeat, and only one runs at a time.
         """
 
+        key = (str(self.config.worker_name), str(self.config.project_id))
         now = time.monotonic()
-        last = getattr(self, "_context_checked_at", None)
-        running = getattr(self, "_context_check_task", None)
+        last = _CONTEXT_CHECKED_AT.get(key)
+        running = _CONTEXT_TASKS.get(key)
         if (running is not None and not running.done()) or (
                 last is not None and now - last < relay_core_view.CONTEXT_CHECK_SECONDS):
             return
-        self._context_checked_at = now
-        self._context_check_task = asyncio.create_task(self._context_check())
+        _CONTEXT_CHECKED_AT[key] = now     # every outcome waits the full interval, a quiet one included
+        _CONTEXT_TASKS[key] = asyncio.create_task(self._context_check())
 
     async def _context_check(self) -> str:
         """Fetch the data place's newest commit and note it beside the agent's context views (W1190 C).
@@ -3862,8 +3871,9 @@ class ProblemBoardHostRelayAdapter:
             outcome = exc.code
         except Exception as exc:  # noqa: BLE001 - a background check never fails the relay; its type is logged
             outcome = f"context_check_failed:{type(exc).__name__}"
-        if outcome != getattr(self, "_context_check_outcome", None):
-            self._context_check_outcome = outcome
+        key = (str(self.config.worker_name), str(project_id))
+        if outcome != _CONTEXT_OUTCOME.get(key):
+            _CONTEXT_OUTCOME[key] = outcome
             log = logger.info if outcome in {"noted", "no_git_core", "no_context_yet"} else logger.warning
             log("Problem Board context check worker=%s project=%s outcome=%s", self.config.worker_name,
                 project_id, outcome)
@@ -6561,8 +6571,9 @@ class ProblemBoardHostRelayAdapter:
                             str(getattr(config, "runtime_session_id", "") or ""),
                             str(getattr(config, "workspace", "") or getattr(config, "working_directory", "") or ""))
         gone = runs is False
-        if gone != getattr(self, "_program_was_gone", False):
-            self._program_was_gone = gone
+        worker = str(getattr(config, "worker_name", "") or "")
+        if gone != _PROGRAM_GONE.get(worker, False):
+            _PROGRAM_GONE[worker] = gone
             logger.info("Problem Board agent program worker=%s state=%s", getattr(config, "worker_name", ""),
                         "gone_no_heartbeat" if gone else "running")
         return gone
