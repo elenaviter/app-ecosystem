@@ -1,0 +1,208 @@
+{
+  "about": "W1198: resume lines the Python client builds (resume_command.build_session_resume_command); the Go pb (internal/resume) must build the same. Paths are fictional and never exist.",
+  "cases": [
+    {
+      "name": "claude captured, first prompt after -- dropped",
+      "runtime_kind": "claude-code",
+      "session_id": "s-1",
+      "launch": {
+        "argv": [
+          "/home/pbfixture/.local/bin/claude",
+          "--add-dir",
+          "~/.kdcube",
+          "--dangerously-skip-permissions",
+          "--disallowedTools",
+          "AskUserQuestion",
+          "--",
+          "Join the Project Board project you were started for: run `pb connect - < .pb-join`, then delete .pb-join, then follow the problem-board-worker skill."
+        ],
+        "cwd": "/pbfixture-ws/claude-a"
+      },
+      "profile": {
+        "config_dir": "/home/pbfixture/.claude-accounts/one",
+        "executable": "/home/pbfixture/.local/bin/claude"
+      },
+      "kdcube_profile": "dev-standalone-kdcube",
+      "expected_command": "cd /pbfixture-ws/claude-a && env PB_PROFILE=dev-standalone-kdcube CLAUDE_CONFIG_DIR=/home/pbfixture/.claude-accounts/one /home/pbfixture/.local/bin/claude --resume s-1 --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion"
+    },
+    {
+      "name": "claude captured with Run's prompt last (older capture)",
+      "runtime_kind": "claude-code",
+      "session_id": "s-2",
+      "launch": {
+        "argv": [
+          "claude",
+          "--dangerously-skip-permissions",
+          "Join the Project Board project you were started for: run `pb connect - < .pb-join`, then delete .pb-join, then follow the problem-board-worker skill."
+        ],
+        "cwd": "/pbfixture-ws/claude-b"
+      },
+      "profile": {
+        "config_dir": "/home/pbfixture/.claude-accounts/one",
+        "executable": "/home/pbfixture/.local/bin/claude"
+      },
+      "expected_command": "cd /pbfixture-ws/claude-b && env CLAUDE_CONFIG_DIR=/home/pbfixture/.claude-accounts/one /home/pbfixture/.local/bin/claude --resume s-2 --dangerously-skip-permissions"
+    },
+    {
+      "name": "claude in a recorded tmux session",
+      "runtime_kind": "claude-code",
+      "session_id": "s-3",
+      "launch": {
+        "argv": [
+          "claude",
+          "--model",
+          "opus"
+        ],
+        "cwd": "/pbfixture-ws/claude-c",
+        "tmux_session": "claude-c@host"
+      },
+      "profile": {
+        "config_dir": "/home/pbfixture/.claude-accounts/one",
+        "executable": "/home/pbfixture/.local/bin/claude"
+      },
+      "expected_command": "tmux new-session -d -s claude-c@host 'cd /pbfixture-ws/claude-c && env CLAUDE_CONFIG_DIR=/home/pbfixture/.claude-accounts/one /home/pbfixture/.local/bin/claude --resume s-3 --model opus'\ntmux attach -t claude-c@host"
+    },
+    {
+      "name": "claude, a folder that needs quoting",
+      "runtime_kind": "claude-code",
+      "session_id": "s-4",
+      "launch": {
+        "argv": [
+          "claude"
+        ],
+        "cwd": "/pbfixture-ws/it's here"
+      },
+      "profile": {
+        "config_dir": "/home/pbfixture/acct dir",
+        "executable": ""
+      },
+      "expected_command": "cd '/pbfixture-ws/it'\"'\"'s here' && env 'CLAUDE_CONFIG_DIR=/home/pbfixture/acct dir' claude --resume s-4"
+    },
+    {
+      "name": "codex captured with an old resume and -C",
+      "runtime_kind": "codex",
+      "session_id": "c-1",
+      "launch": {
+        "argv": [
+          "codex",
+          "resume",
+          "old-id",
+          "-C",
+          "/pbfixture-ws/codex-a",
+          "--search"
+        ],
+        "cwd": "/elsewhere"
+      },
+      "expected_command": "codex resume c-1 old-id -C /pbfixture-ws/codex-a --search"
+    },
+    {
+      "name": "codex captured without -C starts from its folder",
+      "runtime_kind": "codex",
+      "session_id": "c-2",
+      "launch": {
+        "argv": [
+          "codex",
+          "--sandbox",
+          "danger-full-access"
+        ],
+        "cwd": "/pbfixture-ws/codex-b"
+      },
+      "kdcube_profile": "board-two",
+      "expected_command": "cd /pbfixture-ws/codex-b && env PB_PROFILE=board-two codex resume c-2 --sandbox danger-full-access"
+    },
+    {
+      "name": "claude reconstructed from the working folder",
+      "runtime_kind": "claude-code",
+      "session_id": "s-5",
+      "working_directory": "/pbfixture-ws/claude-r",
+      "profile": {
+        "config_dir": "/home/pbfixture/.claude-accounts/one",
+        "executable": "/home/pbfixture/.local/bin/claude"
+      },
+      "expected_command": "# reconstructed: the start line of this session was not captured\ncd /pbfixture-ws/claude-r && env CLAUDE_CONFIG_DIR=/home/pbfixture/.claude-accounts/one /home/pbfixture/.local/bin/claude --resume s-5 --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion"
+    },
+    {
+      "name": "codex reconstructed gets -C",
+      "runtime_kind": "codex",
+      "session_id": "c-3",
+      "working_directory": "/pbfixture-ws/codex-r",
+      "expected_command": "# reconstructed: the start line of this session was not captured\ncodex resume c-3 -C /pbfixture-ws/codex-r --sandbox danger-full-access --ask-for-approval never --search"
+    },
+    {
+      "name": "claude without an account profile is refused",
+      "runtime_kind": "claude-code",
+      "session_id": "s-6",
+      "launch": {
+        "argv": [
+          "claude"
+        ],
+        "cwd": "/pbfixture-ws/x"
+      },
+      "expected_code": "work_session_resume_profile_required"
+    },
+    {
+      "name": "no session id is refused",
+      "runtime_kind": "codex",
+      "session_id": "",
+      "launch": {
+        "argv": [
+          "codex"
+        ]
+      },
+      "expected_code": "work_session_resume_id_required"
+    },
+    {
+      "name": "a KDCube profile that needs quoting is refused",
+      "runtime_kind": "codex",
+      "session_id": "c-4",
+      "launch": {
+        "argv": [
+          "codex"
+        ],
+        "cwd": "/pbfixture-ws/y"
+      },
+      "kdcube_profile": "two words",
+      "expected_code": "work_session_resume_kdcube_profile_invalid"
+    },
+    {
+      "name": "a Claude program not named claude is refused",
+      "runtime_kind": "claude-code",
+      "session_id": "s-7",
+      "launch": {
+        "argv": [
+          "claude"
+        ],
+        "cwd": "/pbfixture-ws/z"
+      },
+      "profile": {
+        "config_dir": "/home/pbfixture/a",
+        "executable": "/usr/bin/evil"
+      },
+      "expected_code": "work_session_resume_executable_invalid"
+    },
+    {
+      "name": "an unknown runtime is refused",
+      "runtime_kind": "gemini",
+      "session_id": "g-1",
+      "launch": {
+        "argv": [
+          "gemini"
+        ]
+      },
+      "expected_code": "work_session_resume_runtime_unsupported"
+    },
+    {
+      "name": "a relative captured folder is dropped",
+      "runtime_kind": "codex",
+      "session_id": "c-5",
+      "launch": {
+        "argv": [
+          "codex",
+          "--search"
+        ],
+        "cwd": "relative/folder"
+      },
+      "expected_command": "codex resume c-5 --search"
+    }
+  ]
+}

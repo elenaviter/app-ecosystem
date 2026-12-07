@@ -304,6 +304,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    # W1198: listed for help only; the entry point hands `pb agents` to the Go pb before this parser runs.
+    sub.add_parser(
+        "agents",
+        help=(
+            "This machine's agents per project, whether each runs, and how to reach its console. "
+            "Works with the board down (the Go pb, pb-go)."
+        ),
+    )
+
     status = sub.add_parser(
         "status",
         help=(

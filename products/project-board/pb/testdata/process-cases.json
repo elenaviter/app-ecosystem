@@ -1,0 +1,360 @@
+{
+  "about": "W1198: the process rule of the relay (agent_process.program_runs, after #1276 and #1289) and of the Go pb (internal/procs) on the same tables; both test suites read this file. Paths are fictional.",
+  "cases": [
+    {
+      "name": "claude names its session",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          101,
+          "claude --resume S1 --add-dir ~/.kdcube"
+        ]
+      ],
+      "cwds": {},
+      "expected": "running"
+    },
+    {
+      "name": "claude names its session with -r",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          102,
+          "claude -r S1"
+        ]
+      ],
+      "cwds": {},
+      "expected": "running"
+    },
+    {
+      "name": "claude names its session with --resume=",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          103,
+          "claude --resume=S1"
+        ]
+      ],
+      "cwds": {},
+      "expected": "running"
+    },
+    {
+      "name": "a script runtime running claude",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          104,
+          "node /opt/pbfixture/bin/claude --resume S1"
+        ]
+      ],
+      "cwds": {},
+      "expected": "running"
+    },
+    {
+      "name": "claude's versioned binary",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          105,
+          "/home/pbfixture/.local/share/claude/versions/2.1.337 --resume S1"
+        ]
+      ],
+      "cwds": {},
+      "expected": "running"
+    },
+    {
+      "name": "claude working in a folder inside the workspace",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          106,
+          "claude"
+        ]
+      ],
+      "cwds": {
+        "106": "/pbfixture-ws/agent/applications"
+      },
+      "expected": "running"
+    },
+    {
+      "name": "claude working in the workspace itself",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          107,
+          "claude"
+        ]
+      ],
+      "cwds": {
+        "107": "/pbfixture-ws/agent"
+      },
+      "expected": "running"
+    },
+    {
+      "name": "a person's claude in Documents is not this agent",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          108,
+          "claude"
+        ]
+      ],
+      "cwds": {
+        "108": "/home/pbfixture/Documents"
+      },
+      "expected": "stopped"
+    },
+    {
+      "name": "a person's claude in Desktop is not this agent",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          109,
+          "claude"
+        ]
+      ],
+      "cwds": {
+        "109": "/home/pbfixture/Desktop/notes"
+      },
+      "expected": "stopped"
+    },
+    {
+      "name": "a person's claude in Downloads is not this agent",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          110,
+          "claude"
+        ]
+      ],
+      "cwds": {
+        "110": "/home/pbfixture/Downloads"
+      },
+      "expected": "stopped"
+    },
+    {
+      "name": "a sibling folder sharing the prefix is not inside",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          111,
+          "claude"
+        ]
+      ],
+      "cwds": {
+        "111": "/pbfixture-ws/agent-two"
+      },
+      "expected": "stopped"
+    },
+    {
+      "name": "a relative folder is never inside",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          112,
+          "claude"
+        ]
+      ],
+      "cwds": {
+        "112": "applications"
+      },
+      "expected": "stopped"
+    },
+    {
+      "name": "a folder that could not be read",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          113,
+          "claude"
+        ]
+      ],
+      "cwds": {},
+      "expected": "stopped"
+    },
+    {
+      "name": "another agent's session elsewhere",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          114,
+          "claude --resume S2"
+        ]
+      ],
+      "cwds": {
+        "114": "/pbfixture-ws/other"
+      },
+      "expected": "stopped"
+    },
+    {
+      "name": "no program at all",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          115,
+          "vim notes.txt"
+        ],
+        [
+          116,
+          "bash"
+        ]
+      ],
+      "cwds": {},
+      "expected": "stopped"
+    },
+    {
+      "name": "a folder written with dots is cleaned as text",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          117,
+          "claude"
+        ]
+      ],
+      "cwds": {
+        "117": "/pbfixture-ws/agent/x/../applications"
+      },
+      "expected": "running"
+    },
+    {
+      "name": "codex names its session",
+      "runtime_kind": "codex",
+      "session_id": "C1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          201,
+          "codex resume C1 --search"
+        ]
+      ],
+      "cwds": {},
+      "expected": "running"
+    },
+    {
+      "name": "codex -C inside the workspace",
+      "runtime_kind": "codex",
+      "session_id": "C1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          202,
+          "codex -C /pbfixture-ws/agent/app --search"
+        ]
+      ],
+      "cwds": {},
+      "expected": "running"
+    },
+    {
+      "name": "codex -C ~/Desktop is a person's, not this agent",
+      "runtime_kind": "codex",
+      "session_id": "C1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          203,
+          "codex -C ~/Desktop"
+        ]
+      ],
+      "cwds": {
+        "203": "/home/pbfixture/Desktop"
+      },
+      "expected": "stopped"
+    },
+    {
+      "name": "a Codex app serving sessions can't be told",
+      "runtime_kind": "codex",
+      "session_id": "C1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          204,
+          "codex app-server"
+        ]
+      ],
+      "cwds": {
+        "204": "/"
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "a Codex app beside this agent's own codex in the workspace",
+      "runtime_kind": "codex",
+      "session_id": "C1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          205,
+          "codex app-server"
+        ],
+        [
+          206,
+          "codex"
+        ]
+      ],
+      "cwds": {
+        "205": "/",
+        "206": "/pbfixture-ws/agent"
+      },
+      "expected": "running"
+    },
+    {
+      "name": "an unknown runtime can't be told",
+      "runtime_kind": "gemini",
+      "session_id": "G1",
+      "workspace": "/pbfixture-ws/agent",
+      "rows": [
+        [
+          301,
+          "gemini"
+        ]
+      ],
+      "cwds": {},
+      "expected": "unknown"
+    },
+    {
+      "name": "no workspace recorded can't be told",
+      "runtime_kind": "claude-code",
+      "session_id": "S1",
+      "workspace": "",
+      "rows": [
+        [
+          302,
+          "claude"
+        ]
+      ],
+      "cwds": {},
+      "expected": "unknown"
+    }
+  ]
+}
