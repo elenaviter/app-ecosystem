@@ -22,6 +22,9 @@ def main(argv=None) -> int:
     tid.add_argument("--live", action="store_true", help="remove; without it nothing changes")
     sch = sub.add_parser("scheduled", help="what the launchd agent runs: record, then tidy")
     sch.add_argument("--live", action="store_true")
+    for one in (tid, sch):
+        one.add_argument("--window-project", default=tidier.WINDOW_PROJECT, help="the project field of its WINDOW line")
+        one.add_argument("--window-item", default=tidier.WINDOW_ITEM, help="the item field of its WINDOW line")
     args = parser.parse_args(argv)
     os.umask(0o077)
     if args.command == "record":
@@ -30,7 +33,7 @@ def main(argv=None) -> int:
     if args.command in ("tidy", "scheduled"):
         if args.command == "scheduled":
             recorder.record(args.home)
-        print(tidier.summary(tidier.tidy(args.home, live=args.live)))
+        print(tidier.summary(tidier.tidy(args.home, live=args.live, project=args.window_project, item=args.window_item)))
         return 0
     print(recorder.report(args.home, args.days, args.top))
     return 0

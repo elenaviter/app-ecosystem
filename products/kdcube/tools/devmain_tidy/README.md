@@ -57,7 +57,7 @@ Install from a clean export of one commit, as the watch is installed.
   projects' containers and volumes, anything outside the user's own folders.
 - **Never during a window:** it does not act while the watch's `WINDOW` lock exists or a `kdcube`, compose or build
   process runs (`skipped`, with the reason). While it acts it writes that lock itself
-  (`<project> tidy-W1149 <start> <end>`, the watch's format) and removes it after, only if it is still its own line.
+  (`<project> <item> <start> <end>`, the watch's format; the installer's `--window <project> <item>` names them) and removes it after, only if it is still its own line.
 - Every removal is logged on stderr (`devmain_tidy.<rule> outcome=removed`, with the path and size), every refusal
   with its code; each run adds one line to `tidy.jsonl`.
 

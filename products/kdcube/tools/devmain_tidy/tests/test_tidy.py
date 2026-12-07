@@ -165,10 +165,8 @@ class Tidy(unittest.TestCase):
                     seen.append((self.home / ".kdcube/devmain-watch/WINDOW").read_text())
                 return super().__call__(argv, **kw)
 
-        tidy.tidy(self.records, live=True, machine=self.machine(Watching()))
-        self.assertEqual(len(seen), 1)
-        self.assertTrue(seen[0].startswith(
-            "work:project:quickstart-works-mttfmgqu tidy-W1149 2026-12-07T08:30:00Z 2026-12-07T09:00:00Z"))
+        tidy.tidy(self.records, live=True, project="team-x", item="I7", machine=self.machine(Watching()))
+        self.assertEqual(seen, ["team-x I7 2026-12-07T08:30:00Z 2026-12-07T09:00:00Z\n"])
 
     def test_with_open_files_unknown_no_scratchpad_is_removed(self):
         # review: a failed, timed-out or empty lsof fails closed for the scratchpad rule, the others still run

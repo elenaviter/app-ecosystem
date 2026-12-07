@@ -36,8 +36,9 @@ BUILD_CACHE_KEEP = "2GB"
 KEEP_SOURCES = 2
 SOURCE_ROOTS = (".kdcube/devmain-watch-src", ".kdcube/devmain-tidy-src")
 LAUNCH_AGENTS = ("tech.kdcube.devmain-watch", "tech.kdcube.devmain-tidy")
-# The WINDOW line is "<project> <item> <start> <end>" (W115); the tidy is the Quickstart works project's (the agreed split).
-WINDOW_PROJECT = "work:project:quickstart-works-mttfmgqu"
+# The WINDOW line is "<project> <item> <start> <end>", the watch's format; the installer names the project and item.
+WINDOW_PROJECT = "devmain-tidy"
+WINDOW_ITEM = "tidy"
 # The same processes the watch treats as a window (devmain_watch.checks.WINDOW_PROCESS), kept here so the tidy runs from
 # its own export without the watch's package on its path.
 WINDOW_PROCESS = re.compile(r"kdcube (refresh|start|stop|reload|bundle)\b|docker[- ]compose|docker build|buildx")
@@ -82,10 +83,10 @@ def window_open(machine: Machine) -> str:
     return ""
 
 
-def _take_window(machine: Machine, item: str, minutes: int = 30) -> Optional[str]:
+def _take_window(machine: Machine, project: str, item: str, minutes: int = 30) -> Optional[str]:
     """Write the watch's WINDOW lock for the tidy, only when none exists; the line, or None when another took it."""
     start = machine.now()
-    line = (f"{WINDOW_PROJECT} tidy-{item} {start.strftime('%Y-%m-%dT%H:%M:%SZ')} "
+    line = (f"{project} {item} {start.strftime('%Y-%m-%dT%H:%M:%SZ')} "
             f"{(start + dt.timedelta(minutes=minutes)).strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
     machine.window.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -240,7 +241,8 @@ def remove_folders(machine: Machine, rule: str, folders: list[Path], live: bool)
 
 # ---- one tidy ---------------------------------------------------------------------------------------------------
 
-def tidy(home: Path, *, live: bool, item: str = "W1149", machine: Optional[Machine] = None) -> dict:
+def tidy(home: Path, *, live: bool, project: str = WINDOW_PROJECT, item: str = WINDOW_ITEM,
+         machine: Optional[Machine] = None) -> dict:
     """One tidy: skipped in a window; else the four rules (or what they would do), one line in tidy.jsonl."""
     machine = machine or Machine()
     at = machine.now().strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -248,7 +250,7 @@ def tidy(home: Path, *, live: bool, item: str = "W1149", machine: Optional[Machi
     blocked = window_open(machine)
     line = None
     if not blocked and live:
-        line = _take_window(machine, item)
+        line = _take_window(machine, project, item)
         blocked = "" if line else "window_lock"
     if blocked:
         log("tidy", "skipped", reason=blocked)
