@@ -81,8 +81,14 @@ class OutputStream:
         self.path = folder / f"{terminal_id}.fifo"
         self._read_fd = self._write_fd = -1
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._ours = False
 
     def start(self) -> bool:
+        # Review of #1283: pipe-pane replaces any pipe already on the pane (a person's own logging, or a second tab's
+        # stream). A pane that has one, or whose state can't be read, keeps its pipe; the terminal gets screen copies.
+        if self.tmux.pane_piped(self.session_id) is not False:
+            _log("refused", "work_agent_terminal_stream_pipe_busy")
+            return False
         try:
             if self.path.exists() or self.path.is_symlink():
                 self.path.unlink()
@@ -101,6 +107,7 @@ class OutputStream:
             _log("failed", "work_agent_terminal_stream_pipe_failed")
             self.stop()
             return False
+        self._ours = True
         return True
 
     def _readable(self) -> None:
@@ -122,10 +129,14 @@ class OutputStream:
                 pass
 
     def stop(self) -> None:
-        try:
-            self.tmux.pipe(self.session_id, "")      # pipe-pane with no command closes the pane's pipe
-        except Exception:  # noqa: BLE001 - the session may be gone already
-            pass
+        # Only the pipe this stream started, and only while the pane still has one: never someone else's.
+        if self._ours:
+            self._ours = False
+            try:
+                if self.tmux.pane_piped(self.session_id):
+                    self.tmux.pipe(self.session_id, "")      # pipe-pane with no command closes the pane's pipe
+            except Exception:  # noqa: BLE001 - the session may be gone already
+                pass
         self._unwatch()
         for fd in (self._read_fd, self._write_fd):
             if fd >= 0:

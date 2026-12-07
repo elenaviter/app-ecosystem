@@ -109,9 +109,14 @@ def test_the_fifo_reader_gets_what_the_pane_writes_and_cleans_up(tmp_path):
     class Tmux:
         def __init__(self):
             self.piped = []
+            self.has_pipe = False
+
+        def pane_piped(self, session_id):
+            return self.has_pipe
 
         def pipe(self, session_id, command):
             self.piped.append(command)
+            self.has_pipe = bool(command)
             return True
 
     tmux = Tmux()
@@ -150,6 +155,7 @@ def test_an_open_asking_for_the_stream_sends_through_the_stream_route(tmp_path):
     world = World(tmp_path)
     world.host.host.field_root = str(tmp_path)
     world.tmux.pipe = lambda session_id, command: True
+    world.tmux.pane_piped = lambda session_id: False
     world.tmux.in_front = lambda session_id, program: True
     streamed = []
 
@@ -167,3 +173,67 @@ def test_an_open_asking_for_the_stream_sends_through_the_stream_route(tmp_path):
     assert streamed and streamed[0]["state"] == "screen" and streamed[0]["seq"] == 1
     assert base64.b64decode(streamed[0]["data"]).startswith(b"\x1b[H\x1b[2J")
     assert not world.frames()        # no screen copies for a streamed terminal
+
+
+class _PipeTmux:
+    def __init__(self, has_pipe):
+        self.has_pipe, self.piped = has_pipe, []
+
+    def pane_piped(self, session_id):
+        return self.has_pipe
+
+    def pipe(self, session_id, command):
+        self.piped.append(command)
+        return True
+
+
+def test_a_pane_that_already_has_a_pipe_keeps_it_and_no_stream_starts(tmp_path):
+    # Review of #1283: a person's own pipe-pane logging, or a second tab's stream, is never replaced or closed.
+    for state in (True, None):                       # piped, or unreadable
+        tmux = _PipeTmux(state)
+
+        async def go():
+            stream = ts.OutputStream(tmux, "$1", ts.stream_folder(tmp_path), "term_abcdefgh1234", lambda b: None)
+            assert stream.start() is False
+            stream.stop()
+
+        asyncio.run(go())
+        assert tmux.piped == []                      # neither replaced nor closed
+
+
+def test_stop_closes_only_the_pipe_this_stream_started(tmp_path):
+    tmux = _PipeTmux(False)
+
+    async def go():
+        stream = ts.OutputStream(tmux, "$1", ts.stream_folder(tmp_path), "term_abcdefgh1234", lambda b: None)
+        assert stream.start()
+        tmux.has_pipe = False                        # someone closed it meanwhile: nothing of ours to close
+        stream.stop()
+
+    asyncio.run(go())
+    assert len(tmux.piped) == 1 and tmux.piped[0]    # only the start, never a close of someone else's state
+
+
+def test_without_a_data_bus_socket_the_terminal_goes_back_to_screen_copies(tmp_path):
+    # Review of #1283: never a web call per chunk; no socket means screen copies.
+    from project_board.contract.errors import DomainError
+    from test_w1183_machine_terminal import World, push, run, settle
+
+    world = World(tmp_path)
+    world.host.host.field_root = str(tmp_path)
+    world.tmux.pipe = lambda session_id, command: True
+    world.tmux.pane_piped = lambda session_id: False
+    world.tmux.in_front = lambda session_id, program: True
+
+    async def no_socket(project_ref, action, payload):
+        raise DomainError("work_agent_terminal_stream_no_socket", "no socket", status=503)
+
+    world.host.stream_for = lambda name: no_socket
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        await settle(0.6)
+        await world.host.aclose()
+
+    run(go())
+    assert world.frames()                            # screen copies, through the screen's own route

@@ -267,6 +267,13 @@ class TerminalTmux(Tmux):
             todo.extend(children.get(pid, []))
         return 0, front
 
+    def pane_piped(self, session_id: str) -> bool | None:
+        """Whether the active pane already has a pipe (``#{pane_pipe}``): True, False, or None when unreadable."""
+
+        result = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{pane_pipe}"])
+        value = (result.stdout or "").strip() if result.returncode == 0 else ""
+        return {"1": True, "0": False}.get(value)
+
     def pipe(self, session_id: str, command: str) -> bool:
         """W1183 stream: copy the active pane's output to ``command`` (``pipe-pane -O``); "" closes the pane's pipe."""
 
@@ -937,6 +944,13 @@ class TerminalHost:
         body = "\x1b[H\x1b[2J" + "\r\n".join(text.split("\n")[:rows]) + f"\x1b[{cursor[1] + 1};{cursor[0] + 1}H"
         return {"raw": body.encode("utf-8"), "cols": cols, "rows": rows, "cursor_x": cursor[0], "cursor_y": cursor[1]}
 
+    def _stop_stream(self, terminal: Terminal) -> None:
+        if terminal.output is not None:
+            terminal.output.stop()
+            terminal.output = None
+        terminal.chunks = None
+        terminal.last_frame = ""        # the next screen copy goes out at once
+
     async def _stream_step(self, terminal: Terminal) -> bool:
         """One tick of the stream: the pause rule at most every FRONT_SECONDS, then what waits goes out in order."""
 
@@ -974,6 +988,9 @@ class TerminalHost:
             if exc.code in {"work_agent_terminal_not_found", "work_agent_terminal_wrong_sender"}:
                 await self._end(terminal, "board", publish=False)
                 return False
+            if exc.code == "work_agent_terminal_stream_no_socket":
+                self._stop_stream(terminal)         # back to screen copies, never a web call per chunk
+                return True
             terminal.chunks.resync() if terminal.chunks is not None else None
             return True
         except Exception as exc:  # noqa: BLE001 - a lost message: a full screen follows

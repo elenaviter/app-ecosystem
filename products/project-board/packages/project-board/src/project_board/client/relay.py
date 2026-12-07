@@ -9378,9 +9378,8 @@ class ProblemBoardRelaySupervisor:
     def _terminal_stream_call(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
         """W1183 stream: an output message goes on the agent's open Data Bus socket with the Card of the terminal's
         project (a further project's own client, else the agent's own), as the board command it already sends;
-        without a connected client, the screen's direct HTTPS route."""
-
-        direct = self._core_view_direct_call(host, channel)
+        without a connected client it refuses (work_agent_terminal_stream_no_socket), and the terminal shows screen
+        copies."""
 
         async def call(project_ref: str, action: str, payload: Mapping[str, Any]) -> Any:
             session = self._sessions.get(channel.worker_name)
@@ -9394,7 +9393,10 @@ class ProblemBoardRelaySupervisor:
                 elif project_ref == own:
                     client = getattr(adapter, "own_client", None) or getattr(adapter, "client", None)
             if client is None or not getattr(client, "connected", False) or not callable(getattr(client, "action", None)):
-                return await direct(project_ref, action, payload)
+                # Review of #1283: never a web call per chunk (the flow the operator rejected); the terminal goes back
+                # to screen copies.
+                raise DomainError("work_agent_terminal_stream_no_socket",
+                                  "The agent's live connection isn't up; the terminal shows screen copies.", status=503)
             return await client.action(object_ref=project_ref, action=action, payload=dict(payload))
 
         return call
