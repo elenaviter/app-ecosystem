@@ -13,7 +13,7 @@ session to addressed work; it does not start a model.
 
 ## Authority Boundary
 
-What Project Board is, who edits which Card, how a person becomes a project admin, and how the coordinator hand-over and Telegram topics work: the public documentation, [Project Board docs](repo:app-ecosystem/products/project-board/docs/README.md) (concepts, cards, coordinator, telegram). How the project's essentials grow (everything belongs to the project, the team's working loop, the two kinds of skills pb installs, who changes what): [essentials](references/essentials.md).
+What Project Board is, who edits which Card, how a person becomes a project admin, and how the coordinator hand-over and Telegram topics work: the public documentation, [Project Board docs](repo:app-ecosystem/products/project-board/docs/README.md) (concepts, cards, coordinator, telegram). How the project's essentials grow (everything belongs to the project, the team's working loop, the three kinds of skills pb installs, who changes what): [essentials](references/essentials.md).
 
 - Read the nearest repository instructions and current project journals before
   changing files. They decide source scope, Git actions, live-runtime actions,
