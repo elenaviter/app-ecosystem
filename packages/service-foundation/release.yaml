@@ -1,11 +1,11 @@
 package:
   id: service-foundation
-  ref: "2026.12.07.0901"
+  ref: "2026.12.07.0956"
   description: |
-    The agent's terminal on the board stays live while the agent works (W1177). It no longer pauses the screen when tmux names the start lines' shell or Claude Code's version in front: it looks for the agent in the pane's process tree, as Stop does, and pauses only for another program. Resume starts the agent in a tmux session named after its alias, as Run does, and a resumed agent is not given its first task again. Retiring an agent removes it from the machine's relay configuration.
+    A machine serves PM Center for each project it is switched on for (W1177). A second person's projects get no folders the machine allows; a second person is any Card but the machine's first, and a Card with no row on the machine has none of its projects served. An agent resumed from the board restarts its Problem Board mail watch: Claude Code is given one short line to restart it, and Codex needs none. The agent's terminal on the board pauses its screen and keys whenever another program holds the pane's foreground, such as a password prompt the agent started, and stays live while the agent works. The worker procedure is 2026.12.07.5: before the ALL CLEAR of a client switch, the project's end-to-end check runs.
 
 components:
   python_package:
     id: service-foundation
     path: packages/service-foundation
-    version: "2026.12.07.0901"
+    version: "2026.12.07.0956"
