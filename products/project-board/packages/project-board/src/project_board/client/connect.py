@@ -509,7 +509,8 @@ def machine_step(machine: Machine, *, post: PostJson = post_json) -> Step:
                 _log("refused", exc.code, line.join, step="machine")
                 raise DomainError(exc.code, "You're already on this machine, so nothing changed.", status=409) from None
             raise
-        say("Approved. The machine's owner now lets you use it from the board; until then nothing runs for you here.")
+        say("You're on this machine's board record now. Nothing runs for you here until the machine's owner lets you "
+            "use it from the board.")
         _log("done", "", line.join, step="machine", another_person=True)
         return {"joined": bool(result.get("joined")), "config": config, "waiting_for_owner": True}
 
