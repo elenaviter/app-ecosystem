@@ -1,8 +1,8 @@
 product:
   id: connection-hub
-  ref: "2026.12.06.2249"
+  ref: "2026.12.07.0124"
   description: |
-    A machine's relay runs, resumes and stops a person's agent when they ask from the board (W1177): Run starts Claude Code or Codex in its own tmux session for a project, Resume reopens an agent in its same session, and Stop ends it; nothing the board sends becomes a command line, and `pb host configure --agent-line <runtime> "<line>"` sets the line Run starts on this machine. Run names the account the new agent runs as, by its email: Claude Code's profile folder or a Codex home (`~/.codex-accounts/<email>`, or `~/.codex` when its own login is that email) chosen only from what the machine already has, and refused when that account is not on the machine or not signed in (W1177). A board-started agent's terminal can be opened in the board (W1183): the relay sends the agent's screen while the page is open, pauses (and refuses typing) while another program asks for input, types keys and pastes, and saves a pasted or dropped file in the agent's workspace under a name it chooses and types its path; nothing of the screen or what was typed is logged. The contract names the new operations: machine.agent.request and machine.agent.report (W1177), and machine.agent.terminal.open, close, keys, file and screen (W1183).
+    Run on the board starts a new agent with the board's own setup lines, the ones Set up on a machine prints, in a tmux session and a folder named after the agent, with its first prompt and, for Codex, its account home; a line stored with `pb host configure --agent-line` is no longer used (W1177). Run and Resume start those lines with `env PB_PROFILE=<name>` on a machine with a named KDCube profile, as the board's dialogs do. Run refuses an account that is not a plain email address before anything is made, and leaves out a profile name that is not a plain name (W1177). `pb connect` checks for tmux, which agents started from the board need: on a Mac it offers to install it with Homebrew, elsewhere it says the line to install it (W1177).
   documentation: docs/connection-hub
 
 components:
@@ -14,7 +14,7 @@ components:
     distribution: connection-hub
     import_name: connection_hub
     path: products/connection-hub/packages/connection-hub
-    version: "2026.12.06.2249"
+    version: "2026.12.07.0124"
     version_source: products/connection-hub/packages/connection-hub/pyproject.toml
     workflow: .github/workflows/publish-python-package.yml
   cli_package:
@@ -26,4 +26,4 @@ components:
     workflow: .github/workflows/publish-python-package.yml
 
 config:
-  version: "2026.12.06.2249"
+  version: "2026.12.07.0124"
