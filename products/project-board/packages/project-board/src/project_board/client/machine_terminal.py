@@ -75,8 +75,11 @@ FILES_IN_TRANSIT = 3
 # or reconnected) catches up without waiting for the screen to change.
 REFRESH_SECONDS = 5.0
 CAPTURE_SECONDS = 0.3
-STREAM_TICK = 0.025          # W1183: the stream's coalescing window
-STREAM_FRONT_SECONDS = 0.25  # W1183: how often the stream checks the pane's foreground group (keys check per key)
+STREAM_TICK = 0.025          # W1183: kept for readers; the stream sends when output arrives, never on a tick
+STREAM_FRONT_SECONDS = 0.25  # W1183: the newest a foreground answer may be before output is sent (keys check per key)
+STREAM_PAUSED_SECONDS = 0.5  # while paused (a password prompt in front): how often it looks whether the agent is back
+STREAM_IDLE_SECONDS = 2.0    # nothing to draw: how often it looks whether the pane is still there
+_OUTPUT_READY = object()     # put on a terminal's queue when its stream has something to send
 PART_SECONDS = 60.0
 GAP_SECONDS = 1.0
 EARLY_MAX = 64
@@ -457,11 +460,11 @@ class Terminal:
     resized: bool = False           # the page sized the window: its own size goes back when the terminal ends
     request_id: str = ""            # W1177 sign-in: the Run whose login this terminal shows, until it is done
     chunks: Any = None              # W1183 stream: the ChunkQueue, when the page asked for the stream
-    front_checked: float = 0.0      # W1183 stream: when the foreground group was last checked
     stream_retry_at: float = 0.0    # W1183 stream: while the Data Bus is down, when to try again
     stream_delay: float = 0.0       # W1183 stream: the current backoff
     stream_down: bool = False       # W1183 stream: the panel was told the live connection is unavailable
     held_at: float = 0.0            # when that login was last seen still open
+    signalled: bool = False         # W1183 stream: output is waiting and the serve loop was woken for it
     queue: "asyncio.Queue[TerminalInput]" = field(default_factory=asyncio.Queue)
     task: Any = None
 
@@ -610,6 +613,7 @@ class TerminalHost:
             if refusal:
                 await self._end(terminal, "refused", code=refusal)   # the panel says why; never screen copies instead
                 return
+            self._output_ready(terminal)    # the opening full screen goes out at once
         terminal.task = asyncio.get_running_loop().create_task(self._serve(terminal))
         _log("opened", "", terminal=_short(item.terminal_id), agent=worker_name, session=terminal.session_id,
              mode=item.mode or "screen")
@@ -650,10 +654,13 @@ class TerminalHost:
     async def _serve(self, terminal: Terminal) -> None:
         try:
             while terminal.terminal_id in self.terminals:
-                tick = STREAM_TICK if terminal.chunks is not None else self.capture_seconds
+                tick = self._stream_wait(terminal) if terminal.chunks is not None else self.capture_seconds
                 try:
                     item = await asyncio.wait_for(terminal.queue.get(), timeout=tick)
                 except asyncio.TimeoutError:
+                    item = None
+                if item is _OUTPUT_READY:
+                    terminal.signalled = False
                     item = None
                 if item is not None:
                     for ready in self._in_order(terminal, item):
@@ -931,7 +938,8 @@ class TerminalHost:
         async def full_screen() -> dict[str, Any] | None:
             return await asyncio.to_thread(self._full_screen, terminal)
 
-        terminal.chunks = ChunkQueue(send=send, full_screen=full_screen, clock=self.clock)
+        terminal.chunks = ChunkQueue(send=send, full_screen=full_screen, clock=self.clock,
+                                     on_ready=lambda: self._output_ready(terminal))
         shared = self._streams.get(terminal.session_id)
         if shared is not None:
             shared["terminals"].add(terminal.terminal_id)
@@ -954,8 +962,56 @@ class TerminalHost:
             terminal.chunks = None
             busy = self.tmux.pane_piped(session) is not False
             return "work_agent_terminal_stream_pipe_busy" if busy else "work_agent_terminal_stream_unavailable"
-        self._streams[session] = {"output": output, "terminals": {terminal.terminal_id}}
+        # One foreground answer per pane, shared by its views (the pause rule): checked under the lock, at most every
+        # STREAM_FRONT_SECONDS while there is output to send, and rarely otherwise.
+        self._streams[session] = {"output": output, "terminals": {terminal.terminal_id},
+                                  "front": "", "front_at": float("-inf"), "lock": asyncio.Lock()}
         return ""
+
+    def _output_ready(self, terminal: Terminal) -> None:
+        """The stream has something to send: wake this terminal's serve loop now, once until it runs."""
+
+        if not terminal.signalled and terminal.terminal_id in self.terminals:
+            terminal.signalled = True
+            terminal.queue.put_nowait(_OUTPUT_READY)   # type: ignore[arg-type]
+
+    def _stream_wait(self, terminal: Terminal) -> float:
+        """How long the serve loop may sleep when nothing arrives: output wakes it at once, so this only paces the
+        pane check (paused, idle), an input gap and a backoff."""
+
+        chunks = terminal.chunks
+        wait = STREAM_PAUSED_SECONDS if chunks.paused else STREAM_IDLE_SECONDS
+        if terminal.waiting:
+            wait = min(wait, GAP_SECONDS / 4)
+        if chunks.pending or chunks.need_screen:
+            wait = min(wait, STREAM_FRONT_SECONDS)   # something not sent yet (a screen that failed): try again soon
+        retry_in = terminal.stream_retry_at - self.clock()
+        if retry_in > 0:
+            return max(0.05, retry_in)                # backing off: nothing goes out before the retry time
+        return wait
+
+    async def _front(self, terminal: Terminal, fresh_for: float) -> str:
+        """The pane's foreground answer for this terminal's program: "front", "back" or "gone". One check per pane,
+        shared by its views, reused while younger than ``fresh_for``."""
+
+        shared = self._streams.get(terminal.session_id)
+        if shared is None:
+            pane = await asyncio.to_thread(self.tmux.pane, terminal.session_id)
+            if pane is None:
+                return "gone"
+            return "front" if await asyncio.to_thread(self.tmux.in_front, terminal.session_id, terminal.program) \
+                else "back"
+        async with shared["lock"]:
+            if shared["front"] == "gone" or (shared["front"] and self.clock() - shared["front_at"] < fresh_for):
+                return shared["front"]
+            pane = await asyncio.to_thread(self.tmux.pane, terminal.session_id)
+            if pane is None:
+                answer = "gone"
+            else:
+                front = await asyncio.to_thread(self.tmux.in_front, terminal.session_id, terminal.program)
+                answer = "front" if front else "back"
+            shared["front"], shared["front_at"] = answer, self.clock()
+            return answer
 
     def _leave_stream(self, terminal: Terminal) -> None:
         """This terminal leaves the pane's stream; the pipe closes when the last of ours leaves (and it is ours)."""
@@ -985,22 +1041,25 @@ class TerminalHost:
 
         chunks = terminal.chunks
         now = self.clock()
-        if terminal.stream_down and now < terminal.stream_retry_at:
-            return terminal.terminal_id in self.terminals      # backing off; the next try sends a full screen
-        if now - terminal.front_checked >= STREAM_FRONT_SECONDS:
-            terminal.front_checked = now
-            pane = await asyncio.to_thread(self.tmux.pane, terminal.session_id)
-            if pane is None:
-                await self._end(terminal, "gone", code="work_agent_terminal_agent_not_running")
-                return False
-            if not await asyncio.to_thread(self.tmux.in_front, terminal.session_id, terminal.program):
-                if not chunks.paused:
-                    chunks.pause()
-                    if not await self._send_stream(terminal, {"state": "paused",
-                                                              "code": "work_agent_terminal_paused"}):
-                        return terminal.terminal_id in self.terminals
-                return terminal.terminal_id in self.terminals
-            chunks.resume()
+        if now < terminal.stream_retry_at:
+            return terminal.terminal_id in self.terminals      # backing off after a failed send; then a full screen
+        # Output goes out only after a foreground answer at most STREAM_FRONT_SECONDS old (the pause rule); with nothing
+        # to send, the pane is looked at only to notice a resume (paused) or that it is gone (idle).
+        if chunks.pending or chunks.need_screen:
+            fresh_for = STREAM_FRONT_SECONDS
+        else:
+            fresh_for = STREAM_PAUSED_SECONDS if chunks.paused else STREAM_IDLE_SECONDS
+        front = await self._front(terminal, fresh_for)
+        if front == "gone":
+            await self._end(terminal, "gone", code="work_agent_terminal_agent_not_running")
+            return False
+        if front == "back":
+            if not chunks.paused:
+                chunks.pause()
+                if not await self._send_stream(terminal, {"state": "paused", "code": "work_agent_terminal_paused"}):
+                    return terminal.terminal_id in self.terminals
+            return terminal.terminal_id in self.terminals
+        chunks.resume()
         if not await chunks.flush():
             return terminal.terminal_id in self.terminals
         return terminal.terminal_id in self.terminals
@@ -1033,24 +1092,24 @@ class TerminalHost:
                                                          "code": "work_agent_terminal_stream_unavailable"})
                 return False
             _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="stream")
-            if terminal.chunks is not None:
-                terminal.chunks.resync()
+            self._stream_backoff(terminal)          # a failing board is retried after 1 s, doubling, never at once
             return False
-        except Exception as exc:  # noqa: BLE001 - a lost message: a full screen follows
+        except Exception as exc:  # noqa: BLE001 - a lost message: a full screen follows, after the backoff
             _log("failed", type(exc).__name__, terminal=_short(terminal.terminal_id), step="stream")
-            if terminal.chunks is not None:
-                terminal.chunks.resync()
+            self._stream_backoff(terminal)
             return False
         if terminal.stream_down:
-            terminal.stream_down, terminal.stream_delay = False, 0.0
             _log("resumed", "", terminal=_short(terminal.terminal_id), step="stream")
+        terminal.stream_down, terminal.stream_delay, terminal.stream_retry_at = False, 0.0, 0.0
         return True
 
     def _stream_backoff(self, terminal: Terminal) -> None:
+        """After any failed send: the next try waits 1 s, doubling, at most 15 s, and then sends a full screen."""
+
         terminal.stream_delay = min(15.0, max(1.0, terminal.stream_delay * 2))
         terminal.stream_retry_at = self.clock() + terminal.stream_delay
         if terminal.chunks is not None:
-            terminal.chunks.resync()
+            terminal.chunks.resync(wake=False)
 
     async def _send_terminal(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
         answer = await self._send(terminal.worker_name, terminal.project_ref,
