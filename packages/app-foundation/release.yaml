@@ -1,11 +1,11 @@
 package:
   id: app-foundation
-  ref: "2026.12.07.1311"
+  ref: "2026.12.07.1612"
   description: |
-    The agent's terminal on the board streams the program's output as it happens, over the Data Bus, instead of screen copies (W1183): one shared pipe per pane, ordered pieces with a full screen on open, resize and resume, a byte-rate cap, and no fallback copies; a pipe that isn't the relay's, or a machine without its live connection, is said on the panel. The terminal opens for any project the agent attends. The relay reports an agent only while its program runs, so an agent quit by hand shows Stopped and Resume. Resume trusts the folders its recorded line names, never one containing the home folder. A machine Card that lacks a newer machine operation is updated from the board with one approval on the person's device, and the outcome the relay kept is sent then. Tests can never start a real tmux, Claude Code or Codex. The worker procedure is 2026.12.07.7: an interactive feature names a response-time target and a data flow and is done only when measured live, and the real design is built first. The dev-main scheduled tidy runs dry by default.
+    The relay uses far less CPU at idle: its context check and program-state log keep their state per channel; a skipped heartbeat passes its interval like a sent one, so a quit agent's channel no longer cycles every second; a times-only session change rides the next heartbeat instead of forcing a cycle. Built-in PM Center skills reach the agents from where the project's data place binds its built-ins, verified by the keeper, and agents are told when their data place moved on. Retire stops the session the relay started for the agent first. The running-agent check never touches a path outside the agent's own workspace, so no macOS privacy prompts.
 
 components:
   python_package:
     id: app-foundation
     path: packages/app-foundation
-    version: "2026.12.07.1311"
+    version: "2026.12.07.1612"
