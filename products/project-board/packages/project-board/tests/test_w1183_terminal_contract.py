@@ -42,8 +42,16 @@ def test_no_shape_carries_a_tmux_target_a_path_or_a_command():
 
 
 def test_keys_come_from_the_fixed_list_and_the_caps_hold():
-    assert terminal.TERMINAL_KEYS == ("Enter", "Escape", "Tab", "BTab", "BSpace", "Up", "Down", "Left", "Right",
-                                      "C-c")
+    assert terminal.TERMINAL_KEYS[:10] == ("Enter", "Escape", "Tab", "BTab", "BSpace", "Up", "Down", "Left", "Right",
+                                           "C-c")
+    # the operator, 7 Dec 2026 (W1183): "it should be like in terminal"; never a key that suspends, freezes or quits
+    assert {"C-d", "C-r", "PPage", "NPage", "Home", "End", "DC", "M-Enter"} <= set(terminal.TERMINAL_KEYS)
+    assert not {"C-z", "C-s", "C-q", "C-\\"} & set(terminal.TERMINAL_KEYS)
+    assert len(set(terminal.TERMINAL_KEYS)) == len(terminal.TERMINAL_KEYS)
+    assert {"cols", "rows"} <= set(SHAPES["machine.agent.terminal.keys"]["payload"])
+    assert {"cursor_x", "cursor_y"} <= set(SHAPES["machine.agent.terminal.screen"]["payload"])
+    assert 0 < terminal.TERMINAL_COLS_MIN < terminal.TERMINAL_COLS_MAX
+    assert 0 < terminal.TERMINAL_ROWS_MIN < terminal.TERMINAL_ROWS_MAX
     assert "|".join(terminal.TERMINAL_KEYS) in SHAPES["machine.agent.terminal.keys"]["payload"]["key"].replace(" ", "")
     assert terminal.TERMINAL_KEYS_MAX_BYTES == 4096 < terminal.TERMINAL_PASTE_MAX_BYTES == 65536
     # one part and its envelope stay under the live push's cap; a screen stays far under the page event's
@@ -60,7 +68,7 @@ def test_keys_come_from_the_fixed_list_and_the_caps_hold():
 
 def test_the_push_and_the_refusals_are_one_shared_list():
     assert terminal.TERMINAL_PUSH_KIND == "project.agent.terminal.input.v1"
-    assert terminal.TERMINAL_PUSH_ACTIONS == ("open", "keys", "paste", "file", "close")
+    assert terminal.TERMINAL_PUSH_ACTIONS == ("open", "keys", "paste", "file", "close", "resize")
     assert terminal.TERMINAL_SCREEN_STATES == ("frame", "paused", "ended", "refused")
     assert terminal.TERMINAL_SCREEN_EVENT == "machine.agent.terminal.screen"
     assert len(set(terminal.TERMINAL_REFUSALS)) == len(terminal.TERMINAL_REFUSALS)

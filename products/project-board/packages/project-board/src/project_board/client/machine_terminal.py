@@ -138,20 +138,34 @@ class TerminalTmux(Tmux):
             list(argv), input=stdin, capture_output=True, text=True, timeout=15, check=False))
         super().__init__(lambda argv: self._run_input(argv))
 
-    def pane(self, session_id: str) -> tuple[str, int, int] | None:
-        """(foreground program, columns, rows) of the session's active pane, or None when it is gone."""
+    def pane(self, session_id: str) -> tuple[str, int, int, int, int] | None:
+        """(foreground program, columns, rows, cursor column, cursor row) of the session's active pane, or None when it
+        is gone. The cursor is counted from 0, as tmux gives it."""
 
         result = self._run(["tmux", "display-message", "-p", "-t", session_id,
-                            "#{pane_current_command}\t#{pane_width}\t#{pane_height}"])
+                            "#{pane_current_command}\t#{pane_width}\t#{pane_height}\t#{cursor_x}\t#{cursor_y}"])
         if result.returncode != 0:
             return None
         parts = (result.stdout or "").rstrip("\n").split("\t")
-        if len(parts) != 3:
+        if len(parts) != 5:
             return None
         try:
-            return parts[0], int(parts[1]), int(parts[2])
+            return parts[0], int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4])
         except ValueError:
             return None
+
+    def resize(self, session_id: str, cols: int, rows: int) -> bool:
+        """Fit the agent's window to the page's (the bounds are checked before); tmux keeps that size while no client
+        is attached that would size it."""
+
+        return self._run(["tmux", "resize-window", "-t", session_id, "-x", str(int(cols)),
+                          "-y", str(int(rows))]).returncode == 0
+
+    def unsize(self, session_id: str) -> bool:
+        """Give the window its own size back: resize-window set its window-size option to manual, so a person who
+        attaches by hand later would keep the page's size. Unsetting it returns to the session's or tmux's default."""
+
+        return self._run(["tmux", "set-option", "-w", "-u", "-t", session_id, "window-size"]).returncode == 0
 
     def capture(self, session_id: str, *, colours: bool) -> str | None:
         argv = ["tmux", "capture-pane", "-p", *(["-e"] if colours else []), "-t", session_id]
@@ -193,6 +207,8 @@ class TerminalInput:
     sha256: str = ""
     data: str = ""
     name: str = ""
+    cols: int = 0
+    rows: int = 0
 
 
 def is_input_event(event: Any) -> bool:
@@ -237,6 +253,10 @@ def input_from(event: Mapping[str, Any]) -> TerminalInput:
     if op == "close":
         reason = str(body.get("reason") or "closed")
         return TerminalInput(**common, reason=reason if reason in CLOSE_REASONS else "closed")
+    if op == "resize":
+        cols = _int(body.get("cols"), limits.TERMINAL_COLS_MIN, limits.TERMINAL_COLS_MAX, bad)
+        rows = _int(body.get("rows"), limits.TERMINAL_ROWS_MIN, limits.TERMINAL_ROWS_MAX, bad)
+        return TerminalInput(**common, cols=cols, rows=rows)
     if op == "keys":
         text, key = body.get("text"), body.get("key")
         if key is not None and str(key) not in KEYS:
@@ -292,6 +312,7 @@ class Terminal:
     last_frame: str = ""
     last_sent: float = 0.0
     state: str = ""                 # what was last sent: frame, paused, refused
+    resized: bool = False           # the page sized the window: its own size goes back when the terminal ends
     queue: "asyncio.Queue[TerminalInput]" = field(default_factory=asyncio.Queue)
     task: Any = None
 
@@ -458,6 +479,14 @@ class TerminalHost:
             return await self._file_part(terminal, item)
         if not await self._live(terminal):
             return terminal.terminal_id in self.terminals
+        if item.op == "resize":
+            if not await asyncio.to_thread(self.tmux.resize, terminal.session_id, item.cols, item.rows):
+                _log("failed", "work_agent_terminal_resize_failed", terminal=_short(terminal.terminal_id))
+            else:
+                _log("resized", "", terminal=_short(terminal.terminal_id), cols=item.cols, rows=item.rows)
+                terminal.resized = True
+                terminal.last_frame = ""   # the next screen goes out at once, at the new size
+            return True
         sent = True
         if item.text:
             sent = await asyncio.to_thread(self.tmux.send_text, terminal.session_id, item.text)
@@ -607,7 +636,8 @@ class TerminalHost:
         if pane is None:
             await self._end(terminal, "gone", code="work_agent_terminal_agent_not_running")
             return False
-        command, cols, rows = pane
+        command, cols, rows = pane[0], pane[1], pane[2]
+        cursor = (pane[3], pane[4]) if len(pane) >= 5 else None
         if command != terminal.program:
             if terminal.state != "paused":
                 if await self._send_terminal(terminal, {"state": "paused", "code": "work_agent_terminal_paused"}):
@@ -624,11 +654,16 @@ class TerminalHost:
                                                         "code": "work_agent_terminal_screen_too_large"}):
                     terminal.state, terminal.last_frame = "refused", ""
             return terminal.terminal_id in self.terminals
-        if terminal.state == "frame" and text == terminal.last_frame \
+        # The cursor moves without the text changing (typing over a space, the prompt): it counts as a change.
+        shown = text if cursor is None else f"{cursor[0]},{cursor[1]}\n{text}"
+        if terminal.state == "frame" and shown == terminal.last_frame \
                 and self.clock() - terminal.last_sent < REFRESH_SECONDS:
             return True
-        if await self._send_terminal(terminal, {"state": "frame", "text": text, "cols": cols, "rows": rows}):
-            terminal.state, terminal.last_frame, terminal.last_sent = "frame", text, self.clock()
+        frame: dict[str, Any] = {"state": "frame", "text": text, "cols": cols, "rows": rows}
+        if cursor is not None and 0 <= cursor[0] <= cols and 0 <= cursor[1] < rows:
+            frame["cursor_x"], frame["cursor_y"] = cursor
+        if await self._send_terminal(terminal, frame):
+            terminal.state, terminal.last_frame, terminal.last_sent = "frame", shown, self.clock()
         return terminal.terminal_id in self.terminals
 
     async def _send_terminal(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
@@ -661,6 +696,13 @@ class TerminalHost:
         if self.terminals.pop(terminal.terminal_id, None) is None:
             return
         removed = await asyncio.to_thread(_remove_all, terminal.saved)
+        if terminal.resized:
+            try:
+                restored = await asyncio.to_thread(self.tmux.unsize, terminal.session_id)
+            except Exception:  # noqa: BLE001 - a session already gone, or tmux timing out, must not keep it open
+                restored = False
+            if not restored:
+                _log("failed", "work_agent_terminal_unsize_failed", terminal=_short(terminal.terminal_id))
         if publish and code:
             await self._send(terminal.worker_name, terminal.project_ref,
                              {"terminal_id": terminal.terminal_id, "state": "ended", "code": code})
