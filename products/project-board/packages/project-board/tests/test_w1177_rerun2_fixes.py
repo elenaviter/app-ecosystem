@@ -109,12 +109,13 @@ def test_a_node_run_claude_counts_and_an_unrelated_claude_does_not():
 
 def test_a_real_process_tree_on_this_machine(tmp_path):
     # A real wrapper shell running a program named like the agent, found through ps from the shell's pid.
-    import shutil
-    # A link named like the agent to the real sleep binary: argv[0] is the link's path, as for ~/.local/bin/claude,
-    # and macOS keeps the binary's signature (a copied signed binary is killed at launch; review of #1259).
+    # A link named like the agent to this test's own Python, running a sleep: argv[0] is the link's path, as for
+    # ~/.local/bin/claude. Python doesn't choose its tool by its name (a multi-call sleep, as uutils' on GitHub's
+    # runner, started as "claude" exits at once: pb 0614's publish), and a link keeps macOS's signature intact (a
+    # copied signed binary is killed at launch; review of #1259).
     program = tmp_path / "claude"
-    program.symlink_to(shutil.which("sleep"))
-    wrapper = subprocess.Popen(["/bin/sh", "-c", f"{program} 30; exec sleep 30"])
+    program.symlink_to(sys.executable)
+    wrapper = subprocess.Popen(["/bin/sh", "-c", f"{program} -c 'import time; time.sleep(30)'; exec sleep 30"])
     try:
         for _ in range(50):
             ps = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], capture_output=True, text=True).stdout
