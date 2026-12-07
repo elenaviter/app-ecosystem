@@ -226,6 +226,38 @@ def _agent_identity(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _relay_profile_command(args: argparse.Namespace, *, wait: Any = None) -> dict[str, Any]:
+    """W1177: write the profile request beside the host config and wait for the running relay's result."""
+
+    import json as _json
+    import time as _time
+
+    from . import relay_profiler
+
+    folder = resolve_host_config_path(args.config, profile=getattr(args, "kdcube_profile", None)).parent
+    seconds = max(1.0, min(float(args.seconds), relay_profiler.MAX_SECONDS))
+    request = folder / relay_profiler.REQUEST_FILENAME
+    request.write_text(_json.dumps({"seconds": seconds, "requested_at": utc_now()}), encoding="utf-8")
+    requested = request.stat().st_mtime
+    result_path = folder / relay_profiler.RESULT_FILENAME
+    deadline = _time.monotonic() + seconds + 120.0   # the relay notices it at its next cycle
+    sleep = wait or _time.sleep
+    while _time.monotonic() < deadline:
+        try:
+            result = _json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            result = {}
+        if result.get("requested_mtime") == requested:
+            return {"state": "done", "path": str(result_path), "busy_samples": result.get("busy_samples"),
+                    "thread_samples": result.get("thread_samples"), "rounds": result.get("rounds"),
+                    "elapsed_seconds": result.get("elapsed_seconds"), "self": result.get("self", [])[:20],
+                    "cumulative": result.get("cumulative", [])[:20]}
+        sleep(2.0)
+    raise DomainError("work_relay_profile_timeout",
+                      "The relay didn't answer the profile request; check that it runs (pb relay-service status).",
+                      status=504)
+
+
 def _host_config(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--config",
@@ -2363,6 +2395,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _host_config(command)
     command.add_argument("--once", action="store_true")
+
+    # W1177, the relay's idle cost: ask the running relay to sample itself (relay_profiler); off unless asked.
+    relay_profile = sub.add_parser(
+        "relay-profile",
+        help="Ask this machine's running relay to sample where its time goes, then print the busiest functions.",
+    )
+    _host_config(relay_profile)
+    relay_profile.add_argument("--seconds", type=float, default=60.0)
 
     relay_service = sub.add_parser(
         "relay-service", help="Manage the persistent per-machine relay user service."
@@ -10422,6 +10462,8 @@ def main(argv: list[str] | None = None) -> int:
             result = _procedure_command(args)
         elif args.command == "relay-service":
             result = _relay_service_command(args)
+        elif args.command == "relay-profile":
+            result = _relay_profile_command(args)
         elif args.command == "source":
             result = _source_command(args)
         else:
