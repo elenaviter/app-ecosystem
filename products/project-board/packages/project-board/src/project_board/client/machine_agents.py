@@ -786,16 +786,18 @@ class AgentRunner:
 
     # --- run --------------------------------------------------------------------------------------------------------
     @staticmethod
-    def _accept_trust(account_folder: Path) -> None:
-        """End-to-end rerun 2 (7 Dec 2026): Claude Code asked whether to trust the agent's folder and the --add-dir
-        folder ~/.kdcube before any board terminal existed, so the start stopped there. Run records ~/.kdcube as
-        trusted in that account's own Claude configuration the way Claude Code itself does (W1167's
-        accept_workspace_trust, which covers the folders below it); a folder its person marked not trusted stays so."""
+    def _accept_trust(account_folder: Path, workspace_root: str) -> None:
+        """End-to-end rerun 2 (7 Dec 2026): Run records the agents' workspace root as trusted in that account's own
+        Claude configuration, exactly W1167's scope (pb procedure install's accept_workspace_trust), so the new
+        agent's folder below it never stops at the trust question; a folder its person marked not trusted stays so.
+        Never anything wider (claude-e-main, review of #1259): ~/.kdcube also holds backups and Connection Hub state."""
 
         from .claude_settings import accept_workspace_trust
 
+        if not workspace_root:
+            return
         try:
-            outcome = accept_workspace_trust(account_folder, home=Path.home(), folder=Path.home() / ".kdcube")
+            outcome = accept_workspace_trust(account_folder, home=Path.home(), folder=workspace_root)
             _log("trust", "" if outcome.get("state") == "trusted" else str(outcome.get("state") or ""),
                  changed=bool(outcome.get("changed")))
         except Exception as exc:  # noqa: BLE001 - the start goes on; the trust question is then the person's
@@ -860,7 +862,7 @@ class AgentRunner:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(f"{self.host.endpoint} {join_id}\n")
         if kind == "claude-code":
-            self._accept_trust(folder_of_account)
+            self._accept_trust(folder_of_account, str(getattr(self.host, "effective_agent_workspace_root", "") or ""))
         script = run_script(kind, profile=self._board_profile(),
                             codex_home=str(folder_of_account) if kind == "codex" else "",
                             sign_in_email=account_shape(request.account) if signing else "")

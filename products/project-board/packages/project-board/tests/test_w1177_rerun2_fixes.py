@@ -45,31 +45,34 @@ def test_claudes_argv_ends_options_before_the_prompt():
 
 # --- (1) folder trust recorded before the start -------------------------------------------------------------------
 
-def test_run_records_kdcube_as_trusted_in_the_accounts_claude_config(tmp_path, monkeypatch):
+def test_run_records_the_agents_workspace_root_and_nothing_wider(tmp_path, monkeypatch):
     home = tmp_path / "home"
     account = home / ".claude-accounts" / "ana@example.com"
-    (home / ".kdcube" / "pb" / "workspaces").mkdir(parents=True)
+    root = home / ".kdcube" / "pb" / "workspaces"
+    root.mkdir(parents=True)
     account.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    machine_agents.AgentRunner._accept_trust(account)
+    machine_agents.AgentRunner._accept_trust(account, str(root))
     projects = json.loads((account / ".claude.json").read_text(encoding="utf-8"))["projects"]
-    assert projects[str(home / ".kdcube")]["hasTrustDialogAccepted"] is True
-    # the agent's own folder under it is covered: Claude Code walks up to a trusted folder
+    assert projects[str(root)]["hasTrustDialogAccepted"] is True
+    assert str(home / ".kdcube") not in projects          # review of #1259: never the whole ~/.kdcube
     from project_board.client.claude_settings import _trusted
-    assert _trusted(projects, home / ".kdcube" / "pb" / "workspaces" / "ana-claude") == str(home / ".kdcube")
+    assert _trusted(projects, root / "ana-claude") == str(root)   # the new agent's own folder is covered
+    assert _trusted(projects, home / ".kdcube" / "backups") == ""
 
 
 def test_a_folder_its_person_marked_not_trusted_stays_so(tmp_path, monkeypatch):
     home = tmp_path / "home"
     account = home / ".claude-accounts" / "ana@example.com"
-    (home / ".kdcube").mkdir(parents=True)
+    root = home / ".kdcube" / "pb" / "workspaces"
+    root.mkdir(parents=True)
     account.mkdir(parents=True)
     (account / ".claude.json").write_text(json.dumps(
-        {"projects": {str(home / ".kdcube"): {"hasTrustDialogAccepted": False}}}), encoding="utf-8")
+        {"projects": {str(root): {"hasTrustDialogAccepted": False}}}), encoding="utf-8")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    machine_agents.AgentRunner._accept_trust(account)
+    machine_agents.AgentRunner._accept_trust(account, str(root))
     projects = json.loads((account / ".claude.json").read_text(encoding="utf-8"))["projects"]
-    assert projects[str(home / ".kdcube")]["hasTrustDialogAccepted"] is False
+    assert projects[str(root)]["hasTrustDialogAccepted"] is False
 
 
 # --- (4) the agent found in the pane's process tree ---------------------------------------------------------------
@@ -107,9 +110,10 @@ def test_a_node_run_claude_counts_and_an_unrelated_claude_does_not():
 def test_a_real_process_tree_on_this_machine(tmp_path):
     # A real wrapper shell running a program named like the agent, found through ps from the shell's pid.
     import shutil
-    program = tmp_path / "claude"          # a real binary named like the agent (Claude Code is a binary)
-    shutil.copy(shutil.which("sleep"), program)
-    program.chmod(0o755)
+    # A link named like the agent to the real sleep binary: argv[0] is the link's path, as for ~/.local/bin/claude,
+    # and macOS keeps the binary's signature (a copied signed binary is killed at launch; review of #1259).
+    program = tmp_path / "claude"
+    program.symlink_to(shutil.which("sleep"))
     wrapper = subprocess.Popen(["/bin/sh", "-c", f"{program} 30; exec sleep 30"])
     try:
         for _ in range(50):
