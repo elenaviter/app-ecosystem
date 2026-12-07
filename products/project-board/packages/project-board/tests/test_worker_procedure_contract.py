@@ -2937,3 +2937,14 @@ def test_scripts_land_with_their_utility_record_and_tasks_start_in_pm_center() -
     assert "a routing\n  request names the task's product-tree node" in routing
     essentials = (root / "references/essentials.md").read_text(encoding="utf-8")
     assert "The index exists so an agent reads less, not more." in essentials
+
+
+def test_a_project_without_pm_center_data_is_started_and_given_a_keeper() -> None:
+    procedures = Path(__file__).resolve().parents[1] / "src/project_board/procedures"
+    skill = (procedures / "problem-board-worker/SKILL.md").read_text(encoding="utf-8")
+    assert "A project whose PM Center isn't set up yet" in skill
+    assert "PM Center's skill `use-pm-center`, \"Start a project\"" in skill
+    create = (procedures / "create-a-project.md").read_text(encoding="utf-8")
+    assert "Project Core" not in create
+    assert "`knowledge init` creates the project's `project.yaml`" in create
+    assert "names the project's **keeper**" in create and "Until one is named, hand-overs go to the" in create
