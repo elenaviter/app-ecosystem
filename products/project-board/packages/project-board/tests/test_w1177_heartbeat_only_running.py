@@ -72,14 +72,22 @@ def test_an_unreadable_table_is_unknown_never_gone():
 
 
 def test_this_test_process_seen_through_the_real_table():
-    # A real process: this interpreter, as a fake "claude" through a link, found by its working directory.
+    # A real process named like the agent through a link, found by its working directory.
+    import shutil
     import tempfile
     import time
 
     with tempfile.TemporaryDirectory() as folder:
         link = os.path.join(folder, "claude")
-        os.symlink(sys.executable, link)
-        child = subprocess.Popen([link, "-c", "import time; time.sleep(30)"], cwd=folder)
+        # The stand-in by platform, as #1259's: on macOS a link to sleep keeps its signature (a Python link re-execs
+        # into Python.app, review of #1276); elsewhere a link to this Python (uutils' sleep refuses a link).
+        if sys.platform == "darwin":
+            os.symlink(shutil.which("sleep"), link)
+            argv = [link, "30"]
+        else:
+            os.symlink(sys.executable, link)
+            argv = [link, "-c", "import time; time.sleep(30)"]
+        child = subprocess.Popen(argv, cwd=folder)
         try:
             for _ in range(50):
                 if agent_process.program_runs("claude-code", "no-such-session", folder,
