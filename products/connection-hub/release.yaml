@@ -1,12 +1,14 @@
 product:
   id: connection-hub
-  ref: "2026.12.07.0614"
+  ref: "2026.12.07.0720"
   description: |
     Run can sign the account in on the machine first (W1177). Asked with sign-in, Run opens the account's own login (Claude Code's or Codex's) in the new agent's tmux session before the agent starts; the board shows that session in its terminal while signing in, through the machine's Card. After the login, `pb machine account-check` makes sure the machine is signed in as that very account, and the session's history is cleared before the agent starts, so the agent never reads the sign-in link or code. Sign-in is never offered on another person's machine.
 
     Run starts cleanly (W1177). Claude Code is started with `--add-dir ~/.kdcube/pb/workspaces`, the agents' workspace root, instead of all of `~/.kdcube`, and Run records that root as trusted in the account's Claude settings before the start, so no trust question stops it. The first prompt now follows `--`, so the agent starts with its task. Stop and the agent's terminal find the agent when it runs under the start lines' shell, and the terminal knows an agent Run started after the relay did. A second person the owner approved in advance is told so when they connect.
 
     The board worker skill is at revision 2026.12.07.4.
+
+    This set carries project-board with the changes above: the previous set's project-board was not published, because a test's stand-in program could not run on the release runner; that test now works on Linux and macOS alike.
   documentation: docs/connection-hub
 
 components:
@@ -18,7 +20,7 @@ components:
     distribution: connection-hub
     import_name: connection_hub
     path: products/connection-hub/packages/connection-hub
-    version: "2026.12.07.0614"
+    version: "2026.12.07.0720"
     version_source: products/connection-hub/packages/connection-hub/pyproject.toml
     workflow: .github/workflows/publish-python-package.yml
   cli_package:
@@ -30,4 +32,4 @@ components:
     workflow: .github/workflows/publish-python-package.yml
 
 config:
-  version: "2026.12.07.0614"
+  version: "2026.12.07.0720"

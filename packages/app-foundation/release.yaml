@@ -1,6 +1,6 @@
 package:
   id: app-foundation
-  ref: "2026.12.07.0614"
+  ref: "2026.12.07.0720"
   description: |
     Run can sign the account in on the machine first (W1177). Asked with sign-in, Run opens the account's own login (Claude Code's or Codex's) in the new agent's tmux session before the agent starts; the board shows that session in its terminal while signing in, through the machine's Card. After the login, `pb machine account-check` makes sure the machine is signed in as that very account, and the session's history is cleared before the agent starts, so the agent never reads the sign-in link or code. Sign-in is never offered on another person's machine.
 
@@ -8,8 +8,10 @@ package:
 
     The board worker skill is at revision 2026.12.07.4.
 
+    This set carries project-board with the changes above: the previous set's project-board was not published, because a test's stand-in program could not run on the release runner; that test now works on Linux and macOS alike.
+
 components:
   python_package:
     id: app-foundation
     path: packages/app-foundation
-    version: "2026.12.07.0614"
+    version: "2026.12.07.0720"
