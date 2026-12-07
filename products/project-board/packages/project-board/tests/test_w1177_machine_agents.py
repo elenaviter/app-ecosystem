@@ -484,7 +484,9 @@ def test_resume_from_the_board_runs_exactly_the_line_the_resume_dialog_shows(tmp
     [session] = tmux.sessions.values()
     assert session["name"] == "codex-one" and session["cwd"] == cwd
     index, _ = machine_agents.program_of(words)
-    assert session["argv"] == [*words[:index], str(program), *words[index + 1:]]
+    # Rerun 5: Claude Code's board Resume adds one line after "--" so the resumed agent restarts its mail watch.
+    wake = ["--", machine_agents.RESUME_PROMPT] if runtime == "claude-code" else []
+    assert session["argv"] == [*words[:index], str(program), *words[index + 1:], *wake]
 
 
 
