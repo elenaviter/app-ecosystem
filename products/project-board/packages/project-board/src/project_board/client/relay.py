@@ -10117,6 +10117,29 @@ class ProblemBoardRelaySupervisor:
         )
         return True
 
+    async def _stop_board_session(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> str:
+        """Retire's stop: "stopped", "none" (no session of the board's here, e.g. started by hand), or the refusal."""
+
+        import asyncio
+        import secrets
+
+        from . import machine_agents
+
+        try:
+            request = machine_agents.request_from({"request_id": "ar_" + secrets.token_urlsafe(18), "action": "stop",
+                                                   "worker_name": channel.worker_name})
+            await asyncio.get_running_loop().run_in_executor(None, machine_agents.AgentRunner(host).stop, request)
+        except DomainError as exc:
+            outcome = "none" if exc.code in {"work_agent_not_running", "work_agent_not_recorded_here",
+                                             "work_agent_run_program_refused"} else exc.code
+        except Exception as exc:  # noqa: BLE001 - named by type; the retirement goes on
+            outcome = type(exc).__name__
+        else:
+            outcome = "stopped"
+        logger.info("Problem Board relay channel lifecycle event=retire_session worker_name=%s outcome=%s",
+                    channel.worker_name, outcome)
+        return outcome
+
     async def _retire_channel(
         self,
         host: HostRelayConfig,
@@ -10131,6 +10154,10 @@ class ProblemBoardRelaySupervisor:
         # this worker. If close cannot be proved, _drop_session fails closed
         # and this channel remains visible for process-level recovery.
         await self._drop_session(channel.worker_name)
+        # The coordinator, 7 Dec 2026 (claude-e2e5 retired at 11:12Z, its tmux session still ran until ended by hand):
+        # a session this relay started for the agent is stopped first, by the same path as Stop. A session it didn't
+        # start (an agent started by hand) is never touched, and a failed stop never blocks the retirement.
+        session = await self._stop_board_session(host, channel)
         identity = WorkerSessionIdentity.create(
             channel.runtime_kind, channel.runtime_session_id
         )
@@ -10162,6 +10189,7 @@ class ProblemBoardRelaySupervisor:
             "worker_identity": channel.worker_identity,
             "state": "retired",
             "reason": reason,
+            "session": session,
             "local_record": bool(local),
             "removed_from_config": removed,
         }
