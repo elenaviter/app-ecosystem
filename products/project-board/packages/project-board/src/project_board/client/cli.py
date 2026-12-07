@@ -6990,6 +6990,38 @@ def _record_project_files_seen(config: Any, field: Any, identity: Any, project_r
     )
 
 
+def _context_behind_signals(workspace: str, config: Any, identity: Any, project_ref: str,
+                            project_id: str) -> list[dict[str, Any]]:
+    """W1190 C: say once per receive that the agent's context is behind its PM Center data place.
+
+    The relay notes the data place's newest commit every ``CONTEXT_CHECK_SECONDS``; while it differs from the commit
+    of the agent's current context view, each receive repeats this until ``pb worker context`` reads the new one
+    (which also re-links the skills). Nothing is read from the network here.
+    """
+
+    from .relay_core_view import context_behind
+
+    try:
+        folder = _project_folder(workspace, config.worker(identity), project_ref)
+        behind = context_behind(Path(folder) / ".pb", project_id)
+    except (DomainError, OSError):
+        return []
+    if behind is None:
+        return []
+    seen, newest = behind
+    return [{
+        "kind": "project.context.changed",
+        "project_ref": project_ref,
+        "seen_commit": seen,
+        "newest_commit": newest,
+        "next": (
+            "The project's PM Center data place moved on from " + seen[:12] + " to " + newest[:12]
+            + ": its instructions or skills may have changed. Run `pb worker context --project-ref " + project_ref
+            + "` before you go on."
+        ),
+    }]
+
+
 def _with_project_files_signals(received: dict[str, Any], config: Any, field: Any, identity: Any) -> dict[str, Any]:
     """Name the project files that changed since this agent last read them (W370).
 
@@ -7010,6 +7042,10 @@ def _with_project_files_signals(received: dict[str, Any], config: Any, field: An
         project_ref = str(project.get("project_ref") or "")
         try:
             project_id = parse_ref(project_ref).object_id
+        except DomainError:
+            continue
+        signals.extend(_context_behind_signals(workspace, config, identity, project_ref, project_id))
+        try:
             record = field.read_project_files(project_id)
         except DomainError:
             continue
@@ -9066,8 +9102,10 @@ def _with_links_meta(links: Any, orphans: list[str], meta: Mapping[str, Any]) ->
 
 
 def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, location: str,
-                        core_context: Callable[[], Any] | None) -> tuple[list[str], bool]:
-    """W1190: the skills section, and whether pb's links stand, for a project whose card lists its files.
+                        core_context: Callable[[], Any] | None) -> tuple[list[str], bool, Any]:
+    """W1190: the skills section, whether pb's links stand, and the view they refer to (None when they don't), for a
+    project whose card lists its files. The caller publishes that view once the block refers to it (W1190 C: the
+    relay's "behind" check compares with the current view).
 
     The files stay the card's; the skills still come from the project's PM Center data place (the operator, 7 Dec
     2026: "on board, nothing belongs to one agent. the knowledge, the utilities, the work belong to project"): a
@@ -9083,7 +9121,7 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
     if not location.startswith("git:"):
         # A host: location keeps the card's behaviour (W1066 amendment 1, F1): no skills section. Its skills, read in
         # place on its own machine or through PM Center's serving machine, come with W1190's next step.
-        return [], False
+        return [], False, None
     if core_context is None:
         code, reason = "core_view_context_unresolved", "This pb cannot resolve the Core's commit here."
     else:
@@ -9096,24 +9134,24 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
             code, reason = "core_view_snapshot_failed", f"this machine could not write the Core's context view ({type(exc).__name__})."
         else:
             if not view.data_root.is_dir():
-                return [], False
+                return [], False, None
             skills, orphans, meta = _view_skills(view, workspace)
             if not skills and not orphans and not meta["builtins_code"]:
-                return [], False
+                return [], False, None
             try:
                 links = ensure_skill_links(workspace, runtime_kind, skills)
             except OSError as exc:
                 log.warning("pb worker context step=skills code=skill_links_failed project=%s location=%s error=%s",
                             project_id, location, type(exc).__name__)
                 links = SkillLinks(skills=skills, refused=[(skill.name, "skill_links_failed") for skill in skills])
-                return render_skills(_with_links_meta(links, orphans, meta)), False
+                return render_skills(_with_links_meta(links, orphans, meta)), False, None
             _with_links_meta(links, orphans, meta)
             lines = render_skills(links) or ["", "## Project skills"]
             lines[2:2] = [f"The team's skills are read from `{location}` at `{view.commit[:12]}` (branch "
                           f"`{view.branch}`).", ""]
-            return lines, True
+            return lines, True, view
     log.warning("pb worker context step=skills code=%s project=%s location=%s", code, project_id, location)
-    return (["", "## Project skills", "", f"Not read: {reason} ({code})"], False)
+    return (["", "## Project skills", "", f"Not read: {reason} ({code})"], False, None)
 
 
 def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: str, files: Mapping[str, Any],
@@ -9344,7 +9382,7 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
             # The card's files; the skills still come from the project's data place (W1190). With no Core read, pb's
             # links to Core skills go (W1082 B3).
             rows = [listed_file(workspace, row) for row in listed]
-            skill_lines, skills_linked = _card_branch_skills(
+            skill_lines, skills_linked, skills_view = _card_branch_skills(
                 workspace, runtime_kind=runtime_kind, project_id=project_id, location=location,
                 core_context=core_context)
             if not skills_linked:
@@ -9357,6 +9395,17 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                 workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
                 files_revision=int(files.get("files_revision") or 0), files=rows, body=body,
             )
+            if skills_view is not None:
+                # W1190 C: as the Core branch does, the view becomes current only once the block and links refer
+                # to it; the relay's newer-commit check compares with it.
+                from .relay_core_view import publish_context
+
+                try:
+                    publish_context(skills_view)
+                except OSError as exc:
+                    logging.getLogger(__name__).warning(
+                        "pb worker context step=publish code=core_view_publish_failed project=%s location=%s "
+                        "error=%s", project_id, location, type(exc).__name__)
         finally:
             lock.__exit__(None, None, None)
     except OSError as exc:

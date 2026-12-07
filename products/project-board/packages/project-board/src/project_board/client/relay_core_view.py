@@ -907,6 +907,53 @@ def _build_view(archive: bytes | None, project_state: Path, commit: str, target:
         shutil.rmtree(building, ignore_errors=True)
 
 
+# W1190 C: how often a relay looks for a newer commit of an agent's data place, and the file it notes it in.
+CONTEXT_CHECK_SECONDS = 600
+NEWEST_FILE = "newest"
+
+
+def note_newest(state_root: Path, project_id: str, commit: str) -> bool:
+    """Note the data place's newest commit beside the agent's context views (W1190 C); False when it has none.
+
+    Written only where ``pb worker context`` already keeps a view, so a workspace pb never wrote into stays empty
+    (W779). The file holds the commit alone, replaced in one step.
+    """
+
+    project_state = state_root / "context" / project_id
+    if not _PROJECT_ID.fullmatch(project_id) or not _COMMIT.fullmatch(commit) or not project_state.is_dir():
+        return False
+    target = project_state / NEWEST_FILE
+    try:
+        if target.read_text(encoding="utf-8").strip() == commit:
+            return True
+    except OSError:
+        pass
+    temporary = project_state / f".{NEWEST_FILE}.{os.getpid()}.tmp"
+    temporary.write_text(commit + "\n", encoding="utf-8")
+    os.replace(temporary, target)
+    return True
+
+
+def context_behind(state_root: Path, project_id: str) -> tuple[str, str] | None:
+    """(the current view's commit, the newest one noted) when the agent's context is behind its data place, else None.
+
+    None too when either is unknown: no view yet, nothing noted, or a file pb did not write.
+    """
+
+    if not _PROJECT_ID.fullmatch(project_id):
+        return None
+    project_state = state_root / "context" / project_id
+    try:
+        key = (project_state / "current").read_text(encoding="utf-8").strip()
+        newest = (project_state / NEWEST_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    seen = key.rpartition("-")[2]
+    if not _COMMIT.fullmatch(seen) or not _COMMIT.fullmatch(newest) or seen == newest:
+        return None
+    return seen, newest
+
+
 def protect_context(view: CoreContext) -> None:
     """Keep ``view`` safe from pruning for a full retention interval from now, before anything refers to it.
 
@@ -1005,7 +1052,7 @@ async def _builtins_at(clone: Path, commit: str, core: PurePosixPath) -> tuple[P
     repository = str(builtins.get("repository") or "").strip()
     path = str(builtins.get("path") or "").strip().strip("/")
     place = f"{repository}:{path}"
-    if not _LABEL.fullmatch(repository) or not _BUILTINS_PATH.fullmatch(path) or ".." in path.split("/"):
+    if not _LABEL.fullmatch(repository) or not _BUILTINS_PATH.fullmatch(path) or {".", ".."} & set(path.split("/")):
         return None, "builtins_invalid", place
     if repository != clone.name:
         return None, "builtins_other_repository", place
@@ -1339,6 +1386,6 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
 __all__ = [
     "CORE_VIEW_CAPABILITY", "CORE_VIEW_KIND", "CORE_VIEW_TIMEOUT_SECONDS", "CORE_VIEW_TOOLS", "FAIL_ACTION",
     "PUBLISH_ACTION", "CoreContext", "CoreSource", "CoreViewError", "CoreViewRequest", "answer_read", "builtin_source",
-    "context_lock", "context_snapshot", "directory_lock", "core_location", "protect_context", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported", "reuse_only_supported", "snapshot_not_ready",
+    "context_behind", "context_lock", "context_snapshot", "note_newest", "directory_lock", "core_location", "protect_context", "publish_context", "git_pin", "guard_input_events", "is_input_event", "git_snapshot", "log_outcome", "package_available", "package_paths", "parse_request", "pins_supported", "reuse_only_supported", "snapshot_not_ready",
     "project_config", "serves_some_core", "tool_arguments", "with_input",
 ]

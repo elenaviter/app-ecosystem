@@ -3807,6 +3807,68 @@ class ProblemBoardHostRelayAdapter:
             config_base=await asyncio.to_thread(relay_core_view.project_config, root),
         )
 
+    def _schedule_context_check(self) -> None:
+        """W1190 C: at most every ``CONTEXT_CHECK_SECONDS``, look for a newer commit of this agent's data place.
+
+        Runs beside the cycle, never in it: a slow fetch never delays a heartbeat, and only one runs at a time.
+        """
+
+        now = time.monotonic()
+        last = getattr(self, "_context_checked_at", None)
+        running = getattr(self, "_context_check_task", None)
+        if (running is not None and not running.done()) or (
+                last is not None and now - last < relay_core_view.CONTEXT_CHECK_SECONDS):
+            return
+        self._context_checked_at = now
+        self._context_check_task = asyncio.create_task(self._context_check())
+
+    async def _context_check(self) -> str:
+        """Fetch the data place's newest commit and note it beside the agent's context views (W1190 C).
+
+        The agent's next ``pb worker receive`` then says its instructions and skills are behind, and
+        ``pb worker context`` brings them, links included. Returns the outcome; each change of outcome is logged once.
+        """
+
+        project_ref = f"work:project:{self.config.project_id}"
+        project_id = self.config.project_id
+        outcome = "noted"
+        try:
+            per_project = self._core_view_per_project(project_ref)
+            workspace = str(getattr(self.config, "workspace", "") or "")
+            location = await asyncio.to_thread(
+                relay_core_view.core_location, self.field, project_id, workspace=workspace,
+                alias=self.config.worker_alias, per_project=per_project)
+            if location.get("knowledge_state") != "present" or location.get("knowledge_kind") != "git":
+                outcome = "no_git_core"
+            else:
+                alias = str(location.get("knowledge_alias") or "")
+                core_path = str(location.get("knowledge_path") or "")
+                clone = Path(str(location.get("knowledge_local_path") or ""))
+                for _ in PurePosixPath(core_path).parts:
+                    clone = clone.parent
+                listed = await asyncio.to_thread(
+                    lambda: next((str(row.get("url") or "") for row in
+                                  (self.field.read_project_repositories(project_id).get("repositories") or [])
+                                  if str(row.get("alias") or "") == alias), ""))
+                repository = github_repository(listed)
+                commit, _branch = await relay_core_view._fetch_newest_for_reads(
+                    clone=clone, core_path=core_path, state_root=self._core_view_state_root(),
+                    project_id=project_id, token=self._core_view_token(project_ref, repository),
+                    expected_repository=repository)
+                folder = Path(relay_core_view.project_folder(workspace, project_ref, per_project=per_project))
+                noted = await asyncio.to_thread(relay_core_view.note_newest, folder / ".pb", project_id, commit)
+                outcome = "noted" if noted else "no_context_yet"
+        except relay_core_view.CoreViewError as exc:
+            outcome = exc.code
+        except Exception as exc:  # noqa: BLE001 - a background check never fails the relay; its type is logged
+            outcome = f"context_check_failed:{type(exc).__name__}"
+        if outcome != getattr(self, "_context_check_outcome", None):
+            self._context_check_outcome = outcome
+            log = logger.info if outcome in {"noted", "no_git_core", "no_context_yet"} else logger.warning
+            log("Problem Board context check worker=%s project=%s outcome=%s", self.config.worker_name,
+                project_id, outcome)
+        return outcome
+
     def _core_view_token(self, project_ref: str, repository: str) -> Callable[[], Awaitable[str]] | None:
         """The Card's GitHub key for ``repository`` (W416), or None for a repository that is not on GitHub."""
 
@@ -5972,6 +6034,7 @@ class ProblemBoardHostRelayAdapter:
             force_heartbeat=force_heartbeat,
             executor=self._store_thread(),
         )
+        self._schedule_context_check()   # W1190 C
         session_delta = prepared["session_delta"]
         session_signature = prepared["session_signature"]
         files_signature = prepared["files_signature"]
