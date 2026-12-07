@@ -480,8 +480,8 @@ def resident_step(machine: Machine, *, post: PostJson = post_json) -> Step:
 
 
 def approved_sentence(answer: Any) -> str:
-    """The machine's last sentence once the board approved it, from register's answer. W1174 walk 3: a machine joined
-    from a project's own line works on that project at once, so the sentence names it ("Approved. This machine works
+    """The machine's last sentence once the board approved it, from register's answer. A machine joined from a
+    project's own line works on that project at once, so the sentence names it ("Approved. This machine works
     on Showcase."). A board that sends no titles gets the count; a machine on no project is sent to the Resources pool."""
     answer = answer if isinstance(answer, Mapping) else {}
     projects = [p for p in (answer.get("projects") or []) if p]

@@ -185,7 +185,7 @@ def test_pb_machines_lists_the_other_people_by_the_name_the_board_gives():
 
 
 def test_a_machine_joined_from_a_projects_line_says_which_project_it_works_on():
-    """W1174 walk 3: the board switched the machine on for the project the line was made in, and register says so."""
+    """The board switched the machine on for the project the line was made in, and register says so."""
     registered, withdrawn = [], []
     m = _machine_with(FakeMachine(targets=OLD), cards=[], registered=registered, withdrawn=withdrawn)
 
