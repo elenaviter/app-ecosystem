@@ -1,9 +1,9 @@
 """The project-board-client program (W1198, W1163): the commands it owns, and how pb hands them over.
 
 The project-board-client program grows command by command into the whole client. It is built and published as the
-``project-board-client`` package, one wheel per platform, and is not part of this repository. pb only finds the installed program and, for a
-command it owns, runs it at once with the same arguments and before any network or keyring work, so the command
-works with the board down.
+``project-board-client`` package, one wheel per platform, and is not part of this repository. pb only finds the
+installed program and, for a command it owns, runs it at once with the same arguments and before any network or
+keyring work, so the command works with the board down.
 """
 
 from __future__ import annotations
@@ -51,7 +51,8 @@ def run_client(argv: Sequence[str]) -> int:
         os.execv(program, [program, *argv])
     message = f"The {PROGRAM} program isn't on this machine yet; update pb, or set {PROGRAM_ENV} to its path."
     if _json_wanted(argv):
-        sys.stdout.write(json.dumps({"ok": False, "error": {"code": "project_board_client_missing", "message": message}}) + "\n")
+        failure = {"code": "project_board_client_missing", "message": message}
+        sys.stdout.write(json.dumps({"ok": False, "error": failure}) + "\n")
     else:
         sys.stdout.write(f"ERROR project_board_client_missing\n{message}\n")
     return 1

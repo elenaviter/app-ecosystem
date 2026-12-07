@@ -5,8 +5,8 @@ user locally list all agents that run per project. we will have to make such fun
 must be able to get localy the commands how to connect to that agent console from temrinal".
 
 Two halves live here. The relay records the projects each channel attends in relay-channels.json, written only when
-they change, so the list can name them with the board down. And pb hands `pb agents` to the installed project-board-client
-program before any network or keyring work.
+they change, so the list can name them with the board down. And pb hands `pb agents` to the installed
+project-board-client program before any network or keyring work.
 """
 
 from __future__ import annotations
@@ -68,7 +68,8 @@ def test_the_relay_cycle_records_the_projects_after_an_attendance_read(tmp_path)
 
     adapter = SimpleNamespace(client=StableClient(), poll_attendances_once=poll_attendances_once,
                               attended_project_refs=lambda: ["work:project:alpha-abcd1234"])
-    supervisor._sessions[channel.worker_name] = _bound_session(host, channel, supervisor, adapter.client, adapter=adapter)
+    session = _bound_session(host, channel, supervisor, adapter.client, adapter=adapter)
+    supervisor._sessions[channel.worker_name] = session
 
     async def drain(_host_config, _channel, _session):
         return {"claimed": 0}
