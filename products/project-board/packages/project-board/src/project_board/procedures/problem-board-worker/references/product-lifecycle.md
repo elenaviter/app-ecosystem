@@ -27,7 +27,10 @@ A change moves through the same steps every time, each one starting from what th
    build on our own machines is enough; nobody waits for a published release
    ([Reload, refresh, restart](coordinator/reload-refresh-restart.md)).
 6. **Test it there.** Ask for a test once the machines run that version, and say which version it is. Whoever tests
-   glances at the version first, and if it is older, says so instead of testing.
+   glances at the version first, and if it is older, says so instead of testing. A change a person sees is proven by
+   walking it on the live board signed in as the project's test user, the way a person would, with screenshots; the
+   test user's password is read inside the checking program from the machine's password store, never printed, passed on
+   a command line or written down. The project's files name its test users and where their passwords are kept.
 7. **Release** it for everyone, when it is wanted beyond our machines.
 8. **Capture** what changed: the author hands it to the keeper, who updates the area's knowledge
    ([knowledge keeper](knowledge-keeper.md)).

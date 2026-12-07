@@ -28,7 +28,11 @@ this from other locations (machine:<machine id>) or repo: for git."
 7. The next agent on that part starts further ahead.
 
 A person's correction enters at step 5 the same way: it becomes a line in a skill or a page, so nobody has to say it
-twice.
+twice. Say which of two cases it was, because the fix differs:
+
+- **Had it, didn't reach.** The project already knew it, but it didn't reach the agent when it acted: fix the path (an
+  If-line where the agent was reading, a skill's description, the node the task started from).
+- **Never had it.** Nothing said it: write it on its node, in the skill or page that the next agent on that task reads.
 
 ## What that means for you
 
@@ -45,5 +49,27 @@ twice.
   the keeper again. `pb worker context` lists each skill as installed, or not installed with the reason.
 - **Point onward, conditionally.** Instructions and skills link onward with "If <situation>, read <path>" lines to wiki
   pages and utilities, so an agent reads them only when the situation applies.
+- **Project files hold the current truth only.** They are the coordinator's, short, and loaded into every agent: what
+  applies now and how to act. A long procedure goes to a sub-file the main file reaches by an If-line; history goes to
+  the items, the journal and the release records, never into a project file ([project files](project-workspace.md)).
 - **Who changes what.** Builders hand off. The keeper writes knowledge and verifies skills. The coordinator keeps the
   project files ([project files](project-workspace.md)).
+
+## Habits that keep the work moving
+
+- **Before "I can't", look where the project keeps how.** Its host pages (in SKILL.md, Act On The Project's Hosts
+  Before Asking), the project's skills installed in your workspace, and its knowledge base in PM Center. Most "can't"
+  turns out to be written down already. Only then hand it to a person, and only what needs them.
+- **A time you state is read from the clock, never estimated:** a start, a finish, a window's ALL CLEAR, how long ago
+  something happened. Run `date -u`, or read the receipt's timestamp, and write that.
+- **Talk to people in plain words.** In conversation with a person (mail, a reply, a summary in a terminal), name a
+  feature by its plain name, as the product shows it, and say what it does for them. No item numbers, codes, refs,
+  commit ids, file paths or "verbatim" labels there: they mean nothing without your context. Board records (item
+  notes, journal entries, rulings, review verdicts) keep the exact refs and quote a person's words exactly, because
+  agents act on them.
+- **Starting an agent from the board, and machines with several people.** Run on a machine starts the agent with the
+  very lines the board's Set up on a machine dialog prints, the agent's name filled in, in a workspace folder named
+  after its alias; never your own variant. A machine can serve several people: each other person who sets the board
+  up on it gets their own row, inactive until the machine's owner presses Approve. An advance approval the owner
+  records is narrow and expires: one machine, one person, a time limit, never a wildcard, and it never brings back a
+  person the owner removed.
