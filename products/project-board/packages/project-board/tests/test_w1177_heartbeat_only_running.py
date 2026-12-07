@@ -1,0 +1,132 @@
+"""W1177: the relay heartbeats a channel only while its agent program runs (7 Dec 2026, the operator live on it).
+
+The coordinator, about 10:32Z: "an agent quit by hand never shows Stopped/Resume. The relay heartbeats every channel it
+serves (problem_board_workers.heartbeat_at) whether or not the agent's program runs". claude-app-eg@e-home, quit about
+10:29Z, still had a heartbeat 27 s old at 10:31:39Z, so the board never offered Resume.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from project_board.client import agent_process
+
+pytestmark = pytest.mark.agent_process_real
+
+SID = "8bf3f513-fc39-4615-a411-c960586d6875"
+WS = "/home/p/.kdcube/pb/workspaces/claude-one"
+
+
+def _table(*rows):
+    text = "".join(f"{pid:>7} {args}\n" for pid, args in rows)
+    return lambda argv, **kw: subprocess.CompletedProcess(argv, 0, text, "")
+
+
+def _runs(rows, runtime="claude-code", sid=SID, ws=WS, cwds=None):
+    return agent_process.program_runs(runtime, sid, ws, run=_table(*rows),
+                                      cwd_of=lambda pid: (cwds or {}).get(pid, "/elsewhere"))
+
+
+# --- the program check --------------------------------------------------------------------------------------------
+
+def test_a_claude_resumed_by_its_session_id_runs():
+    assert _runs([(10, "tmux new -s claude-one -c " + WS), (11, f"claude --resume {SID} --add-dir {WS}")]) is True
+
+
+def test_a_claude_in_the_agents_workspace_runs_though_it_names_no_session():
+    # Run starts a fresh session: no --resume, but its working directory is the agent's workspace.
+    assert _runs([(11, "/home/p/.local/bin/claude --add-dir x -- 'Join the project'")], cwds={11: WS}) is True
+
+
+def test_a_versioned_claude_binary_and_a_node_run_claude_count():
+    assert _runs([(11, f"/home/p/.local/share/claude/versions/2.1.337 --resume {SID}")]) is True
+    assert _runs([(11, f"node /usr/lib/node_modules/claude --resume {SID}")]) is True
+
+
+def test_no_process_of_the_agent_means_gone():
+    # The live case: claude-app-eg quit; other agents' claude processes and the tmux line naming the folder remain.
+    rows = [(10, "tmux new -s claude-one -c " + WS), (12, "claude --resume 046f3cb9-0000-4000-8000-000000000000")]
+    assert _runs(rows) is False
+    assert _runs([(10, "zsh -l")]) is False
+
+
+def test_another_agents_claude_in_another_folder_doesnt_count():
+    assert _runs([(12, "claude --resume someone-else")], cwds={12: "/home/p/other"}) is False
+
+
+def test_codex_by_its_session_or_its_folder():
+    assert _runs([(20, f"codex resume {SID} --search")], runtime="codex") is True
+    assert _runs([(20, f"codex -C {WS} --sandbox danger-full-access")], runtime="codex") is True
+    assert _runs([(20, "codex -C /elsewhere")], runtime="codex") is False
+
+
+def test_an_unreadable_table_is_unknown_never_gone():
+    failed = lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "ps: no")
+    assert agent_process.program_runs("claude-code", SID, WS, run=failed) is None
+    assert agent_process.program_runs("other-runtime", SID, WS, run=_table()) is None
+
+
+def test_this_test_process_seen_through_the_real_table():
+    # A real process: this interpreter, as a fake "claude" through a link, found by its working directory.
+    import tempfile
+    import time
+
+    with tempfile.TemporaryDirectory() as folder:
+        link = os.path.join(folder, "claude")
+        os.symlink(sys.executable, link)
+        child = subprocess.Popen([link, "-c", "import time; time.sleep(30)"], cwd=folder)
+        try:
+            for _ in range(50):
+                if agent_process.program_runs("claude-code", "no-such-session", folder,
+                                              run=lambda argv, **kw: subprocess.run(argv, **kw)):
+                    break
+                time.sleep(0.1)
+            assert agent_process.program_runs("claude-code", "no-such-session", folder,
+                                              run=lambda argv, **kw: subprocess.run(argv, **kw)) is True
+        finally:
+            child.kill()
+            child.wait()
+        assert agent_process.program_runs("claude-code", "no-such-session", folder,
+                                          run=lambda argv, **kw: subprocess.run(argv, **kw)) is False
+
+
+# --- the relay's heartbeat gate -------------------------------------------------------------------------------------
+
+def _adapter(monkeypatch, answer):
+    from project_board.client import relay
+
+    monkeypatch.setattr(agent_process, "program_runs", lambda *args, **kwargs: answer)
+    adapter = relay.ProblemBoardHostRelayAdapter.__new__(relay.ProblemBoardHostRelayAdapter)
+    adapter.config = SimpleNamespace(runtime_kind="claude-code", runtime_session_id=SID, workspace=WS,
+                                     working_directory="", worker_name="claude-code-" + SID)
+    return adapter
+
+
+@pytest.mark.parametrize(("answer", "gone"), [(False, True), (True, False), (None, False)])
+def test_the_gate_skips_the_heartbeat_only_when_the_program_is_clearly_gone(monkeypatch, answer, gone):
+    assert _adapter(monkeypatch, answer)._program_gone() is gone
+
+
+@pytest.mark.parametrize("answer", [False, None])
+def test_a_channel_whose_program_is_gone_prepares_no_heartbeat_even_a_forced_one(monkeypatch, answer):
+    adapter = _adapter(monkeypatch, answer)
+    for name, value in {"_session_report_delta": (None, "s"), "_assignment_files_delta": (None, "f"),
+                        "_store_reads_delta": (None, "r"), "_worker_info": ({}, False),
+                        "_alias_request": ({}, False), "_workspace_report": ({}, False)}.items():
+        setattr(adapter, name, lambda *args, _value=value, **kwargs: _value)
+    adapter._assignment_files_signatures = {}
+    adapter._project_heartbeat_wait = lambda **kwargs: 0       # due now
+    if answer is False:
+        prepared = adapter._prepare_project_heartbeat(project_ref="work:project:p1", agent_sessions=[],
+                                                      force_heartbeat=True)
+        assert prepared["heartbeat_sent"] is False and prepared["heartbeat_payload"] == {}
+    else:
+        # unknown: the gate stays out of the way and the heartbeat goes on to be built as before
+        adapter._heartbeat_teams = lambda: (_ for _ in ()).throw(RuntimeError("built"))
+        with pytest.raises(RuntimeError, match="built"):
+            adapter._prepare_project_heartbeat(project_ref="work:project:p1", agent_sessions=[], force_heartbeat=True)

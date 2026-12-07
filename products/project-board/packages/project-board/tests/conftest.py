@@ -19,6 +19,21 @@ def _no_host_output_format(monkeypatch):
     monkeypatch.delenv("PB_FORMAT", raising=False)
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "agent_process_real: the relay's agent-program check runs for real (W1177)")
+
+
+@pytest.fixture(autouse=True)
+def _agent_program_unknown(monkeypatch, request):
+    """The relay's heartbeat gate (W1177) answers unknown in tests, so a test channel with no real agent process
+    keeps its heartbeat as before. Tests of the gate itself mark themselves ``agent_process_real``."""
+
+    if request.node.get_closest_marker("agent_process_real") is None:
+        from project_board.client import agent_process
+
+        monkeypatch.setattr(agent_process, "program_runs", lambda *args, **kwargs: None)
+
+
 @pytest.fixture(autouse=True)
 def _no_host_git_config(monkeypatch):
     """The host's global and system Git configuration never reaches a test.
