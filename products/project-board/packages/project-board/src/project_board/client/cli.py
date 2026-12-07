@@ -9041,6 +9041,30 @@ def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge
     return resolve
 
 
+def _view_skills(view: Any, workspace: str) -> tuple[list[Any], list[str], dict[str, Any]]:
+    """W1190: the view's project skills and the package's built-in ones together, the project's ledger orphans, and
+    what the links record says of the built-ins (``builtins_place``, ``builtins_code``, ``builtin_orphans``)."""
+
+    from .core_skills import core_skills_verified, with_builtin_skills
+
+    skills, orphans = core_skills_verified(view.data_root, Path(workspace))
+    builtin_root = getattr(view, "builtins_root", None)
+    code = str(getattr(view, "builtins_code", "") or "")
+    meta: dict[str, Any] = {"builtins_place": str(getattr(view, "builtins_place", "") or ""),
+                            "builtins_code": "" if code == "builtins_unset" else code, "builtin_orphans": []}
+    if builtin_root is not None:
+        builtin, meta["builtin_orphans"] = core_skills_verified(builtin_root, Path(workspace), builtin=True)
+        skills = with_builtin_skills(skills, builtin)
+    return skills, orphans, meta
+
+
+def _with_links_meta(links: Any, orphans: list[str], meta: Mapping[str, Any]) -> Any:
+    links.orphans = orphans
+    for key, value in meta.items():
+        setattr(links, key, value)
+    return links
+
+
 def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, location: str,
                         core_context: Callable[[], Any] | None) -> tuple[list[str], bool]:
     """W1190: the skills section, and whether pb's links stand, for a project whose card lists its files.
@@ -9052,7 +9076,7 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
     written as before. The caller holds the workspace lock.
     """
 
-    from .core_skills import SkillLinks, core_skills_verified, ensure_skill_links, render_skills
+    from .core_skills import SkillLinks, ensure_skill_links, render_skills
     from .relay_core_view import CoreViewError, protect_context
 
     log = logging.getLogger(__name__)
@@ -9073,8 +9097,8 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
         else:
             if not view.data_root.is_dir():
                 return [], False
-            skills, orphans = core_skills_verified(view.data_root, Path(workspace))
-            if not skills and not orphans:
+            skills, orphans, meta = _view_skills(view, workspace)
+            if not skills and not orphans and not meta["builtins_code"]:
                 return [], False
             try:
                 links = ensure_skill_links(workspace, runtime_kind, skills)
@@ -9082,9 +9106,8 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
                 log.warning("pb worker context step=skills code=skill_links_failed project=%s location=%s error=%s",
                             project_id, location, type(exc).__name__)
                 links = SkillLinks(skills=skills, refused=[(skill.name, "skill_links_failed") for skill in skills])
-                links.orphans = orphans
-                return render_skills(links), False
-            links.orphans = orphans
+                return render_skills(_with_links_meta(links, orphans, meta)), False
+            _with_links_meta(links, orphans, meta)
             lines = render_skills(links) or ["", "## Project skills"]
             lines[2:2] = [f"The team's skills are read from `{location}` at `{view.commit[:12]}` (branch "
                           f"`{view.branch}`).", ""]
@@ -9106,7 +9129,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
 
     from dataclasses import replace as _replace
 
-    from .core_skills import SkillLinks, core_skills_verified, ensure_skill_links, remove_skill_links, render_skills
+    from .core_skills import SkillLinks, ensure_skill_links, remove_skill_links, render_skills
     from .project_area import read_area_at
     from .relay_core_view import CoreViewError, protect_context, publish_context
     from .workspace_instructions import (
@@ -9159,7 +9182,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
             if area is not None:
                 # B3/B4: skills get their own section, each with its owner, linked where this runtime discovers
                 # skills; they leave the further-files list.
-                skills, orphans = core_skills_verified(view.data_root, Path(workspace))
+                skills, orphans, meta = _view_skills(view, workspace)
                 try:
                     links = ensure_skill_links(workspace, runtime_kind, skills)
                     skills_linked = True
@@ -9167,7 +9190,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
                     links = SkillLinks(skills=skills, refused=[(skill.name, "skill_links_failed") for skill in skills])
                     log.warning("pb worker context step=skills code=skill_links_failed project=%s location=%s "
                                 "error=%s", project_id, location, type(exc).__name__)
-                links.orphans = orphans
+                _with_links_meta(links, orphans, meta)
                 area = _replace(area, further=tuple(item for item in area.further
                                                     if item.path.parts[:1] != ("skills",)))
                 body = "\n".join([render_package_body(area, runtime_kind, location=location,

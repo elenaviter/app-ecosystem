@@ -81,6 +81,19 @@ SNAPSHOT_KEEP_SECONDS = 600
 CONTEXT_KEEP_SECONDS = 24 * 3600
 # Only what the agents' context reads, relative to the Core folder; each is archived only when present at the commit.
 CONTEXT_PATHS = (PurePosixPath("data/project.yaml"), PurePosixPath("data/wiki/project"), PurePosixPath("data/skills"))
+# W1190: the package's built-in skills, read where the data place binds its built-ins (``project.yaml`` ``builtins:
+# {repository, path}``), never from the public wheel (the operator, 6 Dec 2026, kdcube/applications #1700: "i really
+# do not want to make this open source"). Read only when that repository is the one this view is read from, at the
+# same commit; a machine without it gets them through W1162 part B.
+BUILTINS_SKILLS = PurePosixPath("skills")
+_BUILTINS_PATH = re.compile(r"^[A-Za-z0-9@._-]+(?:/[A-Za-z0-9@._-]+)*$")
+# Why the built-in skills are not in a view, each also a sentence in the block (W1190).
+BUILTINS_REASONS = {
+    "builtins_unset": "the data place's project.yaml declares no builtins",
+    "builtins_invalid": "the data place's builtins setting is not a plain repository and relative path",
+    "builtins_other_repository": "the built-ins are in another repository than this machine's clone of the data place",
+    "builtins_skills_absent": "the built-ins have no skills folder at this commit",
+}
 
 # The viewer's read tools (the package's service README, "Tool calls"). Never experiment_create or another write,
 # never viewer_ui (the board renders the pinned wheel's renderer), never project selection.
@@ -792,12 +805,18 @@ class CoreContext:
     view_root: Path   # the view folder itself
     commit: str
     branch: str
+    # W1190: the built-ins' data folder in this view (its ``skills/`` and ``skills/verified.yaml``), or None with
+    # the reason in ``builtins_code``; ``builtins_place`` names it as ``<repository>:<path>``.
+    builtins_root: Path | None = None
+    builtins_code: str = "builtins_unset"
+    builtins_place: str = ""
 
 
 def _context_key(expected_repository: str, core_path: str, commit: str) -> str:
     # Review of the B2 design: a view is the repository, the Core folder and the commit together, so a location
     # switch at the same commit never reuses another folder's view.
-    identity = f"{expected_repository.lower()}\n{PurePosixPath(core_path)}".encode("utf-8")
+    # W1190: "views2" views also carry the built-in skills, so a view built before them is never reused.
+    identity = f"views2\n{expected_repository.lower()}\n{PurePosixPath(core_path)}".encode("utf-8")
     return f"{hashlib.sha256(identity).hexdigest()[:16]}-{commit}"
 
 
@@ -936,13 +955,17 @@ async def context_snapshot(*, clone: Path, core_path: str, state_root: Path, pro
     project_state = state_root / "context" / project_id
     key = _context_key(expected_repository, core_path, commit)
     target = project_state / key
+    builtins_path, builtins_code, builtins_place = await _builtins_at(clone, commit, relative)
     if not (target / ".complete").is_file():
         present: list[str] = []
-        for path in CONTEXT_PATHS:
+        wanted = [relative / path for path in CONTEXT_PATHS]
+        if builtins_path is not None:
+            wanted.append(builtins_path / BUILTINS_SKILLS)
+        for path in wanted:
             # Review of the B2 design: git archive aborts on a path the commit lacks, so name only those it has.
-            listed = await _git(["ls-tree", "--name-only", commit, "--", str(relative / path)], cwd=clone)
+            listed = await _git(["ls-tree", "--name-only", commit, "--", str(path)], cwd=clone)
             if listed.strip():
-                present.append(str(relative / path))
+                present.append(str(path))
         archive = await _git(["archive", "--format=tar", commit, "--", *present], cwd=clone) if present else None
         project_state.mkdir(parents=True, exist_ok=True)
         await asyncio.to_thread(_build_view, archive, project_state, commit, target)
@@ -950,8 +973,43 @@ async def context_snapshot(*, clone: Path, core_path: str, state_root: Path, pro
         raise CoreViewError("core_view_location_changed",
                             "The project's Core location changed during this read; run pb worker context again.",
                             step="publish")
+    builtins_root = None
+    if builtins_path is not None:
+        if (target / Path(*builtins_path.parts) / BUILTINS_SKILLS).is_dir():
+            builtins_root = target / Path(*builtins_path.parts)
+        else:
+            builtins_code = "builtins_skills_absent"
     return CoreContext(data_root=target / Path(*relative.parts) / PACKAGE_DATA, view_root=target, commit=commit,
-                       branch=branch)
+                       branch=branch, builtins_root=builtins_root, builtins_code="" if builtins_root else builtins_code,
+                       builtins_place=builtins_place)
+
+
+async def _builtins_at(clone: Path, commit: str, core: PurePosixPath) -> tuple[PurePosixPath | None, str, str]:
+    """Where the data place binds its built-ins at ``commit`` (W1190): (their path in this clone, or None; the code
+    when None; ``<repository>:<path>`` as declared).
+
+    Read from the commit's ``project.yaml``, never the working tree. Only a built-ins repository that is this clone's
+    own (its folder name is the data place's repository alias) is read, at the same commit; a path that is not a
+    plain relative path is refused.
+    """
+
+    try:
+        text = (await _git(["show", f"{commit}:{core / PACKAGE_DATA / 'project.yaml'}"], cwd=clone)).decode(
+            "utf-8", errors="replace")
+        settings = yaml.safe_load(text)
+    except (CoreViewError, yaml.YAMLError):
+        return None, "builtins_unset", ""
+    builtins = settings.get("builtins") if isinstance(settings, Mapping) else None
+    if not isinstance(builtins, Mapping):
+        return None, "builtins_unset", ""
+    repository = str(builtins.get("repository") or "").strip()
+    path = str(builtins.get("path") or "").strip().strip("/")
+    place = f"{repository}:{path}"
+    if not _LABEL.fullmatch(repository) or not _BUILTINS_PATH.fullmatch(path) or ".." in path.split("/"):
+        return None, "builtins_invalid", place
+    if repository != clone.name:
+        return None, "builtins_other_repository", place
+    return PurePosixPath(path), "", place
 
 
 async def git_pin(*, clone: Path, core_path: str, state_root: Path, project_id: str, label: str,
