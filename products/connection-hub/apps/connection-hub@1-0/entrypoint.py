@@ -75,7 +75,10 @@ from connection_hub.delegated_credentials.cards.participant_descriptor import (
 from connection_hub.delegated_credentials.cards.participant_operation import CardTransactionParticipantOperation
 from connection_hub.delegated_credentials.cards.reconcile import CardProjectionReconciler
 
-SITE_BUILD_COMMAND = "cp index.html site.js styles.css <VI_BUILD_DEST_ABSOLUTE_PATH>/"
+# The standalone site shell is served as plain files, so every file index.html
+# references and every module site.js imports (directly or through another
+# module) must be in this list; tests/test_main_view_site_build.py checks it.
+SITE_BUILD_COMMAND = "cp index.html site.js site-routing.js styles.css <VI_BUILD_DEST_ABSOLUTE_PATH>/"
 from kdcube_ai_app.infra.service_hub.inventory import Config
 
 from connection_hub.hub.authenticator_store import AuthenticatorStore
