@@ -18,7 +18,9 @@ from project_board.client import machine
 from project_board.client import relay_resident as rr
 from project_board.contract.errors import DomainError
 
-from test_relay_resident import Board, HOST, PROJECT_REF, _answer, _server
+from project_board.client import relay_core_view as cv
+from test_relay_resident import Board, HOST, PROJECT_REF, _answer, _push, _server
+from test_relay_core_view import package  # noqa: F401 - the stub package fixture
 
 OTHER = "work:project:synthetic-attached-9f8e7d6c"
 
@@ -51,7 +53,7 @@ def test_each_switched_on_project_gets_a_resident_with_the_machine_card_and_the_
     _read(presence, config, {"first": {"projects": [{"project_ref": PROJECT_REF}]},
                              "second": {"projects": [{"project_ref": PROJECT_REF}, {"project_ref": OTHER}]}})
     assert presence.residents() == (rr.ResidentConfig(PROJECT_REF, "first", machine=True),
-                                    rr.ResidentConfig(OTHER, "second", machine=True))
+                                    rr.ResidentConfig(OTHER, "second", machine=True, slot_host="mint-box-2"))
 
 
 def test_a_failed_read_keeps_serving_and_a_removed_machine_serves_nothing(tmp_path):
@@ -134,3 +136,57 @@ def test_a_machine_nobody_chose_backs_off_to_five_minutes_logged_once(tmp_path, 
     assert [int(wait) for wait in waits] == [30, 30, 300, 300, 30, 30]
     assert caplog.text.count("outcome=backoff") == 1
     assert f"code={rr.NOT_CHOSEN_CODE}" in caplog.text and "retry_s=300" in caplog.text
+
+
+# Review (claude-e-main on #1266): a second person the owner let onto the machine may switch it on for their own
+# project; that project must never reach the owner's folders.
+
+def test_a_second_persons_resident_registers_under_its_own_row_with_none_of_the_owners_folders(tmp_path, monkeypatch):
+    built: dict[str, dict] = {}
+
+    class Recorded(rr.ResidentServer):
+        async def run(self):
+            built[self.project_ref] = {"host_id": self.host_id, "allowed_roots": tuple(self.allowed_roots)}
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(rr, "ResidentServer", Recorded)
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        yield SimpleNamespace(set_event_hook=lambda *_: None, github_key=None)
+
+    config = tmp_path / "relay.json"
+    config.write_text("{}", encoding="utf-8")
+
+    async def scenario():
+        runner = rr.ResidentRunner(connector=connector, direct=None)  # type: ignore[arg-type]
+        host = SimpleNamespace(host_id="mint-box", host_label="Mint Box", allowed_roots=(str(tmp_path / "owner"),))
+        runner.reconcile(host, config, tmp_path / "state", attached=(
+            rr.ResidentConfig(PROJECT_REF, "first", machine=True),
+            rr.ResidentConfig(OTHER, "second", machine=True, slot_host="mint-box-2")))
+        for _ in range(200):
+            if len(built) == 2:
+                break
+            await asyncio.sleep(0.01)
+        await runner.aclose()
+
+    asyncio.run(scenario())
+    assert built[PROJECT_REF] == {"host_id": "mint-box", "allowed_roots": (str(tmp_path / "owner"),)}
+    assert built[OTHER] == {"host_id": "mint-box-2", "allowed_roots": ()}
+
+
+def test_with_no_allowed_folders_a_resident_lists_makes_and_serves_no_folder(tmp_path, package):
+    owner = (tmp_path / "owner").resolve()
+    (owner / "pm" / "data").mkdir(parents=True)
+    board = Board([_answer(knowledge={"kind": "host", "location": "host:pm", "host": "mint-box-2",
+                                      "path": str(owner / "pm")})])
+    server = _server(tmp_path, board, allowed_roots=())
+    listed = asyncio.run(server.folders(rr.parse_input(
+        _push(rr.MACHINE_FOLDERS_TOOL, {"op": "list", "folder": str(owner)}))))
+    made = asyncio.run(server.folders(rr.parse_input(
+        _push(rr.MACHINE_FOLDERS_TOOL, {"op": "create", "folder": str(owner), "name": "theirs"}))))
+    assert listed == (False, "work_machine_folder_no_roots") and made == (False, "work_machine_folder_no_roots")
+    assert not (owner / "theirs").exists()
+    asyncio.run(server.register())
+    assert asyncio.run(server.serve(rr.parse_input(_push()))) == (False, "core_view_location_outside_roots")
+    assert cv.FAIL_ACTION in [action for action, _ in board.calls]

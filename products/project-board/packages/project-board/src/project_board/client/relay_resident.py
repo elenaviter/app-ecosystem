@@ -120,6 +120,10 @@ class ResidentConfig:
     # W1177 machine-flow merge: served with the machine's own Card because the person switched the machine on for the
     # project (machine.attachments.list), not from residents.json; such a resident never touches that file or its Card.
     machine: bool = False
+    # Review (claude-e-main, #1266): a second person's Card on this machine (not its owner's) registers under its own
+    # machine row on the board (``slot_host``, e.g. ``<machine>-2``) and gets none of the owner's allowed folders: it
+    # serves only git places, and a folder request or a ``host:`` place answers outside the allowed roots.
+    slot_host: str = ""
 
 
 # W1174 part 1: knowledge onboard's limits and checks
@@ -2049,10 +2053,11 @@ class ResidentRunner:
                         return await self._direct(host, channel, action, resident.project_ref, dict(payload))
 
                     server = ResidentServer(
-                        project_ref=resident.project_ref, host_id=str(host.host_id), call=call, token_for=token_for,
+                        project_ref=resident.project_ref, host_id=resident.slot_host or str(host.host_id), call=call,
+                        token_for=token_for,
                         identity_for=lambda repository: (resident_name, emails.get(repository, "")),
                         state_root=state_root, relay_label=channel.worker_name,
-                        allowed_roots=tuple(getattr(host, "allowed_roots", ()) or ()))
+                        allowed_roots=() if resident.slot_host else tuple(getattr(host, "allowed_roots", ()) or ()))
                     self.servers[resident.project_ref] = server
                     client.set_event_hook(server.hook_key, server.on_input)
                     try:

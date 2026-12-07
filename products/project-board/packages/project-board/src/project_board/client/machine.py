@@ -503,6 +503,7 @@ class Presence:
         # W1177 machine-flow merge: the projects each Card's machine is switched on for, from its last answer; a failed
         # read keeps the last list, so a slow board does not stop PM Center serving.
         self.attached: dict[str, list[str]] = {}
+        self.slots: dict[str, str] = {}   # each other person's Card: its own machine row on the board
 
     def tick(self, host: Any, config_path: str | Path, call: Callable[..., Awaitable[Any]]) -> Any:
         """Start one read when it is due and none is running; returns the started task, or None."""
@@ -522,6 +523,7 @@ class Presence:
             return None
         # W1177: every person's Card but the first person's, by its slot, so one the board removed can be withdrawn.
         slots = {c["profile"]: c["host_id"] for c in rows[1:]}
+        self.slots = dict(slots)
         self._last = self._clock()
         self._task = asyncio.get_running_loop().create_task(
             self._read_all(host, profiles, call, slots=slots, config_path=config_path))
@@ -585,7 +587,8 @@ class Presence:
             for project in projects:
                 if project not in seen:
                     seen.add(project)
-                    rows.append(ResidentConfig(project_ref=project, profile=profile, machine=True))
+                    rows.append(ResidentConfig(project_ref=project, profile=profile, machine=True,
+                                               slot_host=self.slots.get(profile, "")))
         return tuple(rows)
 
     async def aclose(self) -> None:
