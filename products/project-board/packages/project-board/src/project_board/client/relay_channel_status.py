@@ -24,6 +24,10 @@ from typing import Any, Callable, Mapping
 CHANNEL_STATUS_FILENAME = "relay-channels.json"
 CHANNEL_STATUS_SCHEMA = "problem-board.relay-channel-status.v1"
 WRITE_INTERVAL_SECONDS = 15.0
+# W1198: the projects each channel attends, as the relay last read them from the board, so `pb agents` can list
+# this machine's agents per project with the board down. Written when the set changes, and its read time at most
+# this often otherwise (never on every attendance poll: per-cycle work times ~20 channels was most of a core).
+PROJECTS_READ_REFRESH_SECONDS = 300.0
 SCANNER_FIELDS = (
     "scans_started", "scans_joined", "waits_cancelled", "scans_completed", "scans_failed",
     "scans_refused_closed", "in_flight", "scanner_threads_alive", "last_scan_ms", "max_scan_ms", "closed",
@@ -93,6 +97,18 @@ class ChannelStatusBook:
             record["projects_refused"] = refs
             self._changed = True
 
+    def note_projects(self, name: str, project_refs: list[str]) -> None:
+        """W1198: the projects this channel attends, from the relay's last successful attendance read (sorted refs)."""
+
+        refs = sorted({str(ref) for ref in project_refs if str(ref or "")})
+        record = self._channels.setdefault(name, {})
+        now = self._clock()
+        read_at = record.get("projects_read_at")
+        if record.get("projects") != refs or not read_at or now - float(read_at) >= PROJECTS_READ_REFRESH_SECONDS:
+            record["projects"] = refs
+            record["projects_read_at"] = now
+            self._changed = True
+
     def forget(self, name: str) -> None:
         if self._channels.pop(name, None) is not None:
             self._changed = True
@@ -118,6 +134,8 @@ class ChannelStatusBook:
                     "last_code": str(record.get("last_code") or ""),
                     "project_cards_unavailable": list(record.get("project_cards_unavailable") or []),
                     "projects_refused": list(record.get("projects_refused") or []),
+                    "projects": list(record.get("projects") or []),
+                    "projects_read_at": _iso(record.get("projects_read_at")),
                 }
                 for name, record in sorted(self._channels.items())
             },
@@ -170,6 +188,7 @@ def local_work_scanner_status(config_path: str | Path) -> dict[str, Any] | None:
 __all__ = [
     "CHANNEL_STATUS_FILENAME",
     "ChannelStatusBook",
+    "PROJECTS_READ_REFRESH_SECONDS",
     "SCANNER_FIELDS",
     "WRITE_INTERVAL_SECONDS",
     "channel_status",

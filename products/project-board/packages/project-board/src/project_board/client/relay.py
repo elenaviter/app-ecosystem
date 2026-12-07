@@ -6817,6 +6817,17 @@ class ProblemBoardHostRelayAdapter:
             executor=self._store_thread(),
         )
 
+    def attended_project_refs(self) -> list[str] | None:
+        """W1198: the projects the board last said this agent attends, or None before the first read."""
+
+        if not self._attendance_cache.get("initialized"):
+            return None
+        return sorted({
+            str(item.get("project_ref"))
+            for item in self._attendance_cache.get("items") or []
+            if isinstance(item, Mapping) and item.get("project_ref")
+        })
+
     async def poll_attendances_once(self) -> dict[str, Any]:
         """Discover and poll the current project of this session-bound worker."""
 
@@ -10799,6 +10810,10 @@ class ProblemBoardRelaySupervisor:
                 operation="attendance.reconcile",
             ):
                 result = await session.adapter.poll_attendances_once()
+            attended = getattr(session.adapter, "attended_project_refs", None)
+            refs = attended() if callable(attended) else None
+            if isinstance(refs, list):
+                self._channel_status.note_projects(channel.worker_name, refs)   # W1198: pb agents, board down
             self._transcriber_note_connection(channel.worker_name, session)
             if coordinate["claimed"]:
                 result = {**dict(result), "coordinate_requests": coordinate}
