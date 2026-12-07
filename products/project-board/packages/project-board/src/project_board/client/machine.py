@@ -600,6 +600,8 @@ ACCESS_MISSING_MAX = 16     # W1177 decision B: the bounds the board reads (clau
 KEPT_REQUESTS_MAX = 50
 _ACCESS_OPERATION = re.compile(r"[a-z][a-z0-9_.]{0,95}")
 PRESENCE_SECONDS = 50.0   # the board shows a machine On while it has read its attachments within 180 s
+# W1177 pushed control: the board's wake on the machine Card's live connection (no command; a read follows at once)
+WAKE_KIND = "project.machine.wake.v1"
 
 
 class Presence:
@@ -631,6 +633,7 @@ class Presence:
         self.access_update: dict[str, dict[str, Any]] = {}
         self.kept: Callable[[str], list[str]] | None = None
         self._swept = False                      # the access update's orphan sweep, once per relay start
+        self._again = False                      # W1177 pushed control: a wake came while a read was running
 
     def tick(self, host: Any, config_path: str | Path, call: Callable[..., Awaitable[Any]]) -> Any:
         """Start one read when it is due and none is running; returns the started task, or None."""
@@ -665,12 +668,28 @@ class Presence:
         if not self._swept and config_path is not None:
             self._swept = True
             await sweep_access_update_orphans(config_path)
-        projects: list[str] = []
-        for profile in profiles:
-            found = await self._read(host, profile, call, slot=(slots or {}).get(profile, ""),
-                                     config_path=config_path)
-            projects += [p for p in found if p not in projects]
-        self.projects = projects
+        while True:
+            self._again = False
+            projects: list[str] = []
+            for profile in profiles:
+                found = await self._read(host, profile, call, slot=(slots or {}).get(profile, ""),
+                                         config_path=config_path)
+                projects += [p for p in found if p not in projects]
+            self.projects = projects
+            if not self._again:
+                return
+            # W1177 pushed control: a wake that came while this read ran gets its own read now, never the next tick
+            self._last = self._clock()
+            _log("woken", "", step="presence_again")
+
+    def wake(self) -> None:
+        """W1177 pushed control: the board woke this machine. The next tick reads at once; a read already running is
+        followed by one more at once, so a wake is never left for the next regular read. Wakes close together are
+        one read."""
+
+        self._last = float("-inf")
+        if self._task is not None and not self._task.done():
+            self._again = True
 
     async def _read(self, host: Any, profile: str, call: Callable[..., Awaitable[Any]], *, slot: str = "",
                     config_path: str | Path | None = None) -> list[str]:
