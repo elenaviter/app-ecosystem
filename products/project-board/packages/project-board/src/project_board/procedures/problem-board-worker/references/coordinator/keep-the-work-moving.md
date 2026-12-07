@@ -14,8 +14,10 @@ its bounded plan slice, done with one teammate (not the coordinator, so a
 second pair of eyes reads it). For each item in that slice: does it move,
 who moves it next, and does it need a person? Then:
 
-- route what can move and record each action on its item at once; hand on
-  what waits on an unavailable owner
+- route what can move and record each action on its item at once; a routing
+  request names the task's product-tree node, so its receiver starts by
+  searching what PM Center holds there (the built-in `find-a-resource` skill);
+  hand on what waits on an unavailable owner
   ([collaboration Rule 16](../collaboration/rule-16-every-task-has-a-living-route-and-each-actor-knows-i.md));
 - report the result in the next regular `status` announcement
   ([Keep the project announcement current](keep-the-project-announcement-current.md)):

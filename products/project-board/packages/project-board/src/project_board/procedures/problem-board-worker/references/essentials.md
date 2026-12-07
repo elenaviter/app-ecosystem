@@ -19,7 +19,8 @@ this from other locations (machine:<machine id>) or repo: for git."
 ## The working loop
 
 1. A task lands on a part of the product tree.
-2. You start from what the project already has there. The installed skill that matches the task opens itself, and its
+2. You start from what the project already has there: search the node in PM Center first (the built-in
+   `find-a-resource` skill), its utilities included. The installed skill that matches the task opens itself, and its
    If-links lead you to that node's wiki pages, utilities and tests.
 3. You do the work, using those utilities and tests, and improving them where they fall short.
 4. At a milestone you hand off what changed, signed ([knowledge keeper](knowledge-keeper.md)).

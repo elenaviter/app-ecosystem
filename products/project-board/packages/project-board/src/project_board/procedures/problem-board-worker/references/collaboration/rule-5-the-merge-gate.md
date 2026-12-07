@@ -169,6 +169,14 @@ is a verification. One that stops at printing JSON is a report.
    code, step and relevant ids, and the same code and reason wherever the
    person sees the outcome. Return a change missing either, following the
    [logging rule](#log-every-outcome) below.
+10. **A runnable script lands with its utility record.** A change that adds
+   or moves a script or tool the team runs (by hand, from a procedure or from
+   a window's steps) carries, in the same change request, its utility record
+   on its product-tree node: what it is for, how to run it, where its code is
+   (PM Center's built-in `contribute` skill, "Where what you made goes"). The
+   reviewer returns a change without it. Why: scripts landed with no record,
+   so the next agent could not find them and wrote them again.
+   Operator, 2026-12-07 (W1206): "why we have non  indexed utilities? what process lacks that tehy had to be indexed? who loooks for existing utitlieis? which procsss / procedure makes possible for seeker to know about existing utilities?"
 
 ## Log every outcome
 
