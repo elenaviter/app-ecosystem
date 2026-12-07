@@ -22,7 +22,7 @@ def test_sample_counts_busy_functions_and_leaves_idle_waits_out():
     ticks = iter([0.0, 0.0, 0.5, 1.0, 1.5])
     result = relay_profiler.sample(1.0, clock=lambda: next(ticks), sleep=lambda s: None,
                                    frames=lambda: {1: busy, 2: idle})
-    assert result["thread_samples"] == 4 and result["busy_samples"] == 2
+    assert result["thread_samples"] == 4 and result["busy_samples"] == 2 and result["rounds"] == 2
     assert result["self"] == [["store.py:99:read_worker", 2]]
     assert dict(map(tuple, result["cumulative"])) == {"store.py:99:read_worker": 2, "relay.py:50:_turn": 2,
                                                       "relay.py:10:poll_once": 2}
@@ -33,9 +33,15 @@ def test_a_request_starts_one_profile_and_its_result_is_written_beside_it(tmp_pa
                                                                     "thread_samples": 5, "self": [["a.py:1:f", 3]],
                                                                     "cumulative": []})
     lines: list[str] = []
+    stale = tmp_path / relay_profiler.REQUEST_FILENAME
+    stale.write_text("{}", encoding="utf-8")
+    os.utime(stale, (1000, 1000))
     requests = relay_profiler.ProfileRequests(tmp_path, log=lines.append)
+    assert requests.check() is False                                   # left from before the start: not run
+    stale.unlink()
     assert requests.check() is False                                   # no request: nothing, one stat
     (tmp_path / relay_profiler.REQUEST_FILENAME).write_text(json.dumps({"seconds": 9999}), encoding="utf-8")
+    os.utime(tmp_path / relay_profiler.REQUEST_FILENAME, (2000, 2000))
     assert requests.check() is True
     requests._thread.join(2)
     result = json.loads((tmp_path / relay_profiler.RESULT_FILENAME).read_text(encoding="utf-8"))

@@ -8,7 +8,11 @@ itself: a request file asks for N seconds; a daemon thread reads every thread's 
 anywhere in the stack (cumulative). The result goes to ``relay-profile.json`` beside the host config and one log line.
 
 It records function names, files and line numbers only, never arguments or values; it costs nothing until asked,
-then one thread for the sampled seconds. ``pb relay profile --seconds 60`` writes the request and prints the result.
+then one thread for the sampled seconds. ``pb relay-profile --seconds 60`` writes the request and prints the result.
+
+Read shares, not times: the sampler waits for the GIL, so under load it takes far fewer than 1/interval rounds a
+second (``rounds`` and ``elapsed_seconds`` say how many); busy samples are not CPU-seconds. Two relays sharing one
+config folder (two KDCube profiles on one host) would both answer one request; the command takes the first result.
 """
 
 from __future__ import annotations
@@ -52,9 +56,11 @@ def sample(seconds: float, *, interval: float = INTERVAL_SECONDS,
     me = threading.get_ident()
     own: collections.Counter[str] = collections.Counter()
     total: collections.Counter[str] = collections.Counter()
-    samples = busy = 0
-    end = clock() + max(0.0, min(float(seconds), MAX_SECONDS))
+    samples = busy = rounds = 0
+    started = clock()
+    end = started + max(0.0, min(float(seconds), MAX_SECONDS))
     while clock() < end:
+        rounds += 1
         for ident, frame in frames().items():
             if ident == me or frame is None:
                 continue
@@ -77,6 +83,8 @@ def sample(seconds: float, *, interval: float = INTERVAL_SECONDS,
     return {
         "seconds": float(seconds),
         "interval_seconds": interval,
+        "rounds": rounds,
+        "elapsed_seconds": round(clock() - started, 3),
         "thread_samples": samples,
         "busy_samples": busy,
         "self": [[name, count] for name, count in own.most_common(TOP)],
@@ -91,7 +99,11 @@ class ProfileRequests:
     def __init__(self, folder: str | Path, *, log: Callable[[str], None] | None = None) -> None:
         self.folder = Path(folder)
         self._log = log or (lambda line: None)
-        self._handled = 0.0
+        # A request left from before this relay started is not run again: only a newer one is.
+        try:
+            self._handled = (self.folder / REQUEST_FILENAME).stat().st_mtime
+        except OSError:
+            self._handled = 0.0
         self._thread: threading.Thread | None = None
 
     def check(self) -> bool:

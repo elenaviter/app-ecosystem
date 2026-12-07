@@ -249,7 +249,8 @@ def _relay_profile_command(args: argparse.Namespace, *, wait: Any = None) -> dic
             result = {}
         if result.get("requested_mtime") == requested:
             return {"state": "done", "path": str(result_path), "busy_samples": result.get("busy_samples"),
-                    "thread_samples": result.get("thread_samples"), "self": result.get("self", [])[:20],
+                    "thread_samples": result.get("thread_samples"), "rounds": result.get("rounds"),
+                    "elapsed_seconds": result.get("elapsed_seconds"), "self": result.get("self", [])[:20],
                     "cumulative": result.get("cumulative", [])[:20]}
         sleep(2.0)
     raise DomainError("work_relay_profile_timeout",
