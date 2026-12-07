@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import pwd
+import signal
 import subprocess
 from pathlib import Path
 from typing import Callable, Mapping
@@ -52,17 +53,34 @@ def _print_path(shell: str) -> str:
     return f"printf '{START}%s{END}' \"$PATH\""
 
 
+def _run_in_own_group(argv, *, timeout: float, **kwargs) -> "subprocess.CompletedProcess[str]":
+    """Runs the shell in a session of its own; on a timeout its whole process group is killed, so whatever its startup
+    files started (an agent, a tmux attach) never stays behind on the relay (claude-e-main, review of #1254)."""
+
+    process = subprocess.Popen(argv, start_new_session=True, **kwargs)
+    try:
+        out, err = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        process.communicate()
+        raise
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
+
+
 def login_shell_path(shell: str, *, run: Callable[..., "subprocess.CompletedProcess[str]"] | None = None,
                      environ: Mapping[str, str] | None = None) -> str:
     """The PATH the person's login shell sets up, or "" when it can't be read in time."""
 
-    run = run or subprocess.run
+    run = run or _run_in_own_group
     env = dict(environ if environ is not None else os.environ)
     env.update({"TERM": "dumb"})
     for flags in (["-l", "-i"], ["-l"]):
         try:
-            result = run([shell, *flags, "-c", _print_path(shell)], stdin=subprocess.DEVNULL, capture_output=True,
-                         text=True, timeout=SHELL_SECONDS, check=False, env=env)
+            result = run([shell, *flags, "-c", _print_path(shell)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=SHELL_SECONDS, env=env)
         except (OSError, subprocess.SubprocessError):
             continue
         out = result.stdout or ""

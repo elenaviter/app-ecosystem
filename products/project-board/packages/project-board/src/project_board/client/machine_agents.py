@@ -391,6 +391,7 @@ class AgentRunner:
         self.tmux = tmux or Tmux()
         # W1177: the person's programs are found as their login shell finds them (person_path).
         self.which = which or (lambda name: shutil.which(name, path=person_path()))
+        self._refresh_path = (lambda: bool(person_path(refresh=True))) if which is None else (lambda: False)
         self.sleep = sleep or time.sleep
         self.clock = clock or time.monotonic
         self.record = Record(Path(host.field_root) / "machine-agents.json")
@@ -415,6 +416,10 @@ class AgentRunner:
         if name != PROGRAMS[runtime_kind]:
             raise _refuse("work_agent_run_program_refused", "The recorded line doesn't start Claude Code or Codex.")
         resolved = argv[index] if os.path.isabs(argv[index]) else self.which(argv[index])
+        if not resolved and not os.path.isabs(argv[index]) and self._refresh_path():
+            # The person's PATH is read once for the relay's life: a program installed since is found after one fresh
+            # read, before the refusal (claude-e-main, review of #1254).
+            resolved = self.which(argv[index])
         if not resolved or not os.path.isfile(resolved) or os.path.basename(resolved) != name:
             raise _refuse("work_agent_run_runtime_missing", f"{name} isn't installed on this machine.")
         return [*argv[:index], resolved, *argv[index + 1:]]
