@@ -7348,6 +7348,11 @@ class ProblemBoardRelaySupervisor:
         # turn (W456). A turn that ends after its cycle returned sets the event,
         # which wakes the next cycle at once.
         self._channel_turns: dict[str, asyncio.Task] = {}
+        # W1177, the relay's idle cost (7 Dec 2026: about 47% of a core at idle on dev-main, every channel turning every
+        # ~8 s): each channel turns when its own next poll is due (the next_poll_seconds its turn returned), or at once
+        # when a push reached its own session. A push to one channel, or another channel's heartbeat, no longer turns
+        # every channel. Monotonic times; a channel not in it is due.
+        self._channel_next_at: dict[str, float] = {}
         self._late_turn_finished: asyncio.Event | None = None
         # W456 criterion 6: each channel's last attendance poll and last
         # success, written for `pb worker inspect` from a thread, at most
@@ -10951,8 +10956,9 @@ class ProblemBoardRelaySupervisor:
 
         waiters = []
         push_waiters: dict[asyncio.Task, ProblemBoardHostRelayAdapter] = {}
+        push_channels: dict[asyncio.Task, str] = {}
         push_sessions = 0
-        for session in self._sessions.values():
+        for channel_name, session in self._sessions.items():
             wait_for_event = getattr(session.adapter.client, "wait_for_event", None)
             if callable(wait_for_event):
                 push_sessions += 1
@@ -10961,6 +10967,7 @@ class ProblemBoardRelaySupervisor:
                 )
                 waiters.append(waiter)
                 push_waiters[waiter] = session.adapter
+                push_channels[waiter] = str(channel_name)
         # A relay with no push waiter is not idle, it is deaf, and the only
         # symptom anyone ever sees is that the board feels slow. Losing the Data
         # Bus turns every wake into the full ceiling, so say so once per
@@ -10995,16 +11002,15 @@ class ProblemBoardRelaySupervisor:
         # An operator action is not a board event, so push never carries it.
         # This waiter is what makes a click cost its own latency instead of the
         # reconciliation ceiling.
-        waiters.append(
-            asyncio.create_task(
-                self._wait_for_local_work(
-                    host.field_root,
-                    float(timeout_seconds),
-                    worker_names=relay_worker_names,
-                    served_workers=self._side_served_workers,
-                )
+        local_work = asyncio.create_task(
+            self._wait_for_local_work(
+                host.field_root,
+                float(timeout_seconds),
+                worker_names=relay_worker_names,
+                served_workers=self._side_served_workers,
             )
         )
+        waiters.append(local_work)
         if (
             host.connection_hub_state_root is not None
             and any(worker.state == "pending_authorization" for worker in host.workers)
@@ -11045,6 +11051,8 @@ class ProblemBoardRelaySupervisor:
         for task in done:
             adapter = push_waiters.get(task)
             if adapter is None or task.cancelled():
+                if task is local_work and not task.cancelled():
+                    self._channel_next_at.clear()   # an operator action or an agent's send: every channel is due
                 continue
             try:
                 event = task.result()
@@ -11052,6 +11060,8 @@ class ProblemBoardRelaySupervisor:
                 continue
             if not isinstance(event, Mapping):
                 continue
+            # the push reached this channel's session: this channel turns now, the others keep their own time
+            self._channel_next_at.pop(push_channels.get(task, ""), None)
             data = event.get("data")
             if not isinstance(data, Mapping):
                 data = event
@@ -12346,9 +12356,11 @@ class ProblemBoardRelaySupervisor:
         # deferred active channel still gets its local session wake below.
         pacing = self._pacing
         host_quiet = pacing.host_quiet_seconds() > 0
+        cadence_now = time.monotonic()
         due_channels = [
             worker for worker in channels
             if not host_quiet and pacing.channel_due(worker.worker_name)
+            and self._channel_next_at.get(worker.worker_name, 0.0) <= cadence_now
         ]
         fingerprints = {
             worker.worker_name: self._profile_fingerprint(host, worker)
@@ -12426,8 +12438,20 @@ class ProblemBoardRelaySupervisor:
                 failures.append(outcome["failure"])
             if outcome["next_poll_seconds"]:
                 next_poll_seconds.append(int(outcome["next_poll_seconds"]))
+            if outcome["failure"] is None and outcome["next_poll_seconds"]:
+                self._channel_next_at[worker_name] = time.monotonic() + int(outcome["next_poll_seconds"])
+            else:
+                self._channel_next_at.pop(worker_name, None)   # a failure: the pacing's backoff decides
             demoted += int(outcome["demoted"])
             promoted += int(outcome["promoted"])
+        # the cycle wakes for the soonest channel's own time, whether or not that channel turned this cycle
+        active_names = {channel.worker_name for channel in channels}
+        for name in [n for n in self._channel_next_at if n not in active_names]:
+            self._channel_next_at.pop(name, None)
+        cadence_now = time.monotonic()
+        for name, due_at in self._channel_next_at.items():
+            if name not in outcomes and due_at > cadence_now:
+                next_poll_seconds.append(max(1, math.ceil(due_at - cadence_now)))
         running_names = set(turns)
         unreported_channels = [
             channel
@@ -12455,6 +12479,8 @@ class ProblemBoardRelaySupervisor:
                     if running
                     else "host_rate_limited"
                     if host_quiet
+                    else "not_due"
+                    if self._channel_next_at.get(channel.worker_name, 0.0) > time.monotonic()
                     else "backing_off"
                 ),
             }
