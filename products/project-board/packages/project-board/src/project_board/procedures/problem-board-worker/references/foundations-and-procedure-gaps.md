@@ -26,6 +26,19 @@ alternatives and rejected assumptions in the journal, and where product policy
 is undecided, give the operator the competing readings. For Redis or other
 shared state, read [shared runtime state](shared-runtime-state.md).
 
+**An interactive feature has a response-time target and a data flow that can
+meet it.** A terminal, a live view, anything a person types into or watches:
+its acceptance names a response-time target (for example, one keystroke
+visible in under about 400 ms on the live board), and its design says how the
+data flows: a stream over a connection that stays open, never periodic whole
+copies or a web call per change, unless the design says why. It is done only
+when measured on the live board against that target, with the figures per leg;
+tests that show it correct and safe are not enough. A reviewer returns a design
+or a submission that names no target or no flow. Why: the operator, 7 Dec 2026,
+on a board terminal built from screen copies that took 1.1 to 1.8 s per key:
+"how comes you even designed that screentaking solution? it is NOT a
+solution", and "we need data, not picture".
+
 A session that learns a procedural lesson files it against this package
 before it settles the work it learned it in, as a revision or as an item naming
 the rule and its evidence, and the settle summary names which. The capture

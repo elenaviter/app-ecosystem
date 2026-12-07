@@ -4,7 +4,11 @@ Part of [coordinator](../coordinator.md).
 
 1. The submission is read against the item's acceptance lines, one by one, and
    against the deployed artifact where a line is about behaviour (see Reload
-   below for what "deployed" means per tree).
+   below for what "deployed" means per tree). An interactive feature (a
+   terminal, a live view) is accepted only with its response-time target, its
+   data flow and a live-board measurement against the target
+   ([foundations](../foundations-and-procedure-gaps.md)); an item with none of
+   them gets the missing line before it is built.
 2. A pull request to the board's server app repository is accepted after the app's
    Python suite runs on `main` with the change merged, widget-only changes
    included: the contract tests read widget source. A failure is compared
