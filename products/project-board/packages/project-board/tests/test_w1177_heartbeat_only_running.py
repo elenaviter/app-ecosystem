@@ -198,3 +198,46 @@ def test_a_skipped_heartbeat_still_waits_its_interval_never_a_one_second_loop(mo
     assert adapter._next_project_heartbeat_seconds(project_ref=ref, sessions=[]) == 30    # the full interval
     clock[0] += 30
     assert adapter._next_project_heartbeat_seconds(project_ref=ref, sessions=[]) == 1     # due again, once
+
+
+def _not_due_adapter(monkeypatch, projected, previous):
+    adapter = _adapter(monkeypatch, True)
+    for name, value in {"_session_report_delta": (projected, "s"), "_assignment_files_delta": (None, "f"),
+                        "_store_reads_delta": (None, "r"), "_worker_info": ({}, False),
+                        "_alias_request": ({}, False), "_workspace_report": ({}, False)}.items():
+        setattr(adapter, name, lambda *args, _value=value, **kwargs: _value)
+    adapter._assignment_files_signatures = {}
+    adapter._project_heartbeat_wait = lambda **kwargs: 20.0          # not due for another 20 s
+    adapter._compact_baselines = {("sessions", "work:project:p1"): previous}
+    adapter._heartbeat_teams = lambda: (_ for _ in ()).throw(RuntimeError("built"))
+    return adapter
+
+
+ROW = {"session_id": SID, "state": "waiting", "presence": "available", "heartbeat_at": "2026-12-07T14:00:00Z",
+       "last_inbox_check_at": "2026-12-07T14:00:00Z"}
+
+
+def test_a_times_only_session_change_rides_the_next_heartbeat(monkeypatch):
+    """dev-main, 7 Dec 2026: an agent's watch (or a Codex wake check) refreshes heartbeat_at and last_inbox_check_at
+    every few seconds; each such change forced a whole cycle (Codex channels about every 7 s, against 30 s)."""
+
+    newer = {**ROW, "heartbeat_at": "2026-12-07T14:00:07Z", "last_inbox_check_at": "2026-12-07T14:00:07Z"}
+    adapter = _not_due_adapter(monkeypatch, [newer], [dict(ROW)])
+    prepared = adapter._prepare_project_heartbeat(project_ref="work:project:p1", agent_sessions=[newer],
+                                                  force_heartbeat=False)
+    assert prepared["heartbeat_sent"] is False
+
+
+@pytest.mark.parametrize("change", [{"state": "working"}, {"presence": "away"}, {"session_id": "other"}])
+def test_any_other_session_change_still_forces_the_heartbeat(monkeypatch, change):
+    adapter = _not_due_adapter(monkeypatch, [{**ROW, **change}], [dict(ROW)])
+    with pytest.raises(RuntimeError, match="built"):
+        adapter._prepare_project_heartbeat(project_ref="work:project:p1", agent_sessions=[{**ROW, **change}],
+                                           force_heartbeat=False)
+
+
+def test_without_an_acknowledged_baseline_a_session_change_forces_as_before(monkeypatch):
+    adapter = _not_due_adapter(monkeypatch, [dict(ROW)], None)
+    with pytest.raises(RuntimeError, match="built"):
+        adapter._prepare_project_heartbeat(project_ref="work:project:p1", agent_sessions=[dict(ROW)],
+                                           force_heartbeat=False)

@@ -5810,7 +5810,13 @@ class ProblemBoardHostRelayAdapter:
         worker_info, info_pending = self._worker_info()
         alias_request, alias_pending = self._alias_request()
         workspace_report, report_pending = self._workspace_report(project_ref)
-        heartbeat_sent = force_heartbeat or session_delta is not None or files_changed or info_pending or alias_pending or report_pending or (
+        # A session report whose only change is its times (SESSION_TIME_FIELDS: heartbeat_at, last_inbox_check_at)
+        # rides the next due heartbeat instead of forcing one: an agent's watch or a Codex wake check refreshes
+        # them every few seconds, and each forced heartbeat was a whole cycle (dev-main, 7 Dec 2026: Codex channels
+        # every ~7 s against a 30 s interval). Any other change (state, presence, model, limit, wake) still goes now.
+        session_forces = session_delta is not None and self._session_times(
+            project_ref=project_ref, projected=session_delta) is None
+        heartbeat_sent = force_heartbeat or session_forces or files_changed or info_pending or alias_pending or report_pending or (
             self._project_heartbeat_wait(
                 project_ref=project_ref,
                 sessions=agent_sessions,

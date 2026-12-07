@@ -288,11 +288,19 @@ def _channel(monkeypatch, clock):
     channel = ProblemBoardHostRelayAdapter(config=config, field=field, client=client, monotonic=lambda: clock[0],
                                            worktree_observer=lambda *args, **kwargs: None)
     channel._attendance_cache.update({"initialized": True, "items": []})
+    channel._test_clock = clock
     return channel
 
 
 class ProjectLoop:
-    """One relay cycle per call: a fresh child, the real decision, a Board answer, the real commit."""
+    """One relay cycle per call: a fresh child, the real decision, a Board answer, the real commit.
+
+    Each call is one heartbeat interval after the last (``step``): a times-only session change rides the next
+    due heartbeat instead of forcing one (W1177, #1292), so these scenarios run on due heartbeats. A test that
+    paces the clock itself sets ``step`` to 0.
+    """
+
+    step = 31.0   # past the channel's 30 s reconcile ceiling
 
     def __init__(self, channel, monkeypatch, board_features):
         self.channel, self.monkeypatch = channel, monkeypatch
@@ -302,6 +310,9 @@ class ProjectLoop:
         self.resend: list[str] = []
 
     def cycle(self, sessions, *, force=False, lose_reply=False):
+        clock = getattr(self.channel, "_test_clock", None)
+        if self.step and clock is not None:
+            clock[0] += self.step
         child = self.channel._attended_project_adapter("project-one")
         self.monkeypatch.setattr(relay, "last_read_summaries", lambda worker: deepcopy(self.reads))
         self.monkeypatch.setattr(relay, "observe_assignments", lambda *args, **kwargs: [])
@@ -346,6 +357,20 @@ class ProjectLoop:
 
 def _session(stamp, **changes):
     return [{**SESSION, "heartbeat_at": stamp, "last_inbox_check_at": stamp, **changes}]
+
+
+def test_a_times_only_change_before_the_interval_sends_nothing_and_the_due_one_carries_it(monkeypatch):
+    """W1177 (#1292): an agent's watch refreshes its times every few seconds; that alone forces no heartbeat."""
+
+    clock = [0.0]
+    loop = ProjectLoop(_channel(monkeypatch, clock), monkeypatch, REQUEST_FEATURES)
+    loop.step = 0
+    loop.cycle(_session(STAMP))
+    clock[0] = 10.0
+    assert loop.cycle(_session(NEXT)) is None
+    clock[0] = 31.0
+    due = loop.cycle(_session(LATER))
+    assert due["agent_session_times"] == [{"session_id": "s1", "heartbeat_at": LATER, "last_inbox_check_at": LATER}]
 
 
 def test_times_only_session_change_is_sent_as_times(monkeypatch):
@@ -560,6 +585,7 @@ def test_w875_pacing_is_the_same_with_and_without_compact_forms(monkeypatch):
     def run(features):
         clock = [0.0]
         loop = ProjectLoop(_channel(monkeypatch, clock), monkeypatch, features)
+        loop.step = 0   # this test paces the clock itself
         sent, last = [], STAMP
         for step in range(25):
             clock[0] = step * 5.0
