@@ -2942,7 +2942,13 @@ class ProblemBoardHostRelayAdapter:
             machine_terminal.logger.warning("Problem Board agent terminal outcome=refused "
                                             "code=work_agent_terminal_no_host agent=%s", self.config.worker_name)
             return True
-        return bool(handler(self.config.worker_name, f"work:project:{self.config.project_id}", event))
+        # The operator's live test (7 Dec 2026 11:00Z): a terminal belongs to the agent, not to one project. A push for
+        # any project this agent attends goes through for that project (its screen leaves with that project's Card);
+        # one for a project it doesn't attend is refused by the terminal host, which tells the board.
+        own = f"work:project:{self.config.project_id}"
+        pushed = machine_terminal.pushed_project(event)
+        project = pushed if pushed and (pushed == own or pushed in self._board_project_refs()) else own
+        return bool(handler(self.config.worker_name, project, event))
 
     def _on_direct_push_event(self, event: Mapping[str, Any]) -> None:
         """W875: a pushed direct control (no project_ref: discards, attendance notices) is claimed in the direct scope."""
