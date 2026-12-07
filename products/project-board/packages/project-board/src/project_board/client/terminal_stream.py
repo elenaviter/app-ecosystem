@@ -14,8 +14,9 @@ send; nothing is written to disk or logged but sizes and timings.
 - ``output``: the bytes as they came, base64 (a UTF-8 character split across reads stays intact), at most
   :data:`CHUNK_MAX` raw bytes each;
 
-each with a ``seq`` that counts every message of the terminal from 1. One sender sends them one after another and merges
-whatever waits into the next message, up to :data:`CHUNK_MAX`: the order never depends on the carrier's (the Data Bus
+each with a ``seq`` that counts every message of the terminal from 1. One sender sends them one after another, at once
+when output arrives (``on_ready``, never a polling tick), and merges whatever arrived meanwhile into the next message,
+up to :data:`CHUNK_MAX`: the order never depends on the carrier's (the Data Bus
 subject is serial per agent, not first-in-first-out; claude-e-main's condition 1), and a fast burst costs few messages.
 More than :data:`RATE_MAX` bytes a second is dropped and a full screen follows (condition 2: the Data Bus keeps each
 message about 6 h, and Redis does not evict).
@@ -37,7 +38,7 @@ from typing import Any, Awaitable, Callable
 LOGGER = logging.getLogger("project_board.relay.terminal_stream")
 
 CHUNK_MAX = 4096           # raw bytes per output message (claude-e-main's bound)
-TICK_SECONDS = 0.025       # the coalescing window
+TICK_SECONDS = 0.025       # kept for readers; the stream no longer waits for it (it sends when there is output)
 RATE_MAX = 64 * 1024       # bytes a second per terminal before output is dropped and a full screen follows
 READ_MAX = 65536
 
@@ -168,6 +169,14 @@ class ChunkQueue:
     dropped: int = 0
     sent_messages: int = 0
     first_read_ms: float = 0.0
+    # The operator, 7 Dec 2026 about 17:00Z: typing lag stops her filming (echo p90 465 ms, max 2654 ms, with two views).
+    # Called when there is something to send (output, or a full screen due), so the terminal sends at once instead of
+    # waiting for a polling tick.
+    on_ready: Callable[[], None] | None = None
+
+    def _ready(self) -> None:
+        if self.on_ready is not None:
+            self.on_ready()
 
     def add(self, data: bytes) -> None:
         """Bytes read from the pane: kept for the next send, or dropped while paused or over the rate."""
@@ -184,14 +193,17 @@ class ChunkQueue:
             self.dropped += len(data)
             self.pending.clear()
             self.need_screen = True       # condition 2: a fresh screen instead of the burst
+            self._ready()
             return
         if not self.pending:
             self.first_read_ms = self.wall() * 1000
         self.pending += data
+        self._ready()
 
     def resync(self) -> None:
         self.need_screen = True
         self.pending.clear()
+        self._ready()
 
     def pause(self) -> None:
         self.paused = True
