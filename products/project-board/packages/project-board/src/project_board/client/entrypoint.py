@@ -225,7 +225,7 @@ def main() -> int:
         os.execv(selected[0], list(selected))
         return 1
     if _top_level_command(argv) in CLIENT_COMMANDS:
-        # W1198: a command the pb-client program owns runs there, before any network or keyring work (board down too).
+        # W1198: a command the project-board-client program owns runs there, before any network or keyring work (board down too).
         return run_client(argv)
     return int(cli.main())
 

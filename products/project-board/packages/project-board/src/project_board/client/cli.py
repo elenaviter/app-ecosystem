@@ -336,7 +336,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # W1198: listed for help only; the entry point hands `pb agents` to the pb-client program before this parser runs.
+    # W1198: listed for help only; the entry point hands `pb agents` to the project-board-client program before this parser runs.
     sub.add_parser(
         "agents",
         help=(

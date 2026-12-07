@@ -5,7 +5,7 @@ user locally list all agents that run per project. we will have to make such fun
 must be able to get localy the commands how to connect to that agent console from temrinal".
 
 Two halves live here. The relay records the projects each channel attends in relay-channels.json, written only when
-they change, so the list can name them with the board down. And pb hands `pb agents` to the installed pb-client
+they change, so the list can name them with the board down. And pb hands `pb agents` to the installed project-board-client
 program before any network or keyring work.
 """
 
@@ -87,16 +87,16 @@ def test_the_program_is_found_from_the_environment_then_path(tmp_path, monkeypat
     assert client_program.client_program() == str(program)
     monkeypatch.delenv(client_program.PROGRAM_ENV)
     monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setitem(sys.modules, "pb_client", None)   # no package installed
+    monkeypatch.setitem(sys.modules, "project_board_client", None)   # no package installed
     assert client_program.client_program() == str(program)
 
 
 def test_without_the_program_the_command_says_so_in_both_formats(monkeypatch, capsys):
     monkeypatch.setattr(client_program, "client_program", lambda: "")
     assert client_program.run_client(["agents"]) == 1
-    assert capsys.readouterr().out.startswith("ERROR pb_client_missing\n")
+    assert capsys.readouterr().out.startswith("ERROR project_board_client_missing\n")
     assert client_program.run_client(["agents", "--format", "json"]) == 1
-    assert json.loads(capsys.readouterr().out)["error"]["code"] == "pb_client_missing"
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "project_board_client_missing"
 
 
 def test_the_entry_point_hands_pb_agents_over_before_the_python_cli(monkeypatch):
