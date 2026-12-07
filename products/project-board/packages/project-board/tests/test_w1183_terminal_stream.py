@@ -226,7 +226,8 @@ def _world(tmp_path):
 
 
 def test_without_a_data_bus_socket_the_panel_is_told_once_and_nothing_streams_by_https(tmp_path):
-    # The coordinator's decision on #1283: no screen-copy fallback, no web call per chunk; the panel says so, it retries.
+    # The coordinator's decision on #1283: no screen-copy fallback, no web call per chunk; the panel says so and
+    # the stream retries.
     from project_board.contract.errors import DomainError
     from test_w1183_machine_terminal import push, run, settle
 
@@ -293,3 +294,44 @@ def test_two_terminals_of_one_pane_share_its_pipe_and_the_last_one_closes_it(tmp
         assert closed == ["$9"]
 
     asyncio.run(go())
+
+
+def test_the_stream_answers_on_the_client_the_terminal_input_arrived_on(tmp_path):
+    # The operator's first live try (11:40Z): a multi-project agent's stream went with another of its Cards and the
+    # board refused it (work_agent_terminal_wrong_sender). The client a push arrives on holds the Card the board
+    # pushes to, the agent principal it recorded at open; the stream answers on exactly that client.
+    from types import SimpleNamespace
+
+    from project_board.client import machine_terminal as mt
+    from project_board.client import relay
+    from test_w1183_machine_terminal import TID, push
+
+    sent = {}
+
+    class Client:
+        def __init__(self, name):
+            self.name, self.connected = name, True
+
+        async def action(self, *, object_ref, action, payload):
+            sent.setdefault(self.name, []).append((object_ref, action, payload["state"]))
+            return {}
+
+    own, further = Client("own-card"), Client("further-card")
+    adapter = relay.ProblemBoardHostRelayAdapter.__new__(relay.ProblemBoardHostRelayAdapter)
+    adapter.config = SimpleNamespace(worker_name="claude-w1183", project_id="quickstart")
+    adapter._attendance_cache = {"items": [{"project_ref": "work:project:quickstart"}]}
+    adapter.client = further                                  # the client this push arrives on
+    adapter.terminal_input = lambda worker, project, event: True
+    event = push("open", 1, worker_name="claude-w1183")
+    event["data"]["refs"]["project_ref"] = "work:project:quickstart"
+    adapter._on_terminal_input(event)
+    assert mt.push_client(TID) is further
+
+    supervisor = relay.ProblemBoardRelaySupervisor.__new__(relay.ProblemBoardRelaySupervisor)
+    supervisor._sessions = {"claude-w1183": SimpleNamespace(adapter=SimpleNamespace(
+        config=SimpleNamespace(project_id="quickstart"), own_client=own, client=own), project_clients={})}
+    supervisor._core_view_direct_call = lambda host, channel: None
+    route = supervisor._terminal_stream_call(None, SimpleNamespace(worker_name="claude-w1183"))
+    asyncio.run(route("work:project:quickstart", mt.SCREEN_ACTION, {"terminal_id": TID, "state": "screen"}))
+    assert sent == {"further-card": [("work:project:quickstart", mt.SCREEN_ACTION, "screen")]}
+    mt.PUSH_CLIENTS.pop(TID, None)

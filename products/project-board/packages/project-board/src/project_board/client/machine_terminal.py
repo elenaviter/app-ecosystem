@@ -340,6 +340,35 @@ class TerminalInput:
     mode: str = ""           # W1183: "stream" when the page renders the program's output stream
 
 
+# W1183, the operator's first live try (11:40Z): a terminal's stream must leave with the very Card the board pushes its
+# input to (the agent principal it recorded at open), or the board refuses it (work_agent_terminal_wrong_sender). The
+# relay notes which live client each terminal's input arrived on; the stream answers on that client.
+PUSH_CLIENTS: dict[str, Any] = {}
+PUSH_CLIENTS_MAX = 256
+
+
+def note_push_client(terminal_id: str, client: Any) -> None:
+    if not terminal_id or client is None:
+        return
+    PUSH_CLIENTS.pop(terminal_id, None)
+    PUSH_CLIENTS[terminal_id] = client
+    while len(PUSH_CLIENTS) > PUSH_CLIENTS_MAX:
+        PUSH_CLIENTS.pop(next(iter(PUSH_CLIENTS)))
+
+
+def push_client(terminal_id: str) -> Any:
+    return PUSH_CLIENTS.get(terminal_id)
+
+
+def pushed_terminal(event: Mapping[str, Any]) -> str:
+    """The terminal id a push names, or ""."""
+
+    try:
+        return str(input_from(event).terminal_id or "")
+    except DomainError:
+        return ""
+
+
 def pushed_project(event: Mapping[str, Any]) -> str:
     """The project a terminal push names, or "" (read the same way input_from reads it)."""
 
@@ -1078,6 +1107,7 @@ class TerminalHost:
     async def _end(self, terminal: Terminal, reason: str, *, code: str = "", publish: bool = True) -> None:
         if self.terminals.pop(terminal.terminal_id, None) is None:
             return
+        PUSH_CLIENTS.pop(terminal.terminal_id, None)
         if terminal.chunks is not None:
             _log("stream", "", terminal=_short(terminal.terminal_id), messages=terminal.chunks.sent_messages,
                  dropped=terminal.chunks.dropped)

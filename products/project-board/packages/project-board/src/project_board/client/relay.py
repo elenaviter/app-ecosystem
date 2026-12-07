@@ -2946,6 +2946,8 @@ class ProblemBoardHostRelayAdapter:
         # any project this agent attends goes through for that project (its screen leaves with that project's Card);
         # one for a project it doesn't attend is refused by the terminal host, which tells the board.
         own = f"work:project:{self.config.project_id}"
+        # the stream answers on the client this push arrived on: the Card the board pushes to (the operator's 11:40Z try)
+        machine_terminal.note_push_client(machine_terminal.pushed_terminal(event), getattr(self, "client", None))
         pushed = machine_terminal.pushed_project(event)
         project = pushed if pushed and (pushed == own or pushed in self._board_project_refs()) else own
         return bool(handler(self.config.worker_name, project, event))
@@ -9378,10 +9380,16 @@ class ProblemBoardRelaySupervisor:
     def _terminal_stream_call(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
         """W1183 stream: an output message goes on the agent's open Data Bus socket with the Card of the terminal's
         project (a further project's own client, else the agent's own), as the board command it already sends;
-        without a connected client it refuses (work_agent_terminal_stream_no_socket), and the terminal shows screen
-        copies."""
+        without a connected client it refuses (work_agent_terminal_stream_no_socket): the panel is told once, and the
+        stream tries again."""
 
         async def call(project_ref: str, action: str, payload: Mapping[str, Any]) -> Any:
+            # First the very client this terminal's input arrived on: its Card is the agent principal the board
+            # recorded at open, so the board accepts the stream as that terminal's sender (the operator's 11:40Z try
+            # was refused work_agent_terminal_wrong_sender when another of the agent's Cards sent it).
+            client = machine_terminal.push_client(str(payload.get("terminal_id") or ""))
+            if client is not None and getattr(client, "connected", False) and callable(getattr(client, "action", None)):
+                return await client.action(object_ref=project_ref, action=action, payload=dict(payload))
             session = self._sessions.get(channel.worker_name)
             adapter = getattr(session, "adapter", None)
             client = None
