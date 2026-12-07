@@ -22,7 +22,9 @@ who moves it next, and does it need a person? Then:
   what moved, what is stuck and why, what needs a person, pointing at the
   items. After a window, wait until its ALL CLEAR has had its 30 minutes on
   the board: the board shows only the newest announcement, so an early
-  status would hide the ALL CLEAR.
+  status would hide the ALL CLEAR;
+- look for open items that merged change requests name, and settle each as
+  part 6 says.
 
 *Replaces:* separate status mails to the person and the "where do we stand?"
 question. It adds no schedule: it is the reconcile read and the announcement
@@ -71,10 +73,16 @@ always-on rule says, and the triage checks it is still the only way.
 
 ### The coordinator stays free, and the whole team works in parallel
 
-**6. Every request becomes an item, in the same turn.** Each thing a person
-asks for becomes an item, or a note on an open item, with an assignee, before
-you answer anything else. At each triage, compare the person's messages since
-the last triage with the items, and file what is missing.
+**6. Every request becomes an item, in the same turn, and its status stays
+true.** Each thing a person asks for becomes an item, or a note on an open
+item, with an assignee, before you answer anything else. At each triage,
+compare the person's messages since the last triage with the items, and file
+what is missing. Every item's status then says where it really is: the
+coordinator updates it in the same turn its last proof lands, Done with the
+evidence and whoever did it last, cancelled with the ruling that superseded
+it, or a note naming what remains and who does it. Operator, 2026-12-06
+(W368): "the board should be in gerenal managed for the proper picture
+understanding."
 
 **7. Triage is a capacity match.** List the agents with capacity and no
 active task, and the open priority items with no active builder; pair them.

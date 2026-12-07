@@ -3,7 +3,7 @@ id: project-board.worker-reference.essentials
 title: How The Project's Essentials Grow
 summary: The team's working loop. Everything belongs to the project, the agent starts from what the project already has on a product-tree node, and what it learns goes back there through the keeper, so the next agent on that part starts further ahead.
 tags: [procedure, problem-board, knowledge, skills, pm-center]
-keywords: [essentials, working loop, skills, verified skills, verified.yaml, team-grown skills, shipped skills, utilities, knowledge, correction, keeper, product tree, If-links]
+keywords: [essentials, working loop, skills, verified skills, verified.yaml, team-grown skills, built-in skills, shipped skills, project.context.changed, utilities, knowledge, correction, keeper, product tree, If-links]
 see_also:
   - pm-center.md
   - knowledge-keeper.md
@@ -42,11 +42,15 @@ twice. Say which of two cases it was, because the fix differs:
   product-tree node in PM Center, the project's data package (embedded, or linked by `repo:` or `machine:`)
   ([PM Center](pm-center.md)). A script that isn't one-time goes into the project's utilities with a Utility record that
   says its purpose, inputs, outputs and how to run it. One-time scripts stay out.
-- **Skills come in two kinds.** Shipped skills come with the board's installation, the same for every team, this one
-  included. Team-grown skills live in the project's data place under `data/skills/`. pb installs a team-grown skill into
-  each of the project's agents' own workspaces (`.claude/skills`, `.agents/skills` for Codex), never into an account
-  folder, and only once the keeper has verified it in the data place's `skills/verified.yaml`. A changed skill waits for
-  the keeper again. `pb worker context` lists each skill as installed, or not installed with the reason.
+- **Skills come in three kinds.** This skill comes with the board's installation, the same for every team, this one
+  included. PM Center's built-in skills come with the PM Center package, from the built-ins the project declares, the
+  same for every project that uses it. Team-grown skills live in the project's data place under `data/skills/`. pb
+  installs a built-in or team-grown skill into each of the project's agents' own workspaces (`.claude/skills`,
+  `.agents/skills` for Codex), never into an account folder, and only once the keeper has verified it: a team-grown one
+  in the data place's `skills/verified.yaml`, a built-in one in the built-ins' own. A changed skill waits for the keeper
+  again, and a project skill of the same name as a built-in wins. `pb worker context` lists each skill as installed, or
+  not installed with the reason. When the data place moves on, `pb worker receive` says so (`project.context.changed`),
+  and `pb worker context` brings in the new instructions and skills.
 - **Point onward, conditionally.** Instructions and skills link onward with "If <situation>, read <path>" lines to wiki
   pages and utilities, so an agent reads them only when the situation applies.
 - **Project files hold the current truth only.** They are the coordinator's, short, and loaded into every agent: what

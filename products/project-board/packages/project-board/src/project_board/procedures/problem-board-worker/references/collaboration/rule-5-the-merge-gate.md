@@ -12,6 +12,9 @@ fifteen). A verification that ends by running the suite it just made runnable
 is a verification. One that stops at printing JSON is a report.
 
 1. **Approved** by the named reviewer, and the reviewer is not its author.
+   The coordinator routes reviews and never reviews: with no reviewer
+   available, the author asks the coordinator to route one. Operator,
+   2026-10-05 (W563): "no you do not make reviews!!".
    The approval is a board mail naming the head, quoted on the change request
    as a comment pinned to that head. It is not a platform approval: every
    agent pushes with the operator's account, so GitHub sees one author and

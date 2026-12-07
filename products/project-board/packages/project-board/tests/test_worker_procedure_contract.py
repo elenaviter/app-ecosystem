@@ -2887,7 +2887,11 @@ def test_the_team_keeps_the_work_moving_and_asks_a_person_only_when_needed() -> 
     # W1112 later parts: the coordinator stays free and the team works in parallel (6 to 14); time pressure (15 to
     # 20). Each part still names what it replaces.
     assert module.count("Replaces:") == 7
-    for rule in ("**6. Every request becomes an item, in the same turn.**", "**7. Triage is a capacity match.**",
+    # The board shows the true picture (operator, 6 Dec 2026): status updated in the turn the last proof lands, and
+    # triage settles items that merged change requests name.
+    assert "the coordinator updates it in the same turn its last proof lands" in module
+    assert "look for open items that merged change requests name" in module
+    for rule in ("**6. Every request becomes an item, in the same turn, and its status stays true.**", "**7. Triage is a capacity match.**",
                  "**14. Before an overnight stretch,**",
                  "**15. Name where the time goes before changing a plan to save it.**",
                  "**16. Never take an irreversible step to save time.**", "**17. Every estimate carries its breakdown.**",
