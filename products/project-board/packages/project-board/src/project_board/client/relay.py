@@ -9320,6 +9320,9 @@ class ProblemBoardRelaySupervisor:
                         channel.worker_name)
 
     def _terminal_host(self, host: HostRelayConfig) -> Any:
+        if self._terminals is not None:
+            # End-to-end rerun 2: an agent enrolled since the host was made must be known to it.
+            self._terminals.use(host)
         if self._terminals is None:
             self._terminals = machine_terminal.TerminalHost(host, self._terminal_routes.get)
             try:

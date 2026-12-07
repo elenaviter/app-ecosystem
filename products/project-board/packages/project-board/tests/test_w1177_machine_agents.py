@@ -521,7 +521,7 @@ def test_run_starts_claude_with_the_boards_tmux_line_filled_for_its_name_and_acc
         "new-session", "-d", "-s", "ana@mint",
         f"mkdir -p ~/.kdcube/pb/workspaces/ana@mint '{profile}' && cd ~/.kdcube/pb/workspaces/ana@mint "
         f"&& env CLAUDE_CONFIG_DIR='{profile}' claude --add-dir ~/.kdcube --dangerously-skip-permissions "
-        f"--disallowedTools AskUserQuestion '{machine_agents.RUN_PROMPT}'; exec /bin/sh -l"]
+        f"--disallowedTools AskUserQuestion -- '{machine_agents.RUN_PROMPT}'; exec /bin/sh -l"]
     folder = home / ".kdcube" / "pb" / "workspaces" / "ana@mint"
     join_file = folder / machine_agents.JOIN_FILE   # written before the agent starts, only the person can read it
     assert join_file.read_text().split() == [host.endpoint, JOIN]
