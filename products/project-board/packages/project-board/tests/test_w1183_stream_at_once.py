@@ -137,3 +137,38 @@ def test_output_with_the_agent_not_in_front_is_never_sent(tmp_path):
     states = [p["state"] for _, p in sent]
     assert "paused" in states
     assert not any(p.get("state") == "output" for _, p in sent)   # nothing of it left the machine
+
+
+def test_a_failing_board_is_retried_after_a_backoff_never_in_a_loop(tmp_path):
+    """claude-app-eg's review of #1300: a failed send resynced and woke at once, 5,071 sends a second against a 503.
+    Every failed send now waits 1 s, doubling, and the screen goes out once the board answers again."""
+    from project_board.contract.errors import DomainError
+
+    world, _checks, sent = _world(tmp_path)
+    tries: list[float] = []
+    failing = [True]
+
+    async def route(project_ref, action, payload):
+        tries.append(time.monotonic())
+        if failing[0]:
+            raise DomainError("work_board_unavailable", "The board is restarting.", status=503)
+        sent.append((time.monotonic(), dict(payload)))
+
+    world.host.stream_for = lambda name: route if name == "claude-w1183" else None
+
+    async def go():
+        _open(world, "term_backoff_one")
+        await asyncio.sleep(1.0)
+        during = len(tries)
+        for key in b"xyz":                      # typing while the board is down wakes nothing extra
+            _write(world, bytes([key]))
+            await asyncio.sleep(0.05)
+        failing[0] = False                      # the board answers again
+        await asyncio.sleep(2.5)
+        await world.host.aclose()
+        return during
+
+    during = asyncio.run(go())
+    assert during <= 3, tries                   # first try, then 1 s later (main: 37 a second; before this fix 5,071)
+    assert len(tries) <= 6
+    assert [p["state"] for _, p in sent][:1] == ["screen"]   # back: a full screen first

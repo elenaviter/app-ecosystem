@@ -200,10 +200,14 @@ class ChunkQueue:
         self.pending += data
         self._ready()
 
-    def resync(self) -> None:
+    def resync(self, *, wake: bool = True) -> None:
+        """A full screen is due. ``wake=False`` after a failed send: the retry is paced by the caller's backoff,
+        never woken at once (claude-app-eg's review of #1300: an immediate wake made a failing send a tight loop)."""
+
         self.need_screen = True
         self.pending.clear()
-        self._ready()
+        if wake:
+            self._ready()
 
     def pause(self) -> None:
         self.paused = True

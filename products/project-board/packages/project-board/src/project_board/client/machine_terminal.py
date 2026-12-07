@@ -985,8 +985,9 @@ class TerminalHost:
             wait = min(wait, GAP_SECONDS / 4)
         if chunks.pending or chunks.need_screen:
             wait = min(wait, STREAM_FRONT_SECONDS)   # something not sent yet (a screen that failed): try again soon
-        if terminal.stream_down:
-            wait = min(wait, max(0.05, terminal.stream_retry_at - self.clock()))
+        retry_in = terminal.stream_retry_at - self.clock()
+        if retry_in > 0:
+            return max(0.05, retry_in)                # backing off: nothing goes out before the retry time
         return wait
 
     async def _front(self, terminal: Terminal, fresh_for: float) -> str:
@@ -1040,8 +1041,8 @@ class TerminalHost:
 
         chunks = terminal.chunks
         now = self.clock()
-        if terminal.stream_down and now < terminal.stream_retry_at:
-            return terminal.terminal_id in self.terminals      # backing off; the next try sends a full screen
+        if now < terminal.stream_retry_at:
+            return terminal.terminal_id in self.terminals      # backing off after a failed send; then a full screen
         # Output goes out only after a foreground answer at most STREAM_FRONT_SECONDS old (the pause rule); with nothing
         # to send, the pane is looked at only to notice a resume (paused) or that it is gone (idle).
         if chunks.pending or chunks.need_screen:
@@ -1091,24 +1092,24 @@ class TerminalHost:
                                                          "code": "work_agent_terminal_stream_unavailable"})
                 return False
             _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="stream")
-            if terminal.chunks is not None:
-                terminal.chunks.resync()
+            self._stream_backoff(terminal)          # a failing board is retried after 1 s, doubling, never at once
             return False
-        except Exception as exc:  # noqa: BLE001 - a lost message: a full screen follows
+        except Exception as exc:  # noqa: BLE001 - a lost message: a full screen follows, after the backoff
             _log("failed", type(exc).__name__, terminal=_short(terminal.terminal_id), step="stream")
-            if terminal.chunks is not None:
-                terminal.chunks.resync()
+            self._stream_backoff(terminal)
             return False
         if terminal.stream_down:
-            terminal.stream_down, terminal.stream_delay = False, 0.0
             _log("resumed", "", terminal=_short(terminal.terminal_id), step="stream")
+        terminal.stream_down, terminal.stream_delay, terminal.stream_retry_at = False, 0.0, 0.0
         return True
 
     def _stream_backoff(self, terminal: Terminal) -> None:
+        """After any failed send: the next try waits 1 s, doubling, at most 15 s, and then sends a full screen."""
+
         terminal.stream_delay = min(15.0, max(1.0, terminal.stream_delay * 2))
         terminal.stream_retry_at = self.clock() + terminal.stream_delay
         if terminal.chunks is not None:
-            terminal.chunks.resync()
+            terminal.chunks.resync(wake=False)
 
     async def _send_terminal(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
         answer = await self._send(terminal.worker_name, terminal.project_ref,
