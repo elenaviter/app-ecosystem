@@ -7231,6 +7231,11 @@ class ProblemBoardRelaySupervisor:
         # every worker channel and turn (relay_resident).
         # W1174: the machine's own Card keeps it On in the board's Resources pool (machine.attachments.list).
         self._machine_presence = machine_card.Presence(on_answer=self._machine_agent_requests)
+        # W1177 decision B: each Card's unreported outcomes ride its presence read while it lacks an operation
+        self._machine_presence.kept = lambda profile: (self._machine_agents.kept(profile)
+                                                       if self._machine_agents is not None else [])
+        self._access_updates: dict[str, Any] = {}   # one running access update per machine Card
+        self._access_done: dict[str, str] = {}      # request id -> the new Card's profile, once swapped
         # W1177: Run, Resume and Stop of the person's agents on this machine, asked from the board.
         self._machine_agents: Any = None
         # W1183: the agents' terminals open in the board (one TerminalHost per machine) and each agent's Card route.
@@ -9262,6 +9267,10 @@ class ProblemBoardRelaySupervisor:
             logger.warning("Problem Board machine agent sign-in lapse failed", exc_info=True)
         self._keep_sign_in_stream(host)
         requests = [item for item in answer.get("agent_requests") or [] if isinstance(item, Mapping)]
+        # W1177 decision B: "Update this machine's access" is the machine's own, never an agent's request
+        for item in [r for r in requests if r.get("action") == "update_access"]:
+            self._start_access_update(host, profile, str(item.get("request_id") or ""))
+        requests = [r for r in requests if r.get("action") != "update_access"]
         if not requests:
             return
         if self._machine_agents is None:
@@ -9270,10 +9279,99 @@ class ProblemBoardRelaySupervisor:
         base = str(machine_card.read_record(self.config_path).get("profile") or "")
 
         async def report(payload: Mapping[str, Any]) -> Any:
-            return await self._machine_direct_call(host, SimpleNamespace(profile=profile),
-                                                   machine_agents.REPORT_ACTION, machine_card.MACHINE_OBJECT, payload)
+            try:
+                return await self._machine_direct_call(host, SimpleNamespace(profile=profile),
+                                                       machine_agents.REPORT_ACTION, machine_card.MACHINE_OBJECT,
+                                                       payload)
+            except DomainError as exc:
+                if exc.code == "delegated_capability_not_granted":
+                    # decision B: this Card predates the report; the board offers "Update this machine's access"
+                    self._machine_presence.mark_missing(profile, machine_agents.REPORT_ACTION)
+                raise
 
-        self._machine_agents.take(host, requests, report, extra_person=profile != base)
+        self._machine_agents.take(host, requests, report, extra_person=profile != base, profile=profile)
+
+    def _start_access_update(self, host: HostRelayConfig, profile: str, request_id: str) -> None:
+        """W1177 decision B: one access update per machine Card at a time; a repeated listing of it is a no-op."""
+
+        import asyncio
+
+        running = self._access_updates.get(profile)
+        if not request_id or (running is not None and not running.done()):
+            return
+        if request_id in self._access_done:
+            # swapped already, its "updated" report was lost: said again, never a second approval on her device
+            task = asyncio.get_running_loop().create_task(
+                self._report_access_updated(host, self._access_done[request_id], request_id))
+        else:
+            task = asyncio.get_running_loop().create_task(self._access_update(host, profile, request_id))
+        self._access_updates[profile] = task
+
+    async def _access_update(self, host: HostRelayConfig, profile: str, request_id: str) -> None:
+        """Approve a new Card on the person's device (the link and code reach the board in the presence read, kept in
+        memory only), prove it with machine.register, then make it the machine's Card and withdraw the old one, and
+        report "updated" from the new Card. A refusal is said once in the presence read: the old Card can't report
+        it, it lacks the very operation (claude-e-main's point 1: the old Card stays until the new one has read)."""
+
+        from types import SimpleNamespace
+
+        from . import machine_agents
+
+        presence = self._machine_presence
+        base = str(machine_card.read_record(self.config_path).get("profile") or "")
+        slot = "" if profile == base else next(
+            (row["host_id"] for row in machine_card.cards(self.config_path)[1:] if row.get("profile") == profile), "")
+
+        def presenter(prompt: Any) -> None:
+            presence.access_update[profile] = {
+                "request_id": request_id, "state": "waiting", "verification_uri": str(prompt.verification_uri),
+                "user_code": str(prompt.user_code), "expires_in": int(prompt.expires_in)}
+            presence.read_soon()
+
+        def refused(code: str) -> None:
+            presence.access_update[profile] = {"request_id": request_id, "state": "refused", "code": code}
+            presence.read_soon()
+            logger.info("Problem Board machine access update outcome=refused code=%s request=%s", code, request_id)
+
+        logger.info("Problem Board machine access update outcome=queued request=%s", request_id)
+        try:
+            approved = await machine_card.approve_access_update(self.config_path, profile=profile, presenter=presenter)
+        except DomainError as exc:
+            refused(exc.code if exc.code.startswith("work_machine_access_update_")
+                    else machine_card.ACCESS_UPDATE_FAILED)
+            return
+        except Exception:  # noqa: BLE001 - named by code; never a credential
+            refused(machine_card.ACCESS_UPDATE_FAILED)
+            return
+        new_profile = approved["profile"]
+        try:
+            await machine_card.register(self.config_path, profile=new_profile, slot_host=slot)
+        except Exception as exc:  # noqa: BLE001 - the new Card didn't read: it goes, the old one stays
+            logger.info("Problem Board machine access update outcome=refused code=%s step=register request=%s",
+                        str(getattr(exc, "code", "") or type(exc).__name__), request_id)
+            await machine_card.discard_access_update(self.config_path, new_profile=new_profile)
+            refused(machine_card.ACCESS_UPDATE_FAILED)
+            return
+        await machine_card.finish_access_update(self.config_path, old_profile=profile, new_profile=new_profile,
+                                                slot_host=slot)
+        self._access_done[request_id] = new_profile
+        presence.access_missing.pop(profile, None)
+        presence.access_update.pop(profile, None)
+        presence.read_soon()
+        await self._report_access_updated(host, new_profile, request_id)
+
+    async def _report_access_updated(self, host: HostRelayConfig, new_profile: str, request_id: str) -> None:
+        from types import SimpleNamespace
+
+        from . import machine_agents
+
+        try:
+            await self._machine_direct_call(host, SimpleNamespace(profile=new_profile), machine_agents.REPORT_ACTION,
+                                            machine_card.MACHINE_OBJECT, {"request_id": request_id, "state": "updated"})
+            logger.info("Problem Board machine access update outcome=updated request=%s", request_id)
+        except Exception as exc:  # noqa: BLE001 - the board lists it again; it is said again then
+            logger.info("Problem Board machine access update outcome=report_failed code=%s request=%s",
+                        str(getattr(exc, "code", "") or type(exc).__name__), request_id)
 
     async def _machine_direct_call(self, host: HostRelayConfig, channel: Any, action: str, object_ref: str,
                                    payload: Mapping[str, Any]) -> Any:
@@ -9378,8 +9476,8 @@ class ProblemBoardRelaySupervisor:
     def _terminal_stream_call(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
         """W1183 stream: an output message goes on the agent's open Data Bus socket with the Card of the terminal's
         project (a further project's own client, else the agent's own), as the board command it already sends;
-        without a connected client it refuses (work_agent_terminal_stream_no_socket), and the terminal shows screen
-        copies."""
+        without a connected client it refuses (work_agent_terminal_stream_no_socket): the panel is told once, and the
+        stream tries again."""
 
         async def call(project_ref: str, action: str, payload: Mapping[str, Any]) -> Any:
             session = self._sessions.get(channel.worker_name)

@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -333,6 +334,95 @@ async def authorize_machine_profile(
     return {"action": "authorized", "profile": profile_name, "access_id": access_id}
 
 
+# W1177 decision B (the operator, 7 Dec 2026 about 11:20Z: "B"): a machine Card that lacks a newer machine operation is
+# updated by the person, once, from the board. The new Card is approved under a new profile name next to the old one,
+# proven with machine.register, and only then does it replace the old one (claude-e-main's point 1: never lose the old
+# Card first). The device prompt's link and code go only to the presenter the relay gives, never to a file or a log.
+ACCESS_UPDATE_DECLINED = "work_machine_access_update_declined"
+ACCESS_UPDATE_EXPIRED = "work_machine_access_update_expired"
+ACCESS_UPDATE_FAILED = "work_machine_access_update_failed"
+_ACCESS_UPDATE_CODES = {"oauth_device_access_denied": ACCESS_UPDATE_DECLINED,
+                        "oauth_device_expired": ACCESS_UPDATE_EXPIRED}
+
+
+def _caller_services(config: Any) -> Any:
+    from connection_hub.caller.paths import StatePaths
+    from connection_hub.caller.services import build_caller_services
+
+    paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
+             else StatePaths.default())
+    return build_caller_services(paths=paths)
+
+
+async def approve_access_update(config_path: str | Path, *, profile: str, presenter: Any,
+                                wait_seconds: float = 900.0) -> dict[str, Any]:
+    """A new Card for this machine Card's person, approved on their device, under a new profile name; the old Card is
+    not touched. Refuses with work_machine_access_update_declined, _expired or _failed."""
+
+    import asyncio
+
+    from .host_config import HostRelayConfig
+
+    config = HostRelayConfig.load(Path(config_path).expanduser().resolve())
+    services = _caller_services(config)
+    oauth = services.oauth_profile_sessions
+    if oauth is None or not profile:
+        raise DomainError(ACCESS_UPDATE_FAILED, "This machine's access can't be updated here.", status=500)
+    # a name Connection Hub accepts (letters, digits, '.', '_', '-'; at most 64): the base name, then .u<UTC time>
+    new_profile = f"{profile.split('.u', 1)[0]}.u{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    _log("access_update", "", step="approval_started")
+    try:
+        result = await oauth.authorize(
+            name=new_profile, endpoint=config.endpoint, scope=MACHINE_SCOPE,
+            client_name=machine_client_name(config), client_metadata=machine_client_metadata(config),
+            timeout_seconds=max(30.0, min(float(wait_seconds), 1800.0)), device=True, device_presenter=presenter)
+    except asyncio.TimeoutError as exc:
+        _log("access_update", ACCESS_UPDATE_EXPIRED, step="approval")
+        raise DomainError(ACCESS_UPDATE_EXPIRED, "The approval wasn't given in time.", status=408) from exc
+    except Exception as exc:  # noqa: BLE001 - every outcome is named by its code, never a credential
+        cause = str(getattr(exc, "code", "") or type(exc).__name__)
+        code = _ACCESS_UPDATE_CODES.get(cause, ACCESS_UPDATE_FAILED)
+        _log("access_update", code, step="approval", cause=cause)
+        await _disconnect_quietly(services, new_profile)
+        raise DomainError(code, "This machine's access wasn't updated.", status=409) from exc
+    _log("access_update", "", step="approved")
+    return {"profile": new_profile, "access_id": str(result.profile.access_id or "")}
+
+
+async def finish_access_update(config_path: str | Path, *, old_profile: str, new_profile: str,
+                               slot_host: str = "") -> None:
+    """After the new Card has read: the machine's record names it, and the old Card is withdrawn."""
+
+    from .host_config import HostRelayConfig
+
+    path = Path(config_path).expanduser().resolve()
+    if slot_host:
+        remove_user(path, host_id=slot_host)
+        add_user(path, profile=new_profile, host_id=slot_host)
+    else:
+        write_record(path, profile=new_profile)
+    config = HostRelayConfig.load(path)
+    await _disconnect_quietly(_caller_services(config), old_profile)
+    _log("access_update", "", step="swapped")
+
+
+async def discard_access_update(config_path: str | Path, *, new_profile: str) -> None:
+    """A new Card that couldn't be proven is withdrawn; the old one stays."""
+
+    from .host_config import HostRelayConfig
+
+    config = HostRelayConfig.load(Path(config_path).expanduser().resolve())
+    await _disconnect_quietly(_caller_services(config), new_profile)
+
+
+async def _disconnect_quietly(services: Any, profile: str) -> None:
+    try:
+        if services.profiles.get(profile) is not None:
+            await services.profile_service.disconnect(profile)
+    except Exception as exc:  # noqa: BLE001 - logged by code; never the credential
+        _log("failed", str(getattr(exc, "code", "") or type(exc).__name__), step="access_update_disconnect")
+
+
 async def withdraw_machine_profile(config_path: str | Path, *, slot_host: str) -> None:
     """Withdraw another person's Card on this machine (W1177): the board refused it (already on this machine), so it
     is disconnected and taken out of the other people's file. The first person's Card is never touched."""
@@ -480,6 +570,9 @@ def confirm_link(answer: Mapping[str, Any], endpoint: str) -> str:
 
 # --- presence: the relay reads its attachments at least once a minute -----------------------------------------------
 
+ACCESS_MISSING_MAX = 16     # W1177 decision B: the bounds the board reads (claude-app-eg's shapes)
+KEPT_REQUESTS_MAX = 50
+_ACCESS_OPERATION = re.compile(r"[a-z][a-z0-9_.]{0,95}")
 PRESENCE_SECONDS = 50.0   # the board shows a machine On while it has read its attachments within 180 s
 
 
@@ -506,6 +599,11 @@ class Presence:
         self.slots: dict[str, str] = {}   # each other person's Card: its own machine row on the board
         self.first = ""   # the machine owner's Card (the first person's); every other Card is a second person's
         self._slot_unknown: set[str] = set()   # second persons' Cards with no row, logged once each
+        # W1177 decision B: per Card, the machine operations it was refused, the outcomes it keeps unreported (a
+        # callable the relay gives), and the access update while it waits or just ended refused (said once).
+        self.access_missing: dict[str, set[str]] = {}
+        self.access_update: dict[str, dict[str, Any]] = {}
+        self.kept: Callable[[str], list[str]] | None = None
 
     def tick(self, host: Any, config_path: str | Path, call: Callable[..., Awaitable[Any]]) -> Any:
         """Start one read when it is due and none is running; returns the started task, or None."""
@@ -547,8 +645,8 @@ class Presence:
     async def _read(self, host: Any, profile: str, call: Callable[..., Awaitable[Any]], *, slot: str = "",
                     config_path: str | Path | None = None) -> list[str]:
         try:
-            answer = _answer(await call(host, SimpleNamespace(profile=profile), ATTACHMENTS_ACTION, MACHINE_OBJECT, {}),
-                             ATTACHMENTS_ACTION)
+            answer = _answer(await call(host, SimpleNamespace(profile=profile), ATTACHMENTS_ACTION, MACHINE_OBJECT,
+                                        self._access_payload(profile)), ATTACHMENTS_ACTION)
         except Exception as exc:  # noqa: BLE001 - every outcome is logged; the next tick tries again
             code = str(getattr(exc, "code", "") or type(exc).__name__)
             if code == "work_machine_removed" and slot and config_path is not None:
@@ -577,6 +675,37 @@ class Presence:
             except Exception as exc:  # noqa: BLE001 - presence never stops for the runner
                 _log("failed", str(getattr(exc, "code", "") or type(exc).__name__), step="agent_requests")
         return projects
+
+    # --- W1177 decision B: "Update this machine's access" -------------------------------------------------------------
+    def mark_missing(self, profile: str, operation: str) -> None:
+        """A machine call of this Card was refused delegated_capability_not_granted: said in its next presence read."""
+
+        if _ACCESS_OPERATION.fullmatch(operation or ""):
+            missing = self.access_missing.setdefault(profile, set())
+            if operation not in missing and len(missing) < ACCESS_MISSING_MAX:
+                missing.add(operation)
+                _log("access_missing", "delegated_capability_not_granted", step="presence", operation=operation)
+                self.read_soon()
+
+    def read_soon(self) -> None:
+        """The next tick reads at once (a new link and code, or a changed access, reaches the board sooner)."""
+
+        self._last = float("-inf")
+
+    def _access_payload(self, profile: str) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        missing = sorted(self.access_missing.get(profile) or ())
+        if missing:
+            payload["access_missing"] = missing
+            kept = self.kept(profile) if callable(self.kept) else []
+            if kept:
+                payload["kept_requests"] = list(kept)[:KEPT_REQUESTS_MAX]
+        update = self.access_update.get(profile)
+        if update:
+            payload["access_update"] = dict(update)
+            if update.get("state") == "refused":
+                self.access_update.pop(profile, None)      # a refusal is said once
+        return payload
 
     def residents(self) -> tuple[Any, ...]:
         """W1177 machine-flow merge: a PM Center resident for each project a Card's machine is switched on for, with

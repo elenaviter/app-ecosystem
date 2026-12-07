@@ -226,7 +226,8 @@ def _world(tmp_path):
 
 
 def test_without_a_data_bus_socket_the_panel_is_told_once_and_nothing_streams_by_https(tmp_path):
-    # The coordinator's decision on #1283: no screen-copy fallback, no web call per chunk; the panel says so, it retries.
+    # The coordinator's decision on #1283: no screen-copy fallback, no web call per chunk; the panel says so and
+    # the stream retries.
     from project_board.contract.errors import DomainError
     from test_w1183_machine_terminal import push, run, settle
 
