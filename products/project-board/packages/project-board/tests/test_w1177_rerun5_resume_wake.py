@@ -1,4 +1,4 @@
-"""W1177: rerun 5 on pb 2026.12.07.1728 (7 Dec 2026).
+"""W1177: rerun 5 on pb 2026.12.07.1953 (7 Dec 2026).
 
 (1) A Claude Code session resumed from the board had no mail watch (its Monitor ended with the old process) and nothing
 restarted it, so it didn't wake for board mail. Board Resume now gives Claude Code one short line to restart the watch;

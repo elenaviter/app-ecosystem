@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "project-board"
-version = "2026.12.07.1728"
+version = "2026.12.07.1953"
 description = "The Project Board client: the pb command a machine runs to join a board, receive addressed work, and report on it, with the shared contract both sides speak."
 readme = "README.md"
 license = { text = "MIT" }
@@ -17,8 +17,8 @@ classifiers = [
 ]
 dependencies = [
     "aiohttp>=3.9,<4",
-    "app-foundation[data-bus]>=2026.12.07.1728,<2027",
-    "connection-hub[client]>=2026.12.07.1728,<2027",
+    "app-foundation[data-bus]>=2026.12.07.1953,<2027",
+    "connection-hub[client]>=2026.12.07.1953,<2027",
     # The transcription programs (speech, whisper-server, ffmpeg) the relay runs
     # for the Transcriber role; wheels exist for these platforms only, so pb
     # installs elsewhere too and transcription refuses there by name.
@@ -30,7 +30,7 @@ dependencies = [
     "mcp==2.0.0",
     "packaging>=23,<27",
     "PyYAML>=6,<7",
-    "service-foundation>=2026.12.07.1728,<2027",
+    "service-foundation>=2026.12.07.1953,<2027",
 ]
 
 [project.optional-dependencies]
