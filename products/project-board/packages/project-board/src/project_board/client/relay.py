@@ -5819,6 +5819,9 @@ class ProblemBoardHostRelayAdapter:
         )
         if heartbeat_sent and self._program_gone():
             heartbeat_sent = False             # W1177: the agent quit; the board shows it stopped and offers Resume
+            # The skipped heartbeat's interval still passes, as a sent one's does. Without this the wait stayed 0 and
+            # the channel cycled every second for an agent that quit (dev-main, 7 Dec 2026: about one core).
+            self._record_project_heartbeat(project_ref)
         heartbeat_payload: dict[str, Any] = {}
         team_request = None
         reply_request = None
@@ -6599,6 +6602,7 @@ class ProblemBoardHostRelayAdapter:
         # W1177: no presence for an agent that quit, except the bootstrap that tells this relay its projects.
         if sent and self._attendance_cache.get("initialized") and self._program_gone():
             sent = False
+            self._record_project_heartbeat("")   # W1177: its interval passes as a sent one's, never a 1 s loop
         heartbeat_payload: dict[str, Any] = {}
         if sent:
             heartbeat_payload = {"availability": "available"}
