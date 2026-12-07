@@ -48,7 +48,8 @@ Install from a clean export of one commit, as the watch is installed.
     as a database client);
   - watch and tidy source folders beyond the two newest, never the one a launchd agent runs from;
   - agent scratchpad folders (`/private/tmp/claude-<uid>/<workspace>/<session>/`) with nothing written for 3 days, no
-    file open in them, and no session transcript written for 3 days.
+    file open in them, and no session transcript written for 3 days. When the open files cannot be listed (`lsof`
+    failed, timed out or listed nothing), no scratchpad is removed that run (`tidy_open_files_unknown`).
 - **Reported only, for a person:** Docker volumes; stopped containers, with their compose project label; agent
   workspaces (`git gc` at most); board backups (each project prunes its own after an ALL CLEAR); the host vault's
   audit log (its owners rotate it); a person's IDE folders; agent session transcripts, which are never deleted.
@@ -56,7 +57,7 @@ Install from a clean export of one commit, as the watch is installed.
   projects' containers and volumes, anything outside the user's own folders.
 - **Never during a window:** it does not act while the watch's `WINDOW` lock exists or a `kdcube`, compose or build
   process runs (`skipped`, with the reason). While it acts it writes that lock itself
-  (`tidy W1149 <start> <end>`) and removes it after, only if it is still its own line.
+  (`<project> tidy-W1149 <start> <end>`, the watch's format) and removes it after, only if it is still its own line.
 - Every removal is logged on stderr (`devmain_tidy.<rule> outcome=removed`, with the path and size), every refusal
   with its code; each run adds one line to `tidy.jsonl`.
 

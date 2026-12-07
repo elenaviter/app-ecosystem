@@ -36,6 +36,8 @@ BUILD_CACHE_KEEP = "2GB"
 KEEP_SOURCES = 2
 SOURCE_ROOTS = (".kdcube/devmain-watch-src", ".kdcube/devmain-tidy-src")
 LAUNCH_AGENTS = ("tech.kdcube.devmain-watch", "tech.kdcube.devmain-tidy")
+# The WINDOW line is "<project> <item> <start> <end>" (W115); the tidy is the Quickstart works project's (the agreed split).
+WINDOW_PROJECT = "work:project:quickstart-works-mttfmgqu"
 # The same processes the watch treats as a window (devmain_watch.checks.WINDOW_PROCESS), kept here so the tidy runs from
 # its own export without the watch's package on its path.
 WINDOW_PROCESS = re.compile(r"kdcube (refresh|start|stop|reload|bundle)\b|docker[- ]compose|docker build|buildx")
@@ -83,7 +85,7 @@ def window_open(machine: Machine) -> str:
 def _take_window(machine: Machine, item: str, minutes: int = 30) -> Optional[str]:
     """Write the watch's WINDOW lock for the tidy, only when none exists; the line, or None when another took it."""
     start = machine.now()
-    line = (f"tidy {item} {start.strftime('%Y-%m-%dT%H:%M:%SZ')} "
+    line = (f"{WINDOW_PROJECT} tidy-{item} {start.strftime('%Y-%m-%dT%H:%M:%SZ')} "
             f"{(start + dt.timedelta(minutes=minutes)).strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
     machine.window.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -156,10 +158,19 @@ def old_sources(machine: Machine) -> list[Path]:
     return found
 
 
-def _open_paths(machine: Machine) -> list[Path]:
-    """Every path a process has open or works in (lsof), so a scratchpad in use is never idle."""
-    done = machine.run(["lsof", "-Fn"], capture_output=True, text=True, timeout=120)
-    return [Path(line[1:]) for line in done.stdout.splitlines() if line.startswith("n/")]
+def _open_paths(machine: Machine) -> Optional[list[Path]]:
+    """Every path a process has open or works in (lsof), or None when that is not known: a failed, timed-out or empty
+    lsof (the scratchpad rule then removes nothing)."""
+    try:
+        done = machine.run(["lsof", "-Fn"], capture_output=True, text=True, timeout=120)
+    except (subprocess.TimeoutExpired, OSError) as error:
+        log("idle_scratchpads", "skipped", code="tidy_open_files_unknown", error=type(error).__name__)
+        return None
+    paths = [Path(line[1:]) for line in done.stdout.splitlines() if line.startswith("n/")]
+    if done.returncode != 0 or not paths:
+        log("idle_scratchpads", "skipped", code="tidy_open_files_unknown", exit=done.returncode)
+        return None
+    return paths
 
 
 def _session_active(machine: Machine, workspace: str, session: str, cutoff: float) -> bool:
@@ -190,7 +201,10 @@ def idle_scratchpads(machine: Machine) -> list[Path]:
     if not machine.scratch.is_dir():
         return []
     cutoff = machine.now().timestamp() - SCRATCH_IDLE_DAYS * 86400
-    open_paths = [str(p) for p in _open_paths(machine)]
+    found = _open_paths(machine)
+    if found is None:
+        return []   # fail closed: with open files unknown, nothing is idle
+    open_paths = [str(p) for p in found]
     idle: list[Path] = []
     for workspace in sorted(p for p in machine.scratch.iterdir() if p.is_dir() and not p.is_symlink()):
         for session in sorted(p for p in workspace.iterdir() if p.is_dir() and not p.is_symlink()):

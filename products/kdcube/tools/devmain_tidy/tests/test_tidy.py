@@ -24,8 +24,8 @@ class FakeRun:
     """Stands in for subprocess.run: docker prunes report what they reclaimed, ps lists processes, lsof working
     folders, du a fixed size."""
 
-    def __init__(self, ps="", cwds=(), dangling=2):
-        self.ps, self.cwds, self.dangling, self.calls = ps, list(cwds), dangling, []
+    def __init__(self, ps="", cwds=("/usr/lib/dyld",), dangling=2, lsof_rc=0):
+        self.ps, self.cwds, self.dangling, self.lsof_rc, self.calls = ps, list(cwds), dangling, lsof_rc, []
 
     def __call__(self, argv, **kw):
         self.calls.append(list(argv))
@@ -42,7 +42,10 @@ class FakeRun:
             out = "".join(f"p1\nf4\nn{path}\n" for path in self.cwds)
         elif argv[0] == "du":
             out = f"2048\t{argv[-1]}\n"
-        return subprocess.CompletedProcess(argv, 0, out, "")
+        if argv[0] == "lsof" and self.lsof_rc == "timeout":
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+        rc = self.lsof_rc if argv[0] == "lsof" else 0
+        return subprocess.CompletedProcess(argv, rc, out, "")
 
 
 class Tidy(unittest.TestCase):
@@ -96,7 +99,7 @@ class Tidy(unittest.TestCase):
         agents.mkdir(parents=True)
         (agents / "tech.kdcube.devmain-watch.plist").write_bytes(plistlib.dumps(
             {"WorkingDirectory": str(watch[3] / "products/kdcube/tools/devmain_watch")}))   # the oldest still runs
-        run = FakeRun(cwds=[busy / "tasks"])
+        run = FakeRun(cwds=["/usr/lib/dyld", busy / "tasks"])
         entry = tidy.tidy(self.records, live=True, machine=self.machine(run))
 
         self.assertEqual(sorted(self.removed), sorted([idle, watch[2]]))
@@ -164,7 +167,18 @@ class Tidy(unittest.TestCase):
 
         tidy.tidy(self.records, live=True, machine=self.machine(Watching()))
         self.assertEqual(len(seen), 1)
-        self.assertTrue(seen[0].startswith("tidy W1149 2026-12-07T08:30:00Z 2026-12-07T09:00:00Z"))
+        self.assertTrue(seen[0].startswith(
+            "work:project:quickstart-works-mttfmgqu tidy-W1149 2026-12-07T08:30:00Z 2026-12-07T09:00:00Z"))
+
+    def test_with_open_files_unknown_no_scratchpad_is_removed(self):
+        # review: a failed, timed-out or empty lsof fails closed for the scratchpad rule, the others still run
+        idle = self.session("ws-a", "sess-old", OLD)
+        for run in (FakeRun(lsof_rc=1), FakeRun(lsof_rc="timeout"), FakeRun(cwds=())):
+            entry = tidy.tidy(self.records, live=True, machine=self.machine(run))
+            rules = {rule["rule"]: rule for rule in entry["rules"]}
+            self.assertEqual(rules["idle_scratchpads"]["folders"], 0)
+            self.assertIn(["docker", "image", "prune", "-f"], run.calls)
+        self.assertTrue(idle.exists() and self.removed == [])
 
 
 if __name__ == "__main__":
