@@ -161,6 +161,12 @@ class TerminalTmux(Tmux):
         return self._run(["tmux", "resize-window", "-t", session_id, "-x", str(int(cols)),
                           "-y", str(int(rows))]).returncode == 0
 
+    def unsize(self, session_id: str) -> bool:
+        """Give the window its own size back: resize-window set its window-size option to manual, so a person who
+        attaches by hand later would keep the page's size. Unsetting it returns to the session's or tmux's default."""
+
+        return self._run(["tmux", "set-option", "-w", "-u", "-t", session_id, "window-size"]).returncode == 0
+
     def capture(self, session_id: str, *, colours: bool) -> str | None:
         argv = ["tmux", "capture-pane", "-p", *(["-e"] if colours else []), "-t", session_id]
         result = self._run(argv)
@@ -306,6 +312,7 @@ class Terminal:
     last_frame: str = ""
     last_sent: float = 0.0
     state: str = ""                 # what was last sent: frame, paused, refused
+    resized: bool = False           # the page sized the window: its own size goes back when the terminal ends
     queue: "asyncio.Queue[TerminalInput]" = field(default_factory=asyncio.Queue)
     task: Any = None
 
@@ -477,6 +484,7 @@ class TerminalHost:
                 _log("failed", "work_agent_terminal_resize_failed", terminal=_short(terminal.terminal_id))
             else:
                 _log("resized", "", terminal=_short(terminal.terminal_id), cols=item.cols, rows=item.rows)
+                terminal.resized = True
                 terminal.last_frame = ""   # the next screen goes out at once, at the new size
             return True
         sent = True
@@ -688,6 +696,13 @@ class TerminalHost:
         if self.terminals.pop(terminal.terminal_id, None) is None:
             return
         removed = await asyncio.to_thread(_remove_all, terminal.saved)
+        if terminal.resized:
+            try:
+                restored = await asyncio.to_thread(self.tmux.unsize, terminal.session_id)
+            except Exception:  # noqa: BLE001 - a session already gone, or tmux timing out, must not keep it open
+                restored = False
+            if not restored:
+                _log("failed", "work_agent_terminal_unsize_failed", terminal=_short(terminal.terminal_id))
         if publish and code:
             await self._send(terminal.worker_name, terminal.project_ref,
                              {"terminal_id": terminal.terminal_id, "state": "ended", "code": code})

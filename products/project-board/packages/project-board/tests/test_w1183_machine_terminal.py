@@ -36,6 +36,7 @@ class FakeTmux(mt.TerminalTmux):
         self.pastes: list[tuple[str, str]] = []
         self.cursor: tuple[int, int] | None = None
         self.sizes: list[tuple[int, int]] = []
+        self.unsized: list[str] = []
 
     def has_session(self, target):
         return self.alive
@@ -53,6 +54,10 @@ class FakeTmux(mt.TerminalTmux):
 
     def resize(self, session_id, cols, rows):
         self.sizes.append((cols, rows))
+        return True
+
+    def unsize(self, session_id):
+        self.unsized.append(session_id)
         return True
 
     def capture(self, session_id, *, colours):
@@ -636,3 +641,42 @@ def test_the_pane_query_reads_the_cursor_and_the_resize_argv_is_fixed():
     assert tmux.pane("$3") == ("claude", 80, 24, 7, 2)
     assert tmux.resize("$3", 120, 40) is True
     assert calls[-1] == ["tmux", "resize-window", "-t", "$3", "-x", "120", "-y", "40"]
+    assert tmux.unsize("$3") is True
+    assert calls[-1] == ["tmux", "set-option", "-w", "-u", "-t", "$3", "window-size"]
+
+
+@pytest.mark.parametrize("ending", ["close", "relay_stop", "session_gone"])
+def test_the_window_gets_its_own_size_back_when_a_resized_terminal_ends(tmp_path, ending):
+    # claude-e-main's review: resize-window leaves window-size manual, so a later `tmux attach` would keep the page's size
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        world.send(push("resize", 2, cols=120, rows=40))
+        await settle()
+        assert world.tmux.unsized == []
+        if ending == "close":
+            world.send(push("close", 3, reason="closed"))
+            await settle()
+        elif ending == "session_gone":
+            world.tmux.alive = False
+            await settle(0.05)
+        await world.host.aclose()
+        assert world.tmux.unsized == ["$3"]
+
+    run(go())
+
+
+def test_a_terminal_never_resized_leaves_the_window_option_alone(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle(0.03)
+        world.send(push("close", 2, reason="closed"))
+        await settle()
+        await world.host.aclose()
+        assert world.tmux.unsized == []
+
+    run(go())
