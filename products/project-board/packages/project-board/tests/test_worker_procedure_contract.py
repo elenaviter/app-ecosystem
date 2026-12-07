@@ -2922,3 +2922,14 @@ def test_the_team_keeps_the_work_moving_and_asks_a_person_only_when_needed() -> 
     # Every agent reads the grants and the focus before asking a person.
     skill = _words(_read("SKILL.md"))
     assert "Before you ask a person for something, read the project's **Allowed without asking** list and **Current focus**" in skill
+
+
+def test_scripts_land_with_their_utility_record_and_tasks_start_in_pm_center() -> None:
+    root = Path(__file__).resolve().parents[1] / "src/project_board/procedures/problem-board-worker"
+    gate = (root / "references/collaboration/rule-5-the-merge-gate.md").read_text(encoding="utf-8")
+    assert "10. **A runnable script lands with its utility record.**" in gate
+    assert "The\n   reviewer returns a change without it." in gate
+    skill = (root / "SKILL.md").read_text(encoding="utf-8")
+    assert "first what PM Center holds on its product-tree node, its utilities included" in skill
+    routing = (root / "references/coordinator/keep-the-work-moving.md").read_text(encoding="utf-8")
+    assert "a routing\n  request names the task's product-tree node" in routing
