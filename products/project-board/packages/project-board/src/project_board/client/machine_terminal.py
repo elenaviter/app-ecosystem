@@ -75,6 +75,8 @@ FILES_IN_TRANSIT = 3
 # or reconnected) catches up without waiting for the screen to change.
 REFRESH_SECONDS = 5.0
 CAPTURE_SECONDS = 0.3
+STREAM_TICK = 0.025          # W1183: the stream's coalescing window
+STREAM_FRONT_SECONDS = 0.25  # W1183: how often the stream checks the pane's foreground group (keys check per key)
 PART_SECONDS = 60.0
 GAP_SECONDS = 1.0
 EARLY_MAX = 64
@@ -265,6 +267,13 @@ class TerminalTmux(Tmux):
             todo.extend(children.get(pid, []))
         return 0, front
 
+    def pipe(self, session_id: str, command: str) -> bool:
+        """W1183 stream: copy the active pane's output to ``command`` (``pipe-pane -O``); "" closes the pane's pipe."""
+
+        argv = ["tmux", "pipe-pane", "-t", session_id] if not command else \
+            ["tmux", "pipe-pane", "-O", "-t", session_id, command]
+        return self._run(argv).returncode == 0
+
     def resize(self, session_id: str, cols: int, rows: int) -> bool:
         """Fit the agent's window to the page's (the bounds are checked before); tmux keeps that size while no client
         is attached that would size it."""
@@ -321,6 +330,7 @@ class TerminalInput:
     cols: int = 0
     rows: int = 0
     request_id: str = ""     # W1177 sign-in: an open for the person's own sign-in Run, through the machine's Card
+    mode: str = ""           # W1183: "stream" when the page renders the program's output stream
 
 
 def pushed_project(event: Mapping[str, Any]) -> str:
@@ -373,7 +383,8 @@ def input_from(event: Mapping[str, Any]) -> TerminalInput:
         request_id = str(body.get("request_id") or "")
         if request_id and not _REQUEST_ID.match(request_id):
             raise _refuse(bad, "The terminal input is malformed.")
-        return TerminalInput(**common, worker_name=worker_name, request_id=request_id)
+        mode = "stream" if str(body.get("mode") or "") == "stream" else ""
+        return TerminalInput(**common, worker_name=worker_name, request_id=request_id, mode=mode)
     if op == "close":
         reason = str(body.get("reason") or "closed")
         return TerminalInput(**common, reason=reason if reason in CLOSE_REASONS else "closed")
@@ -438,6 +449,9 @@ class Terminal:
     state: str = ""                 # what was last sent: frame, paused, refused
     resized: bool = False           # the page sized the window: its own size goes back when the terminal ends
     request_id: str = ""            # W1177 sign-in: the Run whose login this terminal shows, until it is done
+    chunks: Any = None              # W1183 stream: the ChunkQueue, when the page asked for the stream
+    output: Any = None              # W1183 stream: the OutputStream reading the pane
+    front_checked: float = 0.0      # W1183 stream: when the foreground group was last checked
     held_at: float = 0.0            # when that login was last seen still open
     queue: "asyncio.Queue[TerminalInput]" = field(default_factory=asyncio.Queue)
     task: Any = None
@@ -450,9 +464,12 @@ class TerminalHost:
 
     def __init__(self, host: Any, publish_for: Callable[[str], Publish | None], *, tmux: TerminalTmux | None = None,
                  clock: Callable[[], float] | None = None, runner: Callable[[Any], AgentRunner] = AgentRunner,
-                 capture_seconds: float = CAPTURE_SECONDS) -> None:
+                 capture_seconds: float = CAPTURE_SECONDS,
+                 stream_for: Callable[[str], Publish | None] | None = None) -> None:
         self.host = host
         self.publish_for = publish_for
+        # W1183 stream: the agent Card's Data Bus send for its output, else the screen's own route (publish_for)
+        self.stream_for = stream_for or (lambda name: None)
         self.tmux = tmux or TerminalTmux()
         self.clock = clock or time.monotonic
         self.runner = runner(host)
@@ -577,8 +594,11 @@ class TerminalHost:
         self.terminals[item.terminal_id] = terminal
         for _, early in sorted(self._early.pop(item.terminal_id, []), key=lambda pair: pair[1].seq):
             await terminal.queue.put(early)
+        if item.mode == "stream":
+            self._start_stream(terminal)
         terminal.task = asyncio.get_running_loop().create_task(self._serve(terminal))
-        _log("opened", "", terminal=_short(item.terminal_id), agent=worker_name, session=terminal.session_id)
+        _log("opened", "", terminal=_short(item.terminal_id), agent=worker_name, session=terminal.session_id,
+             mode=item.mode or "screen")
 
     def _resolve(self, item: TerminalInput, project_ref: str) -> Terminal:
         """The agent's board-started session from this relay's own record, checked to still be it."""
@@ -616,8 +636,9 @@ class TerminalHost:
     async def _serve(self, terminal: Terminal) -> None:
         try:
             while terminal.terminal_id in self.terminals:
+                tick = STREAM_TICK if terminal.chunks is not None else self.capture_seconds
                 try:
-                    item = await asyncio.wait_for(terminal.queue.get(), timeout=self.capture_seconds)
+                    item = await asyncio.wait_for(terminal.queue.get(), timeout=tick)
                 except asyncio.TimeoutError:
                     item = None
                 if item is not None:
@@ -630,7 +651,8 @@ class TerminalHost:
                     if not await self._apply(terminal, ready):
                         return
                 self._expire_parts(terminal)
-                if not await self._screen(terminal):
+                step = self._stream_step if terminal.chunks is not None else self._screen
+                if not await step(terminal):
                     return
         except asyncio.CancelledError:
             raise
@@ -691,6 +713,8 @@ class TerminalHost:
                 _log("resized", "", terminal=_short(terminal.terminal_id), cols=item.cols, rows=item.rows)
                 terminal.resized = True
                 terminal.last_frame = ""   # the next screen goes out at once, at the new size
+                if terminal.chunks is not None:
+                    terminal.chunks.resync()   # W1183: a resize is also how the page asks for a full screen
             return True
         sent = True
         if item.text:
@@ -878,6 +902,87 @@ class TerminalHost:
             terminal.state, terminal.last_frame, terminal.last_sent = "frame", shown, self.clock()
         return terminal.terminal_id in self.terminals
 
+    # --- W1183: the program's output as a stream ----------------------------------------------------------------------
+    def _start_stream(self, terminal: Terminal) -> None:
+        from .terminal_stream import ChunkQueue, OutputStream, stream_folder
+
+        async def send(payload: dict[str, Any]) -> bool:
+            return await self._send_stream(terminal, payload)
+
+        async def full_screen() -> dict[str, Any] | None:
+            return await asyncio.to_thread(self._full_screen, terminal)
+
+        terminal.chunks = ChunkQueue(send=send, full_screen=full_screen, clock=self.clock)
+        try:
+            folder = stream_folder(getattr(self.host, "field_root", "") or Path.home() / ".kdcube")
+        except OSError:
+            folder = None
+        output = OutputStream(self.tmux, terminal.session_id, folder, terminal.terminal_id,
+                              terminal.chunks.add) if folder is not None else None
+        if output is not None and output.start():
+            terminal.output = output
+        else:
+            _log("failed", "work_agent_terminal_stream_unavailable", terminal=_short(terminal.terminal_id))
+            terminal.chunks = None        # the page still gets screen copies
+
+    def _full_screen(self, terminal: Terminal) -> dict[str, Any] | None:
+        """The whole screen, ready to write to a reset terminal: clear, the lines, then the cursor where tmux has it."""
+
+        pane = self.tmux.pane(terminal.session_id)
+        text = self.tmux.capture(terminal.session_id, colours=True)
+        if pane is None or text is None:
+            return None
+        cols, rows = pane[1], pane[2]
+        cursor = (pane[3], pane[4]) if len(pane) >= 5 else (0, 0)
+        body = "\x1b[H\x1b[2J" + "\r\n".join(text.split("\n")[:rows]) + f"\x1b[{cursor[1] + 1};{cursor[0] + 1}H"
+        return {"raw": body.encode("utf-8"), "cols": cols, "rows": rows, "cursor_x": cursor[0], "cursor_y": cursor[1]}
+
+    async def _stream_step(self, terminal: Terminal) -> bool:
+        """One tick of the stream: the pause rule at most every FRONT_SECONDS, then what waits goes out in order."""
+
+        chunks = terminal.chunks
+        now = self.clock()
+        if now - terminal.front_checked >= STREAM_FRONT_SECONDS:
+            terminal.front_checked = now
+            pane = await asyncio.to_thread(self.tmux.pane, terminal.session_id)
+            if pane is None:
+                await self._end(terminal, "gone", code="work_agent_terminal_agent_not_running")
+                return False
+            if not await asyncio.to_thread(self.tmux.in_front, terminal.session_id, terminal.program):
+                if not chunks.paused:
+                    chunks.pause()
+                    if not await self._send_stream(terminal, {"state": "paused",
+                                                              "code": "work_agent_terminal_paused"}):
+                        return terminal.terminal_id in self.terminals
+                return terminal.terminal_id in self.terminals
+            chunks.resume()
+        if not await chunks.flush():
+            return terminal.terminal_id in self.terminals
+        return terminal.terminal_id in self.terminals
+
+    async def _send_stream(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
+        """One stream message with the agent's own Card: over its Data Bus socket when the relay gives one, else the
+        screen's own route. False when the board ended the terminal."""
+
+        route = self.stream_for(terminal.worker_name)
+        if route is None:
+            return await self._send_terminal(terminal, payload)
+        try:
+            await route(terminal.project_ref, SCREEN_ACTION, {"terminal_id": terminal.terminal_id, **payload})
+        except DomainError as exc:
+            _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="stream")
+            if exc.code in {"work_agent_terminal_not_found", "work_agent_terminal_wrong_sender"}:
+                await self._end(terminal, "board", publish=False)
+                return False
+            terminal.chunks.resync() if terminal.chunks is not None else None
+            return True
+        except Exception as exc:  # noqa: BLE001 - a lost message: a full screen follows
+            _log("failed", type(exc).__name__, terminal=_short(terminal.terminal_id), step="stream")
+            if terminal.chunks is not None:
+                terminal.chunks.resync()
+            return True
+        return True
+
     async def _send_terminal(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
         answer = await self._send(terminal.worker_name, terminal.project_ref,
                                   {"terminal_id": terminal.terminal_id, **payload})
@@ -907,6 +1012,12 @@ class TerminalHost:
     async def _end(self, terminal: Terminal, reason: str, *, code: str = "", publish: bool = True) -> None:
         if self.terminals.pop(terminal.terminal_id, None) is None:
             return
+        if terminal.output is not None:
+            terminal.output.stop()
+            terminal.output = None
+        if terminal.chunks is not None:
+            _log("stream", "", terminal=_short(terminal.terminal_id), messages=terminal.chunks.sent_messages,
+                 dropped=terminal.chunks.dropped)
         removed = await asyncio.to_thread(_remove_all, terminal.saved)
         if terminal.resized:
             try:
@@ -926,6 +1037,12 @@ class TerminalHost:
     def sweep(self) -> int:
         """At relay start: remove the pasted files a crash left in the recorded agents' folders."""
 
+        from .terminal_stream import sweep as sweep_streams
+
+        try:
+            sweep_streams(getattr(self.host, "field_root", "") or Path.home() / ".kdcube")   # W1183: stale FIFOs
+        except OSError:
+            pass
         folders = {str(row.get("folder") or "") for row in self.runner.record.read().values()}
         removed = 0
         for folder in folders:

@@ -1,0 +1,226 @@
+"""W1183: the agent's terminal as a stream of the program's output, not screen copies (7 Dec 2026).
+
+The operator, about 10:50Z: "we need data, not picture". The design is on W1183 (claude-test, 11:13Z, with claude-e-main's
+GO and four conditions). The carrier, the operator at about 10:53Z: "for now yiu must use still databus".
+
+:class:`OutputStream` reads what the program writes to its tmux pane, as it happens: ``tmux pipe-pane -O`` copies the
+pane's output into a FIFO only this relay can open (mode 600, in a folder of mode 700). The relay holds that FIFO's own
+write end open too, so its reader never sees end-of-file between writes. Bytes are kept in memory only until the next
+send; nothing is written to disk or logged but sizes and timings.
+
+:class:`ChunkQueue` turns the bytes into ordered messages for the board:
+
+- ``screen``: a full screen (``capture-pane -e -p``) on open, resize, resync, and after a pause or a dropped burst;
+- ``output``: the bytes as they came, base64 (a UTF-8 character split across reads stays intact), at most
+  :data:`CHUNK_MAX` raw bytes each;
+
+each with a ``seq`` that counts every message of the terminal from 1. One sender sends them one after another and merges
+whatever waits into the next message, up to :data:`CHUNK_MAX`: the order never depends on the carrier's (the Data Bus
+subject is serial per agent, not first-in-first-out; claude-e-main's condition 1), and a fast burst costs few messages.
+More than :data:`RATE_MAX` bytes a second is dropped and a full screen follows (condition 2: the Data Bus keeps each
+message about 6 h, and Redis does not evict).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import os
+import shlex
+import stat
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+LOGGER = logging.getLogger("project_board.relay.terminal_stream")
+
+CHUNK_MAX = 4096           # raw bytes per output message (claude-e-main's bound)
+TICK_SECONDS = 0.025       # the coalescing window
+RATE_MAX = 64 * 1024       # bytes a second per terminal before output is dropped and a full screen follows
+READ_MAX = 65536
+
+
+def _log(outcome: str, code: str = "", **fields: Any) -> None:
+    extra = " ".join(f"{key}={value}" for key, value in fields.items())
+    LOGGER.info("Problem Board terminal stream outcome=%s code=%s %s", outcome, code or "-", extra)
+
+
+def stream_folder(root: str | Path) -> Path:
+    """The relay's own folder for terminal FIFOs, mode 700."""
+
+    folder = Path(root).expanduser() / "terminal-streams"
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    return folder
+
+
+def sweep(root: str | Path) -> int:
+    """Remove FIFOs a previous relay left (a crash, a kill): returns how many."""
+
+    folder = Path(root).expanduser() / "terminal-streams"
+    gone = 0
+    if folder.is_dir():
+        for path in folder.iterdir():
+            try:
+                if stat.S_ISFIFO(path.lstat().st_mode):
+                    path.unlink()
+                    gone += 1
+            except OSError:
+                continue
+    return gone
+
+
+class OutputStream:
+    """The pane's output through a private FIFO, for one terminal. ``on_bytes`` gets each read."""
+
+    def __init__(self, tmux: Any, session_id: str, folder: Path, terminal_id: str,
+                 on_bytes: Callable[[bytes], None]) -> None:
+        self.tmux, self.session_id, self.on_bytes = tmux, session_id, on_bytes
+        self.path = folder / f"{terminal_id}.fifo"
+        self._read_fd = self._write_fd = -1
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def start(self) -> bool:
+        try:
+            if self.path.exists() or self.path.is_symlink():
+                self.path.unlink()
+            os.mkfifo(self.path, 0o600)
+            self._read_fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+            # our own write end keeps the FIFO from reading end-of-file between the pane's writes
+            self._write_fd = os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as exc:
+            _log("failed", type(exc).__name__, step="fifo")
+            self.stop()
+            return False
+        self._loop = asyncio.get_running_loop()
+        self._loop.add_reader(self._read_fd, self._readable)
+        command = f"exec cat >> {shlex.quote(str(self.path))}"
+        if not self.tmux.pipe(self.session_id, command):
+            _log("failed", "work_agent_terminal_stream_pipe_failed")
+            self.stop()
+            return False
+        return True
+
+    def _readable(self) -> None:
+        try:
+            data = os.read(self._read_fd, READ_MAX)
+        except BlockingIOError:
+            return
+        except OSError:
+            self._unwatch()
+            return
+        if data:
+            self.on_bytes(data)
+
+    def _unwatch(self) -> None:
+        if self._loop is not None and self._read_fd >= 0:
+            try:
+                self._loop.remove_reader(self._read_fd)
+            except (ValueError, OSError):
+                pass
+
+    def stop(self) -> None:
+        try:
+            self.tmux.pipe(self.session_id, "")      # pipe-pane with no command closes the pane's pipe
+        except Exception:  # noqa: BLE001 - the session may be gone already
+            pass
+        self._unwatch()
+        for fd in (self._read_fd, self._write_fd):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        self._read_fd = self._write_fd = -1
+        try:
+            self.path.unlink()
+        except OSError:
+            pass
+
+
+@dataclass
+class ChunkQueue:
+    """Ordered screen and output messages for one terminal; see the module's docstring."""
+
+    send: Callable[[dict[str, Any]], Awaitable[bool]]
+    full_screen: Callable[[], Awaitable[dict[str, Any] | None]]
+    clock: Callable[[], float] = time.monotonic
+    wall: Callable[[], float] = time.time
+    seq: int = 0
+    pending: bytearray = field(default_factory=bytearray)
+    need_screen: bool = True
+    paused: bool = False
+    window_start: float = 0.0
+    window_bytes: int = 0
+    dropped: int = 0
+    sent_messages: int = 0
+    first_read_ms: float = 0.0
+
+    def add(self, data: bytes) -> None:
+        """Bytes read from the pane: kept for the next send, or dropped while paused or over the rate."""
+
+        if self.paused or self.need_screen:
+            return                       # the next full screen shows the result
+        now = self.clock()
+        if now - self.window_start >= 1.0:
+            self.window_start, self.window_bytes = now, 0
+        self.window_bytes += len(data)
+        if self.window_bytes > RATE_MAX:
+            self.dropped += len(data)
+            self.pending.clear()
+            self.need_screen = True       # condition 2: a fresh screen instead of the burst
+            return
+        if not self.pending:
+            self.first_read_ms = self.wall() * 1000
+        self.pending += data
+
+    def resync(self) -> None:
+        self.need_screen = True
+        self.pending.clear()
+
+    def pause(self) -> None:
+        self.paused = True
+        self.pending.clear()
+
+    def resume(self) -> None:
+        if self.paused:
+            self.paused = False
+            self.need_screen = True
+
+    async def flush(self) -> bool:
+        """Send what waits, in order: a full screen first when one is due, then the output. False when the board
+        refused the terminal (it is then ended)."""
+
+        if self.paused:
+            return True
+        if self.need_screen:
+            screen = await self.full_screen()
+            if screen is None:
+                return True               # tried again at the next tick
+            self.need_screen = False
+            self.pending.clear()
+            self.seq += 1
+            raw = screen.pop("raw", b"")
+            if not await self._send({**screen, "state": "screen", "seq": self.seq,
+                                     "data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw),
+                                     "at_ms": int(self.wall() * 1000)}):
+                return False
+        while self.pending:
+            raw = bytes(self.pending[:CHUNK_MAX])
+            del self.pending[:CHUNK_MAX]
+            self.seq += 1
+            if not await self._send({"state": "output", "seq": self.seq,
+                                     "data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw),
+                                     "at_ms": int(self.first_read_ms or self.wall() * 1000)}):
+                return False
+            self.first_read_ms = 0.0
+        return True
+
+    async def _send(self, payload: dict[str, Any]) -> bool:
+        self.sent_messages += 1
+        return await self.send(payload)
+
+
+__all__ = ["CHUNK_MAX", "ChunkQueue", "OutputStream", "RATE_MAX", "TICK_SECONDS", "stream_folder", "sweep"]

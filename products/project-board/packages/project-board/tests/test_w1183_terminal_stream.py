@@ -1,0 +1,169 @@
+"""W1183: the agent's terminal as a stream of the program's output (the operator, 7 Dec 2026: "we need data, not
+picture"). Unit tests with fakes; the real tmux check is in the PR's evidence (the test guard keeps tests off tmux)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import os
+import stat
+
+import pytest
+
+from project_board.client import terminal_stream as ts
+
+
+def _queue(screen=b"SCREEN", clock=None):
+    sent = []
+
+    async def send(payload):
+        sent.append(payload)
+        return True
+
+    async def full():
+        return {"raw": screen, "cols": 80, "rows": 24, "cursor_x": 2, "cursor_y": 3}
+
+    q = ts.ChunkQueue(send=send, full_screen=full, clock=clock or (lambda: 1000.0), wall=lambda: 1.5)
+    return q, sent
+
+
+def _data(payload):
+    return base64.b64decode(payload["data"])
+
+
+def test_a_full_screen_first_then_the_output_in_order_with_one_seq():
+    q, sent = _queue()
+
+    async def go():
+        await q.flush()
+        q.add(b"echo hi\r\n")
+        q.add(b"hi\r\n")
+        await q.flush()
+
+    asyncio.run(go())
+    assert [p["state"] for p in sent] == ["screen", "output"]
+    assert [p["seq"] for p in sent] == [1, 2]
+    assert _data(sent[0]) == b"SCREEN" and sent[0]["cols"] == 80 and sent[0]["cursor_y"] == 3
+    assert _data(sent[1]) == b"echo hi\r\nhi\r\n" and sent[1]["bytes"] == 13     # merged into one message
+
+
+def test_output_is_cut_at_the_chunk_bound_and_a_split_utf8_character_survives():
+    q, sent = _queue()
+    text = ("é" * ts.CHUNK_MAX).encode("utf-8")          # 2 bytes each: a cut falls inside characters
+
+    async def go():
+        await q.flush()
+        q.add(text)
+        await q.flush()
+
+    asyncio.run(go())
+    outputs = [p for p in sent if p["state"] == "output"]
+    assert all(p["bytes"] <= ts.CHUNK_MAX for p in outputs) and len(outputs) == 2
+    assert b"".join(_data(p) for p in outputs).decode("utf-8") == "é" * ts.CHUNK_MAX
+
+
+def test_over_the_rate_the_burst_is_dropped_and_a_full_screen_follows():
+    q, sent = _queue()
+
+    async def go():
+        await q.flush()
+        q.add(b"x" * (ts.RATE_MAX + 1))
+        await q.flush()
+
+    asyncio.run(go())
+    assert [p["state"] for p in sent] == ["screen", "screen"]     # no output of the burst, a fresh screen instead
+    assert q.dropped == ts.RATE_MAX + 1
+
+
+def test_paused_output_is_dropped_and_resume_sends_a_full_screen():
+    q, sent = _queue()
+
+    async def go():
+        await q.flush()
+        q.pause()
+        q.add(b"Password: ")
+        await q.flush()
+        q.resume()
+        await q.flush()
+
+    asyncio.run(go())
+    assert [p["state"] for p in sent] == ["screen", "screen"]
+    assert all(b"Password" not in _data(p) for p in sent)
+
+
+def test_a_resync_sends_a_full_screen():
+    q, sent = _queue()
+
+    async def go():
+        await q.flush()
+        q.resync()
+        await q.flush()
+
+    asyncio.run(go())
+    assert [p["state"] for p in sent] == ["screen", "screen"] and sent[-1]["seq"] == 2
+
+
+def test_the_fifo_reader_gets_what_the_pane_writes_and_cleans_up(tmp_path):
+    got = []
+
+    class Tmux:
+        def __init__(self):
+            self.piped = []
+
+        def pipe(self, session_id, command):
+            self.piped.append(command)
+            return True
+
+    tmux = Tmux()
+    folder = ts.stream_folder(tmp_path)
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+
+    async def go():
+        stream = ts.OutputStream(tmux, "$1", folder, "term_abcdefgh1234", got.append)
+        assert stream.start()
+        assert stat.S_ISFIFO(stream.path.stat().st_mode) and stat.S_IMODE(stream.path.stat().st_mode) == 0o600
+        assert "exec cat >> " in tmux.piped[0] and str(stream.path) in tmux.piped[0]
+        fd = os.open(stream.path, os.O_WRONLY | os.O_NONBLOCK)     # the pane's writer
+        os.write(fd, b"hello\r\n")
+        os.close(fd)
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if got:
+                break
+        stream.stop()
+        assert tmux.piped[-1] == "" and not stream.path.exists()
+
+    asyncio.run(go())
+    assert b"".join(got) == b"hello\r\n"
+
+
+def test_a_stale_fifo_is_swept(tmp_path):
+    folder = ts.stream_folder(tmp_path)
+    os.mkfifo(folder / "term_old.fifo", 0o600)
+    (folder / "keep.txt").write_text("x")
+    assert ts.sweep(tmp_path) == 1 and (folder / "keep.txt").exists()
+
+
+def test_an_open_asking_for_the_stream_sends_through_the_stream_route(tmp_path):
+    from test_w1183_machine_terminal import World, push, run, settle
+
+    world = World(tmp_path)
+    world.host.host.field_root = str(tmp_path)
+    world.tmux.pipe = lambda session_id, command: True
+    world.tmux.in_front = lambda session_id, program: True
+    streamed = []
+
+    async def route(project_ref, action, payload):
+        streamed.append(dict(payload))
+
+    world.host.stream_for = lambda name: route if name == "claude-w1183" else None
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        await settle(0.2)
+        await world.host.aclose()
+
+    run(go())
+    assert streamed and streamed[0]["state"] == "screen" and streamed[0]["seq"] == 1
+    assert base64.b64decode(streamed[0]["data"]).startswith(b"\x1b[H\x1b[2J")
+    assert not world.frames()        # no screen copies for a streamed terminal
