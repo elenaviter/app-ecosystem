@@ -245,6 +245,14 @@ def program_of(argv: Sequence[str]) -> tuple[int, str]:
     return (index, os.path.basename(argv[index])) if index < len(argv) else (index, "")
 
 
+
+def is_program(args: str, program: str) -> bool:
+    """Whether a process's command line runs ``program``: the program itself, or a script runtime running it
+    (node /…/claude)."""
+
+    names = [os.path.basename(w) for w in (args or "").split()[:2]]
+    return bool(program) and (names[:1] == [program] or (names[:1] in (["node"], ["bun"]) and names[1:2] == [program]))
+
 class Tmux:
     """The tmux calls the runner makes; each argv is fixed here, never taken from the board."""
 
@@ -331,10 +339,7 @@ class Tmux:
             if pid in seen:
                 continue
             seen.add(pid)
-            words = args.get(pid, "").split()
-            names = [os.path.basename(w) for w in words[:2]]
-            # the program itself, or a script runtime running it (node /…/claude)
-            if names[:1] == [program] or (names[:1] in (["node"], ["bun"]) and names[1:2] == [program]):
+            if is_program(args.get(pid, ""), program):
                 return True
             todo.extend(children.get(pid, []))
         return False
@@ -954,5 +959,5 @@ class Dispatcher:
             task.cancel()
 
 
-__all__ = ["Dispatcher", "ACTIONS", "AgentRequest", "AgentRunner", "Record", "REPORT_ACTION", "Tmux", "program_of",
-           "request_from"]
+__all__ = ["Dispatcher", "ACTIONS", "AgentRequest", "AgentRunner", "Record", "REPORT_ACTION", "Tmux", "is_program",
+           "program_of", "request_from"]
