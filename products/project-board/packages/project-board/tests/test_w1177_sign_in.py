@@ -325,7 +325,8 @@ def test_the_machines_connection_carries_a_sign_in_only_while_one_is_held_and_st
 
     owner = SimpleNamespace(connector=connector, _terminal_routes={}, _terminal_host=lambda host: terminals,
                             _machine_direct_call=direct, _machine_stream_retry={}, _sign_in_poke=None,
-                            _on_machine_wake=lambda event: False)
+                            _on_machine_wake=lambda event: False, MACHINE_STREAM_HEALTH_SECONDS=0.01,
+                            _machine_stream_lost=lambda client: False)
     host = SimpleNamespace(host_id="studio")
 
     async def go():

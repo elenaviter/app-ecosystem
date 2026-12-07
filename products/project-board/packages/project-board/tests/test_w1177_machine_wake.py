@@ -124,3 +124,60 @@ def test_each_machine_card_keeps_one_connection_reopened_after_a_growing_wait(tm
                 await task
 
     asyncio.run(go())
+
+
+def test_a_stream_lost_for_good_ends_with_its_code_and_is_reopened(tmp_path, monkeypatch):
+    """claude-app-eg's review of #1299: a client ended by a terminal refusal never reconnects. The stream looks at its
+    connection every MACHINE_STREAM_HEALTH_SECONDS, ends with machine_stream_lost, and the keeper reopens it."""
+
+    supervisor = _supervisor(tmp_path)
+    supervisor.MACHINE_STREAM_HEALTH_SECONDS = 0.02
+    monkeypatch.setattr(machine_card, "cards", lambda path: [{"profile": "card-b", "host_id": "studio-2"},
+                                                             {"profile": "card-c", "host_id": "studio-3"}])
+    state = {"connected": True, "recovering": False}
+    opened: list[str] = []
+
+    class Client:
+        def set_event_hook(self, key, hook):
+            pass
+
+        @property
+        def connected(self):
+            return state["connected"]
+
+        @property
+        def transport_recovering(self):
+            return state["recovering"]
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        opened.append(channel.profile)
+        yield Client()
+
+    supervisor.connector = connector
+    host = SimpleNamespace(host_id="studio")
+
+    async def go():
+        task = asyncio.get_running_loop().create_task(
+            supervisor._run_machine_stream(host, "card-c", first=False))
+        await asyncio.sleep(0.06)
+        assert not task.done(), "a connected stream keeps running"
+        state["recovering"], state["connected"] = True, False
+        await asyncio.sleep(0.06)
+        assert not task.done(), "a transport drop repairing itself is left alone"
+        state["recovering"] = False                       # gone for good
+        await asyncio.wait_for(task, 1)
+        assert supervisor._machine_stream_retry["card-c"][0] == 1   # its failure counted: reopened after 2 s
+
+    asyncio.run(go())
+    assert opened == ["card-c"]
+
+
+def test_the_lost_check_reads_a_terminal_refusal_and_never_guesses():
+    lost = relay.ProblemBoardRelaySupervisor._machine_stream_lost
+    assert lost(SimpleNamespace(client=SimpleNamespace(terminal_refusal={"state": "refused_permanent"}),
+                                connected=True, transport_recovering=False))
+    assert not lost(SimpleNamespace(connected=True, transport_recovering=False))
+    assert not lost(SimpleNamespace(connected=False, transport_recovering=True))
+    assert lost(SimpleNamespace(connected=False, transport_recovering=False))
+    assert not lost(SimpleNamespace())                    # an unknown shape is never closed on a guess

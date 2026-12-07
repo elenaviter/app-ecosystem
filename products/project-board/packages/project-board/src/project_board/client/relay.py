@@ -9543,6 +9543,22 @@ class ProblemBoardRelaySupervisor:
             self._machine_streams.pop(profile).cancel()
             self._machine_stream_retry.pop(profile, None)
 
+    MACHINE_STREAM_HEALTH_SECONDS = 20.0
+
+    @staticmethod
+    def _machine_stream_lost(client: Any) -> bool:
+        """Whether a machine stream's connection is gone for good: a terminal refusal, or disconnected and not
+        repairing itself (claude-app-eg's review of #1299: such a client never reconnects; its owner must reopen)."""
+
+        inner = getattr(client, "client", client)
+        if getattr(inner, "terminal_refusal", None):
+            return True
+        connected = getattr(client, "connected", None)
+        recovering = getattr(client, "transport_recovering", None)
+        if connected is None or recovering is None or callable(connected) or callable(recovering):
+            return False   # an unknown client shape: never closed on a guess
+        return not bool(connected) and not bool(recovering)
+
     def _on_machine_wake(self, event: Any) -> bool:
         """The board's wake for this machine (W1177 pushed control): read the machine's attachments now. The wake
         carries no command: the read picks the request up with every check it has. Other pushes are not ours."""
@@ -9603,13 +9619,21 @@ class ProblemBoardRelaySupervisor:
                                     await terminals.end_sign_ins()
                                 logger.info("Problem Board machine sign-in outcome=closed code=none_held step=stream "
                                             "relay=%s", channel.worker_name)
-                        if terminals is None:
-                            await asyncio.Event().wait()   # another person's Card: the wake only, no sign-in here
-                        elif signing or poke is None:
+                        if terminals is None or (not signing and poke is None):
+                            # another person's Card (the wake only), or no poke: look at the connection now and then
+                            await asyncio.sleep(self.MACHINE_STREAM_HEALTH_SECONDS)
+                        elif signing:
                             await asyncio.sleep(machine_terminal.HELD_CHECK_SECONDS)
                         else:
-                            await poke.wait()
-                            poke.clear()
+                            try:
+                                await asyncio.wait_for(poke.wait(), timeout=self.MACHINE_STREAM_HEALTH_SECONDS)
+                                poke.clear()
+                            except asyncio.TimeoutError:
+                                pass
+                        if self._machine_stream_lost(client):
+                            # a refused or revoked Card's client never reconnects: end here, and the keeper reopens it
+                            raise DomainError("machine_stream_lost",
+                                              "The machine's live connection ended and won't come back by itself.")
                 finally:
                     with contextlib.suppress(Exception):
                         client.set_event_hook(wake_key, None)
