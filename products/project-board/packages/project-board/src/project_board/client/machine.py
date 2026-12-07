@@ -511,30 +511,45 @@ class Presence:
         if self._clock() - self._last < PRESENCE_SECONDS:
             return None
         try:
-            profiles = [c["profile"] for c in cards(config_path)]
+            rows = cards(config_path)
         except DomainError:
             return None
+        profiles = [c["profile"] for c in rows]
         if not profiles:
             return None
+        # W1177: every person's Card but the first person's, by its slot, so one the board removed can be withdrawn.
+        slots = {c["profile"]: c["host_id"] for c in rows[1:]}
         self._last = self._clock()
-        self._task = asyncio.get_running_loop().create_task(self._read_all(host, profiles, call))
+        self._task = asyncio.get_running_loop().create_task(
+            self._read_all(host, profiles, call, slots=slots, config_path=config_path))
         return self._task
 
-    async def _read_all(self, host: Any, profiles: list[str], call: Callable[..., Awaitable[Any]]) -> None:
+    async def _read_all(self, host: Any, profiles: list[str], call: Callable[..., Awaitable[Any]], *,
+                        slots: Mapping[str, str] | None = None, config_path: str | Path | None = None) -> None:
         """W1177: every person's Card on this machine, one after another; each answer goes to the runner with the Card
         that read it, so each request is run and reported for its own person."""
 
         projects: list[str] = []
         for profile in profiles:
-            projects += [p for p in await self._read(host, profile, call) if p not in projects]
+            found = await self._read(host, profile, call, slot=(slots or {}).get(profile, ""),
+                                     config_path=config_path)
+            projects += [p for p in found if p not in projects]
         self.projects = projects
 
-    async def _read(self, host: Any, profile: str, call: Callable[..., Awaitable[Any]]) -> list[str]:
+    async def _read(self, host: Any, profile: str, call: Callable[..., Awaitable[Any]], *, slot: str = "",
+                    config_path: str | Path | None = None) -> list[str]:
         try:
             answer = _answer(await call(host, SimpleNamespace(profile=profile), ATTACHMENTS_ACTION, MACHINE_OBJECT, {}),
                              ATTACHMENTS_ACTION)
         except Exception as exc:  # noqa: BLE001 - every outcome is logged; the next tick tries again
             code = str(getattr(exc, "code", "") or type(exc).__name__)
+            if code == "work_machine_removed" and slot and config_path is not None:
+                # W1177: the owner took this person off the machine (or removed it): their Card here is withdrawn
+                # and taken out of the other people's file. The first person's Card is never touched here.
+                await withdraw_machine_profile(config_path, slot_host=slot)
+                _log("withdrawn", code, step="presence")
+                self._failing.pop(profile, None)
+                return []
             if code != self._failing.get(profile):
                 _log("failed", code, step="presence")
             self._failing[profile] = code

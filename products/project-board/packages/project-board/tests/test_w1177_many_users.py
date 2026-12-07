@@ -79,7 +79,7 @@ def test_another_persons_line_gets_their_own_card_and_row_and_never_the_first_pe
                                        registered=registered, withdrawn=withdrawn))
     assert _authorize.seen["machine_slot"] == "mint-box-2" and _authorize.seen["kind"] == "machine"
     assert registered == [("/cfg/old/relay.json", JOIN, "mint-box-2")] and withdrawn == []
-    assert said[-1].startswith("Approved. The machine's owner now lets you use it from the board")
+    assert said[-1].startswith("You're on this machine's board record now. Nothing runs for you here until the machine's owner")
     assert result["waiting_for_owner"] is True
 
 

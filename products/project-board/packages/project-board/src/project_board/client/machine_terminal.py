@@ -51,6 +51,7 @@ from typing import Any, Awaitable, Callable, Mapping, Sequence
 from ..contract import agent_terminal as limits
 from ..contract.errors import DomainError
 from .machine_agents import PROGRAMS, AgentRunner, Tmux, _SESSION_ID
+from .person_path import subprocess_env
 
 logger = logging.getLogger(__name__)
 
@@ -134,8 +135,9 @@ class TerminalTmux(Tmux):
     """The tmux calls the terminal makes, on top of W1177's; each argv is fixed here, never taken from the board."""
 
     def __init__(self, run: Callable[..., "subprocess.CompletedProcess[str]"] | None = None) -> None:
+        # W1177: tmux runs with the person's PATH (person_path), as the runner's does.
         self._run_input = run or (lambda argv, stdin=None: subprocess.run(
-            list(argv), input=stdin, capture_output=True, text=True, timeout=15, check=False))
+            list(argv), input=stdin, capture_output=True, text=True, timeout=15, check=False, env=subprocess_env()))
         super().__init__(lambda argv: self._run_input(argv))
 
     def pane(self, session_id: str) -> tuple[str, int, int, int, int] | None:

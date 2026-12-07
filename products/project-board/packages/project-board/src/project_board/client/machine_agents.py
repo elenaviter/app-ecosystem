@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from ..contract.errors import DomainError
+from .person_path import merge, person_path, subprocess_env
 
 logger = logging.getLogger(__name__)
 
@@ -204,8 +205,10 @@ class Tmux:
     """The tmux calls the runner makes; each argv is fixed here, never taken from the board."""
 
     def __init__(self, run: Runner | None = None) -> None:
+        # W1177: tmux, and the server it may start, run with the person's PATH (person_path), never the bare one a
+        # launchd or systemd relay has.
         self._run = run or (lambda argv: subprocess.run(list(argv), capture_output=True, text=True, timeout=15,
-                                                         check=False))
+                                                         check=False, env=subprocess_env()))
 
     def available(self) -> bool:
         try:
@@ -386,7 +389,8 @@ class AgentRunner:
         self.accounts = accounts or known_account_folder
         self.signed_in = signed_in or self._signed_in
         self.tmux = tmux or Tmux()
-        self.which = which or shutil.which
+        # W1177: the person's programs are found as their login shell finds them (person_path).
+        self.which = which or (lambda name: shutil.which(name, path=person_path()))
         self.sleep = sleep or time.sleep
         self.clock = clock or time.monotonic
         self.record = Record(Path(host.field_root) / "machine-agents.json")
@@ -596,7 +600,7 @@ class AgentRunner:
         env, account = self._account(kind, request.account, program)
         folder_of_account = Path(next(iter(env.values())))
         words = {"ALIAS": alias, "HOME": str(Path.home()), "SHELL": _login_shell(),
-                 "PATH": os.pathsep.join([os.path.dirname(program), os.environ.get("PATH") or "/usr/bin:/bin"])}
+                 "PATH": merge(os.path.dirname(program), person_path())}
         if kind == "claude-code":
             # ACCOUNT is the name of the account folder this machine has, never the request's string (condition 2).
             if folder_of_account.parent != (Path.home() / ".claude-accounts").resolve():
