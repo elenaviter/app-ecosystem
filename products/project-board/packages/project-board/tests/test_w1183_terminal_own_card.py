@@ -14,7 +14,7 @@ import pytest
 from project_board.contract.errors import DomainError
 from project_board.client.relay import ProblemBoardRelaySupervisor
 
-QUICKSTART = "work:project:quickstart-works-mttfmgqu"
+PROJECT = "work:project:alpha-abc"
 OTHER = "work:project:other-project-abc"
 
 
@@ -39,26 +39,26 @@ def _call(project_profiles, project_clients, own):
 def test_an_agent_without_a_project_card_streams_on_its_base_card():
     own = _Client("own")
     call = _call({}, {}, own)
-    asyncio.run(call(QUICKSTART, "machine.agent.terminal.screen", {"terminal_id": "t1"}))
-    assert own.sent == [(QUICKSTART, "machine.agent.terminal.screen", {"terminal_id": "t1"})]
+    asyncio.run(call(PROJECT, "machine.agent.terminal.screen", {"terminal_id": "t1"}))
+    assert own.sent == [(PROJECT, "machine.agent.terminal.screen", {"terminal_id": "t1"})]
 
 
 def test_a_project_with_its_own_card_uses_that_card_and_never_the_base():
     own, project = _Client("own"), _Client("project")
-    call = _call({QUICKSTART: "profile-p"}, {QUICKSTART: project}, own)
-    asyncio.run(call(QUICKSTART, "screen", {}))
+    call = _call({PROJECT: "profile-p"}, {PROJECT: project}, own)
+    asyncio.run(call(PROJECT, "screen", {}))
     assert project.sent and not own.sent
 
 
 def test_a_project_card_not_connected_refuses_instead_of_using_the_base():
     own = _Client("own")
-    call = _call({QUICKSTART: "profile-p"}, {}, own)
+    call = _call({PROJECT: "profile-p"}, {}, own)
     with pytest.raises(DomainError) as refused:
-        asyncio.run(call(QUICKSTART, "screen", {}))
+        asyncio.run(call(PROJECT, "screen", {}))
     assert refused.value.code == "work_agent_terminal_stream_no_socket" and not own.sent
-    down = _call({QUICKSTART: "profile-p"}, {QUICKSTART: _Client("project", connected=False)}, own)
+    down = _call({PROJECT: "profile-p"}, {PROJECT: _Client("project", connected=False)}, own)
     with pytest.raises(DomainError):
-        asyncio.run(down(QUICKSTART, "screen", {}))
+        asyncio.run(down(PROJECT, "screen", {}))
 
 
 def test_the_base_card_down_or_no_session_refuses():
@@ -69,4 +69,4 @@ def test_the_base_card_down_or_no_session_refuses():
     gone = ProblemBoardRelaySupervisor._terminal_stream_call(
         supervisor, None, SimpleNamespace(worker_name="claude-code-keeper", project_profiles={}))
     with pytest.raises(DomainError):
-        asyncio.run(gone(QUICKSTART, "screen", {}))
+        asyncio.run(gone(PROJECT, "screen", {}))
