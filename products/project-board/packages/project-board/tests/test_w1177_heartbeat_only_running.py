@@ -165,6 +165,7 @@ def test_a_channel_whose_program_is_gone_prepares_no_heartbeat_even_a_forced_one
         setattr(adapter, name, lambda *args, _value=value, **kwargs: _value)
     adapter._assignment_files_signatures = {}
     adapter._project_heartbeat_wait = lambda **kwargs: 0       # due now
+    adapter._heartbeat_sent_at, adapter._monotonic = {}, lambda: 0.0
     if answer is False:
         prepared = adapter._prepare_project_heartbeat(project_ref="work:project:p1", agent_sessions=[],
                                                       force_heartbeat=True)
@@ -174,3 +175,26 @@ def test_a_channel_whose_program_is_gone_prepares_no_heartbeat_even_a_forced_one
         adapter._heartbeat_teams = lambda: (_ for _ in ()).throw(RuntimeError("built"))
         with pytest.raises(RuntimeError, match="built"):
             adapter._prepare_project_heartbeat(project_ref="work:project:p1", agent_sessions=[], force_heartbeat=True)
+
+
+def test_a_skipped_heartbeat_still_waits_its_interval_never_a_one_second_loop(monkeypatch):
+    """dev-main, 7 Dec 2026 about 14:35Z: about one core. A skipped heartbeat left the wait at 0, so the channel of an
+    agent that quit ran a whole cycle every second (next_heartbeat_seconds = 1)."""
+
+    adapter = _adapter(monkeypatch, False)
+    for name, value in {"_session_report_delta": (None, "s"), "_assignment_files_delta": (None, "f"),
+                        "_store_reads_delta": (None, "r"), "_worker_info": ({}, False),
+                        "_alias_request": ({}, False), "_workspace_report": ({}, False)}.items():
+        setattr(adapter, name, lambda *args, _value=value, **kwargs: _value)
+    adapter._assignment_files_signatures = {}
+    adapter._heartbeat_sent_at = {}
+    clock = [1000.0]
+    adapter._monotonic = lambda: clock[0]
+    adapter._active_poll_interval = lambda sessions: 30
+    ref = "work:project:p1"
+    assert adapter._next_project_heartbeat_seconds(project_ref=ref, sessions=[]) == 1     # due now
+    prepared = adapter._prepare_project_heartbeat(project_ref=ref, agent_sessions=[], force_heartbeat=False)
+    assert prepared["heartbeat_sent"] is False
+    assert adapter._next_project_heartbeat_seconds(project_ref=ref, sessions=[]) == 30    # the full interval
+    clock[0] += 30
+    assert adapter._next_project_heartbeat_seconds(project_ref=ref, sessions=[]) == 1     # due again, once
