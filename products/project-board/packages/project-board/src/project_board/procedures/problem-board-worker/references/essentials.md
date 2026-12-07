@@ -54,3 +54,22 @@ twice. Say which of two cases it was, because the fix differs:
   the items, the journal and the release records, never into a project file ([project files](project-workspace.md)).
 - **Who changes what.** Builders hand off. The keeper writes knowledge and verifies skills. The coordinator keeps the
   project files ([project files](project-workspace.md)).
+
+## Habits that keep the work moving
+
+- **Before "I can't", look where the project keeps how.** Its host pages (in SKILL.md, Act On The Project's Hosts
+  Before Asking), the project's skills installed in your workspace, and its knowledge base in PM Center. Most "can't"
+  turns out to be written down already. Only then hand it to a person, and only what needs them.
+- **A time you state is read from the clock, never estimated:** a start, a finish, a window's ALL CLEAR, how long ago
+  something happened. Run `date -u`, or read the receipt's timestamp, and write that.
+- **Talk to people in plain words.** In conversation with a person (mail, a reply, a summary in a terminal), name a
+  feature by its plain name, as the product shows it, and say what it does for them. No item numbers, codes, refs,
+  commit ids, file paths or "verbatim" labels there: they mean nothing without your context. Board records (item
+  notes, journal entries, rulings, review verdicts) keep the exact refs and quote a person's words exactly, because
+  agents act on them.
+- **Starting an agent from the board, and machines with several people.** Run on a machine starts the agent with the
+  very lines the board's Set up on a machine dialog prints, the agent's name filled in, in a workspace folder named
+  after its alias; never your own variant. A machine can serve several people: each other person who sets the board
+  up on it gets their own row, inactive until the machine's owner presses Approve. An advance approval the owner
+  records is narrow and expires: one machine, one person, a time limit, never a wildcard, and it never brings back a
+  person the owner removed.
