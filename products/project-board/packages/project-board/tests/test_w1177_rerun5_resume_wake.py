@@ -59,7 +59,9 @@ def _tmux(table: str, pane_pid: int = 100):
         if argv[0] == "ps":
             return subprocess.CompletedProcess(argv, 0, table, "")
         return subprocess.CompletedProcess(argv, 1, "", "")
-    return machine_terminal.TerminalTmux(run)
+    tmux = machine_terminal.TerminalTmux(run)
+    tmux._front_group = lambda pid: -1               # these fake tables aren't in /proc: ps's tpgid decides
+    return tmux
 
 
 #        pid  ppid  pgid tpgid args

@@ -135,6 +135,11 @@ def saved_name(page_name: str, token: str) -> str:
 
 # --- tmux -----------------------------------------------------------------------------------------------------------
 
+# The longest in_front keeps a "yes" without reading the process table again (claude-e-main's review of #1270).
+FRONT_RECHECK_SECONDS = 5.0
+PROC_ROOT = Path("/proc")
+
+
 class TerminalTmux(Tmux):
     """The tmux calls the terminal makes, on top of W1177's; each argv is fixed here, never taken from the board."""
 
@@ -143,6 +148,9 @@ class TerminalTmux(Tmux):
         self._run_input = run or (lambda argv, stdin=None: subprocess.run(
             list(argv), input=stdin, capture_output=True, text=True, timeout=15, check=False, env=subprocess_env()))
         super().__init__(lambda argv: self._run_input(argv))
+        # in_front's last "yes" per (session, program): (pane pid, foreground group, agent pid, recheck at)
+        self._front: dict[tuple[str, str], tuple[int, int, int, float]] = {}
+        self.clock: Callable[[], float] = time.monotonic
 
     def pane(self, session_id: str) -> tuple[str, int, int, int, int] | None:
         """(foreground program, columns, rows, cursor column, cursor row) of the session's active pane, or None when it
@@ -160,6 +168,36 @@ class TerminalTmux(Tmux):
         except ValueError:
             return None
 
+    def _front_group(self, pid: int) -> int:
+        """The process group in the foreground of the terminal of process ``pid`` (its tpgid), or -1 when it can't be
+        read.
+
+        Linux gives it in /proc/<pid>/stat, in microseconds; elsewhere (macOS) one ``ps -o tpgid= -p <pid>`` gives it,
+        about 2 ms on dev-main, where the whole table took about 55 ms (claude-e-main's reviews of #1270 and #1272).
+        tcgetpgrp can't serve: it answers only for the caller's own controlling terminal."""
+
+        if PROC_ROOT.is_dir():
+            try:
+                stat_line = (PROC_ROOT / str(int(pid)) / "stat").read_text(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                return -1
+            fields = stat_line.rpartition(")")[2].split()   # after "pid (comm)": state ppid pgrp session tty_nr tpgid
+            value = fields[5] if len(fields) > 5 else ""
+        else:
+            result = self._run(["ps", "-o", "tpgid=", "-p", str(int(pid))])
+            value = (result.stdout or "").strip() if result.returncode == 0 else ""
+        try:
+            return int(value)
+        except ValueError:
+            return -1
+
+    @staticmethod
+    def _group_of(pid: int) -> int:
+        try:
+            return os.getpgid(pid)
+        except OSError:
+            return -1
+
     def in_front(self, session_id: str, program: str) -> bool:
         """Whether ``program`` is in the foreground of the session's active pane: in the process group that owns the
         pane's terminal (its ``tpgid``), within that pane's process tree.
@@ -169,15 +207,36 @@ class TerminalTmux(Tmux):
         (whole tree) for Stop." Under Run's start lines the wrapper shell and the agent share one group, and after
         Resume the agent leads it, so the agent is live; a program it starts in a foreground group of its own (a sudo
         or ssh password prompt) owns the terminal, and the screen and keys pause. Only the active pane counts: that is
-        where capture-pane and send-keys go (claude-e-main's review of #1264)."""
+        where capture-pane and send-keys go (claude-e-main's review of #1264).
+
+        Cost (claude-e-main's review of #1270): the process table is read only when the answer may have changed. A
+        "yes" is kept while the pane's terminal has the same foreground group (_front_group) and the agent's process is
+        still in it, for at most FRONT_RECHECK_SECONDS. A password prompt always takes a foreground group of its own,
+        and an agent that exits leaves its group, so either is seen at the next tick; a "no" is never kept."""
 
         pane = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{pane_pid}"])
         root = (pane.stdout or "").strip() if pane.returncode == 0 else ""
         if not root.isdigit():
             return False
+        key = (session_id, program)
+        front = self._front_group(int(root))
+        held = self._front.pop(key, None)
+        if held is not None and front > 0 and held[:2] == (int(root), front) and self.clock() < held[3] \
+                and self._group_of(held[2]) == front:
+            self._front[key] = held
+            return True
+        agent, group = self._agent_in_front(int(root), program, front)
+        if agent and front > 0 and group == front:
+            self._front[key] = (int(root), front, agent, self.clock() + FRONT_RECHECK_SECONDS)
+        return bool(agent)
+
+    def _agent_in_front(self, root: int, program: str, front: int) -> tuple[int, int]:
+        """(the agent's pid, the foreground group) from the process table, or (0, group) when the agent isn't in
+        front. ``front`` is _front_group's answer, or -1 to take the pane process's tpgid from ps."""
+
         table = self._run(["ps", "-A", "-ww", "-o", "pid=,ppid=,pgid=,tpgid=,args="])
         if table.returncode != 0:
-            return False
+            return 0, front
         children: dict[int, list[int]] = {}
         rows: dict[int, tuple[int, int, str]] = {}
         for line in (table.stdout or "").splitlines():
@@ -187,13 +246,14 @@ class TerminalTmux(Tmux):
             pid, ppid, pgid, tpgid = (int(part) for part in parts[:4])
             children.setdefault(ppid, []).append(pid)
             rows[pid] = (pgid, tpgid, parts[4] if len(parts) > 4 else "")
-        if int(root) not in rows:
-            return False
-        front = rows[int(root)][1]                 # the foreground group of the pane's terminal
+        if root not in rows:
+            return 0, front
         if front <= 0:
-            return False
+            front = rows[root][1]                  # the foreground group of the pane's terminal, as ps reads it
+        if front <= 0:
+            return 0, front
         seen: set[int] = set()
-        todo = [int(root)]
+        todo = [root]
         while todo:
             pid = todo.pop()
             if pid in seen or pid not in rows:
@@ -201,9 +261,9 @@ class TerminalTmux(Tmux):
             seen.add(pid)
             pgid, _tpgid, args = rows[pid]
             if pgid == front and is_program(args, program):
-                return True
+                return pid, front
             todo.extend(children.get(pid, []))
-        return False
+        return 0, front
 
     def resize(self, session_id: str, cols: int, rows: int) -> bool:
         """Fit the agent's window to the page's (the bounds are checked before); tmux keeps that size while no client
