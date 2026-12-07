@@ -137,6 +137,20 @@ def _profile(value: Mapping[str, Any] | None) -> dict[str, str]:
     return {"config_dir": config_dir, "executable": executable}
 
 
+def _without_first_prompt(runtime: str, flags: list[str]) -> list[str]:
+    """End-to-end rerun 4: a resumed session goes on with its own conversation, so the start's first prompt (Run's
+    join task) is never sent again: Claude Code's words after "--" go, and a trailing word that is Run's own prompt
+    (a launch recorded before the prompt followed "--", and Codex's)."""
+
+    from .machine_agents import RUN_PROMPT
+
+    if runtime == "claude-code" and "--" in flags:
+        flags = flags[:flags.index("--")]
+    if flags and flags[-1] == RUN_PROMPT:
+        flags = flags[:-1]
+    return flags
+
+
 def build_session_resume_command(
     *,
     runtime_kind: str,
@@ -179,6 +193,7 @@ def build_session_resume_command(
     if captured_argv:
         # argv[0] is the program; the capture already dropped any earlier resume switch.
         flags = captured_argv[2:] if runtime == "codex" and captured_argv[1:2] == ["resume"] else captured_argv[1:]
+        flags = _without_first_prompt(runtime, flags)
         # The directory as the process reported it: resolving it would name
         # the same folder another way (macOS: /home -> /System/Volumes/Data/home).
         cwd = str(captured.get("cwd") or "").strip()
