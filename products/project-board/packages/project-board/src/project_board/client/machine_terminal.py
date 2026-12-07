@@ -599,9 +599,9 @@ class TerminalHost:
             await self._send(worker_name, project_ref, {"terminal_id": item.terminal_id, "state": "refused",
                                                         "code": exc.code})
             return
-        for old in [t for t in self.terminals.values()
-                    if t.worker_name == worker_name and t.request_id == terminal.request_id]:
-            await self._end(old, "replaced")   # one viewer per agent, and per sign-in
+        # The operator, 7 Dec 2026: "nothing must replace". Every open of the same agent (views in one page, other
+        # tabs, the same person's other devices) stays live beside the others, each fed from the shared per-pane
+        # stream; each keeps its own access check and renewal.
         self.terminals[item.terminal_id] = terminal
         for _, early in sorted(self._early.pop(item.terminal_id, []), key=lambda pair: pair[1].seq):
             await terminal.queue.put(early)
@@ -726,9 +726,12 @@ class TerminalHost:
             else:
                 _log("resized", "", terminal=_short(terminal.terminal_id), cols=item.cols, rows=item.rows)
                 terminal.resized = True
-                terminal.last_frame = ""   # the next screen goes out at once, at the new size
-                if terminal.chunks is not None:
-                    terminal.chunks.resync()   # W1183: a resize is also how the page asks for a full screen
+                # The pane has one size: every terminal on it gets the next screen at once, at that size (a full
+                # screen carries cols and rows). For the asking one, a resize is also how its page asks for one.
+                for viewer in [t for t in self.terminals.values() if t.session_id == terminal.session_id]:
+                    viewer.last_frame = ""
+                    if viewer.chunks is not None:
+                        viewer.chunks.resync()
             return True
         sent = True
         if item.text:
@@ -1083,7 +1086,12 @@ class TerminalHost:
                  dropped=terminal.chunks.dropped)
             self._leave_stream(terminal)
         removed = await asyncio.to_thread(_remove_all, terminal.saved)
-        if terminal.resized:
+        sharing = [t for t in self.terminals.values() if t.session_id == terminal.session_id]
+        if terminal.resized and sharing:
+            # Another terminal still shows this pane: the window keeps the size, and the last one gives it back.
+            for viewer in sharing:
+                viewer.resized = True
+        elif terminal.resized:
             try:
                 restored = await asyncio.to_thread(self.tmux.unsize, terminal.session_id)
             except Exception:  # noqa: BLE001 - a session already gone, or tmux timing out, must not keep it open
