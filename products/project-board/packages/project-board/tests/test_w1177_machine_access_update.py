@@ -164,7 +164,7 @@ def test_a_report_refused_for_a_missing_operation_marks_it_on_that_card(tmp_path
     supervisor._machine_presence = machine_card.Presence(clock=lambda: 1000.0)
     supervisor._machine_agents = None
     supervisor._access_updates, supervisor._access_done = {}, {}
-    supervisor._keep_sign_in_stream = lambda host: None
+    supervisor._sign_in_poke = None
     monkeypatch.setattr(machine_card, "read_record", lambda path: {"profile": "card-a"})
     monkeypatch.setattr(machine_agents.AgentRunner, "lapse_sign_ins", lambda self: 0)
     monkeypatch.setattr(machine_agents.AgentRunner, "handle", lambda self, raw: {"request_id": raw["request_id"],

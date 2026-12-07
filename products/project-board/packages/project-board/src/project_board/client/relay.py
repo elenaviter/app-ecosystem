@@ -7349,8 +7349,13 @@ class ProblemBoardRelaySupervisor:
         self._terminals: Any = None
         self._terminal_routes: dict[str, Any] = {}
         self._terminal_streams: dict[str, Any] = {}   # W1183: each agent's stream send (its Data Bus socket)
-        # W1177 sign-in: the machine's own Card's live connection, open only while a sign-in Run's login is held here.
-        self._sign_in_stream: asyncio.Task[None] | None = None
+        # W1177 pushed control: each machine Card's live connection, kept for as long as the relay runs. It carries the
+        # board's wake (a Run, Resume, Stop or access update was just stored: read at once) and, on the first person's
+        # Card, a held sign-in's input while one is held. A connection that fails reopens after a growing wait.
+        self._machine_streams: dict[str, asyncio.Task[None]] = {}
+        self._machine_stream_retry: dict[str, tuple[int, float]] = {}   # profile -> (failures, retry at, monotonic)
+        self._sign_in_poke: asyncio.Event | None = None
+        self._machine_wake_host: HostRelayConfig | None = None
         self._residents = relay_resident.ResidentRunner(connector=self.connector, direct=self._resident_direct_call,
                                                        direct_session=self._resident_direct_session,
                                                        on_card_ended=self._resident_card_ended)
@@ -9377,7 +9382,7 @@ class ProblemBoardRelaySupervisor:
             machine_agents.AgentRunner(host).lapse_sign_ins()
         except Exception:  # noqa: BLE001 - the lapse never stops the requests' handling
             logger.warning("Problem Board machine agent sign-in lapse failed", exc_info=True)
-        self._keep_sign_in_stream(host)
+        self._poke_sign_in()
         requests = [item for item in answer.get("agent_requests") or [] if isinstance(item, Mapping)]
         # W1177 decision B: "Update this machine's access" is the machine's own, never an agent's request
         for item in [r for r in requests if r.get("action") == "update_access"]:
@@ -9504,63 +9509,128 @@ class ProblemBoardRelaySupervisor:
         return KeptGovernedSession(lambda: _direct_client(config=host, channel=channel),
                                    label=str(getattr(channel, "profile", "") or ""))
 
-    def _keep_sign_in_stream(self, host: HostRelayConfig) -> None:
-        """W1177 sign-in: open the machine's own Card's live connection while a sign-in Run's login is held here, so
-        the person's terminal for it reaches this machine before any agent exists; nothing when none is held."""
+    def _poke_sign_in(self) -> None:
+        """W1177 sign-in: after each machine read the first person's machine stream looks again for a held sign-in
+        (and every few seconds while one is held); idle, it looks at nothing."""
 
-        if self._sign_in_stream is not None and not self._sign_in_stream.done():
-            return
-        from . import machine_agents
+        poke = getattr(self, "_sign_in_poke", None)
+        if poke is not None:
+            poke.set()
+
+    def _keep_machine_streams(self, host: HostRelayConfig) -> None:
+        """W1177 pushed control: one live connection per machine Card on this machine, kept while the relay runs, so
+        the board's wake reaches it at once. A Card taken off the machine has its connection closed; one whose
+        connection failed reopens after 2, 4, ... up to 60 s."""
 
         try:
-            held = machine_agents.AgentRunner(host).held_sign_ins()
-        except Exception as exc:  # noqa: BLE001 - logged by code; no connection is opened
-            logger.warning("Problem Board machine sign-in outcome=failed code=%s step=held",
-                           getattr(exc, "code", "") or type(exc).__name__)
-            return
-        base = str(machine_card.read_record(self.config_path).get("profile") or "")
-        if not held or not base:
-            return
-        self._sign_in_stream = asyncio.get_running_loop().create_task(self._run_sign_in_stream(host, base))
+            profiles = [str(row["profile"]) for row in machine_card.cards(self.config_path)]
+        except DomainError:
+            profiles = []
+        now = time.monotonic()
+        loop = asyncio.get_running_loop()
+        if self._sign_in_poke is None:
+            self._sign_in_poke = asyncio.Event()
+        for profile in profiles:
+            task = self._machine_streams.get(profile)
+            if task is not None and not task.done():
+                continue
+            failures, retry_at = self._machine_stream_retry.get(profile, (0, 0.0))
+            if now < retry_at:
+                continue
+            first = profile == (profiles[0] if profiles else "")
+            self._machine_streams[profile] = loop.create_task(self._run_machine_stream(host, profile, first=first))
+        for profile in [p for p in self._machine_streams if p not in profiles]:
+            self._machine_streams.pop(profile).cancel()
+            self._machine_stream_retry.pop(profile, None)
 
-    async def _run_sign_in_stream(self, host: HostRelayConfig, profile: str) -> None:
+    def _on_machine_wake(self, event: Any) -> bool:
+        """The board's wake for this machine (W1177 pushed control): read the machine's attachments now. The wake
+        carries no command: the read picks the request up with every check it has. Other pushes are not ours."""
+
+        data = event.get("data") if isinstance(event, Mapping) and isinstance(event.get("data"), Mapping) else event
+        if not isinstance(data, Mapping) or str(data.get("kind") or "") != machine_card.WAKE_KIND:
+            return False
+        payload = data.get("payload") if isinstance(data.get("payload"), Mapping) else {}
+        logger.info("Problem Board machine wake outcome=received code= reason=%s request=%s",
+                    str(payload.get("reason") or "")[:32], str(payload.get("request_id") or "")[-8:])
+        self._machine_presence.wake()
+        host = getattr(self, "_machine_wake_host", None)
+        if host is not None:
+            with contextlib.suppress(RuntimeError):   # no running loop: the next cycle's tick reads at once anyway
+                asyncio.get_running_loop().call_soon(
+                    self._machine_presence.tick, host, self.config_path, self._machine_direct_call)
+        return True
+
+    async def _run_machine_stream(self, host: HostRelayConfig, profile: str, *, first: bool) -> None:
         from types import SimpleNamespace
 
         from . import machine_agents
 
-        digest = hashlib.sha256(f"{host.host_id}\0sign-in".encode("utf-8")).hexdigest()[:12]
-        channel = SimpleNamespace(profile=profile, worker_name=f"machine-sign-in-{digest}",
-                                  worker_identity="machine:sign-in")
+        digest = hashlib.sha256(f"{host.host_id}\0machine\0{profile}".encode("utf-8")).hexdigest()[:12]
+        channel = SimpleNamespace(profile=profile, worker_name=f"machine-stream-{digest}",
+                                  worker_identity="machine:stream")
+        wake_key = f"machine:wake:{digest}"
 
         async def screen(project_ref: str, action: str, payload: Mapping[str, Any]) -> Any:
             # the sign-in's screen leaves with the machine's own Card, for the Run's project
             return await self._machine_direct_call(host, SimpleNamespace(profile=profile), action, project_ref, payload)
 
-        terminals = self._terminal_host(host)
-        self._terminal_routes[machine_terminal.SIGN_IN_KEY] = screen
-        logger.info("Problem Board machine sign-in outcome=opened code= step=stream relay=%s", channel.worker_name)
-        reason = "none_held"
+        terminals = self._terminal_host(host) if first else None
+        signing = False
+        reason = "closed"
+        poke = self._sign_in_poke
         try:
             async with self.connector(host, channel, replacement_epoch=1) as client:
-                client.set_event_hook(machine_terminal.SIGN_IN_KEY, terminals.on_sign_in_input)
+                self._machine_stream_retry.pop(profile, None)
+                client.set_event_hook(wake_key, self._on_machine_wake)
+                logger.info("Problem Board machine stream outcome=opened code= step=stream relay=%s first=%s",
+                            channel.worker_name, first)
                 try:
-                    while await asyncio.to_thread(lambda: bool(machine_agents.AgentRunner(host).held_sign_ins())):
-                        await asyncio.sleep(machine_terminal.HELD_CHECK_SECONDS)
+                    while True:
+                        if terminals is not None:
+                            held = await asyncio.to_thread(lambda: bool(machine_agents.AgentRunner(host).held_sign_ins()))
+                            if held and not signing:
+                                self._terminal_routes[machine_terminal.SIGN_IN_KEY] = screen
+                                client.set_event_hook(machine_terminal.SIGN_IN_KEY, terminals.on_sign_in_input)
+                                signing = True
+                                logger.info("Problem Board machine sign-in outcome=opened code= step=stream relay=%s",
+                                            channel.worker_name)
+                            elif signing and not held:
+                                client.set_event_hook(machine_terminal.SIGN_IN_KEY, None)
+                                self._terminal_routes.pop(machine_terminal.SIGN_IN_KEY, None)
+                                signing = False
+                                with contextlib.suppress(Exception):
+                                    await terminals.end_sign_ins()
+                                logger.info("Problem Board machine sign-in outcome=closed code=none_held step=stream "
+                                            "relay=%s", channel.worker_name)
+                        if terminals is None:
+                            await asyncio.Event().wait()   # another person's Card: the wake only, no sign-in here
+                        elif signing or poke is None:
+                            await asyncio.sleep(machine_terminal.HELD_CHECK_SECONDS)
+                        else:
+                            await poke.wait()
+                            poke.clear()
                 finally:
                     with contextlib.suppress(Exception):
-                        client.set_event_hook(machine_terminal.SIGN_IN_KEY, None)
+                        client.set_event_hook(wake_key, None)
+                    if signing:
+                        with contextlib.suppress(Exception):
+                            client.set_event_hook(machine_terminal.SIGN_IN_KEY, None)
         except asyncio.CancelledError:
             reason = "relay_stopped"
             raise
-        except Exception as exc:  # noqa: BLE001 - the next machine read opens it again while one is held
+        except Exception as exc:  # noqa: BLE001 - reopened after a growing wait; the regular read still runs
             reason = getattr(exc, "code", "") or type(exc).__name__
-            logger.warning("Problem Board machine sign-in outcome=failed code=%s step=stream relay=%s", reason,
-                           channel.worker_name)
+            failures = self._machine_stream_retry.get(profile, (0, 0.0))[0] + 1
+            self._machine_stream_retry[profile] = (failures, time.monotonic() + min(60.0, 2.0 ** failures))
+            logger.warning("Problem Board machine stream outcome=failed code=%s step=stream relay=%s retry_in=%s",
+                           reason, channel.worker_name, int(min(60.0, 2.0 ** failures)))
         finally:
-            self._terminal_routes.pop(machine_terminal.SIGN_IN_KEY, None)
-            with contextlib.suppress(Exception):
-                await terminals.end_sign_ins()
-            logger.info("Problem Board machine sign-in outcome=closed code=%s step=stream relay=%s", reason,
+            if signing:
+                self._terminal_routes.pop(machine_terminal.SIGN_IN_KEY, None)
+                with contextlib.suppress(Exception):
+                    await terminals.end_sign_ins()
+            logger.info("Problem Board machine stream outcome=closed code=%s step=stream relay=%s", reason,
                         channel.worker_name)
 
     def _terminal_host(self, host: HostRelayConfig) -> Any:
@@ -10632,10 +10702,13 @@ class ProblemBoardRelaySupervisor:
         await self._machine_presence.aclose()
         if self._machine_agents is not None:
             await self._machine_agents.aclose()
-        if self._sign_in_stream is not None:
-            self._sign_in_stream.cancel()
+        streams = list(self._machine_streams.values())
+        self._machine_streams.clear()
+        for task in streams:
+            task.cancel()
+        for task in streams:
             with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._sign_in_stream
+                await task
         if self._terminals is not None:
             await self._terminals.aclose()
         # W461: turns still running now are counted once as abandoned at
@@ -12340,6 +12413,8 @@ class ProblemBoardRelaySupervisor:
         self._residents.reconcile(host, self.config_path, Path(host.field_root).parent / "core-view" / "residents",
                                   attached=self._machine_presence.residents())
         self._machine_presence.tick(host, self.config_path, self._machine_direct_call)
+        self._machine_wake_host = host            # W1177 pushed control: the wake reads with the cycle's own config
+        self._keep_machine_streams(host)
         with self._trace.stage(
             "channels.retire_local",
             operation="terminal_listener.reconcile",

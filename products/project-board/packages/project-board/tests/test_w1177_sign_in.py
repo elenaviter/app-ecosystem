@@ -286,7 +286,9 @@ def test_a_run_without_sign_in_is_never_held(tmp_path, _home_and_stub_tmux):
     assert runner.held_sign_ins() == {}
 
 
-def test_the_machines_connection_is_open_only_while_a_sign_in_is_held_and_closes_with_it(tmp_path, monkeypatch):
+def test_the_machines_connection_carries_a_sign_in_only_while_one_is_held_and_stays_open(tmp_path, monkeypatch):
+    """W1177 pushed control: the machine Card's live connection is kept for as long as the relay runs (it carries the
+    board's wake); a held sign-in's input rides it only while the sign-in is held, and ends with it."""
     import asyncio
     import contextlib
     from types import SimpleNamespace
@@ -322,21 +324,28 @@ def test_the_machines_connection_is_open_only_while_a_sign_in_is_held_and_closes
         calls.append((channel.profile, action, object_ref))
 
     owner = SimpleNamespace(connector=connector, _terminal_routes={}, _terminal_host=lambda host: terminals,
-                            _machine_direct_call=direct)
+                            _machine_direct_call=direct, _machine_stream_retry={}, _sign_in_poke=None,
+                            _on_machine_wake=lambda event: False)
     host = SimpleNamespace(host_id="studio")
 
     async def go():
         task = asyncio.get_running_loop().create_task(
-            relay.ProblemBoardRelaySupervisor._run_sign_in_stream(owner, host, "machine-profile"))
+            relay.ProblemBoardRelaySupervisor._run_machine_stream(owner, host, "machine-profile", first=True))
         await asyncio.sleep(0.05)
         assert opened == ["machine-profile"]
         assert hooks[machine_terminal.SIGN_IN_KEY] is terminals.on_sign_in_input
+        assert [key for key in hooks if key.startswith("machine:wake:")]          # the wake rides it always
         await owner._terminal_routes[machine_terminal.SIGN_IN_KEY]("work:project:p1", machine_terminal.SCREEN_ACTION,
                                                                      {})
         assert calls == [("machine-profile", machine_terminal.SCREEN_ACTION, "work:project:p1")]
         held[0] = {}                                       # the login is done
-        await asyncio.wait_for(task, 1)
+        await asyncio.sleep(0.05)
+        assert not task.done(), "the connection stays open for the wake"
         assert hooks[machine_terminal.SIGN_IN_KEY] is None
         assert machine_terminal.SIGN_IN_KEY not in owner._terminal_routes and ended == [True]
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert all(hooks[key] is None for key in hooks if key.startswith("machine:wake:"))
 
     asyncio.run(go())
