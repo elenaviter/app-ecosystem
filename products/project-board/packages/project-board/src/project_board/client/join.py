@@ -216,6 +216,7 @@ async def authorize_with_join(
     project_ref: str = "",
     host_id: str = "",
     before_complete: Callable[[], Awaitable[Any]] | None = None,
+    machine_slot: str = "",
     _replacing: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the device flow with its prompt on the board, then close the join with the new Card.
@@ -266,8 +267,10 @@ async def authorize_with_join(
         flow = asyncio.ensure_future(authorize(config_path, project_ref=str(project_ref), wait_seconds=wait_seconds,
                                                device=True, device_presenter=presenter))
     elif machine:
+        # W1177: ``machine_slot`` is another person's own Card on a machine that already has one
+        slot = {"slot_host": machine_slot} if machine_slot else {}
         flow = asyncio.ensure_future(authorize(config_path, wait_seconds=wait_seconds, device=True,
-                                               device_presenter=presenter, **(_replacing or {})))
+                                               device_presenter=presenter, **(_replacing or {}), **slot))
     else:
         flow = asyncio.ensure_future(authorize(config_path, profile_name=profile_name, wait_seconds=wait_seconds,
                                                device=True, device_presenter=presenter))
@@ -282,7 +285,7 @@ async def authorize_with_join(
         _log("failed", exc.code, join, step="device")
         raise
     await presenter.reported()
-    if presenter.task is None and machine and not _replacing and await _removed_on_board(complete, join):
+    if presenter.task is None and machine and not _replacing and not machine_slot and await _removed_on_board(complete, join):
         # W1174 walk: the board removed this machine, so the Card it still holds can't bring it back; it is
         # withdrawn and a new one is approved from the board, as the Remove dialog promises. Only after the board
         # itself refused that Card (claude-e-main): a working Card, someone else's on a shared account, is kept.

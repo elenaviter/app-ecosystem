@@ -278,6 +278,12 @@ class Machine:
     # W1174: (config) -> this machine's Card, the device link and code printed here (terminal first).
     # (config, *, announce=None, replace_card=False) -> the Card step's answer (action, profile).
     authorize_machine: Callable[..., Awaitable[Mapping[str, Any]]] = None  # type: ignore[assignment]
+    # W1177, one machine with many users: the machine Cards already here, the next other person's host id, and the
+    # withdrawal of a new Card the board refused.
+    machine_cards: Callable[[str], list[Mapping[str, str]]] = lambda config: []
+    next_slot: Callable[[str], str] = lambda config: ""
+    withdraw_slot: Callable[[str, str], Awaitable[None]] = None  # type: ignore[assignment]
+    card_stands: Callable[[str], Awaitable[Any]] = None  # type: ignore[assignment]   # a read with the first Card
     # W1177 tmux at Add a machine: (program) -> its path or None; (question) -> the person's yes, False when no one can
     # answer (the line came on standard input); (argv) -> exit code of one install the person agreed to;
     # () -> /etc/os-release's text, for the install line Linux gets.
@@ -482,14 +488,51 @@ def machine_step(machine: Machine, *, post: PostJson = post_json) -> Step:
         config, label = _config_for(line, machine, say)
         _relay_running(line, machine, config, say)
         _tmux_ready(machine, say, line.join)
-        say("Asking the board to approve this machine…")
-        result = await machine.authorize(
-            config, join_id=line.join_id, machine_label=label, report=report_call(line, post=post),
-            kind="machine", complete=lambda payload: machine.register(config, str(payload.get("join_id") or "")))
-        say("Approved. This machine is on the board; choose its projects in the Resources pool.")
-        return {"joined": bool(result.get("joined")), "config": config}
+        slot = await _another_person(line, machine, config)
+        if not slot:
+            say("Asking the board to approve this machine…")
+            result = await machine.authorize(
+                config, join_id=line.join_id, machine_label=label, report=report_call(line, post=post),
+                kind="machine", complete=lambda payload: machine.register(config, str(payload.get("join_id") or "")))
+            say("Approved. This machine is on the board; choose its projects in the Resources pool.")
+            return {"joined": bool(result.get("joined")), "config": config}
+        # W1177: this machine is already on the board for someone; the line's person gets their own Card and row.
+        say("This machine is already on the board for someone. Asking the board to approve you on it too…")
+        try:
+            result = await machine.authorize(
+                config, join_id=line.join_id, machine_label=label, report=report_call(line, post=post),
+                kind="machine", machine_slot=slot,
+                complete=lambda payload: machine.register(config, str(payload.get("join_id") or ""), slot_host=slot))
+        except DomainError as exc:
+            if exc.code == "work_machine_already_yours":
+                await machine.withdraw_slot(config, slot)
+                _log("refused", exc.code, line.join, step="machine")
+                raise DomainError(exc.code, "You're already on this machine, so nothing changed.", status=409) from None
+            raise
+        say("Approved. The machine's owner now lets you use it from the board; until then nothing runs for you here.")
+        _log("done", "", line.join, step="machine", another_person=True)
+        return {"joined": bool(result.get("joined")), "config": config, "waiting_for_owner": True}
 
     return step
+
+
+async def _another_person(line: Line, machine: Machine, config: str) -> str:
+    """W1177: the host id for another person on this machine, or "" when this machine has no machine Card yet, or
+    its Card was removed on the board (then the first person approves it again, as before).
+
+    The first person's Card is only used here to ask the board whether it still stands; nothing of it is changed."""
+
+    if not machine.machine_cards(config):
+        return ""
+    try:
+        await machine.card_stands(config)   # a read only (machine.attachments.list): nothing of it is written
+    except DomainError as exc:
+        if exc.code == "work_machine_removed":
+            return ""
+        raise
+    slot = machine.next_slot(config)
+    _log("another_person", "", line.join, step="machine")
+    return slot
 
 
 # ---- the board's own address (W1174, KDCube W180) -------------------------------------------------------------------
@@ -754,10 +797,30 @@ def local_machine() -> Machine:
             return ""
         return str(source.get("version") or "")
 
-    async def register(config: str, join_id: str) -> Mapping[str, Any]:
+    async def register(config: str, join_id: str, slot_host: str = "") -> Mapping[str, Any]:
         from .machine import register as machine_register
 
-        return await machine_register(config, join_id=join_id)
+        return await machine_register(config, join_id=join_id, slot_host=slot_host)
+
+    def machine_cards(config: str) -> list[Mapping[str, str]]:
+        from .machine import cards
+
+        return cards(config)
+
+    def next_slot(config: str) -> str:
+        from .machine import next_slot as slot_for
+
+        return slot_for(config, HostRelayConfig.load(config).host_id)
+
+    async def card_stands(config: str) -> Any:
+        from .machine import attachments as machine_attachments
+
+        return await machine_attachments(config)
+
+    async def withdraw_slot(config: str, slot: str) -> None:
+        from .machine import withdraw_machine_profile
+
+        await withdraw_machine_profile(config, slot_host=slot)
 
     async def authorize_machine(config: str, *, announce: Callable[[], None] | None = None,
                                 replace_card: bool = False) -> Mapping[str, Any]:
@@ -769,6 +832,8 @@ def local_machine() -> Machine:
                    authorize=authorize_with_join, complete=complete, session=resolve_agent_session,
                    hostname=hostname, resident_profile=resident_profile, release_version=release_version,
                    register=register, authorize_machine=authorize_machine,
+                   machine_cards=machine_cards, next_slot=next_slot, withdraw_slot=withdraw_slot,
+                   card_stands=card_stands,
                    password_store=_local_password_store, system=platform.system)
 
 
