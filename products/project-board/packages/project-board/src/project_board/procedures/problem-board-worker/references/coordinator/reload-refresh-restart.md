@@ -108,11 +108,20 @@ tree, which stages whatever it holds at that instant.
    activation passed identity proof while its workspace walk ran on every
    heartbeat (278 walks in 48 minutes for 3 channels against one per 900 s
    each), readable from the release's own log lines that nobody compared.
-7. **Say what loaded**: the pid or the profile's receipt, the ref and the
+7. **Run the project's end-to-end check, if it has one, before the ALL CLEAR.**
+   The project's runtime-window page names its command. A step that ran and
+   failed stops the ALL CLEAR: report the step and keep the rollback. A step
+   the check can't run without a person's action (an approval, a password, a
+   device) is skipped with its code and reported, never waited on and never a
+   reason to hold the ALL CLEAR (Always-On Rule 7); only a step that ran and
+   failed stops it. Why: on 7 Dec 2026
+   reloads passed their checks while a person's journey still broke, until an
+   end-to-end rerun found it.
+8. **Say what loaded**: the pid or the profile's receipt, the ref and the
    commit it named, the commit range, and, for
    each worker whose commits rode along, that they did. Clear your dashboard
    row. A worker asking "what did that release" is asking for this line.
-8. **Bump the app's release record.** A board release updates the app's
+9. **Bump the app's release record.** A board release updates the app's
    `release.yaml` in the same change as the release: its version and a dated
    note naming what the release carries. A release record left behind tells
    nobody what runs.
