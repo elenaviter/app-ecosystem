@@ -563,7 +563,8 @@ def test_on_a_machine_with_a_named_profile_both_lines_set_pb_profile_as_the_dial
 
 @pytest.mark.parametrize(("alias", "code"), [("", "work_agent_run_alias_invalid"), ("a.b", "work_agent_run_alias_invalid"),
                                              ("a:b", "work_agent_run_alias_invalid"), ("../x", "work_agent_run_alias_invalid"),
-                                             ("-x", "work_agent_run_alias_invalid"), ("a" * 65, "work_agent_run_alias_invalid")])
+                                             ("-x", "work_agent_run_alias_invalid"), ("a_b", "work_agent_run_alias_invalid"),
+                                             ("a" * 65, "work_agent_run_alias_invalid")])
 def test_a_name_tmux_or_a_folder_cannot_take_is_refused_and_nothing_is_made(tmp_path, _home_and_stub_tmux, alias, code):
     host, _channel, program = _host(tmp_path)
     tmux = FakeTmux()

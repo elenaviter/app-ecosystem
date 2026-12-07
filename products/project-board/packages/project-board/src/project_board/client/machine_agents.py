@@ -131,8 +131,9 @@ CLAUDE_TMUX = (
     'claude --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"'
 )
 KEEP_SHELL = '; exec "$SHELL" -l'
-# The name tmux and the folder both take: letters, digits, '_', '-' and '@' (tmux does not allow '.' and ':').
-RUN_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_@-]{0,63}\Z")
+# The name, as in Set up on a machine's ALIAS line and the board's own check: letters, digits, '-' and '@'
+# (tmux does not allow '.' and ':' in a session name).
+RUN_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9@-]{0,63}\Z")
 
 
 def codex_command(workspace: str = WORKSPACE, profile: str = "") -> str:
