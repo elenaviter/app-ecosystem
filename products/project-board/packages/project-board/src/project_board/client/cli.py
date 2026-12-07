@@ -9036,6 +9036,58 @@ def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge
     return resolve
 
 
+def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, location: str,
+                        core_context: Callable[[], Any] | None) -> tuple[list[str], bool]:
+    """W1190: the skills section, and whether pb's links stand, for a project whose card lists its files.
+
+    The files stay the card's; the skills still come from the project's PM Center data place (the operator, 7 Dec
+    2026: "on board, nothing belongs to one agent. the knowledge, the utilities, the work belong to project"): a
+    ``git:`` Core is read at its default branch's newest commit, as the Core branch reads it, and only skills the
+    keeper verified there are linked. Any failure is one coded line, and pb's links go with it; the card's files are
+    written as before. The caller holds the workspace lock.
+    """
+
+    from .core_skills import SkillLinks, core_skills_verified, ensure_skill_links, render_skills
+    from .relay_core_view import CoreViewError, protect_context
+
+    log = logging.getLogger(__name__)
+    if not location.startswith("git:"):
+        # A host: location keeps the card's behaviour (W1066 amendment 1, F1): no skills section. Its skills, read in
+        # place on its own machine or through PM Center's serving machine, come with W1190's next step.
+        return [], False
+    if core_context is None:
+        code, reason = "core_view_context_unresolved", "This pb cannot resolve the Core's commit here."
+    else:
+        try:
+            view = core_context()
+            protect_context(view)
+        except CoreViewError as exc:
+            code, reason = exc.code, exc.reason
+        except OSError as exc:
+            code, reason = "core_view_snapshot_failed", f"this machine could not write the Core's context view ({type(exc).__name__})."
+        else:
+            if not view.data_root.is_dir():
+                return [], False
+            skills, orphans = core_skills_verified(view.data_root, Path(workspace))
+            if not skills and not orphans:
+                return [], False
+            try:
+                links = ensure_skill_links(workspace, runtime_kind, skills)
+            except OSError as exc:
+                log.warning("pb worker context step=skills code=skill_links_failed project=%s location=%s error=%s",
+                            project_id, location, type(exc).__name__)
+                links = SkillLinks(skills=skills, refused=[(skill.name, "skill_links_failed") for skill in skills])
+                links.orphans = orphans
+                return render_skills(links), False
+            links.orphans = orphans
+            lines = render_skills(links) or ["", "## Project skills"]
+            lines[2:2] = [f"The team's skills are read from `{location}` at `{view.commit[:12]}` (branch "
+                          f"`{view.branch}`).", ""]
+            return lines, True
+    log.warning("pb worker context step=skills code=%s project=%s location=%s", code, project_id, location)
+    return (["", "## Project skills", "", f"Not read: {reason} ({code})"], False)
+
+
 def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: str, files: Mapping[str, Any],
                 knowledge: Mapping[str, Any], knowledge_fields: Mapping[str, Any], location: str,
                 core_context: Callable[[], Any] | None,
@@ -9049,7 +9101,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
 
     from dataclasses import replace as _replace
 
-    from .core_skills import SkillLinks, core_skills, ensure_skill_links, remove_skill_links, render_skills
+    from .core_skills import SkillLinks, core_skills_verified, ensure_skill_links, remove_skill_links, render_skills
     from .project_area import read_area_at
     from .relay_core_view import CoreViewError, protect_context, publish_context
     from .workspace_instructions import (
@@ -9102,7 +9154,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
             if area is not None:
                 # B3/B4: skills get their own section, each with its owner, linked where this runtime discovers
                 # skills; they leave the further-files list.
-                skills = core_skills(view.data_root, Path(workspace))
+                skills, orphans = core_skills_verified(view.data_root, Path(workspace))
                 try:
                     links = ensure_skill_links(workspace, runtime_kind, skills)
                     skills_linked = True
@@ -9110,6 +9162,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
                     links = SkillLinks(skills=skills, refused=[(skill.name, "skill_links_failed") for skill in skills])
                     log.warning("pb worker context step=skills code=skill_links_failed project=%s location=%s "
                                 "error=%s", project_id, location, type(exc).__name__)
+                links.orphans = orphans
                 area = _replace(area, further=tuple(item for item in area.further
                                                     if item.path.parts[:1] != ("skills",)))
                 body = "\n".join([render_package_body(area, runtime_kind, location=location,
@@ -9260,12 +9313,21 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                     core_context=core_context, governs=governs)
             if governs is not None and not governs():
                 return {"state": "superseded", "written": [], "code": "core_context_superseded"}
-            # The card's files, or no Core read: pb's links to Core skills go (W1082 B3).
-            remove_skill_links(workspace)
+            # The card's files; the skills still come from the project's data place (W1190). With no Core read, pb's
+            # links to Core skills go (W1082 B3).
             rows = [listed_file(workspace, row) for row in listed]
+            skill_lines, skills_linked = _card_branch_skills(
+                workspace, runtime_kind=runtime_kind, project_id=project_id, location=location,
+                core_context=core_context)
+            if not skills_linked:
+                remove_skill_links(workspace)
+            body = None
+            if skill_lines:
+                from .workspace_instructions import render_body
+                body = "\n".join([render_body(rows, runtime_kind), *skill_lines])
             state = ensure_project_files_block(
                 workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
-                files_revision=int(files.get("files_revision") or 0), files=rows,
+                files_revision=int(files.get("files_revision") or 0), files=rows, body=body,
             )
         finally:
             lock.__exit__(None, None, None)

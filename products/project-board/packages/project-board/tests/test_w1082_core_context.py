@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from project_board.client import cli
 from project_board.client import relay_core_view as cv
@@ -27,7 +28,8 @@ CLAUDE = SimpleNamespace(runtime_kind="claude-code", worker_alias="alias")
 INSTRUCTIONS = "---\nsummary: What every agent reads first\n---\n# Instructions\n\nRead [the rules](rules.md).\n"
 RULES = "---\nsummary: House rules\n---\n# Rules\n"
 # A Core skill's front matter names its summary ``description`` (adopting-the-package.md, section 5).
-SKILL = "---\nname: route-work\ndescription: How the coordinator routes work\n---\n# Route work\n"
+SKILL = ("---\nid: demo:skill:coordinator/project/route-work\nname: route-work\n"
+         "description: How the coordinator routes work\n---\n# Route work\n")
 SKILL_PATH = "projects/demo/data/skills/coordinator/project/route-work/SKILL.md"
 CODEX = SimpleNamespace(runtime_kind="codex", worker_alias="alias")
 
@@ -36,7 +38,25 @@ def _git(*args: str, cwd: Path) -> str:
     return subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True).stdout.strip()
 
 
-def _commit(seed: Path, files: dict[str, str | None], message: str) -> str:
+def _verify_all(seed: Path) -> None:
+    """W1190: the keeper's ledger for every skill committed here, as a keeper who verified them all writes it."""
+
+    from project_board.client.core_skills import _front_matter, folder_digest
+
+    for skills in sorted(seed.glob("**/data/skills")):
+        rows = []
+        for path in sorted(skills.glob("*/**/SKILL.md")):
+            skill_id = str(_front_matter(path.read_text(encoding="utf-8")).get("id") or "")
+            rows.append({"id": skill_id, "folder": path.parent.relative_to(skills).as_posix(),
+                         "sha256": folder_digest(path.parent), "on": "2026-12-07", "commit": "0" * 40, "by": "keeper"})
+        ledger = skills / "verified.yaml"
+        if rows:
+            ledger.write_text(yaml.safe_dump({"skills": rows}, sort_keys=False), encoding="utf-8")
+        elif ledger.exists():
+            ledger.unlink()
+
+
+def _commit(seed: Path, files: dict[str, str | None], message: str, verify: bool = True) -> str:
     for relative, text in files.items():
         target = seed / relative
         if text is None:
@@ -44,6 +64,8 @@ def _commit(seed: Path, files: dict[str, str | None], message: str) -> str:
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
+    if verify:
+        _verify_all(seed)
     _git("add", "-A", cwd=seed)
     _git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", message, cwd=seed)
     _git("push", "-q", "origin", "HEAD:main", cwd=seed)

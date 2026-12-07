@@ -1,0 +1,49 @@
+---
+id: project-board.worker-reference.essentials
+title: How The Project's Essentials Grow
+summary: The team's working loop. Everything belongs to the project, the agent starts from what the project already has on a product-tree node, and what it learns goes back there through the keeper, so the next agent on that part starts further ahead.
+tags: [procedure, problem-board, knowledge, skills, pm-center]
+keywords: [essentials, working loop, skills, verified skills, verified.yaml, team-grown skills, shipped skills, utilities, knowledge, correction, keeper, product tree, If-links]
+see_also:
+  - pm-center.md
+  - knowledge-keeper.md
+  - project-workspace.md
+---
+
+# How The Project's Essentials Grow
+
+The operator, 7 Dec 2026: "on board, nothing belongs to one agent. the knowledge, the utilities, the work belong to
+project. and PM center is the package, data package, which purpose is to either serve as a direct riim for this or link
+this from other locations (machine:<machine id>) or repo: for git."
+
+## The working loop
+
+1. A task lands on a part of the product tree.
+2. You start from what the project already has there. The installed skill that matches the task opens itself, and its
+   If-links lead you to that node's wiki pages, utilities and tests.
+3. You do the work, using those utilities and tests, and improving them where they fall short.
+4. At a milestone you hand off what changed, signed ([knowledge keeper](knowledge-keeper.md)).
+5. The keeper folds it into that node's knowledge and skills, and verifies the skills.
+6. pb installs the updated skills on every agent of the project.
+7. The next agent on that part starts further ahead.
+
+A person's correction enters at step 5 the same way: it becomes a line in a skill or a page, so nobody has to say it
+twice.
+
+## What that means for you
+
+- **Everything belongs to the project, nothing to one agent.** Your scratch folder and your agent folder are
+  disposable. A script, a finding or a procedure that lives only there is lost with your session.
+- **Save only what adds to the essentials:** knowledge, skills, utilities, procedures, tests and rulings, each on its
+  product-tree node in PM Center, the project's data package (embedded, or linked by `repo:` or `machine:`)
+  ([PM Center](pm-center.md)). A script that isn't one-time goes into the project's utilities with a Utility record that
+  says its purpose, inputs, outputs and how to run it. One-time scripts stay out.
+- **Skills come in two kinds.** Shipped skills come with the board's installation, the same for every team, this one
+  included. Team-grown skills live in the project's data place under `data/skills/`. pb installs a team-grown skill into
+  each of the project's agents' own workspaces (`.claude/skills`, `.agents/skills` for Codex), never into an account
+  folder, and only once the keeper has verified it in the data place's `skills/verified.yaml`. A changed skill waits for
+  the keeper again. `pb worker context` lists each skill as installed, or not installed with the reason.
+- **Point onward, conditionally.** Instructions and skills link onward with "If <situation>, read <path>" lines to wiki
+  pages and utilities, so an agent reads them only when the situation applies.
+- **Who changes what.** Builders hand off. The keeper writes knowledge and verifies skills. The coordinator keeps the
+  project files ([project files](project-workspace.md)).
