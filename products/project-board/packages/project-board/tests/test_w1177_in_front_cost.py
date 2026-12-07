@@ -11,7 +11,23 @@ from __future__ import annotations
 
 import subprocess
 
-from project_board.client import machine_terminal
+import pytest
+
+from project_board.client import machine_terminal, person_path
+
+
+def _own_runner(argv, stdin=None):
+    # Never the default runner: it reads the person's PATH and caches it for the process, and later tests stub tmux
+    # through PATH (claude-e-main's return of #1272 at 1d0f5307: 6 Run tests failed after this file on macOS).
+    return subprocess.run(list(argv), capture_output=True, text=True)
+
+
+@pytest.fixture(autouse=True)
+def _person_path_untouched():
+    before = dict(person_path._cache)
+    yield
+    person_path._cache.clear()
+    person_path._cache.update(before)
 
 #        pid  ppid  pgid tpgid args
 RUN = ("  100     1   100   100 sh -c env CLAUDE_CONFIG_DIR=a claude --add-dir y; exec $SHELL -l\n"
@@ -88,14 +104,12 @@ def test_the_real_foreground_group_reader():
     import os
     import sys
 
-    import pytest
-
-    assert machine_terminal.TerminalTmux()._front_group(2 ** 22 + 12345) == -1        # no such process
+    assert machine_terminal.TerminalTmux(_own_runner)._front_group(2 ** 22 + 12345) == -1   # no such process
     if not sys.platform.startswith("linux"):
         pytest.skip("/proc is Linux's")
     # the same number ps -o tpgid gives for this process (-1 under a runner without a terminal)
     ps = subprocess.run(["ps", "-o", "tpgid=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
-    assert machine_terminal.TerminalTmux()._front_group(os.getpid()) == int(ps)
+    assert machine_terminal.TerminalTmux(_own_runner)._front_group(os.getpid()) == int(ps)
 
 
 def test_without_proc_one_small_ps_reads_the_group_and_the_cache_holds(tmp_path, monkeypatch):
@@ -125,7 +139,4 @@ def test_the_real_small_ps_gives_this_processs_group(tmp_path, monkeypatch):
 
     monkeypatch.setattr(machine_terminal, "PROC_ROOT", tmp_path / "no-proc")
     ps = subprocess.run(["ps", "-o", "tpgid=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
-    # its own runner: the default one reads (and caches for the process) the person's PATH, which later tests stub
-    tmux = machine_terminal.TerminalTmux(
-        lambda argv, stdin=None: subprocess.run(list(argv), capture_output=True, text=True))
-    assert tmux._front_group(os.getpid()) == int(ps)
+    assert machine_terminal.TerminalTmux(_own_runner)._front_group(os.getpid()) == int(ps)
