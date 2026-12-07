@@ -119,3 +119,29 @@ def test_stop_still_finds_the_agent_anywhere_in_the_tree():
             return subprocess.CompletedProcess(argv, 0, "100\n", "")
         return subprocess.CompletedProcess(argv, 0, plain + "\n", "")
     assert machine_agents.Tmux(run).runs("$1", "claude") is True
+
+
+# --- the operator's live Resume (10:55Z): the folders of the recorded line are trusted first ------------------------
+
+def test_resume_trusts_exactly_the_folders_its_recorded_line_names(tmp_path, monkeypatch):
+    trusted = []
+    monkeypatch.setattr(machine_agents.AgentRunner, "_accept_trust",
+                        staticmethod(lambda account, folder: trusted.append((str(account), folder))))
+    runner = machine_agents.AgentRunner.__new__(machine_agents.AgentRunner)
+    argv = ["env", "CLAUDE_CONFIG_DIR=/home/ana/.claude-accounts/ana", "/home/ana/.local/bin/claude", "--resume", "s",
+            "--add-dir", "/home/ana/.kdcube/pb/workspaces/one", "--add-dir", "/home/ana/.kdcube",
+            "--add-dir", "relative/ignored", "--dangerously-skip-permissions"]
+    runner._trust_resume_folders(argv, "/home/ana/.kdcube/pb/workspaces/one", {})
+    assert trusted == [("/home/ana/.claude-accounts/ana", "/home/ana/.kdcube/pb/workspaces/one"),
+                       ("/home/ana/.claude-accounts/ana", "/home/ana/.kdcube")]
+
+
+def test_resume_without_an_account_folder_trusts_nothing(monkeypatch):
+    trusted = []
+    monkeypatch.setattr(machine_agents.AgentRunner, "_accept_trust",
+                        staticmethod(lambda account, folder: trusted.append(folder)))
+    runner = machine_agents.AgentRunner.__new__(machine_agents.AgentRunner)
+    runner._trust_resume_folders(["claude", "--resume", "s", "--add-dir", "/x"], "/w", {})
+    assert trusted == []
+    runner._trust_resume_folders(["claude", "--add-dir", "/x"], "/w", {"CLAUDE_CONFIG_DIR": "/acct"})
+    assert trusted == ["/w", "/x"]

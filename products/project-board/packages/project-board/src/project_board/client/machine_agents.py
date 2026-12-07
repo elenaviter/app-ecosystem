@@ -652,6 +652,7 @@ class AgentRunner:
             raise _refuse("work_agent_run_root_refused", "The agent's folder isn't inside a folder this machine allows.")
         argv = self._resolve_program([str(a) for a in built["argv"]], channel.runtime_kind)
         if channel.runtime_kind == "claude-code":
+            self._trust_resume_folders(argv, cwd, self._recorded_account(channel))
             argv += ["--", RESUME_PROMPT]          # after "--", so no variadic option (--disallowedTools) takes it
         name = _session_name(str(built.get("tmux_session") or ""), channel.worker_alias, channel.worker_name)
         # A Claude agent's own profile is already in its resume line; an agent Run started also gets the account
@@ -816,6 +817,24 @@ class AgentRunner:
                  changed=bool(outcome.get("changed")))
         except Exception as exc:  # noqa: BLE001 - the start goes on; the trust question is then the person's
             _log("trust", str(getattr(exc, "code", "") or type(exc).__name__))
+
+    def _trust_resume_folders(self, argv: Sequence[str], cwd: str, env: Mapping[str, str]) -> None:
+        """The operator's live Resume (7 Dec 2026 10:55Z): a hand-started agent resumed from the board stopped at
+        Claude Code's trust question for a folder of its own --add-dir. Resume records as trusted, in the account
+        that runs it, exactly the folders its recorded line already names (its folder and each --add-dir): the
+        person chose them when starting it, and Resume adds none. A folder its person marked not trusted stays so."""
+
+        account = str(env.get("CLAUDE_CONFIG_DIR") or "")
+        for word in argv:
+            if not account and str(word).startswith("CLAUDE_CONFIG_DIR="):
+                account = str(word).split("=", 1)[1]
+        if not account:
+            return
+        folders = [cwd] if cwd else []
+        words = [str(word) for word in argv]
+        folders += [words[i + 1] for i, word in enumerate(words[:-1]) if word == "--add-dir"]
+        for folder in dict.fromkeys(f for f in folders if f and os.path.isabs(f)):
+            self._accept_trust(Path(account), folder)
 
     def run(self, request: AgentRequest) -> dict[str, Any]:
         """A new agent, started with the lines Set up on a machine prints (``run_script``), in its own folder
