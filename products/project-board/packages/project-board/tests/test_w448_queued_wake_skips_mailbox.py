@@ -64,9 +64,14 @@ def driven(monkeypatch):
 
     reads: list[str] = []
     real_read = SharedFieldStore.pending_worker_mail_refs
+    own: dict[str, object] = {"root": None}
 
     def counted(self, worker_name, *, wait=True):
-        reads.append(worker_name)
+        # W1191: only reads of this test's own store count. The patch is process-wide and every test here uses the
+        # same worker name, so a read by anything else still running in the process (a store thread an earlier test
+        # left) was counted too: one extra read failed these tests twice in pb releases' full-suite prepare.
+        if own["root"] is not None and self.root == own["root"]:
+            reads.append(worker_name)
         return real_read(self, worker_name, wait=wait)
 
     monkeypatch.setattr(SharedFieldStore, "pending_worker_mail_refs", counted)
@@ -74,6 +79,7 @@ def driven(monkeypatch):
                         lambda listener, **_: {**listener, "limit_state": {"kind": "ok", "resets_at": ""}})
 
     def drive(host, channel):
+        own["root"] = SharedFieldStore(host.field_root).root
         supervisor = make_supervisor(host)
         pushes: list[dict] = []
 
@@ -200,6 +206,26 @@ def _drain_without_wake_id(field, worker_name):
     for path in root.glob("*.json"):
         path.replace(done / path.name)
     assert field.pending_worker_mail_count_snapshot(worker_name) == 0
+
+
+def test_a_read_of_another_store_for_the_same_worker_is_not_counted(tmp_path, monkeypatch, driven):
+    # W1191: what failed the queued-wake tests under the full suite, made deterministic: while this test drives its
+    # own store, a read of another store for the same worker name happens in the process.
+    reads, drive = driven
+    host, identity, channel, _field, _refs = _queued(tmp_path / "own", monkeypatch)
+    other = SharedFieldStore(tmp_path / "elsewhere")
+
+    def foreign_read():
+        try:
+            other.pending_worker_mail_refs(identity.worker_name, wait=False)
+        except Exception:
+            pass
+
+    foreign_read()                       # before the drive: the counter isn't scoped yet
+    result, _pushes = drive(host, channel)
+    foreign_read()                       # after: a read of another store
+    assert result["deduplicated"] is True and result["wake_id"] == WAKE
+    assert reads == []
 
 
 def _rate_limited(monkeypatch):
