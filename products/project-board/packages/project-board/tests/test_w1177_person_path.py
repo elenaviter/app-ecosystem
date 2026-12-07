@@ -88,14 +88,14 @@ def test_folders_are_absolute_and_kept_once():
 def test_the_runner_finds_the_program_with_the_persons_path(tmp_path, monkeypatch):
     local = tmp_path / "home" / ".local" / "bin"
     claude = _program(local, "claude")
-    monkeypatch.setattr(machine_agents, "person_path", lambda: f"{local}{os.pathsep}{BARE}")
+    monkeypatch.setattr(machine_agents, "person_path", lambda **kw: f"{local}{os.pathsep}{BARE}")
     monkeypatch.setenv("PATH", BARE)
     runner = machine_agents.AgentRunner(SimpleNamespace(field_root=str(tmp_path), workers=[], allowed_roots=[]))
     assert runner._resolve_program(["claude", "--resume", "x"], "claude-code") == [str(claude), "--resume", "x"]
 
 
 def test_without_the_persons_path_the_runner_still_refuses_a_missing_program(tmp_path, monkeypatch):
-    monkeypatch.setattr(machine_agents, "person_path", lambda: BARE)
+    monkeypatch.setattr(machine_agents, "person_path", lambda **kw: BARE)
     runner = machine_agents.AgentRunner(SimpleNamespace(field_root=str(tmp_path), workers=[], allowed_roots=[]))
     with pytest.raises(DomainError) as refused:
         runner._resolve_program(["claude"], "claude-code")
@@ -115,7 +115,7 @@ def test_tmux_runs_with_the_persons_path(make, monkeypatch):
 
 def test_run_gives_the_agent_the_persons_path_after_the_programs_own_folder(tmp_path, monkeypatch):
     words = {}
-    monkeypatch.setattr(machine_agents, "person_path", lambda: "/opt/homebrew/bin:/usr/bin:/bin")
+    monkeypatch.setattr(machine_agents, "person_path", lambda **kw: "/opt/homebrew/bin:/usr/bin:/bin")
     # the PATH Run hands the board's start lines: the program's folder first, then the person's PATH, each once
     assert machine_agents.merge("/home/p/.local/bin", "/opt/homebrew/bin:/usr/bin:/bin:/home/p/.local/bin") == \
         "/home/p/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
@@ -164,3 +164,41 @@ def test_the_first_persons_card_is_never_withdrawn_by_presence(tmp_path, monkeyp
     asyncio.run(tick())
     assert withdrawn == []
     assert [u["host_id"] for u in machine.read_users(config)] == ["mint-box-2"]
+
+
+def test_a_shell_that_times_out_leaves_nothing_it_started_behind(tmp_path, monkeypatch):
+    # review of #1254: a slow startup file that starts a child must not leave it on the relay after the timeout
+    marker = tmp_path / "child.pid"
+    shell = _program(tmp_path / "shells", "slowsh", f'sleep 300 &\necho $! > "{marker}"\nsleep 300')
+    monkeypatch.setattr(person_path, "SHELL_SECONDS", 1)
+    assert person_path.login_shell_path(str(shell), environ={"PATH": BARE}) == ""
+    child = int(marker.read_text().strip())
+    import time
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(child, 9)
+        raise AssertionError("the shell's child outlived the timeout")
+
+
+def test_a_program_installed_after_the_first_read_is_found_after_one_fresh_read(tmp_path, monkeypatch):
+    local = tmp_path / "home" / ".local" / "bin"
+    claude = _program(local, "claude")
+    reads = []
+
+    cached = {"value": BARE}   # the relay's first read, before claude was installed
+
+    def path(refresh=False, **kw):
+        reads.append(refresh)
+        if refresh:   # a fresh read replaces the cached value, as person_path does
+            cached["value"] = f"{local}{os.pathsep}{BARE}"
+        return cached["value"]
+
+    monkeypatch.setattr(machine_agents, "person_path", path)
+    runner = machine_agents.AgentRunner(SimpleNamespace(field_root=str(tmp_path), workers=[], allowed_roots=[]))
+    assert runner._resolve_program(["claude"], "claude-code") == [str(claude)]
+    assert reads.count(True) == 1
