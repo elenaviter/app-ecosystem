@@ -134,6 +134,9 @@ KEEP_SHELL = '; exec "$SHELL" -l'
 # The name, as in Set up on a machine's ALIAS line and the board's own check: letters, digits, '-' and '@'
 # (tmux does not allow '.' and ':' in a session name).
 RUN_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9@-]{0,63}\Z")
+# The values the shell lines carry besides ALIAS (claude-e-main's review of #1245): the account folder's name is a
+# plain address and the profile name a plain word, so neither can leave the lines' quotes.
+_PLAIN_ACCOUNT = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\Z")
 
 
 def codex_command(workspace: str = WORKSPACE, profile: str = "") -> str:
@@ -454,8 +457,11 @@ class AgentRunner:
 
         from .host_config import profile_name_of
 
+        from .resume_command import KDCUBE_PROFILE_RE
+
         path, target = getattr(self.host, "path", None), str(getattr(self.host, "target_id", "") or "")
-        return profile_name_of(path, target_id=target) if path and target else ""
+        name = profile_name_of(path, target_id=target) if path and target else ""
+        return name if KDCUBE_PROFILE_RE.fullmatch(name) else ""   # a plain word, or no profile at all
 
     # --- resume -----------------------------------------------------------------------------------------------------
     def resume(self, request: AgentRequest) -> dict[str, Any]:
@@ -594,6 +600,8 @@ class AgentRunner:
         if kind == "claude-code":
             # ACCOUNT is the name of the account folder this machine has, never the request's string (condition 2).
             if folder_of_account.parent != (Path.home() / ".claude-accounts").resolve():
+                raise _refuse("work_agent_account_not_on_machine", "That account isn't set up on this machine.")
+            if not _PLAIN_ACCOUNT.match(folder_of_account.name):
                 raise _refuse("work_agent_account_not_on_machine", "That account isn't set up on this machine.")
             words["ACCOUNT"] = folder_of_account.name
         try:

@@ -618,3 +618,26 @@ def test_the_found_account_folder_never_the_request_string_and_logs_only_its_has
     assert seen == [("codex", ACCOUNT.lower())]
     [row] = machine_agents.Record(Path(host.field_root) / "machine-agents.json").read().values()
     assert row["account"] == machine_agents.account_hash(ACCOUNT.lower()) and "@" not in row["account"]
+
+
+def test_an_account_folder_whose_name_could_leave_the_lines_quotes_is_refused(tmp_path, _home_and_stub_tmux):
+    # claude-e-main's review of #1245: ACCOUNT lands inside the window's single quotes; a quote in a folder's name
+    # (the relay never trusts the board to have refused it) must not reach the shell.
+    home = _home_and_stub_tmux
+    host, _channel, program = _host(tmp_path, runtime="claude-code")
+    bad = home / ".claude-accounts" / "a'b;touch x@c.d"
+    bad.mkdir(parents=True)
+    tmux = FakeTmux()
+    runner = _runner(host, tmux, program, accounts=lambda kind, email: bad.resolve())
+    assert _run(runner, "claude-code", "ana@mint")["code"] == "work_agent_account_not_on_machine"
+    assert tmux.shell_calls == [] and not (home / ".kdcube").exists()
+
+
+def test_a_profile_name_that_is_not_a_plain_word_is_left_out(tmp_path, monkeypatch, _home_and_stub_tmux):
+    home = _home_and_stub_tmux
+    monkeypatch.setattr(host_config, "profile_name_of", lambda path, *, target_id: "x; rm -rf ~")
+    host, _channel, program = _host(tmp_path, runtime="claude-code")
+    tmux = FakeTmux()
+    assert _run(_claude_runner(host, tmux, program, home), "claude-code", "ana@mint")["state"] == "running"
+    window = next(iter(tmux.sessions.values()))["window"]
+    assert "PB_PROFILE" not in window and "rm -rf" not in window
