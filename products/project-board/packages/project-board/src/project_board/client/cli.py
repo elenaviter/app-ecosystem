@@ -350,6 +350,11 @@ def build_parser() -> argparse.ArgumentParser:
                                   help="Ask to serve this project; prints the board link the owner opens to confirm.")
     machine_projects.add_argument("--config", default="",
                                   help="This machine's host config, when it has more than one board.")
+    # W1177 sign-in: run by the login steps in a board-started agent's own session, after the runtime's login.
+    machine_check = machine_sub.add_parser(
+        "account-check", help="Whether this machine's sign-in for an account is that very account (exit 0) or not.")
+    machine_check.add_argument("kind", choices=("claude-code", "codex"))
+    machine_check.add_argument("email")
 
     setup = sub.add_parser(
         "setup", help="Create one machine-scoped Project Board relay and local field."
@@ -10271,6 +10276,13 @@ def main(argv: list[str] | None = None) -> int:
         from .connect import connect_command
 
         return connect_command(args.endpoint, args.join_id)
+    if args.command == "machine" and getattr(args, "machine_command", "") == "account-check":
+        from .machine_agents import account_check
+
+        ok, sentence = account_check(args.kind, args.email)
+        if not ok:
+            print(sentence, file=sys.stderr)
+        return 0 if ok else 1
     if args.command in ("machines", "machine"):
         # W1174: plain sentences for the person, like connect; the machine's own Card makes the calls.
         from .machine import machines_command

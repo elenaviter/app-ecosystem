@@ -9,6 +9,12 @@ and never logged: codes, sizes and counts only.
 The board never sends a tmux session, name or program: the push names the agent (``worker_name``), and the relay
 finds its own W1177 record and checks that it still holds. A value the page sends is never a tmux command, an option,
 a key name outside ``TERMINAL_KEYS``, or a path.
+
+W1177 sign-in: before the agent exists, the person signs its account in on their own machine through the same
+terminal. The board pushes it to the machine's own Card, and only while that Run signs in; its open names the Run's
+request (``request_id``) with the Run's name. The relay keeps the machine Card's live connection open only while it
+holds a sign-in Run whose login is still open, applies input only to a terminal opened for that request, sends the
+screen with the machine Card, takes no files, and ends the terminal when the login is done or its time is up.
 """
 
 from __future__ import annotations

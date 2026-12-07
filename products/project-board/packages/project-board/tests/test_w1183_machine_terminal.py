@@ -680,3 +680,149 @@ def test_a_terminal_never_resized_leaves_the_window_option_alone(tmp_path):
         assert world.tmux.unsized == []
 
     run(go())
+
+
+# --- W1177 sign-in: the person's own sign-in Run, through the machine's Card ------------------------------------------
+
+RID = "ar_signin12345"
+
+
+class SignInRunner(FakeRunner):
+    def __init__(self, root: Path, folder: Path):
+        super().__init__(root, folder)
+        self.held = {RID: {"key": "run:ana-claude", "session_id": "$7", "name": "ana-claude", "program": "claude",
+                           "project_ref": "work:project:p1"}}
+
+    def held_sign_ins(self):
+        return dict(self.held)
+
+
+class SignInWorld:
+    def __init__(self, tmp_path: Path):
+        root = tmp_path / "agents"
+        folder = root / "claude-1"
+        folder.mkdir(parents=True)
+        self.tmux = FakeTmux()
+        self.tmux.name = "ana-claude"
+        self.runner = SignInRunner(root, folder)
+        self.published: list[tuple[str, dict]] = []
+        self.clock = [100.0]
+
+        def route(name):
+            async def publish(project_ref, action, payload):
+                assert (project_ref, action) == ("work:project:p1", mt.SCREEN_ACTION)
+                self.published.append((name, dict(payload)))
+            return publish if name in (mt.SIGN_IN_KEY, "claude-w1183") else None
+
+        self.host = mt.TerminalHost(SimpleNamespace(), route, tmux=self.tmux, runner=lambda host: self.runner,
+                                    capture_seconds=0.01, clock=lambda: self.clock[0])
+
+    def machine(self, event):
+        assert self.host.on_sign_in_input(event) is True
+
+    def frames(self):
+        return [(name, p) for name, p in self.published if p.get("state") == "frame"]
+
+
+def test_sign_in_terminal_opens_only_for_a_held_sign_in_and_its_screen_leaves_with_the_machines_card(tmp_path):
+    world = SignInWorld(tmp_path)
+
+    async def go():
+        world.machine(push("open", 1, worker_name="ana-claude", request_id=RID))
+        await settle()
+        assert world.frames() and {name for name, _ in world.frames()} == {mt.SIGN_IN_KEY}
+        world.machine(push("keys", 2, text="y"))
+        await settle()
+        assert ("text", "y") in world.tmux.sent
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_sign_in_terminal_for_a_request_not_held_or_another_run_or_project_opens_nothing(tmp_path):
+    world = SignInWorld(tmp_path)
+
+    async def go():
+        world.machine(push("open", 1, worker_name="ana-claude", request_id="ar_notheld1234"))
+        world.machine(push("open", 1, worker_name="bo-claude", request_id=RID) | {})
+        await settle()
+        assert not world.frames() and not world.host.terminals
+        refused = [p.get("code") for _, p in world.published if p.get("state") == "refused"]
+        assert refused and set(refused) == {"work_agent_terminal_sign_in_not_held"}
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_an_agents_channel_never_opens_a_sign_in_and_the_machines_card_opens_nothing_else(tmp_path, caplog):
+    world = SignInWorld(tmp_path)
+    caplog.set_level(logging.INFO, logger=mt.logger.name)
+
+    async def go():
+        assert world.host.on_input("claude-w1183", "work:project:p1",
+                                   push("open", 1, worker_name="claude-w1183", request_id=RID)) is True
+        world.machine(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        assert not world.host.terminals and not world.published
+        await world.host.aclose()
+
+    run(go())
+    assert caplog.text.count("work_agent_terminal_wrong_agent") == 2
+
+
+def test_another_channels_input_never_reaches_the_sign_in_terminal(tmp_path):
+    world = SignInWorld(tmp_path)
+
+    async def go():
+        world.machine(push("open", 1, worker_name="ana-claude", request_id=RID))
+        await settle()
+        assert world.host.on_input("claude-w1183", "work:project:p1", push("keys", 2, text="z")) is True
+        await settle()
+        assert ("text", "z") not in world.tmux.sent
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_once_the_login_is_done_or_its_time_is_up_nothing_more_is_applied_or_shown(tmp_path):
+    world = SignInWorld(tmp_path)
+
+    async def go():
+        world.machine(push("open", 1, worker_name="ana-claude", request_id=RID))
+        await settle()
+        world.runner.held = {}                       # the account check passed, or the 15 minutes are over
+        world.clock[0] += mt.HELD_CHECK_SECONDS + 1
+        world.published.clear()
+        world.machine(push("keys", 2, text="late"))
+        await settle()
+        assert ("text", "late") not in world.tmux.sent
+        assert not world.host.terminals
+        assert not world.frames()
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_sign_in_terminal_takes_no_files_and_ends_when_the_machines_connection_closes(tmp_path):
+    world = SignInWorld(tmp_path)
+    data = base64.b64encode(b"abc").decode()
+
+    async def go():
+        world.machine(push("open", 1, worker_name="ana-claude", request_id=RID))
+        await settle()
+        world.machine(push("file", 2, file_id="f1", part=1, parts=1, size=3,
+                           sha256=hashlib.sha256(b"abc").hexdigest(), data=data, name="a.txt"))
+        await settle()
+        assert not list(tmp_path.rglob("paste-*"))
+        assert world.host.terminals
+        await world.host.end_sign_ins()
+        assert not world.host.terminals
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_an_open_with_a_malformed_request_id_is_refused():
+    with pytest.raises(DomainError) as refused:
+        mt.input_from(push("open", 1, worker_name="ana-claude", request_id="../x"))
+    assert refused.value.code == "work_agent_terminal_input_invalid"

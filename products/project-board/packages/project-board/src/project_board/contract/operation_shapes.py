@@ -574,6 +574,7 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                 'host_id': "the machine's host id from machine.list",
                                                 'kind': 'claude-code | codex (run only)',
                                                 'project_ref': 'work:project:<project_id>',
+                                                'sign_in': 'true to sign the account in on that machine first, in the new agent\'s own terminal (run only; never on another person\'s machine)',
                                                 'worker_name': "the agent's stable worker name (resume and stop)"}},
     'machine.agent.report': {   'description': "The machine Card reports how a request it received ended: running, stopped, or refused with its code (W1177).",
                                 'object_ref': 'work:machine:self',
