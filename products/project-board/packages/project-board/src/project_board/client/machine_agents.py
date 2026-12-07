@@ -48,6 +48,7 @@ import stat
 import subprocess
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -383,6 +384,33 @@ class Record:
         os.replace(tmp, self.path)
 
 
+def board_start(path: str | Path, worker_name: str, working_directory: str = "") -> dict[str, str]:
+    """W1177, the missing Stop: this relay's durable record of the running session it started for an agent, as every
+    heartbeat sends it (``board_start``): ``{session_name, started_at}``, or ``{}`` when it started none. The board
+    shows Stop from it, so a Resume whose report the machine's Card could not send still leaves Stop on the board.
+
+    Found as Stop finds it (AgentRunner._known): by the agent's name, or, for an agent Run started before it had one,
+    by its folder. A record written before ``started_at`` was kept gives the record file's own time."""
+
+    record = Record(path)
+    rows = record.read()
+    row = rows.get(worker_name)
+    if row is None:
+        folder = str(working_directory or "")
+        row = next((value for key, value in rows.items()
+                    if key.startswith("run:") and folder and value.get("folder") == folder), None)
+    name = str((row or {}).get("name") or "").strip()
+    if not name or len(name) > 128 or not name.isprintable():
+        return {}
+    started = str(row.get("started_at") or "")
+    if not started:
+        try:
+            started = datetime.fromtimestamp(record.path.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except OSError:
+            return {}
+    return {"session_name": name, "started_at": started}
+
+
 def _session_name(recorded: str, alias: str, worker_name: str) -> str:
     # End-to-end rerun 4: the session is named after the agent's alias, as Run names it; a recorded name only
     # when the alias can't be one.
@@ -678,7 +706,9 @@ class AgentRunner:
                       else self.tmux.start(name, cwd, argv, env or {}))
         row = {"session_id": session_id, "name": name, "program": PROGRAMS[runtime_kind],
                "runtime_kind": runtime_kind, "request_id": request.request_id, "folder": folder or cwd,
-               "project_ref": request.project_ref}
+               "project_ref": request.project_ref,
+               # W1177, the missing Stop: when this relay started the session; every heartbeat carries it (board_start)
+               "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
         for key, value in (env or {}).items():
             row.update({"account_env": key, "account_dir": value})
         if account:
