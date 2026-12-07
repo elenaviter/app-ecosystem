@@ -1,11 +1,11 @@
 package:
   id: project-board
-  ref: "2026.12.07.1056"
+  ref: "2026.12.07.1311"
   description: |
-    The agent's terminal on the board checks cheaply whether the agent holds the pane's foreground (W1177). It reads the whole process table only when the pane's foreground group, or the agent's own group, may have changed; a password prompt or an agent that exits is still seen at the next tick. On Linux the foreground group comes from /proc and on macOS from one small ps. A project two people switched on is served with the machine owner's Card whichever person's Card answered first after the relay started.
+    The agent's terminal on the board streams the program's output as it happens, over the Data Bus, instead of screen copies (W1183): one shared pipe per pane, ordered pieces with a full screen on open, resize and resume, a byte-rate cap, and no fallback copies; a pipe that isn't the relay's, or a machine without its live connection, is said on the panel. The terminal opens for any project the agent attends. The relay reports an agent only while its program runs, so an agent quit by hand shows Stopped and Resume. Resume trusts the folders its recorded line names, never one containing the home folder. A machine Card that lacks a newer machine operation is updated from the board with one approval on the person's device, and the outcome the relay kept is sent then. Tests can never start a real tmux, Claude Code or Codex. The worker procedure is 2026.12.07.7: an interactive feature names a response-time target and a data flow and is done only when measured live, and the real design is built first. The dev-main scheduled tidy runs dry by default.
 
 components:
   python_package:
     id: project-board
     path: products/project-board/packages/project-board
-    version: "2026.12.07.1056"
+    version: "2026.12.07.1311"
