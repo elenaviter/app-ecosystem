@@ -833,7 +833,15 @@ class AgentRunner:
         folders = [cwd] if cwd else []
         words = [str(word) for word in argv]
         folders += [words[i + 1] for i, word in enumerate(words[:-1]) if word == "--add-dir"]
+        home = os.path.realpath(str(Path.home()))
         for folder in dict.fromkeys(f for f in folders if f and os.path.isabs(f)):
+            # Review of #1279: an --add-dir isn't bounded like the agent's folder. One that contains the home folder
+            # ("/", "/Users", home itself) would trust the whole disk or every user's home in that account, for every
+            # later session there; it is skipped, and the trust question stays the person's.
+            real = os.path.realpath(folder)
+            if home == real or home.startswith(real.rstrip(os.sep) + os.sep):
+                _log("trust", "work_agent_trust_folder_too_wide")
+                continue
             self._accept_trust(Path(account), folder)
 
     def run(self, request: AgentRequest) -> dict[str, Any]:

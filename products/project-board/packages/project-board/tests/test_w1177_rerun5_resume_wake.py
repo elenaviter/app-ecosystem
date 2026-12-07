@@ -145,3 +145,18 @@ def test_resume_without_an_account_folder_trusts_nothing(monkeypatch):
     assert trusted == []
     runner._trust_resume_folders(["claude", "--add-dir", "/x"], "/w", {"CLAUDE_CONFIG_DIR": "/acct"})
     assert trusted == ["/w", "/x"]
+
+
+def test_resume_never_trusts_a_folder_that_contains_home(tmp_path, monkeypatch):
+    # Review of #1279: '--add-dir /' or '/Users' would trust the whole disk, or every user's home, in that account.
+    home = tmp_path / "Users" / "ana"
+    (home / ".kdcube").mkdir(parents=True)
+    monkeypatch.setattr(machine_agents.Path, "home", classmethod(lambda cls: home))
+    trusted = []
+    monkeypatch.setattr(machine_agents.AgentRunner, "_accept_trust",
+                        staticmethod(lambda account, folder: trusted.append(folder)))
+    runner = machine_agents.AgentRunner.__new__(machine_agents.AgentRunner)
+    runner._trust_resume_folders(["claude", "--add-dir", "/", "--add-dir", str(tmp_path / "Users"),
+                                  "--add-dir", str(home), "--add-dir", str(home / ".kdcube")],
+                                 str(home / ".kdcube"), {"CLAUDE_CONFIG_DIR": "/acct"})
+    assert trusted == [str(home / ".kdcube")]
