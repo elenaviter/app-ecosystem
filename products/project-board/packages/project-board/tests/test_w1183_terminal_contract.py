@@ -37,8 +37,9 @@ def test_no_shape_carries_a_tmux_target_a_path_or_a_command():
                  "cwd", "device_code"}
     for operation in (*PERSON, SCREEN):
         assert not forbidden & set(SHAPES[operation]["payload"]), operation
+    # W1183 stream: "mode" is one fixed word ("stream"), never a value the relay runs or a tmux target
     assert set(SHAPES["machine.agent.terminal.open"]["payload"]) == {"host_id", "project_ref", "worker_name",
-                                                                    "terminal_id"}
+                                                                    "terminal_id", "mode"}
 
 
 def test_keys_come_from_the_fixed_list_and_the_caps_hold():

@@ -7236,6 +7236,7 @@ class ProblemBoardRelaySupervisor:
         # W1183: the agents' terminals open in the board (one TerminalHost per machine) and each agent's Card route.
         self._terminals: Any = None
         self._terminal_routes: dict[str, Any] = {}
+        self._terminal_streams: dict[str, Any] = {}   # W1183: each agent's stream send (its Data Bus socket)
         # W1177 sign-in: the machine's own Card's live connection, open only while a sign-in Run's login is held here.
         self._sign_in_stream: asyncio.Task[None] | None = None
         self._residents = relay_resident.ResidentRunner(connector=self.connector, direct=self._resident_direct_call,
@@ -9357,7 +9358,8 @@ class ProblemBoardRelaySupervisor:
             # End-to-end rerun 2: an agent enrolled since the host was made must be known to it.
             self._terminals.use(host)
         if self._terminals is None:
-            self._terminals = machine_terminal.TerminalHost(host, self._terminal_routes.get)
+            self._terminals = machine_terminal.TerminalHost(host, self._terminal_routes.get,
+                                                            stream_for=self._terminal_streams.get)
             try:
                 self._terminals.sweep()
             except Exception as exc:  # noqa: BLE001 - a failed sweep never stops the relay; logged by code
@@ -9370,7 +9372,34 @@ class ProblemBoardRelaySupervisor:
         for the project it was opened in (the direct HTTPS route, as console answers)."""
 
         self._terminal_routes[channel.worker_name] = self._core_view_direct_call(host, channel)
+        self._terminal_streams[channel.worker_name] = self._terminal_stream_call(host, channel)
         return self._terminal_host(host).on_input
+
+    def _terminal_stream_call(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
+        """W1183 stream: an output message goes on the agent's open Data Bus socket with the Card of the terminal's
+        project (a further project's own client, else the agent's own), as the board command it already sends;
+        without a connected client it refuses (work_agent_terminal_stream_no_socket), and the terminal shows screen
+        copies."""
+
+        async def call(project_ref: str, action: str, payload: Mapping[str, Any]) -> Any:
+            session = self._sessions.get(channel.worker_name)
+            adapter = getattr(session, "adapter", None)
+            client = None
+            if session is not None:
+                clients = getattr(session, "project_clients", None) or {}
+                own = f"work:project:{getattr(getattr(adapter, 'config', None), 'project_id', '')}"
+                if project_ref in clients:
+                    client = clients[project_ref]
+                elif project_ref == own:
+                    client = getattr(adapter, "own_client", None) or getattr(adapter, "client", None)
+            if client is None or not getattr(client, "connected", False) or not callable(getattr(client, "action", None)):
+                # Review of #1283: never a web call per chunk (the flow the operator rejected); the terminal goes back
+                # to screen copies.
+                raise DomainError("work_agent_terminal_stream_no_socket",
+                                  "The agent's live connection isn't up; the terminal shows screen copies.", status=503)
+            return await client.action(object_ref=project_ref, action=action, payload=dict(payload))
+
+        return call
 
     def _core_view_direct_call(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
         """W1068: a console answer's direct HTTPS MCP call, with the Card of the project it answers for."""
