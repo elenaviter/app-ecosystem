@@ -8,7 +8,7 @@ mail delivery for it is unchanged.
 
 An agent runs when a process on this machine is its runtime's program (Claude Code: ``claude``, a script runtime
 running it, or its versioned binary; Codex: ``codex``) and either names the agent's session (``--resume <id>``,
-``resume <id>``) or has the agent's workspace as its working directory (Codex also ``-C <workspace>``). The process
+``resume <id>``) or works inside the agent's workspace (Codex also ``-C <folder inside it>``). The process
 table is read once per :data:`TABLE_SECONDS` for every channel. Anything that can't be read answers ``None``
 (unknown), and the relay then heartbeats as before: an agent that runs is never shown stopped because of a failed
 read.
@@ -28,7 +28,7 @@ PROGRAMS = {"claude-code": "claude", "codex": "codex"}
 _SCRIPT_RUNTIMES = ("node", "bun")
 
 _lock = threading.Lock()
-_table: dict[str, object] = {"at": float("-inf"), "rows": None}
+_table: dict[str, object] = {"at": float("-inf"), "rows": None, "cwds": {}}   # cwds: pid -> folder, per table
 
 
 def _program_words(args: str, program: str) -> list[str] | None:
@@ -66,11 +66,17 @@ def _codex_folder(words: Sequence[str]) -> str:
     return ""
 
 
-def _same(path: str, workspace: str) -> bool:
+def _inside(path: str, workspace: str) -> bool:
+    """Whether ``path`` is the workspace or a folder inside it (an agent started from <workspace>/applications runs
+    too; claude-e-main's review of #1276)."""
+
     try:
-        return bool(path) and os.path.realpath(path) == os.path.realpath(workspace)
+        if not path:
+            return False
+        folder, root = os.path.realpath(path), os.path.realpath(workspace)
     except (OSError, ValueError):
         return False
+    return folder == root or folder.startswith(root.rstrip(os.sep) + os.sep)
 
 
 def _ps_rows(run: Callable[..., "subprocess.CompletedProcess[str]"]) -> list[tuple[int, str]] | None:
@@ -94,7 +100,7 @@ def _rows(run: Callable[..., "subprocess.CompletedProcess[str]"] | None, clock: 
     with _lock:
         now = clock()
         if _table["rows"] is None or now - float(_table["at"]) >= TABLE_SECONDS:  # type: ignore[arg-type]
-            _table["rows"], _table["at"] = _ps_rows(subprocess.run), now
+            _table["rows"], _table["at"], _table["cwds"] = _ps_rows(subprocess.run), now, {}
         return _table["rows"]  # type: ignore[return-value]
 
 
@@ -140,34 +146,58 @@ def program_runs(runtime_kind: str, session_id: str, workspace: str, *,
     if rows is None:
         return None
     candidates: list[int] = []
+    unplaced = False
     for pid, args in rows:
         words = _program_words(args, program)
         if words is None:
             continue
         if _names_session(words, runtime_kind, session_id):
             return True
-        if runtime_kind == "codex" and workspace and _same(_codex_folder(words), workspace):
+        if runtime_kind == "codex" and workspace and _inside(_codex_folder(words), workspace):
             return True
+        if runtime_kind == "codex" and words[:1] == ["app-server"]:
+            # A Codex app (IDE or desktop) serves its sessions from one process naming no folder or session: it may
+            # be this agent, so it can't be told (claude-e-main's review of #1276). Unknown keeps the heartbeat.
+            unplaced = True
         candidates.append(pid)
-    if not workspace:
-        return False if not candidates else None
     if not candidates:
         return False
-    if cwd_of is not None:
-        return any(_same(cwd_of(pid), workspace) for pid in candidates)
-    if Path("/proc").is_dir():
-        return any(_same(_cwd_linux(pid), workspace) for pid in candidates)
-    cwds = _cwds_lsof(candidates, run or subprocess.run)
-    if cwds is None:
+    if not workspace:
         return None
-    return any(_same(path, workspace) for path in cwds.values())
+    folders = _folders(candidates, run, cwd_of)
+    if folders is None:
+        return None
+    if any(_inside(folders.get(pid, ""), workspace) for pid in candidates):
+        return True
+    return None if unplaced else False
+
+
+def _folders(pids: Sequence[int], run: Callable[..., "subprocess.CompletedProcess[str]"] | None,
+             cwd_of: Callable[[int], str] | None) -> Mapping[int, str] | None:
+    """Each candidate's working directory: /proc on Linux, else lsof, kept with the shared table for its 5 s."""
+
+    if cwd_of is not None:
+        return {pid: cwd_of(pid) for pid in pids}
+    if Path("/proc").is_dir():
+        return {pid: _cwd_linux(pid) for pid in pids}
+    if run is not None:                       # a test's own table: its own lsof, never the shared cache
+        return _cwds_lsof(pids, run)
+    with _lock:
+        known: dict[int, str] = _table["cwds"]  # type: ignore[assignment]
+        missing = [pid for pid in pids if pid not in known]
+        if missing:
+            found = _cwds_lsof(missing, subprocess.run)
+            if found is None:
+                return None
+            known.update({pid: found.get(pid, "") for pid in missing})
+        return {pid: known.get(pid, "") for pid in pids}
 
 
 def forget() -> None:
     """Drop the shared table (tests)."""
 
     with _lock:
-        _table["rows"], _table["at"] = None, float("-inf")
+        _table["rows"], _table["at"], _table["cwds"] = None, float("-inf"), {}
 
 
 __all__ = ["PROGRAMS", "TABLE_SECONDS", "forget", "program_runs"]

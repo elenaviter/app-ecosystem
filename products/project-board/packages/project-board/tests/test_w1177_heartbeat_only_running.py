@@ -65,6 +65,42 @@ def test_codex_by_its_session_or_its_folder():
     assert _runs([(20, "codex -C /elsewhere")], runtime="codex") is False
 
 
+def test_an_agent_started_from_a_folder_inside_its_workspace_runs():
+    # claude-e-main's review of #1276: an agent launched from <workspace>/applications must read running.
+    assert _runs([(11, "claude --add-dir x")], cwds={11: WS + "/applications"}) is True
+    assert _runs([(20, f"codex -C {WS}/applications")], runtime="codex") is True
+    # a sibling whose name only starts like the workspace is not inside it
+    assert _runs([(11, "claude --add-dir x")], cwds={11: WS + "-other"}) is False
+
+
+def test_a_codex_app_server_naming_no_folder_is_unknown_not_gone():
+    # claude-e-main's review of #1276: an app's single server process may be this agent; never show Resume for it.
+    assert _runs([(20, "codex app-server")], runtime="codex", cwds={20: "/"}) is None
+    assert _runs([(20, "codex app-server"), (21, f"codex resume {SID}")], runtime="codex") is True
+
+
+def test_lsof_answers_are_kept_with_the_table(monkeypatch, tmp_path):
+    # Where /proc is missing: lsof runs once per table for the candidates, not once per channel (review of #1276).
+    agent_process.forget()
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv[0])
+        if argv[0] == "ps":
+            return subprocess.CompletedProcess(argv, 0, "   11 claude --add-dir x\n", "")
+        return subprocess.CompletedProcess(argv, 0, f"p11\nn{WS}\n", "")
+
+    monkeypatch.setattr(agent_process, "Path", lambda value: tmp_path / "no-proc" if value == "/proc" else value)
+    monkeypatch.setattr(agent_process.subprocess, "run", fake_run)
+    try:
+        for _ in range(5):
+            assert agent_process.program_runs("claude-code", "s", WS) is True
+            assert agent_process.program_runs("claude-code", "s", "/home/p/other") is False
+        assert calls.count("ps") == 1 and calls.count("lsof") == 1
+    finally:
+        agent_process.forget()
+
+
 def test_an_unreadable_table_is_unknown_never_gone():
     failed = lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "ps: no")
     assert agent_process.program_runs("claude-code", SID, WS, run=failed) is None
