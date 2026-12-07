@@ -17,6 +17,6 @@ shared contract from this distribution.
 Status: https://github.com/elenaviter/app-ecosystem
 """
 
-__version__ = "2026.12.07.1056"
+__version__ = "2026.12.07.1311"
 
 __all__ = ["__version__"]
