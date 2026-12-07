@@ -47,6 +47,10 @@ ATTACHMENTS_ACTION = "machine.attachments.list"
 ATTACH_ACTION = "machine.attach.request"
 RECORD_FILENAME = "machine.json"
 RECORD_SCHEMA = "problem-board.machine.v1"
+# W1177, one machine with many users: each other person on this machine has their own machine Card, kept in a file of
+# its own, so the first person's record is never rewritten.
+USERS_FILENAME = "machine-users.json"
+USERS_SCHEMA = "problem-board.machine-users.v1"
 NOT_CONNECTED = "This machine isn't connected to the board yet. Run pb connect with the board's address first."
 
 # (config, profile, action, object_ref, payload) -> the board's answer; raises DomainError with the board's code.
@@ -139,6 +143,82 @@ def write_record(config_path: str | Path, **fields: Any) -> dict[str, Any]:
     return value
 
 
+def users_path(config_path: str | Path) -> Path:
+    return Path(config_path).expanduser().resolve().parent / USERS_FILENAME
+
+
+def read_users(config_path: str | Path) -> list[dict[str, str]]:
+    """The other people's machine Cards on this machine (W1177): ``{profile, host_id}`` each; [] when none."""
+
+    path = users_path(config_path)
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        _log("refused", "work_machine_record_unreadable", step="users")
+        raise DomainError("work_machine_record_unreadable",
+                          "This machine's board record can't be read. Run pb connect with the board's address again.",
+                          status=409) from None
+    if not isinstance(value, dict) or value.get("schema") != USERS_SCHEMA or not isinstance(value.get("users"), list):
+        _log("refused", "work_machine_record_unreadable", step="users")
+        raise DomainError("work_machine_record_unreadable",
+                          "This machine's board record can't be read. Run pb connect with the board's address again.",
+                          status=409)
+    return [{"profile": str(u.get("profile") or ""), "host_id": str(u.get("host_id") or "")}
+            for u in value["users"] if isinstance(u, dict) and u.get("profile") and u.get("host_id")]
+
+
+def _write_users(config_path: str | Path, users: list[dict[str, str]]) -> None:
+    path = users_path(config_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".machine-users.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"schema": USERS_SCHEMA, "users": users}, handle, sort_keys=True, indent=2)
+        os.chmod(temp, 0o600)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def add_user(config_path: str | Path, *, profile: str, host_id: str) -> None:
+    users = [u for u in read_users(config_path) if u["host_id"] != host_id and u["profile"] != profile]
+    _write_users(config_path, [*users, {"profile": profile, "host_id": host_id}])
+
+
+def remove_user(config_path: str | Path, *, host_id: str) -> None:
+    users = read_users(config_path)
+    if any(u["host_id"] == host_id for u in users):
+        _write_users(config_path, [u for u in users if u["host_id"] != host_id])
+
+
+def cards(config_path: str | Path) -> list[dict[str, str]]:
+    """Every machine Card on this machine, the first person's first: ``{profile, host_id}`` each (W1177)."""
+
+    record = read_record(config_path)
+    first = str(record.get("profile") or "")
+    out = [{"profile": first, "host_id": str(record.get("host_id") or "")}] if first else []
+    try:
+        return out + read_users(config_path)
+    except DomainError:
+        return out   # the other people's file is unreadable: the first person's Card still works
+
+
+def next_slot(config_path: str | Path, host_id: str) -> str:
+    """The host id for the next other person on this machine: ``<machine>-<n>``, n from 2, never one already used."""
+
+    taken = {u["host_id"] for u in read_users(config_path)}
+    n = 2
+    while f"{host_id}-{n}" in taken:
+        n += 1
+    return f"{host_id}-{n}"[:63]
+
+
 # --- the machine Card ---------------------------------------------------------------------------------------------
 
 async def authorize_machine_profile(
@@ -149,6 +229,7 @@ async def authorize_machine_profile(
     device_presenter: Any = None,
     replace_card: bool = False,
     announce: Any = None,
+    slot_host: str = "",
 ) -> dict[str, Any]:
     """This machine's Card, approved by the person on Connection Hub's device page.
 
@@ -156,6 +237,10 @@ async def authorize_machine_profile(
     and code are printed here (terminal first). A Card this machine already holds and can prove is reused, unless
     ``replace_card``: the board removed the machine, so that Card is revoked and retired and a new one is approved.
     ``announce`` is called just before a new approval starts, so nothing promises a link that won't come.
+
+    With ``slot_host`` (W1177) this is another person's own Card on a machine that already has one: a new Card under
+    that host id, kept in the other people's file. The first person's Card and record are never read for it or
+    changed.
     """
 
     from .host_config import HostRelayConfig
@@ -172,8 +257,13 @@ async def authorize_machine_profile(
     paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
              else StatePaths.default())
     services = build_caller_services(paths=paths)
-    profile_name = machine_profile_name(config.host_id, config.profile_scope)
+    profile_name = machine_profile_name(slot_host or config.host_id, config.profile_scope)
     existing = services.profiles.get(profile_name)
+    if slot_host and existing is not None:
+        # a slot's Card left from an earlier try is never someone's now: withdraw it, so this approval is the person's
+        await services.profile_service.disconnect(profile_name)
+        _log("retired", "work_machine_slot_stale", step="card")
+        existing = None
     if existing is not None and replace_card:
         # W1174 walk: the Remove dialog promises a new approval on this machine; the removed Card can't come back.
         try:
@@ -234,10 +324,37 @@ async def authorize_machine_profile(
         failure = _connection_hub_error(exc)
         _log("failed", str(getattr(failure, "code", "") or type(exc).__name__), step="card")
         raise failure from exc
-    write_record(path, profile=profile_name, host_id=config.host_id)
+    if slot_host:
+        add_user(path, profile=profile_name, host_id=slot_host)
+    else:
+        write_record(path, profile=profile_name, host_id=config.host_id)
     access_id = str(result.profile.access_id or "")
     _log("authorized", "", step="card")
     return {"action": "authorized", "profile": profile_name, "access_id": access_id}
+
+
+async def withdraw_machine_profile(config_path: str | Path, *, slot_host: str) -> None:
+    """Withdraw another person's Card on this machine (W1177): the board refused it (already on this machine), so it
+    is disconnected and taken out of the other people's file. The first person's Card is never touched."""
+
+    from .host_config import HostRelayConfig
+
+    path = Path(config_path).expanduser().resolve()
+    config = HostRelayConfig.load(path)
+    from connection_hub.caller.paths import StatePaths
+    from connection_hub.caller.services import build_caller_services
+
+    paths = (StatePaths(config.connection_hub_state_root) if config.connection_hub_state_root is not None
+             else StatePaths.default())
+    services = build_caller_services(paths=paths)
+    profile_name = machine_profile_name(slot_host, config.profile_scope)
+    try:
+        if services.profiles.get(profile_name) is not None:
+            await services.profile_service.disconnect(profile_name)
+        _log("withdrawn", "", step="card")
+    except Exception as exc:  # noqa: BLE001 - named, never the credential
+        _log("failed", str(getattr(exc, "code", "") or type(exc).__name__), step="card_withdraw")
+    remove_user(path, host_id=slot_host)
 
 
 # --- the board calls ----------------------------------------------------------------------------------------------
@@ -285,15 +402,23 @@ async def call(config_path: str | Path, action: str, payload: Mapping[str, Any],
 
 
 async def register(config_path: str | Path, *, join_id: str = "", coordinate: Coordinate | None = None,
-                   profile: str = "") -> dict[str, Any]:
-    """``machine.register``: the board makes or updates this machine's row; a join id closes a board-first join."""
+                   profile: str = "", slot_host: str = "") -> dict[str, Any]:
+    """``machine.register``: the board makes or updates this machine's row; a join id closes a board-first join.
+
+    With ``slot_host`` (W1177) another person's Card registers their own row on this machine: that host id, with
+    ``machine_key`` naming the machine. The first person's record is not written."""
 
     from .host_config import HostRelayConfig
 
     config = HostRelayConfig.load(Path(config_path).expanduser().resolve())
-    payload: dict[str, Any] = {"host_id": config.host_id, "host_label": config.host_label or config.host_id}
+    payload: dict[str, Any] = {"host_id": slot_host or config.host_id,
+                               "host_label": config.host_label or config.host_id}
     if join_id:
         payload["join_id"] = join_id
+    if slot_host:
+        payload["machine_key"] = config.host_id
+        card = profile or next((u["profile"] for u in read_users(config_path) if u["host_id"] == slot_host), "")
+        return await call(config_path, REGISTER_ACTION, payload, coordinate=coordinate, profile=card)
     answer = await call(config_path, REGISTER_ACTION, payload, coordinate=coordinate, profile=profile)
     write_record(config_path, registered_at=str((answer.get("machine") or {}).get("registered_at")
                                                or datetime.now(timezone.utc).isoformat()))
@@ -373,7 +498,7 @@ class Presence:
         self._on_answer = on_answer
         self._last = float("-inf")
         self._task: Any = None
-        self._failing = ""
+        self._failing: dict[str, str] = {}   # the last failure code per Card, logged once until it recovers
         self.projects: list[str] = []
 
     def tick(self, host: Any, config_path: str | Path, call: Callable[..., Awaitable[Any]]) -> Any:
@@ -386,36 +511,45 @@ class Presence:
         if self._clock() - self._last < PRESENCE_SECONDS:
             return None
         try:
-            record = read_record(config_path)
+            profiles = [c["profile"] for c in cards(config_path)]
         except DomainError:
             return None
-        profile = str(record.get("profile") or "")
-        if not profile:
+        if not profiles:
             return None
         self._last = self._clock()
-        self._task = asyncio.get_running_loop().create_task(self._read(host, profile, call))
+        self._task = asyncio.get_running_loop().create_task(self._read_all(host, profiles, call))
         return self._task
 
-    async def _read(self, host: Any, profile: str, call: Callable[..., Awaitable[Any]]) -> None:
+    async def _read_all(self, host: Any, profiles: list[str], call: Callable[..., Awaitable[Any]]) -> None:
+        """W1177: every person's Card on this machine, one after another; each answer goes to the runner with the Card
+        that read it, so each request is run and reported for its own person."""
+
+        projects: list[str] = []
+        for profile in profiles:
+            projects += [p for p in await self._read(host, profile, call) if p not in projects]
+        self.projects = projects
+
+    async def _read(self, host: Any, profile: str, call: Callable[..., Awaitable[Any]]) -> list[str]:
         try:
             answer = _answer(await call(host, SimpleNamespace(profile=profile), ATTACHMENTS_ACTION, MACHINE_OBJECT, {}),
                              ATTACHMENTS_ACTION)
         except Exception as exc:  # noqa: BLE001 - every outcome is logged; the next tick tries again
             code = str(getattr(exc, "code", "") or type(exc).__name__)
-            if code != self._failing:
+            if code != self._failing.get(profile):
                 _log("failed", code, step="presence")
-            self._failing = code
-            return
-        self.projects = [str(p.get("project_ref") or "") for p in (answer.get("projects") or [])
-                         if isinstance(p, Mapping) and p.get("project_ref")]
-        if self._failing:
-            _log("recovered", "", step="presence", was=self._failing)
-        self._failing = ""
+            self._failing[profile] = code
+            return []
+        projects = [str(p.get("project_ref") or "") for p in (answer.get("projects") or [])
+                    if isinstance(p, Mapping) and p.get("project_ref")]
+        if self._failing.get(profile):
+            _log("recovered", "", step="presence", was=self._failing[profile])
+        self._failing.pop(profile, None)
         if self._on_answer is not None:
             try:
                 self._on_answer(host, profile, answer)
             except Exception as exc:  # noqa: BLE001 - presence never stops for the runner
                 _log("failed", str(getattr(exc, "code", "") or type(exc).__name__), step="agent_requests")
+        return projects
 
     async def aclose(self) -> None:
         if self._task is not None and not self._task.done():
@@ -452,6 +586,33 @@ def machines_text(answer: Mapping[str, Any], label: str) -> str:
     return "\n".join(lines)
 
 
+async def _other_people(config_path: str, coordinate: Coordinate | None) -> list[dict[str, Any]]:
+    """W1177: each other person's Card on this machine, with whom the board says it is and what it serves."""
+
+    out: list[dict[str, Any]] = []
+    for user in read_users(config_path):
+        try:
+            answer = await call(config_path, ATTACHMENTS_ACTION, {}, coordinate=coordinate, profile=user["profile"])
+        except DomainError as exc:
+            out.append({"host_id": user["host_id"], "code": exc.code, "message": str(exc)})
+            continue
+        out.append({"host_id": user["host_id"], "name": str(answer.get("owner_name") or ""),
+                    "waiting_for_owner": bool(answer.get("waiting_for_owner")),
+                    "projects": answer.get("projects") or []})
+    return out
+
+
+def users_text(user: Mapping[str, Any], label: str) -> str:
+    who = str(user.get("name") or "Another person")
+    if user.get("code"):
+        return f"{who} on {label}: {user.get('message') or user.get('code')}"
+    if user.get("waiting_for_owner"):
+        return f"{who} also uses {label}; its owner hasn't let them in yet."
+    projects = [p for p in (user.get("projects") or []) if isinstance(p, Mapping)]
+    return f"{who} also uses {label}" + (f" and serves {len(projects)} project{'s' if len(projects) != 1 else ''}."
+                                         if projects else ".")
+
+
 def machines_command(config: str = "", *, attach: str = "", out: Any = None,
                      coordinate: Coordinate | None = None, as_json: bool = False) -> int:
     """`pb machines` (and `pb machine projects`): what this machine serves; with ``attach``, ask to serve a project."""
@@ -477,11 +638,15 @@ def machines_command(config: str = "", *, attach: str = "", out: Any = None,
                 else f"Asked to serve {attach}. Confirm it on the board.")
             return 0
         answer = asyncio.run(attachments(path, coordinate=coordinate))
+        others = asyncio.run(_other_people(path, coordinate))
         if as_json:
             say(json.dumps({"ok": True, "machine": {"host_id": host.host_id, "label": label},
-                            "projects": answer.get("projects") or []}, sort_keys=True, default=str))
+                            "projects": answer.get("projects") or [], "users": others},
+                           sort_keys=True, default=str))
             return 0
         say(machines_text(answer, label))
+        for other in others:
+            say(users_text(other, label))
     except DomainError as exc:
         say(str(exc))
         return 1
@@ -492,4 +657,5 @@ __all__ = [
     "ATTACHMENTS_ACTION", "ATTACH_ACTION", "MACHINE_OBJECT", "confirm_link", "MACHINE_SCOPE", "REGISTER_ACTION", "attach_request",
     "attachments", "authorize_machine_profile", "board_address", "call", "config_for", "machine_client_metadata",
     "machine_profile_name", "machines_command", "machines_text", "Presence", "read_record", "register", "write_record",
+    "add_user", "cards", "next_slot", "read_users", "remove_user", "users_text", "withdraw_machine_profile",
 ]
