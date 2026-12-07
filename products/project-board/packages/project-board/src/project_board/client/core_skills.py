@@ -1,7 +1,8 @@
-"""The Core's skills, made available to the agents of a project (W1082 track B3/B4).
+"""The Core's skills, made available to the agents of a project (W1082 track B3/B4, W1190).
 
-Each ``data/skills/<owner>/project/**/SKILL.md`` in the Core's context view (``relay_core_view.context_snapshot``)
-is linked into the workspace folder the agent's runtime discovers skills in:
+Each ``data/skills/<owner>/**/SKILL.md`` in the Core's context view (``relay_core_view.context_snapshot``), at any
+depth under its owner (W1190: Quickstart's are ``<owner>/problem-board/...``), is linked into the workspace folder the
+agent's runtime discovers skills in, once the project's keeper has verified it:
 
 - Claude Code: ``<workspace>/.claude/skills/<name>``;
 - Codex: ``<workspace>/.agents/skills/<name>`` (Codex's documented repository skill path, which follows symlinked
@@ -10,6 +11,14 @@ is linked into the workspace folder the agent's runtime discovers skills in:
 ``<name>`` is the skill's own front-matter ``name`` (else its folder name). Every skill is offered to every agent of
 the project with its declared owner shown; discovery grants no role, host or execution authority, and no skill is
 filtered by role until an owner-to-agent mapping exists (coordinator, W1082 B4 (a)).
+
+W1190 (the operator, 7 Dec 2026: "their content must be verified thoug and aligned"; the coordinator's decision (a)):
+a linked skill becomes the agent's instructions, so only a verified one is linked. The keeper verifies a skill and
+records it in the data place's ledger ``data/skills/verified.yaml``, read from the same Core view commit as the skills,
+never from a clone's working tree; an entry names the skill by its ``id`` and its folder (relative to ``data/skills``)
+and holds the folder's digest (:func:`folder_digest`): every file's relative path and bytes, in path order. A skill is
+verified only while its folder still has that digest, so any change returns it to unverified by itself. A folder that
+holds a symlink is never verified, and an entry whose folder is gone is reported and applied to nothing.
 
 pb manages only the links that point into the workspace's ``.pb/context/`` views. A name some other folder or link
 already holds is refused and reported, never overwritten; two skills with the same name are both refused and
@@ -20,6 +29,8 @@ view never breaks a skill a running session already loaded.
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -33,6 +44,21 @@ from .project_area import _front_matter, _summary
 SKILL_DIRS = {"claude-code": PurePosixPath(".claude/skills"), "codex": PurePosixPath(".agents/skills")}
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 MAX_SKILLS = 200
+LEDGER = PurePosixPath("skills/verified.yaml")   # relative to the data place's data/
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+LOGGER = logging.getLogger(__name__)
+
+# Why a skill is not linked (W1190), each also a sentence in the block.
+UNVERIFIED_REASONS = {
+    "skill_unverified": "not verified: no entry in the data place's skills/verified.yaml",
+    "skill_changed_since_verified": "changed since it was verified: its folder no longer has the recorded digest",
+    "skill_folder_has_link": "its folder holds a link, so it is never verified",
+    "skill_folder_unreadable": "its folder could not be read",
+    "skill_ledger_unreadable": "the data place's skills/verified.yaml could not be read",
+    "skill_name_shipped_by_pb": "pb installs the skill of this name itself, from its release (pb procedure install)",
+}
+# The skills pb ships and installs with its release; a data place's copy of one is never linked over it (W1190).
+SHIPPED_NAMES = frozenset({"problem-board-worker"})
 
 
 @dataclass(frozen=True)
@@ -43,6 +69,11 @@ class CoreSkill:
     folder: Path            # the skill's folder in the context view
     local: PurePosixPath    # its SKILL.md, relative to the workspace
     summary: str = ""
+    skill_id: str = ""      # its front-matter id (knowledge:skill:...)
+    relative: str = ""      # its folder, relative to data/skills
+    digest: str = ""        # folder_digest(folder), or "" when the folder holds a link or cannot be read
+    verified: bool = False
+    code: str = "skill_unverified"   # why it is not verified; "" when it is
 
 
 @dataclass
@@ -52,6 +83,58 @@ class SkillLinks:
     refused: list[tuple[str, str]] = field(default_factory=list)   # (name, code)
     removed: list[str] = field(default_factory=list)
     skill_dir: str = ""
+    orphans: list[str] = field(default_factory=list)   # ledger entries whose folder is gone (W1190)
+
+
+class FolderHasLink(Exception):
+    pass
+
+
+def folder_digest(folder: Path) -> str:
+    """The skill folder's digest: sha256 over each file's relative path and the sha256 of its bytes, in path order.
+
+    Every entry under the folder counts; a symlink anywhere in it (a file or a folder) raises :class:`FolderHasLink`,
+    so a verified skill can never read a file outside its folder.
+    """
+
+    rows: list[tuple[str, str]] = []
+    for current, folders, files in os.walk(folder, followlinks=False):
+        here = Path(current)
+        for name in folders + files:
+            if (here / name).is_symlink():
+                raise FolderHasLink(str((here / name).relative_to(folder)))
+        for name in files:
+            path = here / name
+            rows.append((path.relative_to(folder).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest()))
+    total = hashlib.sha256()
+    for relative, digest in sorted(rows):
+        total.update(f"{relative}\0{digest}\n".encode("utf-8"))
+    return total.hexdigest()
+
+
+def read_ledger(data_root: Path) -> tuple[dict[tuple[str, str], str], bool]:
+    """The ledger's entries as {(skill id, folder): digest}, and whether it could be read (absent counts as read)."""
+
+    path = data_root / LEDGER
+    if not path.exists():
+        return {}, True
+    try:
+        if path.is_symlink():
+            raise ValueError("ledger is a link")
+        document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError):
+        return {}, False
+    rows = document.get("skills") if isinstance(document, Mapping) else None
+    if not isinstance(rows, list):
+        return {}, isinstance(document, Mapping) and "skills" not in document
+    entries: dict[tuple[str, str], str] = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        skill_id, folder, digest = (str(row.get(key) or "").strip() for key in ("id", "folder", "sha256"))
+        if skill_id and folder and _DIGEST.fullmatch(digest):
+            entries[(skill_id, folder.strip("/"))] = digest
+    return entries, True
 
 
 def _declared_owners(data_root: Path) -> set[str]:
@@ -65,26 +148,57 @@ def _declared_owners(data_root: Path) -> set[str]:
 
 
 def core_skills(data_root: Path, workspace: Path) -> list[CoreSkill]:
-    """The project skills of the view's ``data/`` folder, in path order."""
+    """The project skills of the view's ``data/`` folder, in path order, each with its verification (W1190)."""
+
+    skills, _orphans = core_skills_verified(data_root, workspace)
+    return skills
+
+
+def core_skills_verified(data_root: Path, workspace: Path) -> tuple[list[CoreSkill], list[str]]:
+    """The skills, each checked against the ledger, and the ledger entries whose folder is gone."""
 
     declared = _declared_owners(data_root)
+    ledger, ledger_ok = read_ledger(data_root)
     found: list[CoreSkill] = []
+    skills_root = data_root / "skills"
     root = data_root.resolve()
-    for path in sorted((data_root / "skills").glob("*/project/**/SKILL.md")):
-        if not path.is_file() or root not in path.resolve().parents:
+    seen_folders: set[str] = set()
+    for path in sorted(skills_root.glob("*/**/SKILL.md")):
+        if path.is_symlink() or not path.is_file() or root not in path.resolve().parents:
             continue
-        owner = path.relative_to(data_root / "skills").parts[0]
+        owner = path.relative_to(skills_root).parts[0]
         try:
             meta = _front_matter(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
             meta = {}
         name = str(meta.get("name") or path.parent.name).strip()
+        skill_id = str(meta.get("id") or "").strip()
+        relative = path.parent.relative_to(skills_root).as_posix()
+        seen_folders.add(relative)
+        digest, code = "", ""
+        try:
+            digest = folder_digest(path.parent)
+        except FolderHasLink:
+            code = "skill_folder_has_link"
+        except OSError:
+            code = "skill_folder_unreadable"
+        if not code and name in SHIPPED_NAMES:
+            code = "skill_name_shipped_by_pb"
+        if not code:
+            if not ledger_ok:
+                code = "skill_ledger_unreadable"
+            elif (skill_id, relative) not in ledger:
+                code = "skill_unverified"
+            elif ledger[(skill_id, relative)] != digest:
+                code = "skill_changed_since_verified"
         found.append(CoreSkill(
             name=name, owner=owner, owner_declared=owner in declared, folder=path.parent,
-            local=PurePosixPath(os.path.relpath(path, workspace)), summary=_summary(path)))
+            local=PurePosixPath(os.path.relpath(path, workspace)), summary=_summary(path), skill_id=skill_id,
+            relative=relative, digest=digest, verified=not code, code=code))
         if len(found) >= MAX_SKILLS:
             break
-    return found
+    orphans = sorted(f"{skill_id} ({folder})" for skill_id, folder in ledger if folder not in seen_folders)
+    return found, orphans
 
 
 def _inside_workspace(workspace: Path, directory: Path) -> bool:
@@ -128,6 +242,8 @@ def ensure_skill_links(workspace: str | Path, runtime_kind: str, skills: Iterabl
         counts[skill.name] = counts.get(skill.name, 0) + 1
     wanted: dict[str, CoreSkill] = {}
     for skill in result.skills:
+        if not skill.verified:
+            continue   # W1190: never linked; an earlier link of it is removed below with the skills that are gone
         if not _NAME.fullmatch(skill.name):
             result.refused.append((skill.name, "skill_name_invalid"))
         elif counts[skill.name] > 1:
@@ -156,6 +272,13 @@ def ensure_skill_links(workspace: str | Path, runtime_kind: str, skills: Iterabl
         if entry.name not in wanted and _managed(entry, views):
             entry.unlink()
             result.removed.append(entry.name)
+    for skill in result.skills:
+        if not skill.verified:
+            LOGGER.info("pb worker context step=skills outcome=not_linked code=%s skill=%s digest=%s", skill.code,
+                        skill.skill_id or skill.name, skill.digest[:12])
+    LOGGER.info("pb worker context step=skills outcome=linked runtime=%s linked=%d not_verified=%d refused=%d "
+                "removed=%d", runtime_kind, len(result.linked), sum(not s.verified for s in result.skills),
+                len(result.refused), len(result.removed))
     return result
 
 
@@ -179,21 +302,30 @@ def remove_skill_links(workspace: str | Path) -> list[str]:
 def render_skills(links: SkillLinks) -> list[str]:
     """The block's skills section: each skill with its owner, and where (or why not) it is linked."""
 
-    if not links.skills:
+    if not links.skills and not links.orphans:
         return []
     refused = dict(links.refused)
-    lines = ["", "## Project skills (offered to every agent of the project; the owner is who the skill is for)"]
+    lines = ["", "## Project skills (offered to every agent of the project; the owner is who the skill is for)",
+             "",
+             "A skill is installed once the project's keeper has verified it in the data place's "
+             "`skills/verified.yaml`; a changed skill waits for the keeper again."]
     for skill in links.skills:
         owner = f"owner `{skill.owner}`" + ("" if skill.owner_declared else ", not declared in knowledge.skill_owners")
-        if skill.name in refused:
+        if not skill.verified:
+            where = f"not installed: {UNVERIFIED_REASONS.get(skill.code, skill.code)} ({skill.code}"
+            where += f"; folder `{skill.relative}`, digest `{skill.digest}`)" if skill.digest else ")"
+        elif skill.name in refused:
             where = f"not linked ({refused[skill.name]})"
         elif skill.name in links.linked:
             where = f"linked as `{links.skill_dir}/{skill.name}`"
         else:
             where = f"read `{skill.local}`"
         lines.append(f"- `{skill.name}` ({owner}; {where})" + (f": {skill.summary}" if skill.summary else ""))
+    for orphan in links.orphans:
+        lines.append(f"- ledger entry `{orphan}`: its folder is not in the data place; applied to nothing")
     return lines
 
 
-__all__ = ["SKILL_DIRS", "CoreSkill", "SkillLinks", "core_skills", "ensure_skill_links", "remove_skill_links",
+__all__ = ["LEDGER", "SHIPPED_NAMES", "SKILL_DIRS", "UNVERIFIED_REASONS", "CoreSkill", "FolderHasLink", "SkillLinks", "core_skills",
+           "core_skills_verified", "ensure_skill_links", "folder_digest", "read_ledger", "remove_skill_links",
            "render_skills"]

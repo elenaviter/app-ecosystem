@@ -13,7 +13,7 @@ session to addressed work; it does not start a model.
 
 ## Authority Boundary
 
-What Project Board is, who edits which Card, how a person becomes a project admin, and how the coordinator hand-over and Telegram topics work: the public documentation, [Project Board docs](repo:app-ecosystem/products/project-board/docs/README.md) (concepts, cards, coordinator, telegram).
+What Project Board is, who edits which Card, how a person becomes a project admin, and how the coordinator hand-over and Telegram topics work: the public documentation, [Project Board docs](repo:app-ecosystem/products/project-board/docs/README.md) (concepts, cards, coordinator, telegram). How the project's essentials grow (everything belongs to the project, the team's working loop, the two kinds of skills pb installs, who changes what): [essentials](references/essentials.md).
 
 - Read the nearest repository instructions and current project journals before
   changing files. They decide source scope, Git actions, live-runtime actions,
@@ -70,7 +70,7 @@ agents may use its route.
   only by its exact PID. The host's own limits and every operator hold apply.
   A step on no page keeps the approval the Authority Boundary above
   requires.
-- **Helping a person add an agent on a machine** (W1139): read PM Center's package wiki page `knowledge:wiki:agents-and-machines/connect-an-agent-on-a-machine` (in the installed client, `pm_center/package/data/wiki/agents-and-machines/connect-an-agent-on-a-machine.md`; on the board, PM Center, Project Knowledge, package scope) first; it is the one home of that capability and carries the board's Set up on a machine dialog word for word. Give its words exactly, never your own, and probe first and reuse what the machine has ([first run](references/first-run.md)). Until the installed package carries the page, use the words of the board's Set up on a machine dialog. The operator, 4 Dec 2026: "its a product capability and it must be defined once in one palce (in wiki) in coorect tax path".
+- **Helping a person add an agent on a machine** (W1139): read PM Center's package wiki page `knowledge:wiki:agents-and-machines/connect-an-agent-on-a-machine` (on the board: PM Center, Project Knowledge, package scope; the installed client does not carry the package's wiki) first; it is the one home of that capability and carries the board's Set up on a machine dialog word for word. Give its words exactly, never your own, and probe first and reuse what the machine has ([first run](references/first-run.md)). Where you can reach neither, use the words of the board's Set up on a machine dialog. The operator, 4 Dec 2026: "its a product capability and it must be defined once in one palce (in wiki) in coorect tax path".
 - **Afterwards**, add one dated line to the host's page when the step taught
   something (a lesson, a changed path, a new recovery step), with its source.
 
