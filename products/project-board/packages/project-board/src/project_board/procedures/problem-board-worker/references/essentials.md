@@ -28,7 +28,11 @@ this from other locations (machine:<machine id>) or repo: for git."
 7. The next agent on that part starts further ahead.
 
 A person's correction enters at step 5 the same way: it becomes a line in a skill or a page, so nobody has to say it
-twice.
+twice. Say which of two cases it was, because the fix differs:
+
+- **Had it, didn't reach.** The project already knew it, but it didn't reach the agent when it acted: fix the path (an
+  If-line where the agent was reading, a skill's description, the node the task started from).
+- **Never had it.** Nothing said it: write it on its node, in the skill or page that the next agent on that task reads.
 
 ## What that means for you
 
@@ -45,5 +49,8 @@ twice.
   the keeper again. `pb worker context` lists each skill as installed, or not installed with the reason.
 - **Point onward, conditionally.** Instructions and skills link onward with "If <situation>, read <path>" lines to wiki
   pages and utilities, so an agent reads them only when the situation applies.
+- **Project files hold the current truth only.** They are the coordinator's, short, and loaded into every agent: what
+  applies now and how to act. A long procedure goes to a sub-file the main file reaches by an If-line; history goes to
+  the items, the journal and the release records, never into a project file ([project files](project-workspace.md)).
 - **Who changes what.** Builders hand off. The keeper writes knowledge and verifies skills. The coordinator keeps the
   project files ([project files](project-workspace.md)).
