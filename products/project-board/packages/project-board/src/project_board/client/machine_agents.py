@@ -144,7 +144,7 @@ CLAUDE_TMUX = (
     'tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '
     "'$HOME/.claude-accounts/$ACCOUNT' && cd ~/.kdcube/pb/workspaces/$ALIAS "
     "&& env CLAUDE_CONFIG_DIR='$HOME/.claude-accounts/$ACCOUNT' "
-    'claude --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"'
+    'claude --add-dir ~/.kdcube/pb/workspaces --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"'
 )
 KEEP_SHELL = '; exec "$SHELL" -l'
 # The name, as in Set up on a machine's ALIAS line and the board's own check: letters, digits, '-' and '@'
@@ -204,7 +204,9 @@ def run_script(kind: str, *, profile: str = "", codex_home: str = "", sign_in_em
     if kind == "claude-code":
         line = with_profile(CLAUDE_TMUX, profile)
         flags = "--disallowedTools AskUserQuestion"
-        line = line.replace(f"{flags};", f"{flags} {_in_double_quotes(RUN_PROMPT)};", 1)
+        # End-to-end rerun 2 (7 Dec 2026): --disallowedTools takes several values, so a prompt right after it became
+        # deny rules and the agent started with no task. "--" ends the options; the dialog's line is unchanged.
+        line = line.replace(f"{flags};", f"{flags} -- {_in_double_quotes(RUN_PROMPT)};", 1)
         if sign_in_email:
             login = (f"env CLAUDE_CONFIG_DIR='$HOME/.claude-accounts/$ACCOUNT' claude auth login --claudeai "
                      f"--email {_in_double_quotes(sign_in_email)}")
@@ -289,6 +291,48 @@ class Tmux:
     def commands(self, session_id: str) -> list[str]:
         result = self._run(["tmux", "list-panes", "-s", "-t", session_id, "-F", "#{pane_current_command}"])
         return (result.stdout or "").split() if result.returncode == 0 else []
+
+    def runs(self, session_id: str, program: str) -> bool:
+        """Whether ``program`` runs in the session: in front of a pane, or anywhere in a pane's process tree.
+
+        End-to-end rerun 2 (7 Dec 2026): the board's start lines run the agent under a shell (``sh -c '...; exec
+        $SHELL -l'``), which keeps the pane's foreground group, so tmux names the shell, not the agent."""
+
+        if not program:
+            return False
+        if program in self.commands(session_id):
+            return True
+        panes = self._run(["tmux", "list-panes", "-s", "-t", session_id, "-F", "#{pane_pid}"])
+        roots = {int(p) for p in (panes.stdout or "").split() if p.isdigit()} if panes.returncode == 0 else set()
+        if not roots:
+            return False
+        # -ww: without a terminal ps may cut the arguments at 80 columns, and with them a long program path
+        table = self._run(["ps", "-A", "-ww", "-o", "pid=,ppid=,args="])
+        if table.returncode != 0:
+            return False
+        children: dict[int, list[int]] = {}
+        args: dict[int, str] = {}
+        for line in (table.stdout or "").splitlines():
+            parts = line.split(None, 2)
+            if len(parts) < 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+                continue
+            pid, ppid = int(parts[0]), int(parts[1])
+            children.setdefault(ppid, []).append(pid)
+            args[pid] = parts[2] if len(parts) > 2 else ""
+        seen: set[int] = set()
+        todo = list(roots)
+        while todo:
+            pid = todo.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            words = args.get(pid, "").split()
+            names = [os.path.basename(w) for w in words[:2]]
+            # the program itself, or a script runtime running it (node /…/claude)
+            if names[:1] == [program] or (names[:1] in (["node"], ["bun"]) and names[1:2] == [program]):
+                return True
+            todo.extend(children.get(pid, []))
+        return False
 
     def send_exit(self, session_id: str, text: str) -> None:
         self._run(["tmux", "send-keys", "-t", session_id, "-l", text])
@@ -702,7 +746,7 @@ class AgentRunner:
         program = str(known.get("program") or "")
         # tmux reuses $N ids after its server restarts (a reboot): the id must still name the recorded session and
         # run the recorded program, or it is someone else's session and is left alone.
-        if self.tmux.name_of(session_id) != str(known.get("name") or "") or program not in self.tmux.commands(session_id):
+        if self.tmux.name_of(session_id) != str(known.get("name") or "") or not self.tmux.runs(session_id, program):
             raise _refuse("work_agent_not_running", "That session no longer runs the agent.")
         self.tmux.send_exit(session_id, EXIT_INPUT[channel.runtime_kind])
         deadline = self.clock() + STOP_SECONDS
@@ -741,6 +785,24 @@ class AgentRunner:
         return {"request_id": request.request_id, **outcome}
 
     # --- run --------------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _accept_trust(account_folder: Path, workspace_root: str) -> None:
+        """End-to-end rerun 2 (7 Dec 2026): Run records the agents' workspace root as trusted in that account's own
+        Claude configuration, exactly W1167's scope (pb procedure install's accept_workspace_trust), so the new
+        agent's folder below it never stops at the trust question; a folder its person marked not trusted stays so.
+        Never anything wider (claude-e-main, review of #1259): ~/.kdcube also holds backups and Connection Hub state."""
+
+        from .claude_settings import accept_workspace_trust
+
+        if not workspace_root:
+            return
+        try:
+            outcome = accept_workspace_trust(account_folder, home=Path.home(), folder=workspace_root)
+            _log("trust", "" if outcome.get("state") == "trusted" else str(outcome.get("state") or ""),
+                 changed=bool(outcome.get("changed")))
+        except Exception as exc:  # noqa: BLE001 - the start goes on; the trust question is then the person's
+            _log("trust", str(getattr(exc, "code", "") or type(exc).__name__))
+
     def run(self, request: AgentRequest) -> dict[str, Any]:
         """A new agent, started with the lines Set up on a machine prints (``run_script``), in its own folder
         ~/.kdcube/pb/workspaces/<its name>, told by a fixed first prompt to join the project with the board's join
@@ -799,6 +861,8 @@ class AgentRunner:
         descriptor = os.open(folder / JOIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(f"{self.host.endpoint} {join_id}\n")
+        if kind == "claude-code":
+            self._accept_trust(folder_of_account, str(getattr(self.host, "effective_agent_workspace_root", "") or ""))
         script = run_script(kind, profile=self._board_profile(),
                             codex_home=str(folder_of_account) if kind == "codex" else "",
                             sign_in_email=account_shape(request.account) if signing else "")

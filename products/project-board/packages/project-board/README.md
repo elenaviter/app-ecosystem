@@ -144,7 +144,7 @@ Over ssh: in tmux
 ```bash
 ALIAS=<name>@<machine>
 ACCOUNT=<your Claude account email>
-tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '$HOME/.claude-accounts/$ACCOUNT' && cd ~/.kdcube/pb/workspaces/$ALIAS && env CLAUDE_CONFIG_DIR='$HOME/.claude-accounts/$ACCOUNT' claude --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"
+tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '$HOME/.claude-accounts/$ACCOUNT' && cd ~/.kdcube/pb/workspaces/$ALIAS && env CLAUDE_CONFIG_DIR='$HOME/.claude-accounts/$ACCOUNT' claude --add-dir ~/.kdcube/pb/workspaces --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"
 tmux attach -t "$ALIAS"
 ```
 
@@ -341,7 +341,7 @@ Claude Code worker running after you close ssh or the terminal, start it the
 same way, in `tmux`, unattended:
 
 ```bash
-tmux new-session -d -s <agent-name> "mkdir -p <workspace root>/<agent-name> && cd <workspace root>/<agent-name> && claude --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion"
+tmux new-session -d -s <agent-name> "mkdir -p <workspace root>/<agent-name> && cd <workspace root>/<agent-name> && claude --add-dir <workspace root> --dangerously-skip-permissions --disallowedTools AskUserQuestion"
 tmux attach -t <agent-name>
 ```
 

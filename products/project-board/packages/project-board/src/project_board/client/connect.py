@@ -498,21 +498,34 @@ def machine_step(machine: Machine, *, post: PostJson = post_json) -> Step:
             return {"joined": bool(result.get("joined")), "config": config}
         # W1177: this machine is already on the board for someone; the line's person gets their own Card and row.
         say("This machine is already on the board for someone. Asking the board to approve you on it too…")
+        registered: dict[str, Any] = {}
+
+        async def register_slot(payload: Mapping[str, Any]) -> Any:
+            answer = await machine.register(config, str(payload.get("join_id") or ""), slot_host=slot)
+            if isinstance(answer, Mapping):
+                registered.update(answer)
+            return answer
+
         try:
             result = await machine.authorize(
                 config, join_id=line.join_id, machine_label=label, report=report_call(line, post=post),
-                kind="machine", machine_slot=slot,
-                complete=lambda payload: machine.register(config, str(payload.get("join_id") or ""), slot_host=slot))
+                kind="machine", machine_slot=slot, complete=register_slot)
         except DomainError as exc:
             if exc.code == "work_machine_already_yours":
                 await machine.withdraw_slot(config, slot)
                 _log("refused", exc.code, line.join, step="machine")
                 raise DomainError(exc.code, "You're already on this machine, so nothing changed.", status=409) from None
             raise
-        say("You're on this machine's board record now. Nothing runs for you here until the machine's owner lets you "
-            "use it from the board.")
-        _log("done", "", line.join, step="machine", another_person=True)
-        return {"joined": bool(result.get("joined")), "config": config, "waiting_for_owner": True}
+        # End-to-end rerun 2: a person the owner approved in advance is told so, not that they wait.
+        waiting = (registered.get("machine") or {}).get("waiting_for_owner") if isinstance(
+            registered.get("machine"), Mapping) else None
+        if waiting is False:
+            say("You're on this machine's board record now, and its owner already lets you use it from the board.")
+        else:
+            say("You're on this machine's board record now. Nothing runs for you here until the machine's owner lets "
+                "you use it from the board.")
+        _log("done", "", line.join, step="machine", another_person=True, waiting=waiting is not False)
+        return {"joined": bool(result.get("joined")), "config": config, "waiting_for_owner": waiting is not False}
 
     return step
 

@@ -348,6 +348,14 @@ class TerminalHost:
         self._tasks: set[Any] = set()
 
     # --- the relay's hook -------------------------------------------------------------------------------------------
+
+    def use(self, host: Any) -> None:
+        """End-to-end rerun 2 (7 Dec 2026): the relay's current config, so an agent Run started after this host was
+        made (and enrolled since) is known to the terminal (it refused work_agent_terminal_agent_unknown)."""
+
+        self.host = host
+        self.runner.host = host
+
     def on_input(self, worker_name: str, project_ref: str, event: Mapping[str, Any]) -> bool:
         """A push for this channel: True when it is a terminal input (consumed, applied or refused by code)."""
 
@@ -456,7 +464,7 @@ class TerminalHost:
         if not _SESSION_ID.match(session_id):
             raise _refuse("work_agent_terminal_agent_unknown", "That agent wasn't started from the board here.")
         if not self.tmux.has_session(session_id) or self.tmux.name_of(session_id) != name \
-                or program not in self.tmux.commands(session_id):
+                or not self.tmux.runs(session_id, program):
             raise _refuse("work_agent_terminal_agent_not_running", "That agent isn't running on this machine.")
         folder = str(known.get("folder") or channel.working_directory or "")
         return Terminal(terminal_id=item.terminal_id, worker_name=item.worker_name, project_ref=project_ref,
@@ -570,7 +578,10 @@ class TerminalHost:
         if pane is None:
             await self._end(terminal, "gone", code="work_agent_terminal_agent_not_running")
             return False
-        if pane[0] != terminal.program:
+        # End-to-end rerun 2: under the board's start lines tmux names the wrapper shell, so the agent is looked for
+        # in the pane's process tree too.
+        if pane[0] != terminal.program and not await asyncio.to_thread(self.tmux.runs, terminal.session_id,
+                                                                      terminal.program):
             _log("refused", "work_agent_terminal_paused", terminal=_short(terminal.terminal_id))
             return False
         return True

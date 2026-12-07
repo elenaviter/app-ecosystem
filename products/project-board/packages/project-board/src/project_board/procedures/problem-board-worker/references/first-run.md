@@ -62,7 +62,7 @@ Over ssh: in tmux
 ```bash
 ALIAS=<name>@<machine>
 ACCOUNT=<your Claude account email>
-tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '$HOME/.claude-accounts/$ACCOUNT' && cd ~/.kdcube/pb/workspaces/$ALIAS && env CLAUDE_CONFIG_DIR='$HOME/.claude-accounts/$ACCOUNT' claude --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"
+tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '$HOME/.claude-accounts/$ACCOUNT' && cd ~/.kdcube/pb/workspaces/$ALIAS && env CLAUDE_CONFIG_DIR='$HOME/.claude-accounts/$ACCOUNT' claude --add-dir ~/.kdcube/pb/workspaces --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"
 tmux attach -t "$ALIAS"
 ```
 
@@ -79,8 +79,8 @@ install the skill into that folder with `pb procedure install --target
 claude-code` from this session (it installs into the session's own
 `CLAUDE_CONFIG_DIR`); `pb worker listen` checks that the folder is logged in to
 the ACCOUNT account, and `pb worker claude-profile status` shows it. This session sets the machine up and then enrolls: whatever
-session enrolls becomes the worker. `--add-dir ~/.kdcube` lets it read the
-client's state, `--dangerously-skip-permissions` lets it work without a person
+session enrolls becomes the worker. `--add-dir ~/.kdcube/pb/workspaces` gives it the
+agents' workspace root (its own folder and the other agents' on this machine; pb reads its own state), `--dangerously-skip-permissions` lets it work without a person
 at the keyboard, and `--disallowedTools AskUserQuestion` makes it ask through
 the board once enrolled. Running unattended, it still shows each command and
 waits for the person's yes in the conversation. The flags and a start script
