@@ -25,6 +25,12 @@ already holds is refused and reported, never overwritten; two skills with the sa
 reported, never renamed, since a different folder name would not tell their ``SKILL.md`` names apart. A link of a
 skill that is gone is removed. Replaced views stay a day (``CONTEXT_KEEP_SECONDS``), so a link re-pointed at a newer
 view never breaks a skill a running session already loaded.
+
+W1190, the built-in skills (the operator, 7 Dec 2026: "preinstalled (those that the board temas will receive with
+the board installation …)"; the coordinator's decision of 13:30Z): the package's own skills are read where the data
+place binds its built-ins, in the same context view (``relay_core_view.CoreContext.builtins_root``), and verified
+against the package's own ledger ``<built-ins>/skills/verified.yaml``, which the keeper keeps. A project skill of the
+same name wins: the built-in one is reported as shadowed and never linked.
 """
 
 from __future__ import annotations
@@ -33,7 +39,7 @@ import hashlib
 import logging
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping
 
@@ -56,6 +62,7 @@ UNVERIFIED_REASONS = {
     "skill_folder_unreadable": "its folder could not be read",
     "skill_ledger_unreadable": "the data place's skills/verified.yaml could not be read",
     "skill_name_shipped_by_pb": "pb installs the skill of this name itself, from its release (pb procedure install)",
+    "skill_shadowed_by_project": "the project has its own skill of this name, which is the one used",
 }
 # The skills pb ships and installs with its release; a data place's copy of one is never linked over it (W1190).
 SHIPPED_NAMES = frozenset({"problem-board-worker"})
@@ -74,6 +81,7 @@ class CoreSkill:
     digest: str = ""        # folder_digest(folder), or "" when the folder holds a link or cannot be read
     verified: bool = False
     code: str = "skill_unverified"   # why it is not verified; "" when it is
+    builtin: bool = False   # W1190: one of the package's built-in skills, not the project's own
 
 
 @dataclass
@@ -84,6 +92,9 @@ class SkillLinks:
     removed: list[str] = field(default_factory=list)
     skill_dir: str = ""
     orphans: list[str] = field(default_factory=list)   # ledger entries whose folder is gone (W1190)
+    builtins_place: str = ""   # W1190: where the built-in skills were read (``<repository>:<path>``)
+    builtins_code: str = ""    # W1190: why they were not ("" when read, or when the project declares none)
+    builtin_orphans: list[str] = field(default_factory=list)
 
 
 class FolderHasLink(Exception):
@@ -154,8 +165,13 @@ def core_skills(data_root: Path, workspace: Path) -> list[CoreSkill]:
     return skills
 
 
-def core_skills_verified(data_root: Path, workspace: Path) -> tuple[list[CoreSkill], list[str]]:
-    """The skills, each checked against the ledger, and the ledger entries whose folder is gone."""
+def core_skills_verified(data_root: Path, workspace: Path, *, builtin: bool = False,
+                         ) -> tuple[list[CoreSkill], list[str]]:
+    """The skills, each checked against the ledger, and the ledger entries whose folder is gone.
+
+    ``builtin``: ``data_root`` is the package's built-ins folder (W1190); its owners are the package's, so none is
+    reported as undeclared.
+    """
 
     declared = _declared_owners(data_root)
     ledger, ledger_ok = read_ledger(data_root)
@@ -192,13 +208,26 @@ def core_skills_verified(data_root: Path, workspace: Path) -> tuple[list[CoreSki
             elif ledger[(skill_id, relative)] != digest:
                 code = "skill_changed_since_verified"
         found.append(CoreSkill(
-            name=name, owner=owner, owner_declared=owner in declared, folder=path.parent,
+            name=name, owner=owner, owner_declared=builtin or owner in declared, folder=path.parent,
             local=PurePosixPath(os.path.relpath(path, workspace)), summary=_summary(path), skill_id=skill_id,
-            relative=relative, digest=digest, verified=not code, code=code))
+            relative=relative, digest=digest, verified=not code, code=code, builtin=builtin))
         if len(found) >= MAX_SKILLS:
             break
     orphans = sorted(f"{skill_id} ({folder})" for skill_id, folder in ledger if folder not in seen_folders)
     return found, orphans
+
+
+def with_builtin_skills(project: list[CoreSkill], builtin: list[CoreSkill]) -> list[CoreSkill]:
+    """The project's skills, then the built-in ones; a built-in skill whose name a project skill has is shadowed.
+
+    A project skill of the name wins whether or not it is verified yet, so a team's own version never flips back to
+    the built-in one while it waits for the keeper (W1190).
+    """
+
+    names = {skill.name for skill in project}
+    shadowed = [replace(skill, verified=False, code="skill_shadowed_by_project") if skill.name in names else skill
+                for skill in builtin]
+    return [*project, *shadowed]
 
 
 def _inside_workspace(workspace: Path, directory: Path) -> bool:
@@ -239,7 +268,8 @@ def ensure_skill_links(workspace: str | Path, runtime_kind: str, skills: Iterabl
         return result
     counts: dict[str, int] = {}
     for skill in result.skills:
-        counts[skill.name] = counts.get(skill.name, 0) + 1
+        if skill.code != "skill_shadowed_by_project":   # W1190: never linked, so never a duplicate either
+            counts[skill.name] = counts.get(skill.name, 0) + 1
     wanted: dict[str, CoreSkill] = {}
     for skill in result.skills:
         if not skill.verified:
@@ -302,30 +332,52 @@ def remove_skill_links(workspace: str | Path) -> list[str]:
 def render_skills(links: SkillLinks) -> list[str]:
     """The block's skills section: each skill with its owner, and where (or why not) it is linked."""
 
-    if not links.skills and not links.orphans:
+    builtin = [skill for skill in links.skills if skill.builtin]
+    project = [skill for skill in links.skills if not skill.builtin]
+    if not links.skills and not links.orphans and not links.builtins_code and not links.builtin_orphans:
         return []
     refused = dict(links.refused)
     lines = ["", "## Project skills (offered to every agent of the project; the owner is who the skill is for)",
              "",
              "A skill is installed once the project's keeper has verified it in the data place's "
              "`skills/verified.yaml`; a changed skill waits for the keeper again."]
-    for skill in links.skills:
-        owner = f"owner `{skill.owner}`" + ("" if skill.owner_declared else ", not declared in knowledge.skill_owners")
-        if not skill.verified:
-            where = f"not installed: {UNVERIFIED_REASONS.get(skill.code, skill.code)} ({skill.code}"
-            where += f"; folder `{skill.relative}`, digest `{skill.digest}`)" if skill.digest else ")"
-        elif skill.name in refused:
-            where = f"not linked ({refused[skill.name]})"
-        elif skill.name in links.linked:
-            where = f"linked as `{links.skill_dir}/{skill.name}`"
-        else:
-            where = f"read `{skill.local}`"
-        lines.append(f"- `{skill.name}` ({owner}; {where})" + (f": {skill.summary}" if skill.summary else ""))
+    lines.extend(_skill_line(skill, links, refused) for skill in project)
     for orphan in links.orphans:
         lines.append(f"- ledger entry `{orphan}`: its folder is not in the data place; applied to nothing")
+    if builtin or links.builtins_code or links.builtin_orphans:
+        lines.extend(["", "### Built-in skills (the package's own, offered to every agent of the project)", ""])
+        if links.builtins_code:
+            from .relay_core_view import BUILTINS_REASONS
+
+            reason = BUILTINS_REASONS.get(links.builtins_code, links.builtins_code)
+            place = f" (`{links.builtins_place}`)" if links.builtins_place else ""
+            lines.append(f"Not on this machine{place}: {reason} ({links.builtins_code}).")
+        else:
+            lines.append(f"Read from `{links.builtins_place}` at the same commit. Each is installed once the keeper "
+                         "has verified it in the built-ins' `skills/verified.yaml`; a project skill of the same "
+                         "name wins.")
+        lines.extend(_skill_line(skill, links, refused) for skill in builtin)
+        for orphan in links.builtin_orphans:
+            lines.append(f"- ledger entry `{orphan}`: its folder is not in the built-ins; applied to nothing")
     return lines
 
 
+def _skill_line(skill: CoreSkill, links: SkillLinks, refused: Mapping[str, str]) -> str:
+    """One skill's line: its owner, and where (or why not) it is linked."""
+
+    owner = f"owner `{skill.owner}`" + ("" if skill.owner_declared else ", not declared in knowledge.skill_owners")
+    if not skill.verified:
+        where = f"not installed: {UNVERIFIED_REASONS.get(skill.code, skill.code)} ({skill.code}"
+        where += f"; folder `{skill.relative}`, digest `{skill.digest}`)" if skill.digest else ")"
+    elif skill.name in refused:
+        where = f"not linked ({refused[skill.name]})"
+    elif skill.name in links.linked:
+        where = f"linked as `{links.skill_dir}/{skill.name}`"
+    else:
+        where = f"read `{skill.local}`"
+    return f"- `{skill.name}` ({owner}; {where})" + (f": {skill.summary}" if skill.summary else "")
+
+
 __all__ = ["LEDGER", "SHIPPED_NAMES", "SKILL_DIRS", "UNVERIFIED_REASONS", "CoreSkill", "FolderHasLink", "SkillLinks", "core_skills",
-           "core_skills_verified", "ensure_skill_links", "folder_digest", "read_ledger", "remove_skill_links",
+           "core_skills_verified", "with_builtin_skills", "ensure_skill_links", "folder_digest", "read_ledger", "remove_skill_links",
            "render_skills"]
