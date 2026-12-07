@@ -88,6 +88,7 @@ from .host_config import (
     mailbox_reconcile_interval,
     observe_worker_project_attendance,
     profile_name_of,
+    remove_worker_channel,
     set_worker_channel_state,
 )
 from .authorization import PROFILE_METADATA_ABSENT, authorization_observation
@@ -9990,12 +9991,20 @@ class ProblemBoardRelaySupervisor:
             if exc.code != "field_record_not_found":
                 raise
             local = {}
+        # End-to-end rerun 4: the retired agent leaves relay.json (its disabled row is no channel any more).
+        try:
+            removed = remove_worker_channel(self.config_path, identity=identity)
+        except (DomainError, OSError) as exc:
+            removed = False
+            logger.warning("Problem Board relay channel lifecycle event=not_removed worker_name=%s code=%s",
+                           channel.worker_name, getattr(exc, "code", "") or type(exc).__name__)
         return {
             "worker_name": channel.worker_name,
             "worker_identity": channel.worker_identity,
             "state": "retired",
             "reason": reason,
             "local_record": bool(local),
+            "removed_from_config": removed,
         }
 
     @staticmethod

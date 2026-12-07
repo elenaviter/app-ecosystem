@@ -78,7 +78,8 @@ ACCOUNT_ROOT = {"claude-code": ".claude-accounts", "codex": ".codex-accounts"}
 NOT_SIGNED_IN = ("work_agent_account_not_on_machine", "work_agent_account_not_signed_in")
 MISMATCH = "You signed in as a different account. Sign in again with {email}."
 NOT_YOUR_MACHINE = "Sign in on your own machine, or ask its owner to."
-_SESSION_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+# Run names its tmux session after the alias, which has an @ (name@machine): Resume names it the same (rerun 4).
+_SESSION_NAME = re.compile(r"[A-Za-z0-9_@-]{1,64}\Z")
 _SESSION_ID = re.compile(r"\$[0-9]{1,9}\Z")
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}\Z")
 _ENV_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
@@ -374,10 +375,12 @@ class Record:
 
 
 def _session_name(recorded: str, alias: str, worker_name: str) -> str:
-    for candidate in (recorded, alias):
+    # End-to-end rerun 4: the session is named after the agent's alias, as Run names it; a recorded name only
+    # when the alias can't be one.
+    for candidate in (alias, recorded):
         if candidate and _SESSION_NAME.match(candidate):
             return candidate
-    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", alias or worker_name).strip("-")[:64]
+    slug = re.sub(r"[^A-Za-z0-9_@-]+", "-", alias or worker_name).strip("-")[:64]
     return slug or "agent"
 
 

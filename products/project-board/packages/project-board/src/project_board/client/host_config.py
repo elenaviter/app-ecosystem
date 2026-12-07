@@ -1563,6 +1563,24 @@ def set_worker_channel_state(
         return updated
 
 
+def remove_worker_channel(config_path: str | Path, *, identity: WorkerSessionIdentity) -> bool:
+    """End-to-end rerun 4: a retired agent leaves the host relay config. Only its own row goes, and only once it is
+    disabled (retirement disables it first); True when it was removed."""
+
+    path = Path(config_path).expanduser().resolve()
+    with exclusive_lock(path.with_suffix(f"{path.suffix}.lock")):
+        value = read_json(path)
+        config = HostRelayConfig.from_mapping(value, path=path)
+        existing = config.worker(identity)
+        if existing is None or existing.state != "disabled":
+            return False
+        value["workers"] = [worker.to_mapping() for worker in config.workers
+                            if worker.worker_identity != identity.worker_identity]
+        value["updated_at"] = utc_now()
+        atomic_write_json(path, value)
+        return True
+
+
 def set_worker_claude_profile(
     config_path: str | Path,
     *,

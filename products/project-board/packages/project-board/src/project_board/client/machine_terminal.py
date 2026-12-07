@@ -719,7 +719,11 @@ class TerminalHost:
             return False
         command, cols, rows = pane[0], pane[1], pane[2]
         cursor = (pane[3], pane[4]) if len(pane) >= 5 else None
-        if command != terminal.program:
+        # End-to-end rerun 4: after Run tmux names the wrapper shell, after Resume Claude Code shows as its version
+        # (2.1.337); the agent is in front when it runs in the pane's process tree (as Stop checks), and the screen
+        # pauses only for a program that isn't the agent.
+        if command != terminal.program and not await asyncio.to_thread(self.tmux.runs, terminal.session_id,
+                                                                      terminal.program):
             if terminal.state != "paused":
                 if await self._send_terminal(terminal, {"state": "paused", "code": "work_agent_terminal_paused"}):
                     terminal.state, terminal.last_frame = "paused", ""
