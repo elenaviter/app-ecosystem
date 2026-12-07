@@ -109,12 +109,21 @@ def test_a_node_run_claude_counts_and_an_unrelated_claude_does_not():
 
 def test_a_real_process_tree_on_this_machine(tmp_path):
     # A real wrapper shell running a program named like the agent, found through ps from the shell's pid.
+    # A link named like the agent, so argv[0] is the link's path, as for ~/.local/bin/claude; a link (never a copy)
+    # keeps macOS's signature intact (a copied signed binary is killed at launch; review of #1259). Its target depends
+    # on the platform, because each candidate refuses on one of them:
+    # - macOS: the system sleep. A framework Python re-execs into Python.app, so ps would not show "claude".
+    # - elsewhere: this test's own Python running a sleep. uutils' multi-call coreutils (GitHub's runner) refuses to
+    #   run as "claude" ("Security violation: Requested utility `claude` does not match executable name": pb 0614).
     import shutil
-    # A link named like the agent to the real sleep binary: argv[0] is the link's path, as for ~/.local/bin/claude,
-    # and macOS keeps the binary's signature (a copied signed binary is killed at launch; review of #1259).
     program = tmp_path / "claude"
-    program.symlink_to(shutil.which("sleep"))
-    wrapper = subprocess.Popen(["/bin/sh", "-c", f"{program} 30; exec sleep 30"])
+    if sys.platform == "darwin":
+        program.symlink_to(shutil.which("sleep"))
+        command = f"{program} 30; exec sleep 30"
+    else:
+        program.symlink_to(sys.executable)
+        command = f"{program} -c 'import time; time.sleep(30)'; exec sleep 30"
+    wrapper = subprocess.Popen(["/bin/sh", "-c", command])
     try:
         for _ in range(50):
             ps = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], capture_output=True, text=True).stdout
