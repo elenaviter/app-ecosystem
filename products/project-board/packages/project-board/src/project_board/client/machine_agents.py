@@ -144,7 +144,7 @@ CLAUDE_TMUX = (
     'tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '
     "'$HOME/.claude-accounts/$ACCOUNT' && cd ~/.kdcube/pb/workspaces/$ALIAS "
     "&& env CLAUDE_CONFIG_DIR='$HOME/.claude-accounts/$ACCOUNT' "
-    'claude --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"'
+    'claude --add-dir ~/.kdcube/pb/workspaces --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"'
 )
 KEEP_SHELL = '; exec "$SHELL" -l'
 # The name, as in Set up on a machine's ALIAS line and the board's own check: letters, digits, '-' and '@'

@@ -59,7 +59,7 @@ def test_sign_in_makes_the_claude_folder_and_runs_login_check_and_clear_before_t
     steps = (f"cd ~/.kdcube/pb/workspaces/ana@mint && tmux set-option @pb_signing_in 1 "
              f"&& env CLAUDE_CONFIG_DIR='{profile}' claude auth login --claudeai --email '{EMAIL}' "
              f"&& pb machine account-check claude-code '{EMAIL}' && tmux set-option @pb_signing_in 0 "
-             f"&& tmux clear-history && clear && env CLAUDE_CONFIG_DIR='{profile}' claude --add-dir ~/.kdcube ")
+             f"&& tmux clear-history && clear && env CLAUDE_CONFIG_DIR='{profile}' claude --add-dir ~/.kdcube/pb/workspaces ")
     assert steps in window
     [row] = machine_agents.Record(Path(host.field_root) / "machine-agents.json").read().values()
     assert row["sign_in_until"] > 0

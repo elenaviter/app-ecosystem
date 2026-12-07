@@ -165,7 +165,7 @@ def test_the_agent_guided_path_comes_first_and_the_manual_steps_are_the_fallback
         "~/.local/share/project-board-bootstrap/bin/pb procedure install --target claude-code",
         "For Codex, use `--target codex`.",
         'ALIAS=<name>@<machine>',
-        'tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS \'$HOME/.claude-accounts/$ACCOUNT\' && cd ~/.kdcube/pb/workspaces/$ALIAS && env CLAUDE_CONFIG_DIR=\'$HOME/.claude-accounts/$ACCOUNT\' claude --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"',
+        'tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS \'$HOME/.claude-accounts/$ACCOUNT\' && cd ~/.kdcube/pb/workspaces/$ALIAS && env CLAUDE_CONFIG_DIR=\'$HOME/.claude-accounts/$ACCOUNT\' claude --add-dir ~/.kdcube/pb/workspaces --dangerously-skip-permissions --disallowedTools AskUserQuestion; exec $SHELL -l"',
         'tmux attach -t "$ALIAS"',
         "Edit only the ALIAS and ACCOUNT lines, for example ana@mint and ana@example.com. Use letters, digits, '-' and '@' in ALIAS: tmux does not allow '.' and ':' in a session name.",
         "Use the problem-board-worker skill. Check this machine's Project Board setup, reuse what is there and set up only what is missing, then enroll this session as a Project Board worker with alias <name>@<machine>",
@@ -187,7 +187,7 @@ def test_what_you_need_names_the_headless_linux_prerequisites_and_who_can_fix_th
 def test_the_worker_start_line_is_the_unattended_one() -> None:
     onboard = " ".join(README[README.index("## Onboard an agent"): README.index("## Connect the agent to a project")].split())
     assert "Whatever session enrolls becomes the worker" in onboard
-    assert "claude --add-dir ~/.kdcube --dangerously-skip-permissions --disallowedTools AskUserQuestion" in onboard
+    assert "claude --add-dir <workspace root> --dangerously-skip-permissions --disallowedTools AskUserQuestion" in onboard
     assert "tmux new-session -d -s <agent-name>" in onboard
 
 
