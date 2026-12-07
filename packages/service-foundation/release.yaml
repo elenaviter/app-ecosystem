@@ -1,11 +1,11 @@
 package:
   id: service-foundation
-  ref: "2026.12.07.0956"
+  ref: "2026.12.07.1056"
   description: |
-    A machine serves PM Center for each project it is switched on for (W1177). A second person's projects get no folders the machine allows; a second person is any Card but the machine's first, and a Card with no row on the machine has none of its projects served. An agent resumed from the board restarts its Problem Board mail watch: Claude Code is given one short line to restart it, and Codex needs none. The agent's terminal on the board pauses its screen and keys whenever another program holds the pane's foreground, such as a password prompt the agent started, and stays live while the agent works. The worker procedure is 2026.12.07.5: before the ALL CLEAR of a client switch, the project's end-to-end check runs.
+    The agent's terminal on the board checks cheaply whether the agent holds the pane's foreground (W1177). It reads the whole process table only when the pane's foreground group, or the agent's own group, may have changed; a password prompt or an agent that exits is still seen at the next tick. On Linux the foreground group comes from /proc and on macOS from one small ps. A project two people switched on is served with the machine owner's Card whichever person's Card answered first after the relay started.
 
 components:
   python_package:
     id: service-foundation
     path: packages/service-foundation
-    version: "2026.12.07.0956"
+    version: "2026.12.07.1056"
