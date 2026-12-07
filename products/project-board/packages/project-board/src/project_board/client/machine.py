@@ -580,13 +580,19 @@ class Presence:
 
     def residents(self) -> tuple[Any, ...]:
         """W1177 machine-flow merge: a PM Center resident for each project a Card's machine is switched on for, with
-        that machine Card; a project two people switched on is served with the first person's Card."""
+        that machine Card; a project two people switched on is served with the first person's Card.
+
+        The owner's Card is taken first whatever order the Cards' answers came in: ``attached`` keeps the order of
+        each Card's first good answer, so an owner whose read failed at relay start used to leave a shared project to
+        the second person's Card, under its slot with no folders, until the relay restarted (claude-e-main, review of
+        the 0956 knowledge)."""
 
         from .relay_resident import ResidentConfig
 
         rows: list[Any] = []
         seen: set[str] = set()
-        for profile, projects in self.attached.items():
+        for profile in sorted(self.attached, key=lambda card: card != self.first):   # the owner's Card first
+            projects = self.attached[profile]
             second = profile != self.first
             slot = self.slots.get(profile, "") if second else ""
             if second and not slot:

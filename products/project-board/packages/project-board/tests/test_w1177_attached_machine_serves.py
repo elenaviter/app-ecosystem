@@ -56,6 +56,22 @@ def test_each_switched_on_project_gets_a_resident_with_the_machine_card_and_the_
                                     rr.ResidentConfig(OTHER, "second", machine=True, slot_host="mint-box-2"))
 
 
+def test_the_owners_card_serves_a_shared_project_though_the_second_person_answered_first(tmp_path):
+    # claude-e-main, review of the 0956 knowledge: the owner's read failed at relay start, the second person's
+    # succeeded; once the owner answers, the shared project is served with the owner's Card, not the second's slot.
+    config = _config(tmp_path)
+    machine.add_user(config, profile="second", host_id="mint-box-2")
+    presence = machine.Presence(clock=lambda: 1000.0)
+    _read(presence, config, {"first": DomainError("work_board_unavailable", "Try again.", status=503),
+                             "second": {"projects": [{"project_ref": PROJECT_REF}, {"project_ref": OTHER}]}})
+    assert list(presence.attached) == ["second"]
+    _read(presence, config, {"first": {"projects": [{"project_ref": PROJECT_REF}]},
+                             "second": {"projects": [{"project_ref": PROJECT_REF}, {"project_ref": OTHER}]}})
+    assert list(presence.attached) == ["second", "first"]          # the order the answers first came in
+    assert presence.residents() == (rr.ResidentConfig(PROJECT_REF, "first", machine=True),
+                                    rr.ResidentConfig(OTHER, "second", machine=True, slot_host="mint-box-2"))
+
+
 def test_a_failed_read_keeps_serving_and_a_removed_machine_serves_nothing(tmp_path):
     config = _config(tmp_path)
     presence = machine.Presence(clock=lambda: 1000.0)
