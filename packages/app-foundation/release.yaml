@@ -1,12 +1,11 @@
 package:
   id: app-foundation
-  ref: "2026.12.07.1728"
+  ref: "2026.12.07.1953"
   description: |
-    The relay uses far less CPU at idle: its context check and program-state log keep their state per channel; a skipped heartbeat passes its interval like a sent one, so a quit agent's channel no longer cycles every second; a times-only session change rides the next heartbeat instead of forcing a cycle. Built-in PM Center skills reach the agents from where the project's data place binds its built-ins, verified by the keeper, and agents are told when their data place moved on. Retire stops the session the relay started for the agent first. The running-agent check never touches a path outside the agent's own workspace, so no macOS privacy prompts.
-     An agent's terminal never closes another: every view stays live, a resize refreshes all of them, and the window's size comes back after the last view ends.
+    An agent's terminal sends output the moment it arrives, so typing echoes fast; failed sends back off. Each relay channel turns on its own schedule and a push turns only its channel, cutting the relay's idle work. Every agent heartbeat carries the relay's record of a board-started session while it runs, so Stop is offered exactly when the board started the agent, and Resume when it ended by itself. Each machine keeps a live connection, so Run, Stop and Resume reach it within seconds instead of on the 50-second read. A sampling profiler in the relay, off until asked. Worker procedure: statuses stay true; three kinds of skills.
 
 components:
   python_package:
     id: app-foundation
     path: packages/app-foundation
-    version: "2026.12.07.1728"
+    version: "2026.12.07.1953"
