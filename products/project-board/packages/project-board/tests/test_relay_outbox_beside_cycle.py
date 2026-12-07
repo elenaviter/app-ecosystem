@@ -85,7 +85,13 @@ async def _wait_for_socket(path, *, timeout: float = 1.0) -> None:
     assert path.exists(), f"relay did not bind {path}"
 
 
-async def _wait_for_calls(client, count: int, *, timeout: float = 1.0) -> None:
+# How long a test waits for the outbox to make its calls. It is a ceiling, not a latency check: the wait ends as soon
+# as the calls arrive, so a passing run is as fast as before. W1191: under a parallel full suite, 21 durable writes and
+# two bounded drains took longer than the earlier 0.5 s on Mint, and the test failed though both drains ran.
+CALLS_CEILING_SECONDS = 10.0
+
+
+async def _wait_for_calls(client, count: int, *, timeout: float = CALLS_CEILING_SECONDS) -> None:
     deadline = asyncio.get_running_loop().time() + timeout
     while len(client.calls) < count and asyncio.get_running_loop().time() < deadline:
         client.called.clear()
@@ -268,7 +274,7 @@ def test_write_during_an_active_side_drain_leaves_without_the_safety_probe(
             await asyncio.sleep(0.05)
             client.release_first.set()
 
-            await _wait_for_calls(client, 2, timeout=0.5)
+            await _wait_for_calls(client, 2)
         finally:
             client.release_first.set()
             await supervisor.stop_outbox_server()
@@ -297,12 +303,48 @@ def test_twenty_row_batch_wakes_the_server_for_its_remainder(tmp_path):
     async def scenario():
         supervisor._ensure_outbox_server()
         try:
-            await _wait_for_calls(client, 21, timeout=0.5)
+            await _wait_for_calls(client, 21)
         finally:
             await supervisor.stop_outbox_server()
 
     asyncio.run(scenario())
     assert len(client.calls) == 21
+
+
+def test_a_slow_twenty_row_batch_still_wakes_the_server_for_its_remainder(tmp_path):
+    # W1191: what failed the twenty-row test under a parallel full suite, made deterministic. Each call takes 40 ms, so
+    # the 21 calls of the two bounded drains take about 0.9 s, past the earlier 0.5 s wait; both drains still run.
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = relay.ProblemBoardRelaySupervisor(
+        config_path=host.path,
+        connector=lambda *_args, **_kwargs: None,
+    )
+
+    class _SlowClient(_OutboxClient):
+        async def action(self, **kwargs):
+            await asyncio.sleep(0.04)
+            return await super().action(**kwargs)
+
+    client = _SlowClient()
+    _bind_session(host, channel, supervisor, client)
+    outbox = OutboxStore(host.field_root / ".problem-board")
+    for index in range(21):
+        outbox.write_pending(
+            _row(channel.worker_name, suffix=f"slow-{index:02d}")
+        )
+
+    async def scenario():
+        supervisor._ensure_outbox_server()
+        started = asyncio.get_running_loop().time()
+        try:
+            await _wait_for_calls(client, 21)
+        finally:
+            await supervisor.stop_outbox_server()
+        return asyncio.get_running_loop().time() - started
+
+    elapsed = asyncio.run(scenario())
+    assert len(client.calls) == 21
+    assert elapsed > 0.5          # the earlier ceiling would have failed this run
 
 
 def test_cycle_and_side_drain_serialize_one_worker_card(tmp_path):
