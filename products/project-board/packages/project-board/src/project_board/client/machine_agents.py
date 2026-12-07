@@ -929,9 +929,12 @@ class Dispatcher:
     def _done(self) -> dict[str, dict[str, Any]]:
         return Record(self.path).read()
 
-    def _remember(self, request_id: str, payload: Mapping[str, Any]) -> None:
+    def _remember(self, request_id: str, payload: Mapping[str, Any], *, profile: str = "") -> None:
         rows = self._done()
-        rows[request_id] = {**payload, "at": time.time()}
+        rows[request_id] = {**payload, "at": time.time(), "_profile": profile}
+        self._write(rows)
+
+    def _write(self, rows: dict[str, dict[str, Any]]) -> None:
         for old in sorted(rows, key=lambda key: float(rows[key].get("at") or 0))[:-self.KEEP]:
             rows.pop(old, None)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -939,8 +942,25 @@ class Dispatcher:
         tmp.write_text(json.dumps(rows, sort_keys=True), encoding="utf-8")
         os.replace(tmp, self.path)
 
+    def _reported(self, request_id: str) -> None:
+        rows = self._done()
+        if request_id in rows and not rows[request_id].get("_reported"):
+            rows[request_id]["_reported"] = True
+            self._write(rows)
+
+    def kept(self, profile: str, *, limit: int = 50) -> list[str]:
+        """W1177 decision B: the requests whose outcome this relay holds for that Card and the board hasn't accepted
+        yet, newest first (the board keeps such a request open while the Card lacks the report; claude-e-main's
+        point 2). Kept in the file, so a restart keeps them; a request this relay never ran is never listed."""
+
+        rows = self._done()
+        ids = [key for key, row in rows.items() if str(row.get("_profile") or "") == profile
+               and not row.get("_reported")]
+        return sorted(ids, key=lambda key: float(rows[key].get("at") or 0), reverse=True)[:limit]
+
     def take(self, host: Any, requests: Sequence[Mapping[str, Any]], report: Callable[[Mapping[str, Any]], Any],
-             *, runner: Callable[[Any], AgentRunner] = AgentRunner, extra_person: bool = False) -> list[Any]:
+             *, runner: Callable[[Any], AgentRunner] = AgentRunner, extra_person: bool = False,
+             profile: str = "") -> list[Any]:
         import asyncio
         import functools
 
@@ -955,15 +975,16 @@ class Dispatcher:
                 continue
             self._running.add(request_id)
             stored = done.get(request_id)
-            payload = {k: v for k, v in stored.items() if k != "at"} if stored else None
-            task = asyncio.get_running_loop().create_task(self._one(host, raw, payload, report, runner))
+            payload = {k: v for k, v in stored.items() if k != "at" and not k.startswith("_")} if stored else None
+            task = asyncio.get_running_loop().create_task(self._one(host, raw, payload, report, runner, profile))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
             started.append(task)
         return started
 
     async def _one(self, host: Any, raw: Mapping[str, Any], payload: Mapping[str, Any] | None,
-                   report: Callable[[Mapping[str, Any]], Any], runner: Callable[[Any], AgentRunner]) -> None:
+                   report: Callable[[Mapping[str, Any]], Any], runner: Callable[[Any], AgentRunner],
+                   profile: str = "") -> None:
         import asyncio
 
         request_id = str(raw.get("request_id") or "")
@@ -971,13 +992,15 @@ class Dispatcher:
             if payload is None:
                 async with self._lock:   # one request at a time on this machine
                     payload = await asyncio.get_running_loop().run_in_executor(None, runner(host).handle, raw)
-                    self._remember(request_id, payload)
+                    self._remember(request_id, payload, profile=profile)
             else:
                 _log("resent", "", request=request_id[:200], state=str(payload.get("state") or ""))
             try:
                 await report(payload)
             except Exception as exc:  # noqa: BLE001 - the board lists it again; the stored report is sent then
                 _log("report_failed", str(getattr(exc, "code", "") or type(exc).__name__), request=request_id[:200])
+            else:
+                self._reported(request_id)
         finally:
             self._running.discard(request_id)
 
