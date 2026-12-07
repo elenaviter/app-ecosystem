@@ -323,6 +323,15 @@ class TerminalInput:
     request_id: str = ""     # W1177 sign-in: an open for the person's own sign-in Run, through the machine's Card
 
 
+def pushed_project(event: Mapping[str, Any]) -> str:
+    """The project a terminal push names, or "" (read the same way input_from reads it)."""
+
+    try:
+        return str(input_from(event).project_ref or "")
+    except DomainError:
+        return ""
+
+
 def is_input_event(event: Any) -> bool:
     try:
         data = event.get("data") if isinstance(event.get("data"), Mapping) else event
@@ -473,11 +482,27 @@ class TerminalHost:
             return True
         if item.project_ref and item.project_ref != project_ref:
             _log("refused", "work_agent_terminal_wrong_project", terminal=_short(item.terminal_id))
+            # Said to the board for the project the push names, so the page shows why instead of a timeout (the
+            # operator's live test, 11:00Z); a board that refuses even that leaves only this log line.
+            task = asyncio.get_running_loop().create_task(self._refuse_to_board(
+                worker_name, item.project_ref, item.terminal_id, "work_agent_terminal_wrong_project"))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
             return True
         task = asyncio.get_running_loop().create_task(self._take(worker_name, project_ref, item))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return True
+
+    async def _refuse_to_board(self, worker_name: str, project_ref: str, terminal_id: str, code: str) -> None:
+        publish = self.publish_for(worker_name)
+        if publish is None:
+            return
+        try:
+            await publish(project_ref, SCREEN_ACTION, {"terminal_id": terminal_id, "state": "refused", "code": code})
+        except Exception as exc:  # noqa: BLE001 - logged by code; nothing of the screen is in it
+            _log("refused", str(getattr(exc, "code", "") or type(exc).__name__), terminal=_short(terminal_id),
+                 step="tell_board")
 
     def on_sign_in_input(self, event: Mapping[str, Any]) -> bool:
         """W1177 sign-in: a push to the machine's own Card. Applied only for a terminal opened for a sign-in Run this
