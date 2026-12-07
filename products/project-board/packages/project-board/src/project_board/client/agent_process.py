@@ -12,6 +12,12 @@ running it, or its versioned binary; Codex: ``codex``) and either names the agen
 table is read once per :data:`TABLE_SECONDS` for every channel. Anything that can't be read answers ``None``
 (unknown), and the relay then heartbeats as before: an agent that runs is never shown stopped because of a failed
 read.
+
+**Never a foreign path** (the operator's Mac, 7 Dec 2026 about 14:00Z: macOS asked whether "python3.11 would like to
+access files in your Documents folder", and the same for other folders, while she did nothing). Only the agent's own
+workspace is resolved. A process's working directory is compared as the text ``/proc`` or ``lsof`` reports, never
+resolved, stat'ed or opened: a person's own session in ``~/Documents`` is simply not this agent's, and no
+filesystem call is made for it.
 """
 
 from __future__ import annotations
@@ -66,17 +72,32 @@ def _codex_folder(words: Sequence[str]) -> str:
     return ""
 
 
-def _inside(path: str, workspace: str) -> bool:
-    """Whether ``path`` is the workspace or a folder inside it (an agent started from <workspace>/applications runs
-    too; claude-e-main's review of #1276)."""
+def _roots(workspace: str) -> tuple[str, ...]:
+    """The workspace as written and as resolved: the only path this module ever resolves (it is the agent's own)."""
 
     try:
-        if not path:
-            return False
-        folder, root = os.path.realpath(path), os.path.realpath(workspace)
+        written = os.path.normpath(os.path.abspath(workspace))
+        resolved = os.path.realpath(workspace)
     except (OSError, ValueError):
+        return ()
+    return tuple(dict.fromkeys((written, resolved)))
+
+
+def _inside(path: str, workspace: str, roots: Sequence[str] | None = None) -> bool:
+    """Whether ``path`` is the workspace or a folder inside it (an agent started from <workspace>/applications runs
+    too; claude-e-main's review of #1276).
+
+    ``path`` is compared as text only: ``os.path.normpath`` touches no file, and a relative or empty path is never
+    inside. Nothing outside the agent's workspace is ever resolved or stat'ed (macOS privacy prompts).
+    """
+
+    if not path or not os.path.isabs(path):
         return False
-    return folder == root or folder.startswith(root.rstrip(os.sep) + os.sep)
+    folder = os.path.normpath(path)
+    for root in (roots if roots is not None else _roots(workspace)):
+        if folder == root or folder.startswith(root.rstrip(os.sep) + os.sep):
+            return True
+    return False
 
 
 def _ps_rows(run: Callable[..., "subprocess.CompletedProcess[str]"]) -> list[tuple[int, str]] | None:
@@ -147,13 +168,14 @@ def program_runs(runtime_kind: str, session_id: str, workspace: str, *,
         return None
     candidates: list[int] = []
     unplaced = False
+    roots = _roots(workspace) if workspace else ()
     for pid, args in rows:
         words = _program_words(args, program)
         if words is None:
             continue
         if _names_session(words, runtime_kind, session_id):
             return True
-        if runtime_kind == "codex" and workspace and _inside(_codex_folder(words), workspace):
+        if runtime_kind == "codex" and workspace and _inside(_codex_folder(words), workspace, roots):
             return True
         if runtime_kind == "codex" and words[:1] == ["app-server"]:
             # A Codex app (IDE or desktop) serves its sessions from one process naming no folder or session: it may
@@ -167,7 +189,7 @@ def program_runs(runtime_kind: str, session_id: str, workspace: str, *,
     folders = _folders(candidates, run, cwd_of)
     if folders is None:
         return None
-    if any(_inside(folders.get(pid, ""), workspace) for pid in candidates):
+    if any(_inside(folders.get(pid, ""), workspace, roots) for pid in candidates):
         return True
     return None if unplaced else False
 
