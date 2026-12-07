@@ -2927,8 +2927,8 @@ def test_the_team_keeps_the_work_moving_and_asks_a_person_only_when_needed() -> 
 def test_scripts_land_with_their_utility_record_and_tasks_start_in_pm_center() -> None:
     root = Path(__file__).resolve().parents[1] / "src/project_board/procedures/problem-board-worker"
     gate = (root / "references/collaboration/rule-5-the-merge-gate.md").read_text(encoding="utf-8")
-    assert "10. **A runnable script lands with its utility record.**" in gate
-    assert "The\n   reviewer returns a change without it." in gate
+    assert "10. **A reusable script lands with its utility record.** No task is\n   expected to build a utility." in gate
+    assert "One-off commands, test\n   helpers and a package's own build scripts need none." in gate
     skill = (root / "SKILL.md").read_text(encoding="utf-8")
     assert "first what PM Center holds on its product-tree node, its utilities included" in skill
     routing = (root / "references/coordinator/keep-the-work-moving.md").read_text(encoding="utf-8")
