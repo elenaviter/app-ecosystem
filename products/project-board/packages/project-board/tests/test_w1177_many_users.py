@@ -182,3 +182,32 @@ def test_pb_machines_lists_the_other_people_by_the_name_the_board_gives():
     assert machine.users_text({"name": "Ana", "projects": [{"project_ref": "work:project:a"}]}, "Mint Box") == \
         "Ana also uses Mint Box and serves 1 project."
     assert machine.users_text({"name": "", "projects": []}, "Mint Box") == "Another person also uses Mint Box."
+
+
+def test_a_machine_joined_from_a_projects_line_says_which_project_it_works_on():
+    """The board switched the machine on for the project the line was made in, and register says so."""
+    registered, withdrawn = [], []
+    m = _machine_with(FakeMachine(targets=OLD), cards=[], registered=registered, withdrawn=withdrawn)
+
+    async def register(config, join_id, slot_host=""):
+        registered.append((config, join_id, slot_host))
+        return {"machine": {"waiting_for_owner": False}, "projects": ["work:project:showcase"],
+                "project_titles": ["Showcase"]}
+
+    m.register = register
+    result, said = _join(m)
+    assert said[-1] == "Approved. This machine works on Showcase." and result["joined"] is True
+
+
+def test_the_approval_sentence_names_projects_counts_them_or_points_to_the_pool():
+    say = connect.approved_sentence
+    assert say({"projects": [], "project_titles": []}) == (
+        "Approved. This machine is on the board; choose its projects in the Resources pool.")
+    assert say(None) == "Approved. This machine is on the board; choose its projects in the Resources pool."
+    assert say({"projects": ["work:project:a", "work:project:b", "work:project:c"],
+                "project_titles": ["Alpha", " Beta  site ", "Gamma"]}) == (
+        "Approved. This machine works on Alpha, Beta site and Gamma.")
+    # a board without titles: the count, as before
+    assert say({"projects": ["work:project:a"]}) == "Approved. This machine is on the board and serves 1 project."
+    assert say({"projects": ["work:project:a", "work:project:b"], "project_titles": ["Alpha", ""]}) == (
+        "Approved. This machine is on the board and serves 2 projects.")

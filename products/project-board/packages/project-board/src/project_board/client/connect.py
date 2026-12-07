@@ -479,6 +479,21 @@ def resident_step(machine: Machine, *, post: PostJson = post_json) -> Step:
     return step
 
 
+def approved_sentence(answer: Any) -> str:
+    """The machine's last sentence once the board approved it, from register's answer. A machine joined from a
+    project's own line works on that project at once, so the sentence names it ("Approved. This machine works
+    on Showcase."). A board that sends no titles gets the count; a machine on no project is sent to the Resources pool."""
+    answer = answer if isinstance(answer, Mapping) else {}
+    projects = [p for p in (answer.get("projects") or []) if p]
+    titles = [" ".join(str(t or "").split()) for t in (answer.get("project_titles") or [])]
+    if not projects:
+        return "Approved. This machine is on the board; choose its projects in the Resources pool."
+    if len(titles) == len(projects) and all(titles):
+        names = titles[0] if len(titles) == 1 else ", ".join(titles[:-1]) + " and " + titles[-1]
+        return f"Approved. This machine works on {names}."
+    return f"Approved. This machine is on the board and serves {len(projects)} project{'s' if len(projects) != 1 else ''}."
+
+
 def machine_step(machine: Machine, *, post: PostJson = post_json) -> Step:
     """W1174, the ``machine`` kind: this machine takes its own Card on the board (no project, no agent), approved by
     the person from the board, and ``machine.register`` closes the join. Which projects it serves is chosen on the
@@ -491,10 +506,18 @@ def machine_step(machine: Machine, *, post: PostJson = post_json) -> Step:
         slot = await _another_person(line, machine, config)
         if not slot:
             say("Asking the board to approve this machine…")
+            answered: dict[str, Any] = {}
+
+            async def register_machine(payload: Mapping[str, Any]) -> Any:
+                answer = await machine.register(config, str(payload.get("join_id") or ""))
+                if isinstance(answer, Mapping):
+                    answered.update(answer)
+                return answer
+
             result = await machine.authorize(
                 config, join_id=line.join_id, machine_label=label, report=report_call(line, post=post),
-                kind="machine", complete=lambda payload: machine.register(config, str(payload.get("join_id") or "")))
-            say("Approved. This machine is on the board; choose its projects in the Resources pool.")
+                kind="machine", complete=register_machine)
+            say(approved_sentence(answered))
             return {"joined": bool(result.get("joined")), "config": config}
         # W1177: this machine is already on the board for someone; the line's person gets their own Card and row.
         say("This machine is already on the board for someone. Asking the board to approve you on it too…")
@@ -685,9 +708,7 @@ async def connect_machine(endpoint: str, *, machine: Machine, say: Callable[[str
         say("This machine was removed from the board, so it needs a new approval.")
         await machine.authorize_machine(config, announce=announce, replace_card=True)
         answer = await machine.register(config, "")
-    count = len([p for p in (answer.get("projects") or []) if p])
-    say("Approved. This machine is on the board; choose its projects in the Resources pool." if not count else
-        f"Approved. This machine is on the board and serves {count} project{'s' if count != 1 else ''}.")
+    say(approved_sentence(answer))
     _log("done", "", "-", step="machine")
     return {"joined": True, "config": config, "kind": "machine"}
 
