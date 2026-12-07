@@ -5,9 +5,10 @@ agent workspaces and scratchpads, Docker build cache and images, runtime logs, b
 [dev-main watch](../devmain_watch/README.md) as its own launchd agent (`tech.kdcube.devmain-tidy`): the watch runs
 every minute, reads and has two bounded actions; the tidy runs twice a day.
 
-**Phase 1, this version: it only records.** It removes nothing. Twice a day it measures the folders the teams fill,
-and Docker's own accounting by type, and appends one line to `~/.kdcube/devmain-tidy/growth.jsonl`; `report`
-compares the records and names what grew most. Removal comes in phase 2, by rule, with a dry run first.
+Twice a day it **records** (phase 1): it measures the folders the teams fill, and Docker's own accounting by type, and
+appends one line to `~/.kdcube/devmain-tidy/growth.jsonl`; `report` compares the records and names what grew most.
+Then it **tidies** (phase 2): it removes, by rule, what the teams fill and nobody uses, and appends what it freed to
+`tidy.jsonl`. Installed without `--live` the tidy is a dry run: it says what it would remove and changes nothing.
 
 ## What it measures
 
@@ -29,7 +30,7 @@ or `new`. Every outcome is logged on stderr as
 
 ```bash
 python install.py              # show the launchd agent it would install (nothing changes)
-python install.py --apply      # install it: records at 07:00 and 19:00 local, and once at load
+python install.py --apply      # install it: records and tidies (a dry run) at 07:00 and 19:00 local, and once at load
 python install.py --remove     # remove it; the records stay
 
 python -m devmain_tidy.run record    # one record now
@@ -38,16 +39,29 @@ python -m devmain_tidy.run report    # what grew most over the last 7 days (--da
 
 Install from a clean export of one commit, as the watch is installed.
 
-## Phase 2: what it may remove (agreed with the watch's owners, not built yet)
+## Phase 2: what the tidy removes, and what it never touches
 
-- **May remove, by rule, after a dry run and both coordinators' word:** Docker build cache older than 7 days;
-  dangling images (never `docker image prune -a`: a tagged image no container uses can still be a tool's, such as a
-  database client); watch and tidy source folders beyond the current and previous commit; agent scratchpad folders
-  (`/private/tmp/claude-<uid>/<workspace>/<session>/`) untouched for 3 days whose session has no running process.
+- **Removed, by rule** (`devmain_tidy/tidy.py`):
+  - Docker build cache beyond the newest 2 GB (`docker builder prune --reserved-space 2GB`). The cache regrows by
+    several GB with each platform rebuild, so an age limit alone would not bound it;
+  - dangling images (`docker image prune`, never `-a`: a tagged image no container uses can still be a tool's, such
+    as a database client);
+  - watch and tidy source folders beyond the two newest, never the one a launchd agent runs from;
+  - agent scratchpad folders (`/private/tmp/claude-<uid>/<workspace>/<session>/`) with nothing written for 3 days, no
+    file open in them, and no session transcript written for 3 days.
 - **Reported only, for a person:** Docker volumes; stopped containers, with their compose project label; agent
   workspaces (`git gc` at most); board backups (each project prunes its own after an ALL CLEAR); the host vault's
   audit log (its owners rotate it); a person's IDE folders; agent session transcripts, which are never deleted.
 - **Never touched:** a person's own checkouts and files, the deploy worktrees, a runtime's data folders, other
   projects' containers and volumes, anything outside the user's own folders.
-- While it acts it writes the watch's `WINDOW` lock (`tidy <item> <start> <end>`) and imports the watch's window
-  check, so it never runs during another team's window or a running `kdcube`, compose or build process.
+- **Never during a window:** it does not act while the watch's `WINDOW` lock exists or a `kdcube`, compose or build
+  process runs (`skipped`, with the reason). While it acts it writes that lock itself
+  (`tidy W1149 <start> <end>`) and removes it after, only if it is still its own line.
+- Every removal is logged on stderr (`devmain_tidy.<rule> outcome=removed`, with the path and size), every refusal
+  with its code; each run adds one line to `tidy.jsonl`.
+
+```bash
+python -m devmain_tidy.run tidy            # what it would remove now (nothing changes)
+python -m devmain_tidy.run tidy --live     # remove now
+python install.py --apply --live           # the agent records, then tidies for real, at 07:00 and 19:00
+```
