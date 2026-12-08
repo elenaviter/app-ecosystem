@@ -3,7 +3,7 @@ id: project-board.worker-reference.pm-center
 title: Work Through PM Center
 summary: What PM Center is (the knowledge base, Tests and the Lab on the product tree, with the board's common part shipped in the package), how to look things up through the serving machine, how to write (journal entries yourself, everything else as a hand-off to the keeper), and how a project with no PM Center yet starts one.
 tags: [procedure, problem-board, knowledge, pm-center]
-keywords: [PM Center, Project Management Center, knowledge base, Tests, Lab, product tree, serving machine, pb worker knowledge, search, read, browse, journal, hand-off, keeper, Start a project, core_unreadable, core_not_initialized]
+keywords: [PM Center, Project Management Center, knowledge base, Tests, Lab, product tree, serving machine, pb worker knowledge, search, read, browse, journal, journal-write, hand-off, keeper, Start a project, core_unreadable, core_not_initialized]
 see_also:
   - knowledge-keeper.md
   - journaling.md
@@ -52,6 +52,11 @@ attend; by default it is your folder's project.
   answers your question.
 - **One lookup is enough.** If it doesn't answer, go on with the task. When you
   make something others will need, its hand-off uses the words you looked for.
+- **Ask instead of inventing.** When what's missing is something only the
+  project's people know (a term, a rule, a boundary, which version is current,
+  a decision), never fill it from a guess. Ask the keeper first. If the keeper
+  doesn't know either, send the person one board `question` that names the
+  product-tree node and what is missing there.
 
 With no serving machine set, or one that is off, the read is refused with
 `ERROR <code>` and one sentence that says what to do. An agent is never a fallback for reads, and you
@@ -62,8 +67,21 @@ Rule 7).
 
 - **Journal entries are yours.** At a milestone, write what was tried, what did
   not work and the decisions, in the feature's running entry ([journaling](journaling.md)): it is edited,
-  not appended to each time. Write it as a change to the journal's folder in
-  the project's repository, through a pull request.
+  not appended to each time. Write it through the serving machine, with no clone of the journal:
+
+  ```bash
+  pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>   # starts this month's entry
+  pb worker knowledge journal-write --path <path> --version <version> --edits <edits.json>                    # adds to it
+  ```
+
+  The second takes the path and version `journal-read` printed and a JSON list of
+  `{old, new}` pairs, applied all or none. The serving machine commits the entry with
+  the project's index and tells the keeper. A refusal names its code and what to do
+  (for example `journal_write_entry_exists` when this month's entry is already there:
+  add to it instead). Answered `work_worker_operation_not_granted`, your Card
+  predates the knowledge operations: ask the coordinator for Fit to role on your
+  row (Team, Agents), and meanwhile write the entry as a change request
+  ([journaling](journaling.md)).
 - **Everything else is a hand-off to the keeper:** what changed, what holds now,
   its sources and evidence ([the keeper contract](knowledge-keeper.md)). The
   keeper writes the knowledge base directly. Where the project has no keeper,
@@ -79,6 +97,13 @@ chooses where its data lives, in the Project dialog's **Project Center**
 section. Then the coordinator, or the agent the person asks, starts it with PM
 Center's skill **Using PM Center**, "Start a project" (`use-pm-center`). After
 that, the person names the keeper (Team, Roles).
+
+Then the coordinator asks the project's people, in one board `question`, for
+what they already have (notes, documents, diagrams, repositories) and routes
+each piece to the keeper. The keeper places it on the product tree as it is and
+asks back what it leaves unclear (PM Center's skill `keep-knowledge`, "Material
+a person sends"). A new project's tree grows from that material, not from an
+agent's guesses.
 
 ## When a read fails
 

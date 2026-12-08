@@ -198,7 +198,7 @@ practice becomes a change to that project's files (operator, 2026-10-01).
 
 ## Write and index an entry
 
-- Write or update the feature's running entry at `<journal root>/<year>/<month>/<feature path>.md` in the current item's worktree, as an ordinary file edit; a milestone's records go into the repository as one change request. Lead with the lesson; keep the
+- Write or update the feature's running entry through the project's serving machine: `pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>` starts this month's entry, and `pb worker knowledge journal-write --path <path> --version <version from journal-read> --edits <edits.json>` adds records to it ([Work through PM Center](pm-center.md)). It files the entry at `<node folder>/<feature>-<YYYY-MM>.md` in the project's journals node (`<journal root>/<year>/<month>/<feature path>.md` in a dated journal), writes the front matter below, and commits it with the project's index. Where the project has no serving machine yet, write the same file in the current item's worktree, as one change request. Lead with the lesson; keep the
   mechanism, the rejected alternatives and why, the operator's exact ruling and
   the evidence that proves it; no empty sections or generic tags. One front-matter template, no project-specific additions:
   `entry_ref` (`work:journal:<created-at>:<entry-id>:<semantic-name>`, semantic
@@ -209,18 +209,19 @@ practice becomes a change to that project's files (operator, 2026-10-01).
   `recorded_at`; the entry keeps its `entry_ref` through every update and move.
   Entries written before this layout keep their timestamped file names, which
   other records cite as addresses: [collaboration](collaboration.md), finding ten.
-- After the journal change request is merged, fetch and fast-forward the clean journal clone, then run `pb worker journal-index --project-ref ... --repository-journal-ref ...`; an unmerged entry correctly returns `journal_entry_not_found`. The command does not rewrite the file and returns its index, validation and receipt steps.
+- An entry written as a change request is indexed after it merges: fetch and fast-forward the clean journal clone, then run `pb worker journal-index --project-ref ... --repository-journal-ref ...`; an unmerged entry correctly returns `journal_entry_not_found`. The command does not rewrite the file and returns its index, validation and receipt steps.
   After interruption, inspect with `pb worker journal-index-status --project-ref ... --operation-id ...`, then run `pb worker journal-index-resume --operation-id ...` for the first incomplete step. Status is observation only: it does not rebuild, enqueue, or repair. Do not rerun the original command to guess what happened.
   For a pre-ledger validation use `journal-index-status --project-ref ... --outbox-id ... --repository-journal-ref ...`; it distinguishes an accepted plan revision from an absent receipt.
-  Search with `pb worker journal-search --query ...` (`--project-ref ...` to name the project explicitly); legacy files remain searchable under a path-derived identity and status names compatibility issues.
+  `pb worker journal-search --query ...` searches the board's older index of change-request entries; legacy files remain searchable there under a path-derived identity and status names compatibility issues.
 - An entry you amended under the same `entry_ref` is indexed again, after its change merged, with `pb worker journal-index ... --update`. Put `Journal-Update: <entry_ref>` and `Journal-Worker: <your stable worker name>` together in the commit message's final paragraph. A real replacement is a new entry with `supersedes_ref` instead. `pb worker journal-history --repository-journal-ref ...` shows the entry's published versions from Git ([projects, runtimes and refs](repo:app-ecosystem/products/project-board/docs/projects-runtimes-and-refs.md), "Update or supersede").
 
 ## Finding what the project already knows
 
-Before trying something on a named subject, search the journal of the project you attend:
+Before trying something on a named subject, search the journal of the project you attend, through its serving
+machine (every declared journal, the older folders included):
 
 ```bash
-pb worker journal-search --query '<subject>'
+pb worker knowledge journal <subject>        # then: pb worker knowledge journal-read <path>
 ```
 
 Read what it returns before deciding; a ruling found there binds as much as

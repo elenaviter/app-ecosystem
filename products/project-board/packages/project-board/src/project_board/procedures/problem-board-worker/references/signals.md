@@ -35,7 +35,7 @@ read only when its trigger fires.
 
 **Not a signal.** An incident, with its date, numbers and names. It is the
 experience behind a rule and belongs in a journal entry, where
-`pb worker journal-search` finds it when an agent starts work in that area
+`pb worker knowledge journal` finds it when an agent starts work in that area
 ([journaling](journaling.md)). It does not belong in the skill, and neither
 does a link to it: the link sits in every session's context, which is the cost the removal
 was meant to save.
@@ -56,7 +56,7 @@ means no single test pins it yet.
 | Authority Boundary | an alias is display text | when addressing mail or assignments | use the stable worker name | aliases are refused at the send boundary | `test_authority_and_next_action_rules` |
 | Authority Boundary | conversation, attendance and assignment are independent states | always | infer none from another | each has its own record | `test_authority_and_next_action_rules` |
 | Choose A Relevant Next Action | name the event that calls for an action | before any action | reassess after a wake or a returned command | a useful check is not automatically useful again | `test_authority_and_next_action_rules` |
-| Choose A Relevant Next Action | search what the project already knows | before acting on a named subject | `project.plan.search` and `pb worker journal-search --query <subject>`, then read the results | the knowledge was recorded and no step ran the search | `test_an_agent_searches_the_plan_and_the_journal_before_acting_on_a_subject` |
+| Choose A Relevant Next Action | search what the project already knows | before acting on a named subject | `project.plan.search` and `pb worker knowledge journal <subject>`, then read the results | the knowledge was recorded and no step ran the search | `test_an_agent_searches_the_plan_and_the_journal_before_acting_on_a_subject` |
 | Choose A Relevant Next Action | bounded repeats | on a repeated query or retry | name the pending operation, bound the attempts, stop when another repetition cannot inform a decision | idle loops make an idle session look active | `test_authority_and_next_action_rules` |
 | Choose A Relevant Next Action | idle listening differs by runtime, runtime named first | always | Codex ends the turn and never polls; Claude Code keeps the watch and receives only at work boundaries | a rule that named the runtime after the prohibition failed both runtimes | `test_authority_and_next_action_rules` |
 | Start Or Resume | the start steps | on start or resume | whoami, listen, follow `next`, notification path, inspect, receive once | mail that arrived before the route was attached is otherwise hidden | `test_start_or_resume_and_the_claude_code_wake_path` |
@@ -150,7 +150,7 @@ they have to re-derive:
 
 Every signal above was learned from an operating failure, and each of those is
 a journal entry in the project journal where it happened, indexed on the board
-and found with `pb worker journal-search`. An agent starting work on delivery,
+and found with `pb worker knowledge journal`. An agent starting work on delivery,
 the wake path, reports or the shared repository reads the entries for that
 area as Start Or Resume says. The skill does not point at them, because a
 pointer read on every turn costs what the story cost.
