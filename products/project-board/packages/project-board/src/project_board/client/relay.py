@@ -7454,6 +7454,11 @@ class ProblemBoardRelaySupervisor:
         # success, written for `pb worker inspect` from a thread, at most
         # every relay_channel_status.WRITE_INTERVAL_SECONDS.
         self._channel_status = ChannelStatusBook()
+        # W1198: what the relay last knew of each channel's projects survives a restart while the board is down
+        try:
+            self._channel_status.seed_projects(self.config_path)
+        except Exception:  # noqa: BLE001 - a status record never stops the relay
+            logger.warning("Problem Board channel status seed failed", exc_info=True)
         self._channel_status_write: asyncio.Future | None = None
         # A running turn's own wake and the cycle's wake for that channel take
         # turns; the cycle skips a wake the turn is giving right now.

@@ -15,6 +15,7 @@ written, so nothing else the scanner might hold can reach the file.
 
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import time
@@ -56,6 +57,15 @@ def _iso(epoch: float | None) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
+def _epoch(text: str) -> float | None:
+    """An ISO UTC time this module wrote (``_iso``) as seconds, else None."""
+
+    try:
+        return float(calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ")))
+    except (ValueError, OverflowError):
+        return None
+
+
 class ChannelStatusBook:
     """The relay's in-memory record; every method is a dictionary update."""
 
@@ -64,6 +74,30 @@ class ChannelStatusBook:
         self._channels: dict[str, dict[str, Any]] = {}
         self._changed = False
         self._written_at = 0.0
+
+    def seed_projects(self, config_path: str | Path) -> int:
+        """W1198 (claude-test's review of #1297): each channel's projects as the relay last wrote them, kept until a read
+        succeeds, so a relay restarted while the board is down doesn't write them away. A first successful read
+        replaces them. Returns how many channels were seeded."""
+
+        path = Path(config_path).expanduser().parent / CHANNEL_STATUS_FILENAME
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        channels = data.get("channels") if isinstance(data, Mapping) else None
+        seeded = 0
+        for name, record in (channels.items() if isinstance(channels, Mapping) else ()):
+            if not isinstance(record, Mapping) or not isinstance(record.get("projects"), list):
+                continue
+            read_at = _epoch(str(record.get("projects_read_at") or ""))
+            if read_at is None:
+                continue   # never read: nothing known to keep
+            target = self._channels.setdefault(str(name), {})
+            target.setdefault("projects", sorted(str(ref) for ref in record["projects"] if str(ref or "")))
+            target.setdefault("projects_read_at", read_at)
+            seeded += 1
+        return seeded
 
     def note_attendance_poll(self, name: str) -> None:
         self._channels.setdefault(name, {})["last_attendance_poll_at"] = self._clock()

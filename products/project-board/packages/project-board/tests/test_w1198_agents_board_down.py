@@ -110,3 +110,24 @@ def test_the_entry_point_hands_pb_agents_over_before_the_python_cli(monkeypatch)
     monkeypatch.setattr(entrypoint.cli, "main", lambda *a, **k: pytest.fail("the Python CLI ran for pb agents"))
     assert entrypoint.main() == 0
     assert handed == [["agents", "--format", "json"]]
+
+
+
+def test_a_relay_restarted_while_the_board_is_down_keeps_what_it_knew_of_the_projects(tmp_path):
+    """claude-test's review of #1297: the first snapshot after a restart wrote projects [] until a read succeeded."""
+    from project_board.client import relay_channel_status as rcs
+
+    config = tmp_path / "relay.json"
+    clock = [1_765_000_000.0]
+    first = rcs.ChannelStatusBook(clock=lambda: clock[0])
+    first.note_projects("claude-a", ["work:project:b", "work:project:a"])
+    first.note_projects("claude-never", [])
+    rcs.write_channel_status(config, first.take_snapshot())
+    restarted = rcs.ChannelStatusBook(clock=lambda: clock[0] + 60)
+    assert restarted.seed_projects(config) == 2
+    after = restarted.take_snapshot()["channels"]
+    assert after["claude-a"]["projects"] == ["work:project:a", "work:project:b"]
+    assert after["claude-a"]["projects_read_at"] != ""                  # still the old read's time, not "unread"
+    restarted.note_projects("claude-a", ["work:project:c"])              # the first successful read replaces it
+    assert restarted.take_snapshot()["channels"]["claude-a"]["projects"] == ["work:project:c"]
+    assert rcs.ChannelStatusBook().seed_projects(tmp_path / "none" / "relay.json") == 0
