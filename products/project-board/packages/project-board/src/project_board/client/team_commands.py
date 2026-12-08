@@ -44,10 +44,21 @@ def read_input(record_id: str) -> dict[str, Any]:
 
 
 def structured(answer: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The reader's own answer inside a held PM Center answer, or {}."""
+    """The reader's own answer inside a held PM Center answer, or {}.
+
+    A refusal arrives as an ordinary answer with ``isError`` (the serving machine publishes the viewer's refusal as it
+    is, most often ``core_view_snapshot_not_ready`` after each merge until its warm-up ends), so it is raised here with
+    its code, never read as an empty list (claude-e-main's review of #1363)."""
+
+    from ..contract.errors import DomainError
+    from .knowledge_reads import refusal
 
     mcp = answer.get("answer") if isinstance(answer.get("answer"), Mapping) else {}
     content = mcp.get("structuredContent") if isinstance(mcp.get("structuredContent"), Mapping) else {}
+    if mcp.get("isError"):
+        code = str(content.get("code") or "core_view_read_refused")
+        raise DomainError(code, refusal(code, str(content.get("message") or "")), status=409,
+                          details={"request_id": str(answer.get("request_id") or "")})
     return content
 
 

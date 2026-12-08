@@ -3581,21 +3581,41 @@ def _team_commands(args: Any, config: Any, field: Any, identity: Any, project_re
     started = time.monotonic()
     ids: list[str] = []
     cursor, served_by, source_commit = "", "", ""
+    log = logging.getLogger(__name__)
     for _page in range(tc.MAX_PAGES):
         answer, served_by = _core_view_ask(args, config, project_ref, "knowledge_browse", tc.browse_input(cursor))
         source_commit = str(answer.get("source_commit") or source_commit)
-        page, cursor = tc.browse_page(tc.structured(answer))
+        try:
+            page, cursor = tc.browse_page(tc.structured(answer))
+        except DomainError as exc:
+            # A refused browse is no list at all: said with its code, never as "no commands".
+            log.warning("pb commands refused worker_name=%s project=%s step=browse code=%s",
+                        identity.worker_name, project_ref, exc.code)
+            raise
         ids.extend(page)
         if not cursor:
             break
     records = []
+    unread: list[dict[str, Any]] = []
     for record_id in ids:
         answer, _ = _core_view_ask(args, config, project_ref, "knowledge_read", tc.read_input(record_id))
-        fm = tc.front_matter(tc.structured(answer))
-        if fm is not None:
-            records.append((record_id, fm))
+        try:
+            fm = tc.front_matter(tc.structured(answer))
+        except DomainError as exc:
+            # One refused read keeps the others: that record is listed refused with the code, never dropped.
+            log.warning("pb commands refused worker_name=%s project=%s step=read utility=%s code=%s",
+                        identity.worker_name, project_ref, record_id, exc.code)
+            unread.append({"utility_id": record_id, "name": "", "code": "command_read_failed",
+                           "reason": f"its record couldn't be read: {exc} ({exc.code})."})
+            continue
+        if fm is None:
+            unread.append({"utility_id": record_id, "name": "", "code": "command_read_failed",
+                           "reason": "the read of its record found nothing."})
+            continue
+        records.append((record_id, fm))
     listed = tc.command_list(records, tc.reserved_names(build_parser()))
-    logging.getLogger(__name__).info(
+    listed["refused"] = sorted([*listed["refused"], *unread], key=lambda r: (r["name"], r["utility_id"]))
+    log.info(
         "pb commands listed worker_name=%s project=%s utilities=%d commands=%d refused=%d codes=%s",
         identity.worker_name, project_ref, len(ids), len(listed["commands"]), len(listed["refused"]),
         ",".join(sorted({r["code"] for r in listed["refused"]})) or "-")

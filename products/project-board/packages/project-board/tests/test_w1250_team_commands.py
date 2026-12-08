@@ -14,6 +14,7 @@ import pytest
 
 from project_board.client import cli, knowledge_reads as kr, team_commands as tc
 from project_board.client.render import render_envelope
+from project_board.contract.errors import DomainError
 
 PROJECT = "work:project:alpha-abc"
 
@@ -98,7 +99,7 @@ def test_the_browse_asks_for_current_utility_records_flat_and_pages_by_cursor():
 
 # --- the command end to end, with the board and the serving machine faked -------------------------------------------
 
-def _serve(monkeypatch, tmp_path, records, *, page_size=2):
+def _serve(monkeypatch, tmp_path, records, *, page_size=2, refuse=()):
     """Fake the board's relay call and the serving machine's held answers for a browse and the reads."""
 
     ids = [fm["id"] for fm in records]
@@ -111,6 +112,13 @@ def _serve(monkeypatch, tmp_path, records, *, page_size=2):
         tool, value = payload["tool"], payload["input"]
         calls.append((tool, value.get("id") or value.get("cursor") or ""))
         request_id = "cv_" + f"{next(numbers):02d}" * 16
+        refused_here = ("browse" in refuse and tool == "knowledge_browse") or value.get("id") in refuse
+        if refused_here:
+            kr.hold_answer(tmp_path, request_id, {
+                "request_id": request_id, "state": "answered", "tool": tool, "relay_worker_name": "resident@m",
+                "answer": {"isError": True, "structuredContent": {"code": "core_view_snapshot_not_ready",
+                                                                  "message": "PM Center is getting ready."}}})
+            return {"operation": action, "object": {"request_id": request_id, "state": "requested"}}
         if tool == "knowledge_browse":
             start = int(value.get("cursor") or 0)
             page = ids[start:start + page_size]
@@ -146,6 +154,22 @@ def test_the_command_reads_every_page_then_each_record_and_lists_the_commands(mo
     assert "pb do tasks.estimate --item <key>  Estimate an item from its diff" in brief
     assert "refused send.later" in brief and "(command_name_reserved)" in brief
     assert "tracker.token" not in brief                  # secret names stay in --format json; no value exists here
+
+
+def test_a_refused_browse_is_said_with_its_code_never_as_no_commands(monkeypatch, tmp_path):
+    # claude-e-main's review of #1363: the serving machine publishes a viewer's refusal as an ordinary answer.
+    with pytest.raises(DomainError) as refused:
+        _serve(monkeypatch, tmp_path, [_utility()], refuse=("browse",))
+    assert refused.value.code == "core_view_snapshot_not_ready"
+
+
+def test_a_refused_record_read_is_listed_refused_and_the_others_still_list(monkeypatch, tmp_path):
+    broken = _utility(name="tasks.broken")
+    _calls, result = _serve(monkeypatch, tmp_path, [_utility(), broken], refuse=(broken["id"],))
+    assert [c["name"] for c in result["commands"]] == ["tasks.estimate"]
+    [refusal] = result["refused"]
+    assert refusal["utility_id"] == broken["id"] and refusal["code"] == "command_read_failed"
+    assert "core_view_snapshot_not_ready" in refusal["reason"]
 
 
 def test_a_project_without_commands_says_so(monkeypatch, tmp_path):
