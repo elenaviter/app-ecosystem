@@ -453,3 +453,41 @@ def test_the_keeper_gets_no_placement_request_for_its_own_write():
     answer = {"structuredContent": {"path": "p.md", "mode": "new"}}
     assert cli._journal_handoff(SimpleNamespace(), PROJECT, "cv_x", answer, field=field,
                                 identity=SimpleNamespace(worker_name="claude-code-keeper")) == "own_write"
+
+
+def test_the_index_is_built_with_the_repositorys_own_package_at_that_commit(repository, tmp_path, caplog):
+    """The keeper, 8 Dec 2026: a serving-machine write rebuilt the index with the machine's installed PM Center, so
+    the built-ins digest went stale and the PM Center wheel gate stopped. The gate and the hook use the package in the
+    repository at that commit (--package src/project-mgmt@1-0); so does the write now."""
+    import logging
+
+    clone = repository.clone
+    for relative, text in {"projects/alpha/data/project.yaml": "name: alpha\nbuiltins:\n  repository: apps\n"
+                                                                "  path: src/pkg/data\n",
+                           "projects/alpha/data/index/index.json": "{}\n",
+                           "src/pkg/data/skills/x/SKILL.md": "# x\n",
+                           "src/pkg/knowledge/schema/article.schema.json": "{}\n",
+                           "src/pkg/testdata/big/fixture.txt": "t\n"}.items():
+        (clone / relative).parent.mkdir(parents=True, exist_ok=True)
+        (clone / relative).write_text(text)
+    _git(clone, "add", ".")
+    _git(clone, "commit", "--quiet", "-m", "project with its package")
+    root = {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}
+    commit = _git(clone, "rev-parse", "main")
+    assert asyncio.run(rjw._sparse_paths(clone, commit, root)) == [
+        "/projects/alpha/", "/src/pkg/", "!/src/pkg/testdata/"]
+    seen = tmp_path / "package-seen"
+    program = tmp_path / "knowledge"
+    program.write_text("#!/bin/sh\n"
+                       f"echo \"$3\" > {seen}\n"
+                       "test -f \"$3/knowledge/schema/article.schema.json\" || exit 3\n"
+                       "test ! -e \"$3/testdata\" || exit 4\n")
+    program.chmod(0o755)
+    with caplog.at_level(logging.INFO, logger=rjw.LOGGER.name):
+        landed = asyncio.run(rjw.write_in_repository(
+            clone=clone, repository="acme/apps", root=root, value=NEW, state_root=repository.state_root,
+            project_id="alpha-abc", project_ref=PROJECT, request_id="cv_" + "e5" * 16, token=None, now=lambda: NOW,
+            program=str(program), package_root="/installed/release/package"))
+    assert landed["outcome"] == "pushed"
+    assert seen.read_text().strip().endswith("/journal-writes/cv_" + "e5" * 16 + "/src/pkg")   # never the installed one
+    assert "outcome=package code=- project=" in caplog.text and "package=src/pkg" in caplog.text

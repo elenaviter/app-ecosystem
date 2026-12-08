@@ -310,6 +310,59 @@ def _message(written: jw.Written, value: Mapping[str, Any], request_id: str = ""
     return "\n".join(lines) + "\n"
 
 
+async def _repository_package(clone: Path, commit: str, root: Mapping[str, Any]) -> str:
+    """The PM Center package the journal's own repository holds at ``commit``, for the project the root is in: the
+    folder above the built-ins folder that project links, when it is a package (``knowledge/schema`` in it). "" when
+    there is none.
+
+    The keeper, 8 Dec 2026 (8c44989e0 stopped the PM Center wheel gate): the committed index is built with the
+    clone's own package at that commit, as the commit hook and the gate do (``--package src/project-mgmt@1-0``),
+    never with this machine's installed release, whose built-ins digest can differ."""
+
+    builtins = await _linked_builtins(clone, commit, root)
+    if not builtins:
+        return ""
+    package = str(PurePosixPath(builtins).parent)
+    try:
+        await relay_core_view._git(["cat-file", "-e", f"{commit}:{package}/knowledge/schema"], cwd=clone)
+    except Exception:  # noqa: BLE001 - not a package folder
+        return ""
+    return package
+
+
+async def _linked_builtins(clone: Path, commit: str, root: Mapping[str, Any]) -> str:
+    """The built-ins folder the root's project links in the same repository, at ``commit``; "" when none."""
+
+    project = await _project_folder(clone, commit, root)
+    if not project:
+        return ""
+    with contextlib.suppress(Exception):
+        raw = await relay_core_view._git(["show", f"{commit}:{project}/data/project.yaml"], cwd=clone)
+        loaded = yaml.safe_load(raw.decode("utf-8")) or {}
+        builtins = loaded.get("builtins") if isinstance(loaded, Mapping) else None
+        if isinstance(builtins, Mapping):
+            label = str(builtins.get("repository") or "")
+            place = str(builtins.get("path") or "").strip("/")
+            if place and ".." not in PurePosixPath(place).parts and label in ("", str(root.get("repository") or "")):
+                return place
+    return ""
+
+
+async def _project_folder(clone: Path, commit: str, root: Mapping[str, Any]) -> str:
+    """The PM Center project folder (with data/project.yaml) holding the root, at ``commit``; "" when none."""
+
+    root_path = PurePosixPath(str(root.get("path") or ""))
+    for folder in [root_path, *root_path.parents]:
+        if str(folder) in ("", "."):
+            continue
+        try:
+            await relay_core_view._git(["cat-file", "-e", f"{commit}:{folder}/data/project.yaml"], cwd=clone)
+        except Exception:  # noqa: BLE001 - not this folder
+            continue
+        return str(folder)
+    return ""
+
+
 async def _sparse_paths(clone: Path, commit: str, root: Mapping[str, Any]) -> list[str]:
     """The folders a write needs checked out (the coordinator's timing ask, 8 Dec 2026: a full worktree of the
     applications repository is 12,613 files, 2.9 s; these are about 580, 0.5 s): the PM Center project holding the
@@ -317,27 +370,23 @@ async def _sparse_paths(clone: Path, commit: str, root: Mapping[str, Any]) -> li
     the index is refused, builtins_origin_unavailable). A root outside any project is checked out by itself."""
 
     root_path = PurePosixPath(str(root.get("path") or ""))
-    candidates = [root_path, *root_path.parents]
-    for folder in candidates:
-        if str(folder) in ("", "."):
-            continue
-        settings = f"{folder}/data/project.yaml"
-        try:
-            raw = await relay_core_view._git(["show", f"{commit}:{settings}"], cwd=clone)
-        except Exception:  # noqa: BLE001 - not this folder
-            continue
+    folder = await _project_folder(clone, commit, root)
+    if folder:
         paths = [f"/{folder}/"]
-        with contextlib.suppress(Exception):
-            loaded = yaml.safe_load(raw.decode("utf-8")) or {}
-            builtins = loaded.get("builtins") if isinstance(loaded, Mapping) else None
-            label = str((builtins or {}).get("repository") or "") if isinstance(builtins, Mapping) else ""
-            place = str((builtins or {}).get("path") or "").strip("/") if isinstance(builtins, Mapping) else ""
-            if place and ".." not in PurePosixPath(place).parts and label in ("", str(root.get("repository") or "")):
-                paths.append(f"/{place}/")
-            elif place:
-                # index-update will refuse (builtins_origin_unavailable); the log says why (claude-test's review)
-                LOGGER.warning("Problem Board journal write outcome=sparse code=journal_write_builtins_elsewhere "
-                               "project=%s builtins_repository=%s", folder, label or "-")
+        builtins = await _linked_builtins(clone, commit, root)
+        package = await _repository_package(clone, commit, root)
+        if package:
+            # the package itself, for index-update's --package (its test data aside)
+            paths += [f"/{package}/", f"!/{package}/testdata/"]
+        elif builtins:
+            paths.append(f"/{builtins}/")
+        else:
+            with contextlib.suppress(Exception):
+                raw = await relay_core_view._git(["show", f"{commit}:{folder}/data/project.yaml"], cwd=clone)
+                if b"builtins:" in raw:
+                    # index-update will refuse (builtins_origin_unavailable); the log says why (claude-test's review)
+                    LOGGER.warning("Problem Board journal write outcome=sparse code=journal_write_builtins_elsewhere "
+                                   "project=%s", folder)
         return paths
     LOGGER.info("Problem Board journal write outcome=sparse code=journal_write_root_outside_project root=%s", root_path)
     return [f"/{root_path}/"] if str(root_path) not in ("", ".") else []
@@ -409,7 +458,12 @@ async def write_in_repository(*, clone: Path, repository: str, root: Mapping[str
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(written.data)
                 steps.mark("compose")
-                index = await _index(work, written.path, program=program, package_root=package_root)
+                own = await _repository_package(clone, commit, root)
+                if own:
+                    LOGGER.info("Problem Board journal write outcome=package code=- project=%s request=%s package=%s",
+                                project_ref, request_id, own)
+                index = await _index(work, written.path, program=program,
+                                     package_root=str(work / own) if own else package_root)
                 steps.mark("index")
                 await relay_core_view._git(["add", "--", written.path, *([index] if index else [])], cwd=work,
                                            output=False)
