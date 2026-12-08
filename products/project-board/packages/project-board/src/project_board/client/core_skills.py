@@ -1,15 +1,17 @@
 """The Core's skills, made available to the agents of a project (W1082 track B3/B4, W1190).
 
-Each ``data/skills/<owner>/**/SKILL.md`` in the Core's context view (``relay_core_view.context_snapshot``), at any
-depth under its owner (W1190: Quickstart's are ``<owner>/problem-board/...``), is linked into the workspace folder the
-agent's runtime discovers skills in, once the project's keeper has verified it:
+Each ``data/skills/**/SKILL.md`` in the Core's context view (``relay_core_view.context_snapshot``), at its product-tree
+path (``skills/<tree path>/<skill>/``, the tree reshape of 8 Dec 2026), is linked into the workspace folder the agent's
+runtime discovers skills in, once the project's keeper has verified it:
 
 - Claude Code: ``<workspace>/.claude/skills/<name>``;
 - Codex: ``<workspace>/.agents/skills/<name>`` (Codex's documented repository skill path, which follows symlinked
   skill folders).
 
-``<name>`` is the skill's own front-matter ``name`` (else its folder name). Every skill is offered to every agent of
-the project with its declared owner shown; discovery grants no role, host or execution authority, and no skill is
+``<name>`` is the skill's own front-matter ``name`` (else its folder name). Its owner is its front-matter ``owner``; a
+data place still in the old layout (``skills/<owner>/<tree path>/<skill>/``, no ``owner`` line) gives it by its first
+folder, logged with code ``skill_owner_from_folder``, so pb and the data move in either order. That fallback goes once
+every data place has moved. Every skill is offered to every agent of the project with its declared owner shown; discovery grants no role, host or execution authority, and no skill is
 filtered by role until an owner-to-agent mapping exists (coordinator, W1082 B4 (a)).
 
 W1190 (the operator, 7 Dec 2026: "their content must be verified thoug and aligned"; the coordinator's decision (a)):
@@ -185,11 +187,16 @@ def core_skills_verified(data_root: Path, workspace: Path, *, builtin: bool = Fa
     for path in sorted(skills_root.glob("*/**/SKILL.md")):
         if path.is_symlink() or not path.is_file() or root not in path.resolve().parents:
             continue
-        owner = path.relative_to(skills_root).parts[0]
         try:
             meta = _front_matter(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
             meta = {}
+        owner = str(meta.get("owner") or "").strip()
+        if not owner:
+            # the old layout, skills/<owner>/<tree path>/<skill>/: the owner is the first folder, until it has moved
+            owner = path.relative_to(skills_root).parts[0]
+            LOGGER.info("Problem Board core skill outcome=read code=skill_owner_from_folder folder=%s",
+                        path.parent.relative_to(skills_root).as_posix())
         name = str(meta.get("name") or path.parent.name).strip()
         skill_id = str(meta.get("id") or "").strip()
         relative = path.parent.relative_to(skills_root).as_posix()

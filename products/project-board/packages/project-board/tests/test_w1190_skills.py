@@ -258,3 +258,30 @@ def test_the_digest_is_the_paths_and_bytes_in_order(tmp_path):
     assert folder_digest(folder) == first
     (folder / "b" / "c.md").rename(folder / "b" / "d.md")
     assert folder_digest(folder) != first
+
+
+def test_a_skill_at_its_tree_path_takes_its_owner_from_front_matter_and_the_old_layout_still_reads(tmp_path, caplog):
+    """The product tree reshape (the operator said yes, 8 Dec 2026): a skill sits at skills/<tree path>/<skill>/ with
+    its owner in front matter. A data place not yet moved (skills/<owner>/<tree path>/<skill>/, no owner line) still
+    gives the owner by its first folder, logged by code, so pb and the data roll out in either order."""
+
+    data = tmp_path / "data"
+    (data / "skills" / "project-board" / "run-scenarios").mkdir(parents=True)
+    (data / "skills" / "keeper" / "project-board" / "audit").mkdir(parents=True)
+    (data / "project.yaml").write_text("knowledge:\n  skill_owners:\n  - id: quickstart-maintainer\n  - id: keeper\n",
+                                       encoding="utf-8")
+    (data / "skills" / "project-board" / "run-scenarios" / "SKILL.md").write_text(
+        "---\nid: demo:skill:project-board/run-scenarios\nowner: quickstart-maintainer\nname: run-scenarios\n---\n# Run\n",
+        encoding="utf-8")
+    (data / "skills" / "keeper" / "project-board" / "audit" / "SKILL.md").write_text(
+        "---\nid: demo:skill:keeper/project-board/audit\nname: audit\n---\n# Audit\n", encoding="utf-8")
+    caplog.set_level("INFO", logger="project_board.client.core_skills")
+    skills, _ = core_skills_verified(data, tmp_path)
+    by_name = {skill.name: skill for skill in skills}
+    moved = by_name["run-scenarios"]
+    assert moved.owner == "quickstart-maintainer" and moved.owner_declared
+    assert moved.relative == "project-board/run-scenarios"
+    old = by_name["audit"]
+    assert old.owner == "keeper" and old.owner_declared
+    fallbacks = [r.getMessage() for r in caplog.records if "code=skill_owner_from_folder" in r.getMessage()]
+    assert fallbacks == ["Problem Board core skill outcome=read code=skill_owner_from_folder folder=keeper/project-board/audit"]
