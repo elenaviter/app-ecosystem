@@ -187,3 +187,37 @@ def test_the_viewer_is_given_the_boards_copy_only_when_it_takes_the_key_and_a_co
     monkeypatch.setattr(rcv, "BUILTINS_ROOT", tmp_path / "none")   # no copy held yet
     module.capabilities = lambda: ("builtins_fallback",)
     assert "builtins_fallback" not in rcv.viewer_config(own, tmp_path / "pkg")
+
+
+def test_a_project_with_no_location_is_served_not_set_up_with_the_boards_copy(tmp_path, monkeypatch):
+    """W1219 step 2b (the keeper's design): never the console fixture's invented project when the viewer takes the
+    mode and the machine holds the board's copy; otherwise as before."""
+    import json
+    import types
+
+    from project_board.client import relay_core_view as rcv
+
+    archive = _archive({**FILES, "builtins-index/manifest.json": b"{}"})
+    bc.accept(tmp_path / "cache", _push(archive))
+    monkeypatch.setattr(rcv, "BUILTINS_ROOT", tmp_path / "cache")
+    module = types.ModuleType("pm_center")
+    module.capabilities = lambda: ("builtins_fallback", "not_set_up_mode")
+    monkeypatch.setitem(__import__("sys").modules, "pm_center", module)
+    package = tmp_path / "pkg"
+    (package / "fixtures" / "console").mkdir(parents=True)
+    (package / "fixtures" / "console" / "viewer.json").write_text(json.dumps({"tests_visible": True}))
+    source = rcv.builtin_source(package, snapshot_root=tmp_path / "state" / "not-set-up")
+    config = rcv.viewer_config(source, package)
+    copy = str(bc.current_folder(tmp_path / "cache"))
+    assert config["not_set_up"] is True and config["builtins_fallback"] == copy
+    held = bc.current_folder(tmp_path / "cache").parent.name[:16]
+    assert config["snapshot_root"] == str(tmp_path / "state" / "not-set-up" / held) and "demo" not in config
+    assert (tmp_path / "state" / "not-set-up" / held).is_dir()          # made first, one per copy
+    # a person's read on a resident is reuse-only, but nothing warms this view: it is never reuse-only
+    assert "snapshot_reuse_only" not in rcv.viewer_config(source, package, reuse_only=True)
+    module.capabilities = lambda: ("builtins_fallback",)                 # an older viewer: the fixture, as before
+    old = rcv.viewer_config(rcv.builtin_source(package, snapshot_root=tmp_path / "s"), package)
+    assert old["demo"] is True and "not_set_up" not in old
+    module.capabilities = lambda: ("not_set_up_mode",)
+    monkeypatch.setattr(rcv, "BUILTINS_ROOT", tmp_path / "none")        # no copy held yet: the fixture
+    assert rcv.viewer_config(rcv.builtin_source(package, snapshot_root=tmp_path / "s"), package)["demo"] is True

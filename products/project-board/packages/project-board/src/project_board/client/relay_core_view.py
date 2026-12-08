@@ -1242,10 +1242,40 @@ def _config_from_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     return config
 
 
-def builtin_source(package_root: Path) -> CoreSource:
-    """The package's built-in content: its console fixture (0.2.2 and later; ``package_paths`` refuses a package
-    without one, core_view_package_too_old)."""
+def not_set_up_supported() -> bool:
+    """Whether the installed viewer takes ``not_set_up`` (W1219 step 2b): its ``capabilities()`` names
+    ``not_set_up_mode``."""
 
+    try:
+        module = importlib.import_module(PACKAGE_MODULE)
+        return "not_set_up_mode" in tuple(getattr(module, "capabilities", lambda: ())())
+    except Exception:  # noqa: BLE001 - an older viewer would refuse the key: it keeps today's behaviour
+        return False
+
+
+def builtin_source(package_root: Path, *, snapshot_root: str | Path = "") -> CoreSource:
+    """What a project with no PM Center location is served.
+
+    W1219 step 2b (the keeper's design, 8 Dec 2026: "a viewer mode, not a fixture"): when the installed viewer takes
+    ``not_set_up`` and this machine holds the board's copy of the built-ins, the viewer serves no project scope, only
+    the board's own pages, and the console says PM Center isn't set up. Otherwise (an older viewer, or no copy yet)
+    the package's console fixture, as before (0.2.2 and later; ``package_paths`` refuses a package without one,
+    core_view_package_too_old)."""
+
+    board = builtins_fallback_folder() if not_set_up_supported() else ""
+    if board and snapshot_root:
+        # One folder per copy (claude-test's review of #1333): a newer copy never prunes a folder a read still uses.
+        folder = Path(snapshot_root) / Path(board).parent.name[:16]
+        try:
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError as exc:
+            LOGGER.warning("Problem Board core view outcome=failed code=core_view_not_set_up_folder step=source error=%s",
+                           type(exc).__name__)
+        else:
+            LOGGER.info("Problem Board core view outcome=not_set_up code=- step=source builtins=machine_copy")
+            return CoreSource(project_root=Path(board), source_commit="", builtin=True,
+                              config_base={"not_set_up": True, "builtins_fallback": board},
+                              snapshot_root=str(folder))
     fixture = package_root / CONSOLE_FIXTURE
     shipped = _console_fixture(package_root)
     if shipped is None:
@@ -1292,7 +1322,9 @@ def viewer_config(source: CoreSource, package_root: Path, *, reuse_only: bool = 
         # W1219: the board's built-ins serve the built-in branch when the project's own setting gives none this
         # machine can read; the project's setting wins whenever it resolves (the viewer decides, and logs which).
         config["builtins_fallback"] = fallback
-    if reuse_only and (source.source_pins or source.snapshot_root):
+    if reuse_only and not source.builtin and (source.source_pins or source.snapshot_root):
+        # (claude-test's review of #1333) the not-set-up view has no commit or machine digest, so no background warm
+        # prepares it: a person's read builds its small scaffold itself rather than waiting for one that never comes
         # a person's read only reads what the background build prepared; it never copies or derives (W1166)
         config["snapshot_reuse_only"] = True
     if source.source_pins:

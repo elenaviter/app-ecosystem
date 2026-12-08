@@ -1506,8 +1506,9 @@ class ResidentServer:
         knowledge = dict(lease.knowledge) if lease else {}
         kind = str(knowledge.get("kind") or "")
         if not kind or not str(knowledge.get("location") or knowledge.get("path") or knowledge.get("alias") or ""):
-            # The operator: "Show the package's built-in content until a project's own Core is adopted".
-            return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]))
+            # No location yet: the board's own pages under "not set up" (W1219 step 2b), else the package's fixture.
+            return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]),
+                                                  snapshot_root=Path(self.state_root) / "not-set-up")
         if kind == "host":
             if index_machine and lease is not None and lease.onboarding:
                 # W1174 part 1: a new project's first pages, once, before the folder is read (it may not exist yet)

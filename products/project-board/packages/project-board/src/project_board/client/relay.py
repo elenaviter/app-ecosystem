@@ -3797,7 +3797,8 @@ class ProblemBoardHostRelayAdapter:
         state = str(location.get("knowledge_state") or "")
         if state in {"unset", "unknown"}:
             # The operator: "Show the package's built-in content until a project's own Core is adopted".
-            return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]))
+            return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]),
+                                                  snapshot_root=self._core_view_state_root() / "not-set-up")
         if state != "present":
             raise relay_core_view.CoreViewError(
                 "core_view_core_unavailable",
