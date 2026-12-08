@@ -10960,6 +10960,11 @@ class ProblemBoardRelaySupervisor:
             raise
 
     async def aclose(self) -> None:
+        # W1258: first, while every agent's route still works, each open terminal's page is told the machine is
+        # reconnecting (bounded); it reopens by itself when this relay is back.
+        if self._terminals is not None:
+            with contextlib.suppress(Exception):
+                await self._terminals.farewell()
         # Stop side servers before any session closes, so no drain starts on a
         # client that is being torn down.
         await self.stop_coordinate_server()

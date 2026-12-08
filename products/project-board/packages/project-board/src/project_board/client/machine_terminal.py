@@ -28,6 +28,12 @@ agreed with claude-test (21:16Z) hold here:
    Files are removed on close, on lapse and when the relay starts.
 7. Every push carries ``seq``, counted per terminal from 1: a repeat is dropped, and a gap waits ``GAP_SECONDS``,
    after which the missing inputs count as lost and later ones go on.
+
+W1258, an open terminal survives a relay restart (the operator, 8 Dec 2026: "then turned black, then shown again then
+eventualy turned black and now says agent cannot answer"): when the relay stops, each open terminal's page is told the
+machine is reconnecting (``RECONNECTING_CODE``). The board pushes the open again with every renewal, numbered with the
+last seq it used: a relay that has the terminal takes it as a repeat, and one that restarted opens it afresh on the same
+tmux session (its history is tmux's, kept), numbering on from that seq, and sends a whole screen from seq 1.
 """
 
 from __future__ import annotations
@@ -91,6 +97,9 @@ _REQUEST_ID = re.compile(r"ar_[A-Za-z0-9_-]{8,64}\Z")
 # W1177 sign-in: the route of the machine's own Card, for the terminals of its owner's sign-in Runs (before any agent).
 SIGN_IN_KEY = "machine:sign-in"
 HELD_CHECK_SECONDS = 2.0
+# W1258: said to each open terminal's page when the relay stops; the page keeps the screen and waits for it to return.
+RECONNECTING_CODE = "work_agent_terminal_machine_reconnecting"
+FAREWELL_SECONDS = 2.0
 _PART_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _SAVED = re.compile(r"paste-[0-9a-f]{8}-")
@@ -634,6 +643,10 @@ class TerminalHost:
         # The operator, 7 Dec 2026: "nothing must replace". Every open of the same agent (views in one page, other
         # tabs, the same person's other devices) stays live beside the others, each fed from the shared per-pane
         # stream; each keeps its own access check and renewal.
+        if item.seq > 1:
+            # W1258: the board's renewal opened it again after this relay restarted: inputs go on from that seq
+            terminal.next_seq = item.seq + 1
+            _log("reopened", "", terminal=_short(item.terminal_id), agent=worker_name, seq=item.seq)
         self.terminals[item.terminal_id] = terminal
         for _, early in sorted(self._early.pop(item.terminal_id, []), key=lambda pair: pair[1].seq):
             await terminal.queue.put(early)
@@ -1255,6 +1268,29 @@ class TerminalHost:
         if removed:
             _log("swept", "", files_removed=removed)
         return removed
+
+    async def farewell(self, timeout: float = FAREWELL_SECONDS) -> int:
+        """W1258: the relay is stopping: each open terminal's page is told its machine is reconnecting (state
+        ``unavailable``), within ``timeout`` in all, so it keeps its screen instead of going dark. Returns how many
+        were told; one that can't be told only waits for its renewal to say the same."""
+
+        terminals = list(self.terminals.values())
+        if not terminals:
+            return 0
+
+        async def tell(terminal: Terminal) -> bool:
+            return not await self._send(terminal.worker_name, terminal.project_ref,
+                                        {"terminal_id": terminal.terminal_id, "state": "unavailable",
+                                         "code": RECONNECTING_CODE})
+
+        try:
+            told = await asyncio.wait_for(asyncio.gather(*(tell(t) for t in terminals), return_exceptions=True),
+                                          timeout=timeout)
+        except asyncio.TimeoutError:
+            told = []
+        count = sum(1 for result in told if result is True)
+        _log("farewell", "", terminals=len(terminals), told=count)
+        return count
 
     async def aclose(self) -> None:
         for terminal in list(self.terminals.values()):
