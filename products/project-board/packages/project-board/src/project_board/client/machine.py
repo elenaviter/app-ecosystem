@@ -640,6 +640,10 @@ class Presence:
         # W1219: the digest of PM Center's built-ins this machine holds ("" for none), reported on every read so the
         # board pushes a newer copy; None (a caller that doesn't set it) reports nothing.
         self.builtins_digest: Callable[[], str] | None = None
+        # W1245: the scratch folders' sweep, at most hourly
+        from .project_folders import ScratchSweeper
+
+        self._sweeper = ScratchSweeper(self._clock)
 
     def tick(self, host: Any, config_path: str | Path, call: Callable[..., Awaitable[Any]]) -> Any:
         """Start one read when it is due and none is running; returns the started task, or None."""
@@ -682,11 +686,27 @@ class Presence:
                                          config_path=config_path)
                 projects += [p for p in found if p not in projects]
             self.projects = projects
+            await self._project_folders(projects)
             if not self._again:
                 return
             # W1177 pushed control: a wake that came while this read ran gets its own read now, never the next tick
             self._last = self._clock()
             _log("woken", "", step="presence_again")
+
+    async def _project_folders(self, projects: list[str]) -> None:
+        """W1245: each switched-on project's folder (tools, scratch) on this machine, and the scratch sweep at most
+        hourly, off the loop. A folder that cannot be made or swept is logged and never stops the read."""
+
+        import asyncio
+
+        from . import project_folders
+
+        try:
+            await asyncio.to_thread(project_folders.ensure, projects)
+            if self._sweeper.due():
+                await asyncio.to_thread(project_folders.sweep_scratch)
+        except Exception as exc:  # noqa: BLE001 - presence never stops for a folder
+            _log("failed", str(getattr(exc, "code", "") or type(exc).__name__), step="project_folders")
 
     def wake(self) -> None:
         """W1177 pushed control: the board woke this machine. The next tick reads at once; a read already running is

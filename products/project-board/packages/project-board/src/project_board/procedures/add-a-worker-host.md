@@ -94,10 +94,23 @@ new host
     ├── .kdcube/          (700)        selectors, snapshots, relay state, logs, mailboxes
     ├── src/app-ecosystem              the public clone the client is built from, read only
     ├── .config/systemd/user/kdcube-problem-board-relay-*.service
+    ├── .kdcube/pb/projects/<project id>/   (700) one per project this machine is switched on for
+    │   ├── tools/                     the programs that project's utilities need here, shared, never system-wide
+    │   └── scratch/                   disposable files that project's agents share here, cleaned after 7 days
     └── workspaces/       (700)
         ├── <workspace-1>/             one agent, its own clones
         └── <workspace-2>/             another agent, its own clones
 ```
+
+**Each project has its own folder on the machine** (W1245). The relay makes
+`~/.kdcube/pb/projects/<project id>/tools` and `.../scratch` for every project the
+machine is switched on for. A utility's setup step installs its program into
+`tools/`, never system-wide and never into an agent's own folder. `scratch/`
+holds working files the project's agents share on this machine; the relay
+removes anything nobody changed for 7 days, at most once an hour, and never
+follows a link out of it. `pb status` shows each project's tools and scratch
+size. Project data stays in git, and each agent's own work stays in its
+workspace.
 
 **The client release is selected once per host.** `releases/current` selects
 one complete environment used by `~/.local/bin/pb` and every relay definition
