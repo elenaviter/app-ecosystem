@@ -25,7 +25,11 @@ A change moves through the same steps every time, each one starting from what th
 5. **Put it where it runs.** The coordinator brings every machine the change runs on to a version that has it: the
    board reloaded, the package installed on the machine that serves it, the client updated on each host. A field
    build on our own machines is enough; nobody waits for a published release
-   ([Reload, refresh, restart](coordinator/reload-refresh-restart.md)).
+   ([Reload, refresh, restart](coordinator/reload-refresh-restart.md)). A client change goes to every machine that
+   works on the project in the same window, never one machine at a time, and the procedure is installed in each agent
+   account profile there. Machines on different versions test different products. The window's receipt names each
+   machine with the version it runs, and a machine that can't move (its owner's hold, a quota reset) with why.
+   *Lasting practice, promoted 8 Dec 2026.*
 6. **Test it there.** Ask for a test once the machines run that version, and say which version it is. Whoever tests
    glances at the version first, and if it is older, says so instead of testing. A change a person sees is proven by
    walking it on the live board signed in as the project's test user, the way a person would, with screenshots; the
