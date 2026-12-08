@@ -505,6 +505,9 @@ class Terminal:
     signalled: bool = False         # W1183 stream: output is waiting and the serve loop was woken for it
     queue: "asyncio.Queue[TerminalInput]" = field(default_factory=asyncio.Queue)
     task: Any = None
+    # W1258 (the keeper's review of #2098): this opening's stream id, sent with every stream message. A restarted relay
+    # opens the terminal afresh under a new one, which is how the page tells a new stream from a late copy of the old.
+    stream_id: str = field(default_factory=lambda: secrets.token_urlsafe(9))
 
 
 class TerminalHost:
@@ -1121,7 +1124,8 @@ class TerminalHost:
             if route is None:
                 raise DomainError("work_agent_terminal_stream_no_socket", "No live connection for this agent.",
                                   status=503)
-            await route(terminal.project_ref, SCREEN_ACTION, {"terminal_id": terminal.terminal_id, **payload})
+            await route(terminal.project_ref, SCREEN_ACTION, {"terminal_id": terminal.terminal_id,
+                                                              "stream": terminal.stream_id, **payload})
         except DomainError as exc:
             if exc.code in {"work_agent_terminal_not_found", "work_agent_terminal_wrong_sender"}:
                 _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="stream")

@@ -629,6 +629,7 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                         'data': 'base64 of the raw bytes: the whole screen (screen) or the output as it came, at most 4096 bytes (output)',
                                                         'bytes': 'the raw length of data (screen, output)',
                                                         'at_ms': "the relay's wall-clock ms when it read the bytes, for timing only (screen, output)",
+                                                        'stream': "the relay's id for this opening of the terminal, new when a restarted relay opens it again (screen, output; W1258)",
                                                         'cols': 'the pane width (frame)',
                                                         'rows': 'the pane height (frame)',
                                                         'cursor_x': "the cursor's column, from 0 (frame, optional)",
