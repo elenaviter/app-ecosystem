@@ -43,7 +43,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
-from . import builtins_cache, card_link, host_settings, knowledge_reads, machine as machine_card, machine_terminal, relay_core_view, relay_resident, relay_transcriber
+from . import builtins_cache, card_link, host_settings, knowledge_reads, machine as machine_card, machine_terminal, pb_update, relay_core_view, relay_resident, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .console_messages import ConsoleMessageCounts
 from .worktree_files import (
@@ -9422,7 +9422,14 @@ class ProblemBoardRelaySupervisor:
         # W1177 decision B: "Update this machine's access" is the machine's own, never an agent's request
         for item in [r for r in requests if r.get("action") == "update_access"]:
             self._start_access_update(host, profile, str(item.get("request_id") or ""))
-        requests = [r for r in requests if r.get("action") != "update_access"]
+        # W1200: "Update" pb on this machine, pressed by its owner; only the owner's (first person's) Card takes it
+        for item in [r for r in requests if r.get("action") == pb_update.ACTION]:
+            if profile == str(machine_card.read_record(self.config_path).get("profile") or ""):
+                pb_update.start(item, config_dir=self.config_path.parent, report=self._pb_report())
+            else:
+                logger.warning("Problem Board pb update outcome=refused code=pb_update_not_owner request=%s",
+                               str(item.get("request_id") or "")[-12:])
+        requests = [r for r in requests if r.get("action") not in ("update_access", pb_update.ACTION)]
         if not requests:
             return
         if self._machine_agents is None:
@@ -9606,8 +9613,10 @@ class ProblemBoardRelaySupervisor:
             selection = read_selection(client_source_root(self.config_path))
         except DomainError:
             selection = {}
-        return pb_report.report(selection, running_version=__version__,
-                                cache_path=self.config_path.parent / "pb-latest.json")
+        report = pb_report.report(selection, running_version=__version__,
+                                  cache_path=self.config_path.parent / "pb-latest.json")
+        # W1200: the last update the owner asked for, and the version Roll back goes to for a day
+        return {**report, **pb_update.report_fields(self.config_path.parent)}
 
     def _on_machine_wake(self, event: Any) -> bool:
         """The board's wake for this machine (W1177 pushed control): read the machine's attachments now. The wake
