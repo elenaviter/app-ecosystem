@@ -9703,9 +9703,12 @@ class ProblemBoardRelaySupervisor:
                 # that Card's client, and refuses while it isn't connected; any other project the agent attends is
                 # served by its base Card. The base session's project id is "attendance", never the terminal's
                 # project, so comparing with it left an agent without a per-project Card with no live connection.
+                # The session's own profiles, as the outbox reads them: its clients and profiles are one snapshot,
+                # whenever the stream was bound (claude-app-eg's review of #1306).
+                profiles = getattr(session, "project_profiles", None) or {}
                 if project_ref in clients:
                     client = clients[project_ref]
-                elif project_ref not in channel.project_profiles:
+                elif project_ref not in profiles:
                     client = getattr(adapter, "own_client", None) or getattr(adapter, "client", None)
             if client is None or not getattr(client, "connected", False) or not callable(getattr(client, "action", None)):
                 # Review of #1283: never a web call per chunk (the flow the operator rejected); the terminal goes back
