@@ -12,7 +12,6 @@ import json
 import os
 import shutil
 import sys
-from pathlib import Path
 from typing import Sequence
 
 PROGRAM = "project-board-client"
@@ -30,9 +29,7 @@ def client_program() -> str:
     try:
         import project_board_client  # type: ignore[import-not-found]  # one wheel per platform
 
-        candidate = Path(project_board_client.root()) / "bin" / PROGRAM
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+        return str(project_board_client.program())   # its ProgramUnavailable names what is missing
     except Exception:  # noqa: BLE001 - no package, or one without the program: try PATH next
         pass
     return shutil.which(PROGRAM) or ""
