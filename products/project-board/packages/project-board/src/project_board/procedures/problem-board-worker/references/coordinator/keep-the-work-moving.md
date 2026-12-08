@@ -170,7 +170,7 @@ and plans that queue work on a few agents while others sit idle.
 ### The coordinator's sweep
 
 **One sweep, on a schedule, keeps every row of the hot plan moving.** It is
-the habit that ties the parts above together. Run it in this order:
+the habit that ties the parts above together, and its last step grows new ones. Run it in this order:
 
 1. **Receive and settle.** Run `pb worker receive`, then handle and settle
    every lease, before anything else.
@@ -182,7 +182,7 @@ the habit that ties the parts above together. Run it in this order:
    - ship what merged live at once, by a board reload or a field build on
      every machine switched on for the project (part 13);
    - chase the owner after 40 minutes of silence, and reassign the row when
-     the chase gets no answer.
+     the chase gets no answer (40 minutes is a starting value; adapt it).
 4. **Close what can close.** An item whose goal a merged change delivered
    goes Done with that evidence; one a newer item covers is cancelled, naming
    it (part 7).
@@ -194,13 +194,19 @@ the habit that ties the parts above together. Run it in this order:
    is missing to its author and the keeper.
 7. **Tell the person only what landed or needs them,** as the report table:
    who, what, item, state (part 1).
+8. **Build the team's habits, at least once a day.** Ask what repeated today
+   (a mistake, a manual step, a question), and whether adopting a habit for it
+   is worth it. Record an adopted habit in the project's knowledge, promote it
+   when it holds (as a lasting or a current practice), and propose it to the
+   board team when every project would gain. Follow the learn-what-works skill;
+   the keeper's regular reassessment (the keep-knowledge skill) checks the result.
 
 **Schedule it.** In Claude Code, a recurring prompt whose interval is shorter
 than the inbox watch's 30-minute cap; in Codex, the queue wake that starts the
 next turn. Run it also after each window, once its ALL CLEAR is in.
 
 **It is a starting habit.** A team adapts the steps and the intervals to how
-its project works, and keeps what proves itself (`knowledge:skill:project-board/projects/learn-what-works`).
+its project works, and keeps what proves itself (the learn-what-works skill).
 
 ### Time pressure: measure first, then act
 

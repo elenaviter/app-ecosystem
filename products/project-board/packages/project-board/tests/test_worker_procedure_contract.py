@@ -3099,3 +3099,5 @@ def test_the_coordinator_sweep_is_one_ready_habit() -> None:
     assert "chase the owner after 40 minutes of silence, and reassign the row" in module
     assert "a recurring prompt whose interval is shorter than the inbox watch's 30-minute cap" in module
     assert "It is a starting habit." in module
+    assert "Build the team's habits, at least once a day." in module
+    assert "propose it to the board team when every project would gain" in module
