@@ -43,7 +43,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
-from . import card_link, host_settings, knowledge_reads, machine as machine_card, machine_terminal, relay_core_view, relay_resident, relay_transcriber
+from . import builtins_cache, card_link, host_settings, knowledge_reads, machine as machine_card, machine_terminal, relay_core_view, relay_resident, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .console_messages import ConsoleMessageCounts
 from .worktree_files import (
@@ -7362,6 +7362,9 @@ class ProblemBoardRelaySupervisor:
         # W1177 decision B: each Card's unreported outcomes ride its presence read while it lacks an operation
         self._machine_presence.kept = lambda profile: (self._machine_agents.kept(profile)
                                                        if self._machine_agents is not None else [])
+        # W1219: PM Center's built-ins, as the board hands them out, kept beside the host config for every Card here.
+        self._builtins_root = self.config_path.parent / "pm-center-builtins"
+        self._machine_presence.builtins_digest = lambda: builtins_cache.held_digest(self._builtins_root)
         self._access_updates: dict[str, Any] = {}   # one running access update per machine Card
         self._access_done: dict[str, str] = {}      # request id -> the new Card's profile, once swapped
         # W1177: Run, Resume and Stop of the person's agents on this machine, asked from the board.
@@ -9606,6 +9609,19 @@ class ProblemBoardRelaySupervisor:
                     self._machine_presence.tick, host, self.config_path, self._machine_direct_call)
         return True
 
+    def _on_builtins(self, event: Any) -> bool:
+        """W1219: the board's push of PM Center's built-ins to this machine's Card; checked and kept off the loop."""
+
+        if not builtins_cache.is_builtins_event(event):
+            return False
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            builtins_cache.accept(self._builtins_root, event)
+            return True
+        loop.run_in_executor(None, builtins_cache.accept, self._builtins_root, event)
+        return True
+
     async def _run_machine_stream(self, host: HostRelayConfig, profile: str, *, first: bool) -> None:
         from types import SimpleNamespace
 
@@ -9628,6 +9644,7 @@ class ProblemBoardRelaySupervisor:
             async with self.connector(host, channel, replacement_epoch=1) as client:
                 self._machine_stream_retry.pop(profile, None)
                 client.set_event_hook(wake_key, self._on_machine_wake)
+                client.set_event_hook(f"machine:builtins:{digest}", self._on_builtins)
                 logger.info("Problem Board machine stream outcome=opened code= step=stream relay=%s first=%s",
                             channel.worker_name, first)
                 try:
@@ -9666,6 +9683,7 @@ class ProblemBoardRelaySupervisor:
                 finally:
                     with contextlib.suppress(Exception):
                         client.set_event_hook(wake_key, None)
+                        client.set_event_hook(f"machine:builtins:{digest}", None)
                     if signing:
                         with contextlib.suppress(Exception):
                             client.set_event_hook(machine_terminal.SIGN_IN_KEY, None)
