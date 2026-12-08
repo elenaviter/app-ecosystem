@@ -302,6 +302,14 @@ def _render_result(result: Any, flags: list[str]) -> list[str]:
         lines.extend(_BODY_INDENT + line for line in str(message.get("body") or "").splitlines())
         lines.extend(_flatten({"attachments": message.get("attachments") or []}, prefix=""))
         return lines
+    if schema == "problem-board.knowledge-read.v1":
+        # W1218: the serving machine's answer as readable lines; the raw answer stays in --format json.
+        head = "knowledge {} · {} · served by {} · {} ms".format(
+            result.get("action") or "-", result.get("project_ref") or "-", result.get("served_by") or "-",
+            result.get("elapsed_ms", "?"))
+        if result.get("source_commit"):
+            head += f" · commit {str(result['source_commit'])[:12]}"
+        return [head, ""] + str(result.get("text") or "").splitlines()
     if schema == "problem-board.first-run-status.v1":
         return _render_first_run_status(result)
     if _is_procedure_verify(result) and not result.get("detail"):

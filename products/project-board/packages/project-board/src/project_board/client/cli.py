@@ -1752,6 +1752,23 @@ def build_parser() -> argparse.ArgumentParser:
     _agent_identity(command)
 
     command = worker_commands.add_parser(
+        "knowledge",
+        help=(
+            "Search and read PM Center through the project's serving machine (W1218): search <words> [--node N], "
+            "read <id>, browse [<folder>], journal [<words>] [--node N], journal-read <path>."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("action", choices=["search", "read", "browse", "journal", "journal-read"])
+    command.add_argument("terms", nargs="*", help="The words to search for, or the id, folder or journal path.")
+    command.add_argument("--node", default="", help="Only this product-tree node and below (search, journal).")
+    command.add_argument("--limit", type=int, default=20, help="At most this many hits (1 to 20).")
+    command.add_argument("--project-ref", default="")
+    command.add_argument("--wait-seconds", type=float, default=30.0,
+                         help="How long to wait for the serving machine's answer (default 30).")
+
+    command = worker_commands.add_parser(
         "workspace-migrate",
         help=(
             "Move this agent's first project into its own folder, <alias>/<project>/ "
@@ -3391,6 +3408,45 @@ def _knowledge_set_preflight(args: Any, object_ref: str, payload: Mapping[str, A
     for host_id in dict.fromkeys(host_ids):
         require_known_host(workspace, {"files": files.get("files") or [],
                                        "knowledge": field.read_project_knowledge(parsed.object_id)}, host_id)
+
+
+def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_ref: str) -> dict[str, Any]:
+    """W1218: one search or read of PM Center through the project's serving machine, answered on this agent's Card."""
+
+    from . import knowledge_reads
+
+    project_ref = project_ref or _attended_project_ref(field, identity.worker_name)
+    tool, value = knowledge_reads.tool_input(str(args.action), list(args.terms or []), node=str(args.node or ""),
+                                             limit=int(args.limit or knowledge_reads.SEARCH_LIMIT))
+    started = time.monotonic()
+    try:
+        receipt = _coordinate_invoke(args, action="project.core.view.request", object_ref=project_ref,
+                                     payload={"tool": tool, "input": value})
+    except DomainError as exc:
+        # The board's own refusal (no serving machine, a board that doesn't take agents' reads yet): its code, in
+        # plain words.
+        raise DomainError(exc.code, knowledge_reads.refusal(exc.code, str(exc)), status=exc.status,
+                          details=dict(exc.details or {})) from exc
+    result = receipt.get("result") if isinstance(receipt.get("result"), Mapping) else receipt
+    request_id = str(result.get("request_id") or "")
+    if not request_id:
+        raise DomainError("knowledge_request_unanswered", "The board didn't name the read it passed on; try again.",
+                          status=502)
+    answer = knowledge_reads.wait_for_answer(config.field_root, request_id,
+                                             timeout=float(getattr(args, "wait_seconds", 30.0) or 30.0))
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    return {
+        "schema": "problem-board.knowledge-read.v1",
+        "action": str(args.action),
+        "tool": tool,
+        "project_ref": project_ref,
+        "request_id": request_id,
+        "served_by": str(result.get("relay_worker_name") or answer.get("relay_worker_name") or ""),
+        "source_commit": str(answer.get("source_commit") or ""),
+        "elapsed_ms": elapsed_ms,
+        "text": knowledge_reads.render_brief(str(args.action), answer),
+        "answer": answer.get("answer"),
+    }
 
 
 def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dict[str, Any]:
@@ -7859,6 +7915,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
             "field_project_ref_invalid", "Expected a work:project reference."
         )
     project_id = parsed_project.object_id if parsed_project is not None else ""
+    if args.worker_command == "knowledge":
+        return _knowledge_read(args, config, field, identity, project_ref)
     if args.worker_command == "return-confirm":
         from .return_reconciliation import ReturnReconciliation
         coordinator = _fresh_return_coordinator(args, field)
@@ -8497,7 +8555,7 @@ def _attended_project_ref(field: SharedFieldStore, worker_name: str) -> str:
 
 # W1098: the worker commands that act for one project and take it from the folder when none is named. The GitHub
 # key session (push, gh, the git credential helper) resolves the same way.
-FOLDER_PROJECT_COMMANDS = frozenset({"send", "journal-search"})   # W1098 audit gap 3: the journal of the folder's project
+FOLDER_PROJECT_COMMANDS = frozenset({"send", "journal-search", "knowledge"})   # W1098 audit gap 3: the journal of the folder's project
 
 
 def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd: str | Path | None = None) -> str:
