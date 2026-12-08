@@ -23,8 +23,8 @@ capacity.
   projects (counted, never named). Check whose agent it is and what it serves
   there before you route other work to it or ask its owner to lend it (W1070).
 - Search only the named subject in the journal with
-  `pb worker journal-search --project-ref <project-ref> --query <subject>
-  --limit <small-number> --format brief`.
+  `pb worker knowledge journal <subject> --project-ref <project-ref>
+  --limit <small-number>`.
 - Use `project.plan.search` with the subject and a small `limit`, then
   `project.plan.item` for the exact returned key or ref. Do not page or assemble
   the plan to make a decision about one subject.

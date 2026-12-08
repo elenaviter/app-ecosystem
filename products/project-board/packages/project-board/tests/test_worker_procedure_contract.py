@@ -625,14 +625,14 @@ def test_work_report_and_journal_rules() -> None:
     assert "A `project.report` request reaches only the coordinator" in words
     # W563: authoring and indexing moved to journaling.md, *Write and index an entry*.
     assert "work:journal:<created-at>:<entry-id>:<semantic-name>" in journaling
-    assert "pb worker journal-index" in skill and "pb worker journal-search" in skill
+    assert "pb worker journal-index" in skill and "pb worker knowledge journal <subject>" in skill
     assert "no role means no journal work" in words
     assert "the common procedure never assumes a fixed home" in journaling
     assert "With no journal role, there is no journal work" in journaling
     assert "Reuse the item's existing worktree when it already changes the journal repository" in journaling
     assert "<workspace>/wt/<item>-<journal-alias>" in journaling
     assert "Never carry a long-lived per-agent journal worktree or branch across unrelated items" in journaling
-    assert "After the journal change request is merged, fetch and fast-forward the clean journal clone" in journaling
+    assert "An entry written as a change request is indexed after it merges: fetch and fast-forward the clean journal clone" in journaling
     assert "an unmerged entry correctly returns `journal_entry_not_found`" in journaling
     # The semantic segment cap that refused a real entry on 2026-09-21 00:26Z.
     assert "semantic name at most 64 characters of `a-z0-9-`, else `journal_entry_ref_invalid`" in journaling
@@ -1332,7 +1332,7 @@ def test_an_agent_searches_the_plan_and_the_journal_before_acting_on_a_subject()
     # were in the journal. The search existed, and no step told an agent to run it.
     skill = _words(_read("SKILL.md"))
     assert "When you start work on a named subject (a host, a feature, an item), search once for what the project already knows about it, not again at every step of the same task" in skill
-    assert "`project.plan.search` for the plan and `pb worker journal-search --query <subject>` for the journal of the project you attend" in skill
+    assert "`project.plan.search` for the plan and `pb worker knowledge journal <subject>` for the journal of the project you attend" in skill
     assert "For the subject of the task, search the plan and the journal (Choose A Relevant Next Action)." in skill
 
 
@@ -2972,8 +2972,10 @@ def test_pm_center_reference_says_what_it_is_how_to_look_up_and_write() -> None:
     assert "**Everything else is a hand-off to the keeper:**" in reference
     assert "\"Start a project\" (`use-pm-center`)" in reference
     assert "--query" not in reference  # #1317's commands take the words themselves
-    assert "as a change to the journal's folder in\n  the project's repository, through a pull request" in reference
-    assert "journal-write" not in reference  # named only once the command exists
+    assert "pb worker knowledge journal-write --node <node id> --feature <short slug>" in reference
+    assert "pb worker knowledge journal-write --path <path> --version <version>" in reference
+    assert "work_worker_operation_not_granted" in reference  # the fallback for a Card that predates the operations
+    assert "through a pull request" not in reference
     for gone in ("Only the keeper writes", "immutable context view", "whose old list is empty", "use-project-mgmt"):
         assert gone not in reference, gone
     skill = (root / "SKILL.md").read_text(encoding="utf-8")
