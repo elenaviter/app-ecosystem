@@ -1394,6 +1394,31 @@ def test_a_new_viewer_build_at_the_same_commit_is_warmed_again(tmp_path, remotes
     assert "build=-" not in caplog.text
 
 
+def test_the_warm_has_its_own_time_limit_not_the_reads(tmp_path, remotes, package, monkeypatch):
+    # 8 Dec 2026: a full rebuild after the index conversion took 22 s; two warms before it were killed at the read's
+    # 30 s. The warm, which no person waits for, gets WARM_TIMEOUT_SECONDS; a person's read keeps the read's limit.
+    board = Board()
+    server = _server(tmp_path, board)
+    server._clones = rr.ResidentClones(server.state_root, clock=lambda: 1000.0)
+    limits: list[object] = []
+
+    async def recorded(request, source, paths, **kwargs):
+        limits.append(kwargs.get("timeout"))
+        return {"isError": False, "structuredContent": {}}
+
+    monkeypatch.setattr(rr.relay_core_view, "answer_read", recorded)
+    monkeypatch.setattr(rr, "prune_pins", lambda *a, **k: None)
+
+    async def walk() -> None:
+        await server.register()
+        server.sync_soon()
+        await server._sync
+
+    asyncio.run(walk())
+    assert limits == [rr.relay_core_view.WARM_TIMEOUT_SECONDS]
+    assert rr.relay_core_view.WARM_TIMEOUT_SECONDS > rr.relay_core_view.CORE_VIEW_TIMEOUT_SECONDS
+
+
 def test_a_failed_warm_is_logged_and_the_next_pass_tries_again(tmp_path, remotes, package, caplog):
     board = Board()
     server = _server(tmp_path, board)
