@@ -67,12 +67,7 @@ agents may use its route.
 - **The limits stay.** You never type, read, print or store a password or
   credential, and you never capture or read the screen (`tmux capture-pane`) of a
   session where a person types one. End a process
-  only by its exact PID. Search only your workspace or the exact folder a command
-  named (a command that writes a file prints where), never from `/` or the home
-  folder, on any machine: such a walk reaches the person's network volumes and
-  cloud drives, and the operating system asks them to allow it (8 Dec 2026, two
-  such prompts on a person's Mac from one agent's search). *Lasting practice.*
-  The host's own limits and every operator hold apply.
+  only by its exact PID. Never search from `/` or the home folder ([essentials](references/essentials.md), Habits). The host's own limits and every operator hold apply.
   A step on no page keeps the approval the Authority Boundary above
   requires.
 - **Helping a person add an agent on a machine** (W1139): read PM Center's package wiki page `knowledge:wiki:agents-and-machines/connect-an-agent-on-a-machine` (on the board: PM Center, Project Knowledge, package scope; the installed client does not carry the package's wiki) first; it is the one home of that capability and carries the board's Set up on a machine dialog word for word. Give its words exactly, never your own, and probe first and reuse what the machine has ([first run](references/first-run.md)). Where you can reach neither, use the words of the board's Set up on a machine dialog. The operator, 4 Dec 2026: "its a product capability and it must be defined once in one palce (in wiki) in coorect tax path".
