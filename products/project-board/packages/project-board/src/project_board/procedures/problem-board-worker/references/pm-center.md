@@ -30,15 +30,16 @@ it under its built-in branch beside its own nodes.
 
 ## Look things up
 
-Every read goes through the project's **serving machine**, which keeps the
-project's one copy current and its index built. You need no clone of the
-knowledge for reading. The *lasting practice*: each machine that works on the
-project holds one read-only copy of its knowledge, kept at the serving
-machine's version, and you search that folder like code with your own tools
-(`grep`, file search, reading a file). The *current practice*, until that copy
-is on your machine: where the knowledge is in a repository you have, pull your
-clone and search its data folder the same way; otherwise use the commands below.
-The operator, 8 Dec 2026: "al what is more natural is more sustainable".
+Where the project's knowledge is in a git repository (most projects), your own
+clone of it is your copy: pull it, then search its data folder like code with
+your own tools (`grep`, file search, reading a file), the area's catalog first
+(`index/catalog.txt`, one line per entry). You also edit and write there, and
+send the change with git. The index is committed with the data, so a pull
+brings it current; you never rebuild it to read. The operator, 8 Dec 2026, to
+one copy per agent, its own clone: "wyes. agents have one copy each". The
+console reads the serving machine's clone. Only where the knowledge lives on
+one machine with no upstream do you read through the serving machine, with the
+commands below.
 
 ```bash
 pb worker knowledge search <words>        # summaries of what matches; --node <node id> narrows it, --limit N (at most 20)

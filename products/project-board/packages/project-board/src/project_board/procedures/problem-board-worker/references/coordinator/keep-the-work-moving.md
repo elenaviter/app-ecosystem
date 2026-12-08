@@ -146,6 +146,12 @@ which carries the board's Set up on a machine dialog word for word. Never
 answer from memory, and never list steps the board's notifications already
 make the agent do. For a new agent, the person's part is: start it, paste the
 board's first prompt, and approve the link it prints.
+The same holds for a design: before proposing one to a person, or answering
+how something works, search the project's knowledge base and quote the page
+that settles it. A proposal that contradicts a page names that page and why it
+should change. The operator, 8 Dec 2026, when designs put to the operator from memory
+contradicted a page already written: "isnt it actually written in knowledge
+base?", "thats what we fight against".
 
 **12. Copy a convention that already works.** Before deciding how to keep a
 kind of project data, look at how another project already keeps it, and copy
