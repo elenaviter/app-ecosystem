@@ -10929,6 +10929,45 @@ class SharedFieldStore:
         path = self._project_dir(component(project_id, field="project_id")) / "coordinator.json"
         return dict(read_json(path, required=False) or {})
 
+    # W1233 (the coordinator, 8 Dec 2026: "(ii-b), N = 5 min, on the condition that the relay asks fresh on every
+    # agent read of the team"): an agent's read asks this machine's relay for a fresh team through one small file.
+    def request_team_refresh(self, project_id: str) -> str:
+        """Ask the relay for the team afresh; returns the request's id, which the relay answers once it has it."""
+
+        clean_id = component(project_id, field="project_id")
+        request_id = f"team-refresh_{time.time_ns():020d}_{uuid.uuid4().hex[:4]}"   # sorts by time, to the ns
+        with exclusive_lock(self._project_lock(clean_id)):
+            path = self._project_dir(clean_id) / "team-refresh.json"
+            record = dict(read_json(path, required=False) or {})
+            record.update(request_id=request_id, requested_at=utc_now())
+            atomic_write_json(path, record)
+        return request_id
+
+    def team_refresh_pending(self, project_id: str) -> str:
+        """The id of an agent's unanswered request for a fresh team, or ""."""
+
+        path = self._project_dir(component(project_id, field="project_id")) / "team-refresh.json"
+        record = read_json(path, required=False) or {}
+        request_id = str(record.get("request_id") or "")
+        return request_id if request_id and request_id != str(record.get("answered_id") or "") else ""
+
+    def answer_team_refresh(self, project_id: str, request_id: str) -> None:
+        """The relay synced a fresh team for this request (and any older one)."""
+
+        clean_id = component(project_id, field="project_id")
+        with exclusive_lock(self._project_lock(clean_id)):
+            path = self._project_dir(clean_id) / "team-refresh.json"
+            record = dict(read_json(path, required=False) or {})
+            if str(record.get("request_id") or "") == request_id:
+                record.update(answered_id=request_id, answered_at=utc_now())
+                atomic_write_json(path, record)
+
+    def team_refresh_answered(self, project_id: str, request_id: str) -> bool:
+        path = self._project_dir(component(project_id, field="project_id")) / "team-refresh.json"
+        record = read_json(path, required=False) or {}
+        # timed ids sort by time: an answer to a newer request answers this one too
+        return bool(request_id) and str(record.get("answered_id") or "") >= request_id
+
     def read_project_team(self, project_id: str) -> list[dict[str, Any]]:
         path = self._project_dir(component(project_id, field="project_id")) / "team.json"
         record = read_json(path, required=False)
