@@ -3020,3 +3020,12 @@ def test_coordination_with_other_teams_goes_through_their_coordinators() -> None
     assert "Projects have no channel to each other" in coordinator
     rule = next((root / "collaboration").glob("rule-11-*.md")).read_text(encoding="utf-8")
     assert "never its subject" in " ".join(rule.split())
+
+
+def test_the_pages_follow_what_lands_and_what_breaks() -> None:
+    """A landed feature or a found defect has its pages read against what was observed and corrected the same hour."""
+    root = source_package_path() / "references" / "coordinator"
+    text = " ".join((root / "keep-the-work-moving.md").read_text(encoding="utf-8").split())
+    assert "The pages follow what lands and what breaks" in text
+    assert "before telling the person it is documented" in text
+    assert "match the behaviour of what landed" in text
