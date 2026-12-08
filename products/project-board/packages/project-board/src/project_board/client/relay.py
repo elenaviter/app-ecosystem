@@ -46,6 +46,7 @@ from .runtime_model import session_with_runtime_model
 from . import builtins_cache, card_link, host_settings, knowledge_reads, machine as machine_card, machine_terminal, relay_core_view, relay_resident, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .console_messages import ConsoleMessageCounts
+from .work_measures import WorkMeasures
 from .worktree_files import (
     MAX_OBSERVED_PATHS as MAX_OBSERVED_PATHS_DEFAULT,
     WorktreeObserverCache,
@@ -1577,6 +1578,7 @@ class ProblemBoardHostRelayAdapter:
         journal_refresh_worker: _JournalRefreshWorker | None = None,
         workspace_sizes: WorkspaceSizes | None = None,
         console_message_counts: ConsoleMessageCounts | None = None,
+        work_measures: WorkMeasures | None = None,
         worktree_observer: WorktreeObserverCache | None = None,
         store_executor: Executor | None = None,
         team_snapshots: TeamSnapshots | None = None,
@@ -1693,6 +1695,8 @@ class ProblemBoardHostRelayAdapter:
         self._console_message_counts = (
             console_message_counts if console_message_counts is not None else ConsoleMessageCounts()
         )
+        # W1226: likewise one work-measures registry per host.
+        self._work_measures = work_measures if work_measures is not None else WorkMeasures()
         # This channel's own thread for blocking store and git work (W456,
         # W461): never the event loop, never the default executor that the
         # OAuth locks and DNS lookups share.
@@ -6094,6 +6098,7 @@ class ProblemBoardHostRelayAdapter:
             await self._add_disk_usage(heartbeat_payload)
             await self._add_board_start(heartbeat_payload)
             self._add_console_messages(heartbeat_payload)
+            self._add_work_measures(heartbeat_payload)
             await self._add_runtime_account(heartbeat_payload)
             self._add_project_states(heartbeat_payload)
             prepared["heartbeat_started_at"] = self._monotonic()
@@ -6423,6 +6428,27 @@ class ProblemBoardHostRelayAdapter:
         if last is not None:
             payload["console_messages"] = last
 
+    def _add_work_measures(self, payload: dict[str, Any]) -> None:
+        """W1226: this agent's typed minutes, tokens per hour and model, and merged commits (numbers only), measured
+        on this machine by project-board-client at most every five minutes on the registry's own thread; the beat
+        carries the last answer and never waits (work_measures.py). A board that predates the field ignores it.
+        """
+
+        measures = self._work_measures
+        kind = str(getattr(self.config, "runtime_kind", "") or "")
+        session = str(getattr(self.config, "runtime_session_id", "") or "")
+        try:
+            # This host's clones of the project's repositories (host config, journal_workspace.source_repositories).
+            repos = tuple(str(Path(root).expanduser()) for _, root in getattr(self.config, "source_repositories", ()) or ())
+            measures.schedule(kind, session, repos=repos, worker_name=self.config.worker_name)
+        except Exception as exc:  # noqa: BLE001 - advisory; the heartbeat goes without it
+            logger.warning("Problem Board work measures not scheduled worker=%s "
+                           "code=work_measures_unscheduled error=%s", self.config.worker_name, type(exc).__name__)
+            return
+        last = measures.last(kind, session)
+        if last is not None:
+            payload["work_measures"] = last
+
     def _add_workspace_report(self, payload: dict[str, Any], project_ref: str, entry: Mapping[str, Any]) -> None:
         report = entry.get("report") if entry else None
         signature = str((entry or {}).get("signature") or "")
@@ -6721,6 +6747,7 @@ class ProblemBoardHostRelayAdapter:
             journal_refresh_worker=self._journal_refresh_worker,
             workspace_sizes=self._workspace_sizes,
             console_message_counts=self._console_message_counts,
+            work_measures=self._work_measures,
             worktree_observer=self._worktree_observer,
             store_executor=self._store_thread(),
             team_snapshots=self._heartbeat_teams(),
@@ -7280,6 +7307,8 @@ class ProblemBoardRelaySupervisor:
         )
         # W1175: one console message counter for every channel on this host.
         self._console_message_counts = ConsoleMessageCounts()
+        # W1226: one work-measures registry for every channel on this host.
+        self._work_measures = WorkMeasures()
         self._pacing = pacing or RelayPacing(
             self.config_path.parent / PACING_FILENAME, forget_permanent=True
         )
@@ -8951,6 +8980,7 @@ class ProblemBoardRelaySupervisor:
                 ),
                 workspace_sizes=self._workspace_sizes,
                 console_message_counts=self._console_message_counts,
+                work_measures=self._work_measures,
                 store_executor=self._store_executors.for_channel(channel.worker_name),
                 project_clients=project_clients,
                 project_profiles=dict(channel.project_profiles),
@@ -10820,6 +10850,7 @@ class ProblemBoardRelaySupervisor:
         self._store_executors.shutdown()
         self._mail_scan_executors.shutdown()
         self._console_message_counts.close()
+        self._work_measures.close()
         self._local_work_scanner.close()
         for worker_name in list(self._sessions):
             await self._drop_session(worker_name)
