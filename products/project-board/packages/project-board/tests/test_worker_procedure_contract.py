@@ -3003,3 +3003,10 @@ def test_journal_entries_never_go_by_change_request() -> None:
     journaling = (root / "journaling.md").read_text(encoding="utf-8")
     assert "feature-bound branch and open a change request for the item" not in journaling
     assert "Indexing comes after the journal change is merged" not in journaling
+
+
+def test_a_subject_to_a_person_is_plain_words() -> None:
+    """A question, decision or blocked mail's subject shows in the person's bell, so it is written in plain words."""
+    essentials = (source_package_path() / "references" / "essentials.md").read_text(encoding="utf-8")
+    assert "The subject of a `question`, `decision` or `blocked` mail to a person counts too" in essentials
+    assert "never a ref, an item key or a code" in essentials
