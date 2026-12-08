@@ -2891,13 +2891,18 @@ def test_the_team_keeps_the_work_moving_and_asks_a_person_only_when_needed() -> 
     # triage settles items that merged change requests name.
     assert "the coordinator updates it in the same turn its last proof lands" in module
     assert "look for open items that merged change requests name" in module
-    for rule in ("**6. Every request becomes an item, in the same turn, and its status stays true.**", "**7. Triage is a capacity match.**",
+    for rule in ("**6. Every request becomes an item, in the same turn, and its status stays true.**", "**7. Triage is a capacity match, in the default order.**",
                  "**14. Before an overnight stretch,**",
                  "**15. Name where the time goes before changing a plan to save it.**",
                  "**16. Never take an irreversible step to save time.**", "**17. Every estimate carries its breakdown.**",
                  "**18. Each triage checks for shortcuts.**", "**19. A found root cause is fixed and folded in the same day.**",
                  "**20. Agents never run destructive Card options unless the person asks.**"):
         assert rule in module, rule
+    # The default order and the hot plan (operator, 8 Dec 2026): close what can be closed, then the most recently
+    # opened item unless the person or the steering reprioritized; the hot plan is one evergreen item.
+    assert "First close what can be closed" in module
+    assert "otherwise the most recently opened item" in module
+    assert "**The hot plan lives on one evergreen item.**" in module
     assert "knowledge:wiki:agents-and-machines/connect-an-agent-on-a-machine" in module
     assert "**Plan each move by what it carries.**" in module
     assert "include it in the same move rather than paying for another integration cycle" in module
