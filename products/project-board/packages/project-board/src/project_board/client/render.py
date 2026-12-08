@@ -460,6 +460,15 @@ def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
+def _megabytes(value: Any) -> str:
+    """A byte count as people read it: one decimal in MB, "0 MB" for none."""
+    try:
+        number = int(value or 0)
+    except (TypeError, ValueError):
+        number = 0
+    return "0 MB" if number <= 0 else f"{number / 1_000_000:.1f} MB"
+
+
 def _render_first_run_status(result: Mapping[str, Any]) -> list[str]:
     """The machine and session verdict a recovery decision needs (W563).
 
@@ -557,6 +566,12 @@ def _render_first_run_status(result: Mapping[str, Any]) -> list[str]:
     target = _mapping(machine.get("default_target"))
     if target:
         lines.append(f"target: {target.get('target_id') or '-'} · host {target.get('host_id') or '-'}")
+    folders = result.get("project_folders")
+    if isinstance(folders, list) and folders:
+        # W1245: each project's own folder on this machine, its tools and its scratch, sized
+        lines.append("project folders: " + " · ".join(
+            f"{row.get('project') or '-'} tools {_megabytes(row.get('tools_bytes'))} scratch {_megabytes(row.get('scratch_bytes'))}"
+            for row in folders if isinstance(row, dict)))
     # Who must approve the next step is the deciding fact in a recovery:
     # relay install, restart and source selection are the operator's (Ops,
     # review of 1ffd4a22).

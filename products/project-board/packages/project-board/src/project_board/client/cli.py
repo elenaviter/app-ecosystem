@@ -2670,6 +2670,9 @@ def _status_command(args: Any) -> dict[str, Any]:
         claude_home=_home_path(getattr(args, "home", None)),
     )
     status["kdcube_profile"] = _kdcube_profile_view(args)
+    from .project_folders import report as project_folders_report
+
+    status["project_folders"] = project_folders_report()   # W1245: each project's tools and scratch on this machine
     return status
 
 
