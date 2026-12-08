@@ -1755,18 +1755,28 @@ def build_parser() -> argparse.ArgumentParser:
         "knowledge",
         help=(
             "Search and read PM Center through the project's serving machine: search <words> [--node N], "
-            "read <id>, browse [<folder>], journal [<words>] [--node N], journal-read <path>."
+            "read <id>, browse [<folder>], journal [<words>] [--node N], journal-read <path>; and write a journal "
+            "entry: journal-write --node N --title T --file F, or journal-write --path P --version V --edits E."
         ),
     )
     _host_config(command)
     _agent_identity(command)
-    command.add_argument("action", choices=["search", "read", "browse", "journal", "journal-read"])
+    command.add_argument("action", choices=["search", "read", "browse", "journal", "journal-read", "journal-write"])
     command.add_argument("terms", nargs="*", help="The words to search for, or the id, folder or journal path.")
     command.add_argument("--node", default="", help="Only this product-tree node and below (search, journal).")
     command.add_argument("--limit", type=int, default=20, help="At most this many hits (1 to 20).")
     command.add_argument("--project-ref", default="")
-    command.add_argument("--wait-seconds", type=float, default=30.0,
-                         help="How long to wait for the serving machine's answer (default 30).")
+    command.add_argument("--wait-seconds", type=float, default=None,
+                         help="How long to wait for the serving machine's answer (default 30; 300 for journal-write, "
+                              "which may fetch, index and push).")
+    command.add_argument("--title", default="", help="journal-write, a new entry: its title.")
+    command.add_argument("--file", default="", help="journal-write, a new entry: the Markdown file with its text.")
+    command.add_argument("--summary", default="", help="journal-write, a new entry: one line on what it records.")
+    command.add_argument("--topic", default="", help="journal-write, a new entry: its folder (default: the node's).")
+    command.add_argument("--root", default="", help="journal-write: the journal's path when the project has several.")
+    command.add_argument("--path", default="", help="journal-write, an edit: the entry's path, from journal.")
+    command.add_argument("--version", default="", help="journal-write, an edit: the version journal-read printed.")
+    command.add_argument("--edits", default="", help="journal-write, an edit: a JSON file, a list of {old, new}.")
 
     command = worker_commands.add_parser(
         "workspace-migrate",
@@ -3416,8 +3426,11 @@ def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_r
     from . import knowledge_reads
 
     project_ref = project_ref or _attended_project_ref(field, identity.worker_name)
-    tool, value = knowledge_reads.tool_input(str(args.action), list(args.terms or []), node=str(args.node or ""),
-                                             limit=int(args.limit or knowledge_reads.SEARCH_LIMIT))
+    if str(args.action) == "journal-write":
+        tool, value = "journal_write", _journal_write_input(args)
+    else:
+        tool, value = knowledge_reads.tool_input(str(args.action), list(args.terms or []), node=str(args.node or ""),
+                                                 limit=int(args.limit or knowledge_reads.SEARCH_LIMIT))
     started = time.monotonic()
     try:
         receipt = _coordinate_invoke(args, action="project.core.view.request", object_ref=project_ref,
@@ -3434,11 +3447,32 @@ def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_r
     if not request_id:
         raise DomainError("knowledge_request_unanswered", "The board didn't name the read it passed on; try again.",
                           status=502)
-    answer = knowledge_reads.wait_for_answer(config.field_root, request_id,
-                                             timeout=float(getattr(args, "wait_seconds", 30.0) or 30.0))
+    writing = tool == "journal_write"
+    wait = getattr(args, "wait_seconds", None)
+    try:
+        answer = knowledge_reads.wait_for_answer(config.field_root, request_id,
+                                                 timeout=float(wait or (300.0 if writing else 30.0)))
+    except DomainError as exc:
+        if writing and exc.code == "knowledge_answer_timeout":
+            # A write that is only slow still lands; writing again would add a second entry (claude-test's review).
+            raise DomainError("knowledge_write_unconfirmed",
+                              "No answer came in time, but the entry may still be written. Check with pb worker "
+                              "knowledge journal <words from its title> before you write it again.",
+                              status=409, details={"request_id": request_id}) from exc
+        raise
     elapsed_ms = int((time.monotonic() - started) * 1000)
+    mcp = answer.get("answer") if isinstance(answer.get("answer"), Mapping) else {}
+    content = mcp.get("structuredContent") if isinstance(mcp.get("structuredContent"), Mapping) else {}
+    meta = mcp.get("_meta") if isinstance(mcp.get("_meta"), Mapping) else {}
+    # journal-read: the version to edit against; journal-write: the entry's new version.
+    version = str(meta.get("pb_entry_version") or (content.get("version") if tool == "journal_write" else "") or "")
+    handoff = ""
+    if tool == "journal_write":
+        handoff = _journal_handoff(args, project_ref, request_id, mcp)
     return {
         "schema": "problem-board.knowledge-read.v1",
+        "version": version,
+        "keeper_handoff": handoff,
         "action": str(args.action),
         "tool": tool,
         "project_ref": project_ref,
@@ -3449,6 +3483,95 @@ def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_r
         "text": knowledge_reads.render_brief(str(args.action), answer),
         "answer": answer.get("answer"),
     }
+
+
+def _journal_write_input(args: Any) -> dict[str, Any]:
+    """W1218 part 2: a journal write's input, a new entry (--node, --title, --file) or edits (--path, --version,
+    --edits); refused here when its arguments are incomplete."""
+
+    if str(args.path or ""):
+        if not str(args.version or "") or not str(args.edits or ""):
+            raise DomainError("work_journal_edit_incomplete",
+                              "An edit names --path, --version (from journal-read) and --edits (a JSON file).",
+                              status=400)
+        try:
+            edits = json.loads(Path(args.edits).expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise DomainError("work_journal_edits_unreadable", "--edits must be a JSON file: a list of {old, new}.",
+                              status=400) from exc
+        if not isinstance(edits, list):
+            raise DomainError("work_journal_edits_unreadable", "--edits must be a JSON list of {old, new}.",
+                              status=400)
+        return _journal_write_sized({"mode": "edit", "path": str(args.path), "version": str(args.version),
+                                     "edits": edits})
+    if not str(args.title or "") or not str(args.node or "") or not str(args.file or ""):
+        raise DomainError("work_journal_entry_incomplete",
+                          "A new entry names --node (its product-tree node), --title and --file (its text).",
+                          status=400)
+    try:
+        text = Path(args.file).expanduser().read_text(encoding="utf-8")
+    except OSError as exc:
+        raise DomainError("work_journal_file_unreadable", "--file could not be read.", status=400) from exc
+    value = {"mode": "new", "node": str(args.node), "title": str(args.title), "text": text}
+    for key in ("summary", "topic", "root"):
+        if str(getattr(args, key, "") or ""):
+            value[key] = str(getattr(args, key))
+    return _journal_write_sized(value)
+
+
+def _journal_write_sized(value: dict[str, Any]) -> dict[str, Any]:
+    """Refuse here, with a sentence, a write the board would refuse for its size (200 KB as sent)."""
+
+    from .relay_journal_write import WRITE_INPUT_MAX_BYTES
+
+    sent = len(json.dumps({"tool": "journal_write", "input": value}, ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8"))
+    if sent > WRITE_INPUT_MAX_BYTES - 2_000:   # room for the author the board adds
+        raise DomainError("work_journal_entry_too_large",
+                          "The entry is larger than one write takes (about 200 KB); split it into two entries.",
+                          status=400, details={"bytes": sent})
+    return value
+
+
+def _journal_handoff(args: Any, project_ref: str, request_id: str, answer: Mapping[str, Any]) -> str:
+    """After a journal write, the keeper's hand-off (the coordinator's design, 8 Dec 2026: "the keeper's hand-off
+    after each write is the review"): one request mail naming the entry. Returns "sent", or the code it failed with;
+    the write itself stands either way."""
+
+    import tempfile
+
+    landed = answer.get("structuredContent") if isinstance(answer.get("structuredContent"), Mapping) else {}
+    where = str(landed.get("pr_url") or landed.get("commit") or landed.get("branch") or "")
+    subject = f"Journal entry for placement: {str(landed.get('path') or '')[:160]}"
+    body = (
+        f"I wrote a journal entry through PM Center (W1218). Please place it and clarify it as needed.\n\n"
+        f"- Kind: {'an edit' if landed.get('mode') == 'edit' else 'a new entry'}\n"
+        f"- Title: {landed.get('title') or '-'}\n- Node: {landed.get('node') or '-'}\n"
+        f"- Author: {landed.get('author') or '-'} ({landed.get('author_worker') or '-'})\n"
+        f"- Path: {landed.get('path') or '-'}\n- Repository: {landed.get('repository') or landed.get('host') or '-'}\n"
+        f"- Outcome: {landed.get('outcome') or '-'} {where}\n- Version: {landed.get('version') or '-'}\n"
+        f"- Entry: {landed.get('entry_ref') or '-'}\n- Request: {request_id}\n"
+    )
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as handle:
+            handle.write(body)
+            body_file = handle.name
+        try:
+            argv = ["worker", "send", "--project-ref", project_ref, "--recipient", "knowledge-keeper",
+                    "--kind", "request", "--subject", subject, "--body-file", body_file,
+                    "--idempotency-key", f"journal-handoff-{request_id}"]
+            for flag, key in (("--runtime-kind", "runtime_kind"), ("--runtime-session-id", "runtime_session_id"),
+                              ("--config", "config")):
+                if str(getattr(args, key, "") or ""):
+                    argv += [flag, str(getattr(args, key))]
+            _worker_command(build_parser().parse_args(argv))
+        finally:
+            os.unlink(body_file)
+    except DomainError as exc:
+        return exc.code
+    except Exception as exc:  # noqa: BLE001 - the entry is written; only the hand-off failed, and says so
+        return f"journal_handoff_failed:{type(exc).__name__}"
+    return "sent"
 
 
 def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dict[str, Any]:

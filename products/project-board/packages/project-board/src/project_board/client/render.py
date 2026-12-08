@@ -309,7 +309,12 @@ def _render_result(result: Any, flags: list[str]) -> list[str]:
             result.get("elapsed_ms", "?"))
         if result.get("source_commit"):
             head += f" · commit {str(result['source_commit'])[:12]}"
-        return [head, ""] + str(result.get("text") or "").splitlines()
+        extra = []
+        if result.get("version"):
+            extra.append(f"version: {result['version']}")
+        if result.get("keeper_handoff"):
+            extra.append(f"keeper hand-off: {result['keeper_handoff']}")
+        return [head, *extra, ""] + str(result.get("text") or "").splitlines()
     if schema == "problem-board.first-run-status.v1":
         return _render_first_run_status(result)
     if _is_procedure_verify(result) and not result.get("detail"):
