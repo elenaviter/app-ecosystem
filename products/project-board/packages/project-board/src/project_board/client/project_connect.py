@@ -16,6 +16,12 @@ repository on the project card in ``<workspace>/<alias>``, one state each:
 - ``left_unchanged``: reachable, but the folder holds another repository,
   uncommitted work or a history that does not fast-forward. Nothing is forced.
 
+A reachable repository that keeps a PM Center knowledge index also gets PM
+Center's git hooks (``knowledge_hooks`` on its row): the index merge driver, the
+commit hook that carries the index, and the hooks that refresh it after a pull
+or a rebase. Only the installed pm-center package's installer runs, never a
+script from the repository being connected.
+
 Each row also says whether this agent can open pull requests there
 (``pull_requests``, W304 finding 23): ``ready`` when gh is signed in with
 write access, ``missing`` with the reason, ``not_applicable`` for a local or
@@ -513,7 +519,65 @@ class Connector:
             if not lock_was_there and lock.exists():
                 lock.unlink(missing_ok=True)
             return row("unreachable", f"git did not answer within {int(limit)}s; nothing was left locked. Run again.")
-        return row("reachable", "", action=action, branch=branch)
+        hooks = self._knowledge_hooks(folder)
+        return row("reachable", "", action=action, branch=branch, **({"knowledge_hooks": hooks} if hooks else {}))
+
+    def _knowledge_hooks(self, folder: Path) -> str:
+        """Install PM Center's git hooks in a clone that keeps a knowledge index; "" for any other repository.
+
+        The index merge driver's gaps (8 Dec 2026, the coordinator's go for (c)): the driver and the hooks were in a
+        clone only where someone ran the installer, so an agent's fresh clone stopped on the index at every merge and
+        kept a stale index after every pull.
+
+        Only the installed pm-center package's installer runs, never a script from the repository being connected:
+        whoever can push to a listed repository must not get code run on every agent machine (claude-test's review of
+        #1352). It runs with a stripped environment and the connector's short limit. The states, each logged with its
+        code: ``installed``; ``present`` (PM Center's hooks from another copy of the package are already there and are
+        kept); ``left_alone`` (a hook of the repository's own is kept); ``hooks_path_elsewhere`` (git runs hooks from
+        ``core.hooksPath``, so these would never run); ``unavailable`` (no installed package); ``failed``. The connect
+        row never fails for it."""
+
+        try:
+            tracked = self._git(["ls-files", "--", "*/data/index/manifest.json", "data/index/manifest.json"], folder)
+            if tracked.returncode != 0 or not tracked.stdout.strip():
+                return ""
+            installer = self._installed_hooks()
+            if installer is None or installer.is_symlink() or not installer.is_file():
+                _log_hooks("unavailable", "knowledge_hooks_installer_missing", folder)
+                return "unavailable"
+            hooks_dir = self._git(["rev-parse", "--path-format=absolute", "--git-common-dir"], folder).stdout.strip()
+            pre_commit = Path(hooks_dir) / "hooks" / "pre-commit" if hooks_dir else None
+            if pre_commit is not None and pre_commit.is_file():
+                body = pre_commit.read_text(encoding="utf-8", errors="replace")
+                package = str(installer.parent.parent.parent)
+                if HOOK_MARK in body and package not in body:
+                    return "present"
+            done = self.run(["sh", str(installer)], folder, self.timeout, _hook_env())
+            if done.returncode != 0:
+                if "left alone" in (done.stderr or ""):
+                    _log_hooks("left_alone", "knowledge_hooks_left_alone", folder)
+                    return "left_alone"
+                _log_hooks("failed", "knowledge_hooks_install_failed", folder, exit=done.returncode)
+                return "failed"
+            shared = self._git(["config", "--get", "core.hooksPath"], folder).stdout.strip()
+            if shared:
+                _log_hooks("hooks_path_elsewhere", "knowledge_hooks_path_elsewhere", folder)
+                return "hooks_path_elsewhere"
+            return "installed"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            _log_hooks("failed", "knowledge_hooks_install_failed", folder, error=type(exc).__name__)
+            return "failed"
+
+    @staticmethod
+    def _installed_hooks() -> Path | None:
+        """The installed pm-center package's hook installer, or None. Never a file of a connected repository."""
+
+        try:
+            import pm_center
+
+            return Path(pm_center.paths()["package_root"]) / "knowledge" / "hooks" / "install"
+        except Exception:  # noqa: BLE001 - no pm-center here: the row says unavailable
+            return None
 
     def _remove_partial_clone(self, folder: Path) -> str:
         """A clone that did not finish leaves nothing behind, so the next run clones afresh."""
@@ -526,6 +590,23 @@ class Connector:
             return ""
         shutil.rmtree(folder, ignore_errors=True)
         return " The partial folder was removed; run again." if not folder.exists() else f" Remove {folder} by hand before running again."
+
+
+# The line PM Center's installer writes into each hook it installs (knowledge/hooks/install, MARK).
+HOOK_MARK = "# PM Center knowledge pre-commit hook"
+
+
+def _hook_env() -> dict[str, str]:
+    """The installer's environment: no credential route, no SSH command, no git overrides; never a prompt."""
+
+    keep = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR") if key in os.environ}
+    return {**keep, "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _log_hooks(outcome: str, code: str, folder: Path, **fields: Any) -> None:
+    extra = "".join(f" {key}={value}" for key, value in fields.items())
+    LOGGER.warning("Problem Board connect outcome=%s code=%s step=knowledge_hooks repository=%s%s",
+                   outcome, code, folder.name, extra)
 
 
 def _with(row: Callable[..., dict[str, Any]], **fixed: Any) -> Callable[..., dict[str, Any]]:
