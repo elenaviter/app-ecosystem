@@ -3,7 +3,7 @@ id: project-board.worker-reference.pm-center
 title: Work Through PM Center
 summary: What PM Center is (the knowledge base, Tests and the Lab on the product tree, with the board's common part shipped in the package), how to look things up through the serving machine, how to write (journal entries yourself, everything else as a hand-off to the keeper), and how a project with no PM Center yet starts one.
 tags: [procedure, problem-board, knowledge, pm-center]
-keywords: [PM Center, Project Management Center, knowledge base, Tests, Lab, product tree, serving machine, pb worker knowledge, search, read, browse, journal, journal-write, hand-off, keeper, Start a project, core_unreadable, core_not_initialized]
+keywords: [PM Center, Project Management Center, knowledge base, Tests, Lab, product tree, serving machine, pb worker knowledge, search, read, browse, journal, hand-off, keeper, Start a project, core_unreadable, core_not_initialized]
 see_also:
   - knowledge-keeper.md
   - journaling.md
@@ -62,9 +62,8 @@ Rule 7).
 
 - **Journal entries are yours.** At a milestone, write what was tried, what did
   not work and the decisions, in the feature's running entry ([journaling](journaling.md)): it is edited,
-  not appended to each time. Write it with `pb worker knowledge journal-write` where your
-  client has it; until then, as a change to the journal's folder in the
-  project's repository, through a pull request.
+  not appended to each time. Write it as a change to the journal's folder in
+  the project's repository, through a pull request.
 - **Everything else is a hand-off to the keeper:** what changed, what holds now,
   its sources and evidence ([the keeper contract](knowledge-keeper.md)). The
   keeper writes the knowledge base directly. Where the project has no keeper,
