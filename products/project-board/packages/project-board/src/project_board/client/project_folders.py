@@ -7,7 +7,9 @@ machine the 'scratch folder'".
 - ``tools/``: the programs a project's utilities need on this machine, shared by the project's agents here, updated
   in place, never installed system-wide. A utility's setup step installs into it.
 - ``scratch/``: disposable working files the project's agents share on this machine. Anything not changed for
-  :data:`SCRATCH_MAX_AGE_DAYS` days is removed by the relay (:func:`sweep_scratch`), never following a link.
+  :data:`SCRATCH_MAX_AGE_DAYS` days is removed by the relay (:func:`sweep_scratch`), never following a link. A file's
+  age is the later of its modification and change times, because an unpack or a copy keeps the source's old
+  modification time but no tool can set the change time back (claude-test's review of #1354).
 - Neither is an agent's own folder (those stay in ``~/.kdcube/pb/workspaces/<alias>``) nor project data (in git).
 
 The relay makes both folders for every project this machine is switched on for, on each machine read, and sweeps
@@ -46,6 +48,13 @@ def project_id(project_ref: str) -> str:
     return found if _PROJECT_ID.fullmatch(found) else ""
 
 
+def _changed_at(info: os.stat_result) -> float:
+    """When this entry last changed on this machine: the later of its modification and change times. A fresh unpack
+    or ``cp -p`` keeps an old modification time, but its change time is the moment it landed here."""
+
+    return max(info.st_mtime, info.st_ctime)
+
+
 def _log(outcome: str, code: str, step: str, **fields: Any) -> None:
     extra = "".join(f" {key}={value}" for key, value in fields.items() if value not in (None, ""))
     (LOGGER.info if not code else LOGGER.warning)(
@@ -80,7 +89,8 @@ def ensure(project_refs: Iterable[str], *, home: Path | None = None) -> list[Pat
 def sweep_scratch(*, home: Path | None = None, now: float | None = None,
                   max_age_days: float = SCRATCH_MAX_AGE_DAYS) -> dict[str, int]:
     """Remove what no one changed for ``max_age_days`` from every project's ``scratch/``: files and links by their own
-    time (a link is removed, never followed), then folders left empty. Returns the counts, logged once per project."""
+    time (a link is removed, never followed), then folders that are empty and themselves that old, so a folder an
+    agent just made for a job stays. Age is :func:`_changed_at`. Returns the counts, logged once per project."""
 
     root = projects_root(home)
     limit = (time.time() if now is None else now) - max_age_days * 86400
@@ -97,13 +107,20 @@ def sweep_scratch(*, home: Path | None = None, now: float | None = None,
         if scratch.is_symlink() or not scratch.is_dir():
             continue
         counts = {"files": 0, "bytes": 0, "folders": 0, "failed": 0}
+        # Each folder's age before the sweep touches it: removing what is inside a folder changes its own times.
+        folder_age: dict[str, float] = {}
+        for dirpath, _dirnames, _filenames in os.walk(scratch, followlinks=False):
+            try:
+                folder_age[dirpath] = _changed_at(Path(dirpath).lstat())
+            except OSError:
+                continue
         for dirpath, dirnames, filenames in os.walk(scratch, topdown=False, followlinks=False):
             base = Path(dirpath)
             for name in filenames + [d for d in dirnames if (base / d).is_symlink()]:
                 path = base / name
                 try:
                     info = path.lstat()
-                    if info.st_mtime >= limit:
+                    if _changed_at(info) >= limit:
                         continue
                     path.unlink()
                     counts["files"] += 1
@@ -114,8 +131,9 @@ def sweep_scratch(*, home: Path | None = None, now: float | None = None,
                     counts["failed"] += 1
             if base != scratch:
                 try:
-                    base.rmdir()   # only an empty folder goes
-                    counts["folders"] += 1
+                    if folder_age.get(dirpath, float("inf")) < limit:
+                        base.rmdir()   # only an empty folder that is itself old goes; rmdir refuses a non-empty one
+                        counts["folders"] += 1
                 except OSError:
                     pass
         if any(counts.values()):

@@ -37,26 +37,60 @@ def test_a_ref_that_is_not_a_project_names_no_folder(tmp_path):
     assert not (tmp_path / ".kdcube" / "pb" / "projects").exists()
 
 
+AGE_DAYS = 1 / 86400   # one second: entries made before the pause are old, entries made after it are new
+
+
 def test_the_sweep_removes_only_old_scratch_never_tools_and_never_follows_a_link(tmp_path):
     project = pf.ensure(["work:project:p-one"], home=tmp_path)[0]
     scratch, tools = project / "scratch", project / "tools"
-    old_file, new_file, old_tool = scratch / "run" / "old.txt", scratch / "new.txt", tools / "yt-dlp"
+    old_file, old_tool = scratch / "run" / "old.txt", tools / "yt-dlp"
     old_file.parent.mkdir()
-    for path in (old_file, new_file, old_tool):
+    for path in (old_file, old_tool):
         path.write_text("x" * 10)
     outside = tmp_path / "outside.txt"
     outside.write_text("keep me")
     link = scratch / "link"
     link.symlink_to(outside)
-    for path in (old_file, old_tool):
-        os.utime(path, (OLD, OLD))
-    os.utime(link, (OLD, OLD), follow_symlinks=False)
-    counts = pf.sweep_scratch(home=tmp_path)
-    assert not old_file.exists() and not old_file.parent.exists(), "the old file and its emptied folder go"
+    time.sleep(1.3)
+    new_file = scratch / "new.txt"
+    new_file.write_text("y")
+    counts = pf.sweep_scratch(home=tmp_path, max_age_days=AGE_DAYS)
+    assert not old_file.exists() and not old_file.parent.exists(), "the old file and its old, emptied folder go"
     assert new_file.exists() and old_tool.exists(), "recent scratch and every tool stay"
     assert not link.is_symlink() and outside.read_text() == "keep me", "the link goes; what it named stays"
     assert counts["files"] == 2 and counts["bytes"] == 10 and counts["folders"] == 1 and counts["failed"] == 0
     assert scratch.is_dir(), "the scratch folder itself stays"
+
+
+def test_a_fresh_unpack_with_old_times_stays(tmp_path):
+    """claude-test's review of #1354: tar, unzip, cp -p and rsync -a keep the source's old modification time; the
+    change time is when the file landed here, and no tool can set it back."""
+    import tarfile
+
+    project = pf.ensure(["work:project:p-one"], home=tmp_path)[0]
+    source = tmp_path / "tool"
+    source.mkdir()
+    (source / "bin").mkdir()
+    (source / "bin" / "yt-dlp").write_bytes(b"x" * 1000)
+    for path in (source / "bin" / "yt-dlp", source / "bin", source):
+        os.utime(path, (OLD, OLD))
+    archive = tmp_path / "tool.tar"
+    with tarfile.open(archive, "w") as tar:
+        tar.add(source, arcname="tool")
+    with tarfile.open(archive) as tar:
+        tar.extractall(project / "scratch", filter="tar")
+    landed = project / "scratch" / "tool" / "bin" / "yt-dlp"
+    assert landed.stat().st_mtime < time.time() - 7 * 86400, "the unpack kept the old modification time"
+    assert pf.sweep_scratch(home=tmp_path)["files"] == 0 and landed.exists()
+
+
+def test_a_fresh_empty_folder_stays_until_it_is_old(tmp_path):
+    project = pf.ensure(["work:project:p-one"], home=tmp_path)[0]
+    job = project / "scratch" / "job-now"
+    job.mkdir()
+    assert pf.sweep_scratch(home=tmp_path, max_age_days=AGE_DAYS)["folders"] == 0 and job.is_dir()
+    time.sleep(1.3)
+    assert pf.sweep_scratch(home=tmp_path, max_age_days=AGE_DAYS)["folders"] == 1 and not job.exists()
 
 
 def test_no_projects_folder_is_nothing_to_sweep(tmp_path):
