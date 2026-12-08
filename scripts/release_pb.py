@@ -138,6 +138,16 @@ CLIENT_RUNS = (
     "    raise SystemExit(f'{program} is not executable')\n"
     "print('project-board-client program:', os.path.basename(program))\n"
 )
+# Run in the clean environment: the client version the installed project-board requires, so `verify` checks the
+# release it installed, not the pin of whatever checkout it runs from.
+INSTALLED_CLIENT_PIN = (
+    "import importlib.metadata as m\n"
+    "for requirement in m.requires('project-board') or []:\n"
+    "    name, _, rest = requirement.partition('==')\n"
+    "    if name.strip().lower().replace('_', '-') == 'project-board-client':\n"
+    "        print(rest.split(';')[0].strip())\n"
+    "        break\n"
+)
 VERSION_ROOTS = (
     "packages/app-foundation",
     "packages/service-foundation",
@@ -554,6 +564,15 @@ def require_client_published(root: Path = REPOSITORY) -> str:
     return canonical(pinned)
 
 
+def installed_client_pin(bin_dir: Path) -> str:
+    """The project-board-client version the installed project-board requires, read from its own metadata."""
+
+    printed = run([bin_dir / "python", "-c", INSTALLED_CLIENT_PIN], env=clean_env(), capture=True).stdout.strip()
+    if not printed:
+        raise ReleaseError(f"the installed project-board requires no {CLIENT}==<version>; the Go client comes with pb")
+    return canonical(printed)
+
+
 def check_client_runs(bin_dir: Path) -> str:
     """On a client platform (the same three as PM Center), the clean install brings a runnable Go client."""
 
@@ -775,7 +794,7 @@ def verify(args: argparse.Namespace) -> int:
         if pm_center_platform() and f"{PM_CENTER}==" not in frozen:
             raise ReleaseError(f"a clean install on this platform brought no {PM_CENTER}:\n{frozen}")
         say(check_pm_center_opens(bin_dir))
-        client = canonical(client_pin())
+        client = installed_client_pin(bin_dir)
         if pm_center_platform() and f"{CLIENT}=={client}" not in frozen:
             raise ReleaseError(f"a clean install on this platform brought no {CLIENT}=={client}:\n{frozen}")
         say(check_client_runs(bin_dir))

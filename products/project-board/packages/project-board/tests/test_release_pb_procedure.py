@@ -629,7 +629,27 @@ def test_a_set_release_needs_no_new_go_client(monkeypatch) -> None:
     assert asked == [("project-board-client", pinned)]
     source = SCRIPT.read_text(encoding="utf-8")
     verify = source[source.index("def verify("):source.index("def add_scratch(")]
-    assert 'f"{CLIENT}=={canonical(version)}"' not in verify and "client_pin()" in verify
+    assert 'f"{CLIENT}=={canonical(version)}"' not in verify and "client_pin()" not in verify
+    assert "installed_client_pin(bin_dir)" in verify
+
+
+def test_verify_reads_the_client_pin_from_the_installed_release(tmp_path: Path) -> None:
+    # The pin comes from the installed project-board's metadata, so verifying an older release from a checkout
+    # whose main has since moved the pin checks the older release's own client.
+    site = tmp_path / "site"
+    dist = site / "project_board-2026.12.8.1135.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: project-board\nVersion: 2026.12.8.1135\n"
+        "Requires-Dist: mcp==2.0.0\n"
+        'Requires-Dist: project-board-client==2026.12.07.1612; sys_platform == "linux"\n', encoding="utf-8")
+    (tmp_path / "python").write_text(
+        f"#!/bin/sh\nPYTHONPATH={site} exec {sys.executable} \"$@\"\n", encoding="utf-8")
+    (tmp_path / "python").chmod(0o755)
+    assert release_pb.installed_client_pin(tmp_path) == "2026.12.7.1612"
+    (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: project-board\nVersion: 1\n", encoding="utf-8")
+    with pytest.raises(release_pb.ReleaseError, match="requires no project-board-client"):
+        release_pb.installed_client_pin(tmp_path)
 
 
 def test_a_go_client_not_on_pypi_is_refused(monkeypatch) -> None:
