@@ -97,7 +97,6 @@ def service_managed(config_path: str | Path, *, environ: Mapping[str, str] | Non
 def check(item: Mapping[str, Any], *, report: Mapping[str, Any], state: Mapping[str, Any], managed: bool) -> str:
     """The code this request is refused with, or "" when the machine takes it. ``state`` is the state file: the last
     request's own keys, and the last finished update under ``last_update`` (what Roll back goes back from)."""
-    """The code this request is refused with, or "" when the machine takes it."""
 
     from .pb_report import padded
 
@@ -260,8 +259,11 @@ def run(config_dir: str, request: str, target: str, previous: str, mode: str, *,
         details = error.get("details") if isinstance(error.get("details"), Mapping) else {}
         state = "rolled_back" if details.get("rollback") else "failed"
     value = {**base, "state": state, "code": code, "finished_at": _now()}
-    if state == "updated":
+    if state == "updated" and mode == "update":
         value["last_update"] = {"previous": previous, "target": target, "finished_at": value["finished_at"]}
+    elif state == "updated":
+        # a finished Roll back offers no Roll back to the newer version (claude-test's nit on #1334)
+        value.pop("last_update", None)
     write_state(config_dir, value)
     return value
 

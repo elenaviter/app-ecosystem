@@ -168,3 +168,12 @@ def test_the_relay_hands_the_owners_update_to_the_machine_and_reports_it(tmp_pat
     assert started == []                                   # another person's Card never updates the machine
     supervisor._machine_agent_requests(host, "owner-card", {"agent_requests": [dict(ITEM)]})
     assert started == [("pbu_1", supervisor.config_path.parent, supervisor.config_path)]
+
+
+
+def test_a_finished_roll_back_offers_no_roll_back_to_the_newer_version(tmp_path):
+    ok = lambda argv, **kw: _done(0, json.dumps({"ok": True, "result": {"state": "activated"}}))  # noqa: E731
+    pu.run(str(tmp_path), "pbu_1", "2026.12.08.0344", "2026.12.07.1728", "update", pb="/x/pb", runner=ok)
+    assert pu.report_fields(tmp_path)["pb_rollback_version"] == "2026.12.07.1728"
+    pu.run(str(tmp_path), "pbu_2", "2026.12.07.1728", "2026.12.08.0344", "rollback", pb="/x/pb", runner=ok)
+    assert "pb_rollback_version" not in pu.report_fields(tmp_path)
