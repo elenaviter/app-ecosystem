@@ -1754,7 +1754,7 @@ def build_parser() -> argparse.ArgumentParser:
     command = worker_commands.add_parser(
         "knowledge",
         help=(
-            "Search and read PM Center through the project's serving machine (W1218): search <words> [--node N], "
+            "Search and read PM Center through the project's serving machine: search <words> [--node N], "
             "read <id>, browse [<folder>], journal [<words>] [--node N], journal-read <path>."
         ),
     )

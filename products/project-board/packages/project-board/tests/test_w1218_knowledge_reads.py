@@ -115,7 +115,16 @@ def test_no_answer_in_time_is_a_plain_timeout():
     with pytest.raises(DomainError) as refused:
         kr.wait_for_answer("/nonexistent-w1218", REQUEST, timeout=1, clock=lambda: next(ticks), sleep=lambda s: None)
     assert refused.value.code == "knowledge_answer_timeout"
-    assert str(refused.value) == "The serving machine didn't answer in time; try again."
+    assert "serving machine may be slow" in str(refused.value) and "relay" in str(refused.value)
+
+
+def test_a_damaged_answer_file_is_a_coded_refusal(tmp_path):
+    folder = kr.answer_folder(tmp_path)
+    folder.mkdir(parents=True)
+    (folder / f"{REQUEST}.json").write_bytes(b"{not json")
+    with pytest.raises(DomainError) as refused:
+        kr.take_answer(tmp_path, REQUEST)
+    assert refused.value.code == "knowledge_answer_unreadable"
 
 
 def test_a_failure_from_the_serving_machine_is_its_code_in_plain_words(tmp_path):

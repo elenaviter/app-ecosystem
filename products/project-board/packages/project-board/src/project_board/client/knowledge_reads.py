@@ -58,7 +58,9 @@ REFUSALS = {
     "work_user_identity_required": "The board doesn't take agents' PM Center reads yet; it needs an update.",
     "core_view_not_set_up": "PM Center isn't set up for this project yet.",
     "core_view_package_missing": "The serving machine needs a pb update to serve PM Center.",
-    "knowledge_answer_timeout": "The serving machine didn't answer in time; try again.",
+    "knowledge_answer_timeout": ("No answer came in time: the serving machine may be slow, or this machine's relay "
+                                 "may have restarted and missed it. Try again."),
+    "knowledge_answer_unreadable": "The answer arrived damaged; try again.",
 }
 
 
@@ -188,8 +190,13 @@ def take_answer(field_root: str | Path, request_id: str) -> dict[str, Any] | Non
         target.unlink()
     except OSError:
         pass
-    value = json.loads(body.decode("utf-8"))
-    return value if isinstance(value, dict) else None
+    try:
+        value = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise refusal_error("knowledge_answer_unreadable", details={"request_id": request_id}) from None
+    if not isinstance(value, dict):
+        raise refusal_error("knowledge_answer_unreadable", details={"request_id": request_id})
+    return value
 
 
 def wait_for_answer(field_root: str | Path, request_id: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS,
