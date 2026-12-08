@@ -634,6 +634,9 @@ class Presence:
         self.kept: Callable[[str], list[str]] | None = None
         self._swept = False                      # the access update's orphan sweep, once per relay start
         self._again = False                      # W1177 pushed control: a wake came while a read was running
+        # W1199: what pb this machine runs (version, build, the newest release, the update line), on every read so
+        # the board marks a machine behind; None (a caller that doesn't set it) reports nothing.
+        self.pb_report: Callable[[], Mapping[str, Any]] | None = None
         # W1219: the digest of PM Center's built-ins this machine holds ("" for none), reported on every read so the
         # board pushes a newer copy; None (a caller that doesn't set it) reports nothing.
         self.builtins_digest: Callable[[], str] | None = None
@@ -746,6 +749,11 @@ class Presence:
 
     def _access_payload(self, profile: str) -> dict[str, Any]:
         payload: dict[str, Any] = {}
+        if callable(self.pb_report):
+            try:
+                payload.update({key: str(value) for key, value in dict(self.pb_report() or {}).items()})
+            except Exception as exc:  # noqa: BLE001 - the machine read goes on without it, and says so
+                _log("pb_report_failed", "pb_report_unreadable", step="presence", error=type(exc).__name__)
         if callable(self.builtins_digest):
             try:
                 payload["builtins_digest"] = str(self.builtins_digest() or "")
