@@ -832,3 +832,111 @@ def test_an_open_with_a_malformed_request_id_is_refused():
     with pytest.raises(DomainError) as refused:
         mt.input_from(push("open", 1, worker_name="ana-claude", request_id="../x"))
     assert refused.value.code == "work_agent_terminal_input_invalid"
+
+
+# --- scrolling back -------------------------------------------------------------------------------------------------
+
+def test_history_reads_the_asked_lines_above_the_screen_and_nothing_past_the_oldest():
+    import subprocess
+
+    calls = []
+
+    def run_tmux(argv, stdin=None):
+        calls.append(list(argv))
+        out = "1200\n" if "display-message" in argv else "older lines\n"
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    tmux = mt.TerminalTmux(run=run_tmux)
+    assert tmux.history("$3", 0, 500, colours=True) == ("older lines\n", 1200, 500)
+    assert calls[-1] == ["tmux", "capture-pane", "-p", "-e", "-S", "-500", "-E", "-1", "-t", "$3"]
+    # near the oldest line: what there is
+    assert tmux.history("$3", 1000, 500, colours=False) == ("older lines\n", 1200, 200)
+    assert calls[-1] == ["tmux", "capture-pane", "-p", "-S", "-1200", "-E", "-1001", "-t", "$3"]
+    # past it: nothing, and no capture
+    calls.clear()
+    assert tmux.history("$3", 1200, 500, colours=True) == ("", 1200, 0)
+    assert [c[1] for c in calls] == ["display-message"]
+
+
+@pytest.mark.parametrize("fields", [{"before": 0, "count": 0}, {"before": 0, "count": mt.HISTORY_CHUNK + 1},
+                                    {"before": -1, "count": 10}, {"before": mt.HISTORY_LINES + 1, "count": 10},
+                                    {"count": 10}])
+def test_a_malformed_history_ask_is_refused(fields):
+    with pytest.raises(DomainError) as refused:
+        mt.input_from(push("history", 2, **fields))
+    assert refused.value.code == "work_agent_terminal_input_invalid"
+
+
+class HistoryTmux(FakeTmux):
+    def __init__(self):
+        super().__init__()
+        self.size = 300
+        self.asked: list[tuple[int, int, bool]] = []
+
+    def history(self, session_id, before, count, *, colours):
+        self.asked.append((before, count, colours))
+        if not self.alive:
+            return None
+        given = max(0, min(before + count, self.size) - before)
+        line = "\x1b[31mred\x1b[0m line\n" if colours else "red line\n"
+        return line * given, self.size, given
+
+
+def _history_world(tmp_path):
+    world = World(tmp_path)
+    world.tmux = HistoryTmux()
+    world.host.tmux = world.tmux
+    return world
+
+
+def test_scrolling_back_sends_the_lines_to_the_page_and_nothing_to_the_agent(tmp_path):
+    world = _history_world(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        world.send(push("history", 2, before=0, count=100))
+        await settle()
+        answers = [p for p in world.published if p["state"] == "history"]
+        assert len(answers) == 1
+        assert {k: answers[0][k] for k in ("terminal_id", "before", "count", "history_size")} == {
+            "terminal_id": TID, "before": 0, "count": 100, "history_size": 300}
+        assert answers[0]["text"].count("\n") == 100 and "\x1b[31m" in answers[0]["text"]
+        assert world.tmux.sent == [] and world.tmux.pastes == []
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_history_over_the_cap_goes_plain_then_fewer_lines(tmp_path, monkeypatch):
+    world = _history_world(tmp_path)
+    monkeypatch.setattr(mt, "FRAME_MAX", 9 * 40)   # 40 plain lines fit, 100 coloured don't
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        world.published.clear()
+        world.send(push("history", 2, before=0, count=100))
+        await settle()
+        answer = [p for p in world.published if p["state"] == "history"][-1]
+        assert world.tmux.asked == [(0, 100, True), (0, 100, False), (0, 50, False), (0, 25, False)]
+        assert answer["count"] == 25 and "\x1b" not in answer["text"]
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_no_history_while_paused(tmp_path):
+    world = _history_world(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        world.tmux.command = "sudo"
+        await settle()
+        world.send(push("history", 2, before=0, count=100))
+        await settle()
+        assert [p for p in world.published if p["state"] == "history"] == [] and world.tmux.asked == []
+        await world.host.aclose()
+
+    run(go())

@@ -22,7 +22,7 @@ from __future__ import annotations
 # The live push that carries a terminal's input to the opened agent's relay channel.
 TERMINAL_PUSH_KIND = "project.agent.terminal.input.v1"
 # What one push carries in its ``terminal`` payload, by ``action``.
-TERMINAL_PUSH_ACTIONS = ("open", "keys", "paste", "file", "close", "resize")
+TERMINAL_PUSH_ACTIONS = ("open", "keys", "paste", "file", "close", "resize", "history")
 # Why a terminal closed, as the close push says.
 TERMINAL_CLOSE_REASONS = ("closed", "lapsed", "removed")
 
@@ -53,7 +53,15 @@ TERMINAL_PART_MAX_BYTES = 12 * 1024
 # The screen as the agent Card sends it: at most this much text; over it with colours, the relay sends it plain, and
 # still over, state refused with work_agent_terminal_screen_too_large (the page event itself carries far more).
 TERMINAL_SCREEN_MAX_BYTES = 64 * 1024
-TERMINAL_SCREEN_STATES = ("frame", "paused", "ended", "refused")
+TERMINAL_SCREEN_STATES = ("frame", "paused", "ended", "refused", "history")
+# Scrolling back (the operator, 8 Dec 2026: "scroll up does not work"). The agent's window keeps its history in tmux on
+# its own machine, nowhere else, as many lines as its tmux keeps (2,000 unless the person set history-limit). The page
+# asks no further back than TERMINAL_HISTORY_LINES, at most TERMINAL_HISTORY_CHUNK_LINES lines at a time, ``before``
+# lines above the top of the visible screen; the relay answers with state ``history`` {text, before, count,
+# history_size}, under TERMINAL_SCREEN_MAX_BYTES (plain when the colours don't fit, fewer lines when even that
+# doesn't). Scrolling sends nothing to the agent; the board relays the answer to the opener's page and keeps nothing.
+TERMINAL_HISTORY_LINES = 10_000
+TERMINAL_HISTORY_CHUNK_LINES = 500
 # The page fits the agent's window to its own: a resize names columns and rows within these bounds.
 TERMINAL_COLS_MIN, TERMINAL_COLS_MAX = 20, 400
 TERMINAL_ROWS_MIN, TERMINAL_ROWS_MAX = 5, 200
@@ -89,5 +97,5 @@ __all__ = [
     "TERMINAL_KEYS_MAX_BYTES", "TERMINAL_PART_MAX_BYTES", "TERMINAL_PASTE_MAX_BYTES", "TERMINAL_PUSH_ACTIONS",
     "TERMINAL_PUSH_KIND", "TERMINAL_REFUSALS", "TERMINAL_RENEW_SECONDS", "TERMINAL_ROWS_MAX", "TERMINAL_ROWS_MIN",
     "TERMINAL_SCREEN_EVENT", "TERMINAL_SCREEN_MAX_BYTES",
-    "TERMINAL_SCREEN_STATES", "TERMINAL_TTL_SECONDS",
+    "TERMINAL_SCREEN_STATES", "TERMINAL_TTL_SECONDS", "TERMINAL_HISTORY_CHUNK_LINES", "TERMINAL_HISTORY_LINES",
 ]
