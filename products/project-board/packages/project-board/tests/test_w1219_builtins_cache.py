@@ -164,3 +164,26 @@ def test_an_unexpected_error_is_a_coded_outcome_never_a_lost_exception(tmp_path,
     monkeypatch.setattr(bc, "_accept", broken)
     assert bc.accept(tmp_path, _push(_archive(FILES))) == "builtins_accept_failed"
     assert "code=builtins_accept_failed" in caplog.text
+
+
+def test_the_viewer_is_given_the_boards_copy_only_when_it_takes_the_key_and_a_copy_is_held(tmp_path, monkeypatch):
+    """W1219 step 2: builtins_fallback goes to a viewer whose capabilities name it, for a project's own source only."""
+    import types
+
+    from project_board.client import relay_core_view as rcv
+
+    archive = _archive({**FILES, "builtins-index/manifest.json": b"{}"})
+    bc.accept(tmp_path, _push(archive))
+    monkeypatch.setattr(rcv, "BUILTINS_ROOT", tmp_path)
+    module = types.ModuleType("pm_center")
+    module.capabilities = lambda: ("source_pins", "builtins_fallback")
+    monkeypatch.setitem(__import__("sys").modules, "pm_center", module)
+    own = rcv.CoreSource(project_root=tmp_path / "p", source_commit="c", builtin=False, config_base={})
+    assert rcv.viewer_config(own, tmp_path / "pkg")["builtins_fallback"] == str(bc.current_folder(tmp_path))
+    builtin = rcv.CoreSource(project_root=tmp_path / "p", source_commit="", builtin=True, config_base={})
+    assert "builtins_fallback" not in rcv.viewer_config(builtin, tmp_path / "pkg")
+    module.capabilities = lambda: ("source_pins",)                  # an older viewer would refuse the key
+    assert "builtins_fallback" not in rcv.viewer_config(own, tmp_path / "pkg")
+    monkeypatch.setattr(rcv, "BUILTINS_ROOT", tmp_path / "none")   # no copy held yet
+    module.capabilities = lambda: ("builtins_fallback",)
+    assert "builtins_fallback" not in rcv.viewer_config(own, tmp_path / "pkg")
