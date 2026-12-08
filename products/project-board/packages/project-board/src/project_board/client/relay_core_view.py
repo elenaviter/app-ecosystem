@@ -1327,8 +1327,26 @@ async def _read_response(stdout: asyncio.StreamReader, wanted: int) -> dict[str,
             return dict(message)
 
 
+_INDEX_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
 def _bootstrap_index(result: Mapping[str, Any]) -> Any:
-    """The index pin a ``viewer_bootstrap`` result names (structured, or its JSON text), else None."""
+    """The index pin a ``viewer_bootstrap`` result names (structured, or its JSON text), else None. Only a pin of the
+    viewer's own shape is passed on: a relative path with no ``..`` and a 64-hex sha256 (a note on #1323)."""
+
+    pin = _bootstrap_pin(result)
+    if not isinstance(pin, Mapping):
+        return None
+    path, sha = str(pin.get("path") or ""), str(pin.get("sha256") or "")
+    parts = PurePosixPath(path).parts
+    if not path or path.startswith("/") or ".." in parts or not _INDEX_SHA.fullmatch(sha):
+        LOGGER.warning("Problem Board core view outcome=refused code=core_view_index_invalid step=viewer")
+        return None
+    return {"path": path, "sha256": sha}
+
+
+def _bootstrap_pin(result: Mapping[str, Any]) -> Any:
+    """The raw ``index`` a ``viewer_bootstrap`` result carries, else None."""
 
     content = result.get("structuredContent")
     if not isinstance(content, Mapping):
