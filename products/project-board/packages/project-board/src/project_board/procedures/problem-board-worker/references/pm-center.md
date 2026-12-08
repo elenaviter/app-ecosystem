@@ -32,12 +32,13 @@ it under its built-in branch beside its own nodes.
 
 Every read goes through the project's **serving machine**, which keeps the
 project's one copy current and its index built. You need no clone of the
-knowledge for reading. The commands below are the *current practice*. The
-lasting one, once `pb kb grep`, `pb kb cat` and `pb kb ls` are released: search
-the same copy with them like code (the same flags and output as `grep`, `cat`
-and `ls`, run on the serving machine). The operator chose such commands over a
-network mount of the serving machine's folder, 8 Dec 2026: "it must be on one
-machine which serves the knowledge".
+knowledge for reading. The *lasting practice*: each machine that works on the
+project holds one read-only copy of its knowledge, kept at the serving
+machine's version, and you search that folder like code with your own tools
+(`grep`, file search, reading a file). The *current practice*, until that copy
+is on your machine: where the knowledge is in a repository you have, pull your
+clone and search its data folder the same way; otherwise use the commands below.
+The operator, 8 Dec 2026: "al what is more natural is more sustainable".
 
 ```bash
 pb worker knowledge search <words>        # summaries of what matches; --node <node id> narrows it, --limit N (at most 20)
