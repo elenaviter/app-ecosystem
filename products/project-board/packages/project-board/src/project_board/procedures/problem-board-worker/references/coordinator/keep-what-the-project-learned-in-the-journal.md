@@ -15,7 +15,9 @@ item note or mail thread. The coordinator checks that the entry exists and
 carries the lesson rather than a checkpoint, and a successor coordinator
 begins by searching the journal.
 
-Attending agents find this record with `pb worker knowledge journal`. A work-item
+Attending agents find this record by searching the journal in their own clone
+(grep its journals catalogs; `pb worker knowledge journal` only where the
+knowledge lives on one machine with no upstream). A work-item
 note or mail thread can carry the immediate conversation; its journal link
 makes the resulting knowledge available to the whole team and to later
 sessions.

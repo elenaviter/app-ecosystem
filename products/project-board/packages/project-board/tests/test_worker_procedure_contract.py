@@ -632,10 +632,10 @@ def test_work_report_and_journal_rules() -> None:
     assert "no role means no journal work" in words
     assert "the common procedure never assumes a fixed home" in journaling
     assert "With no journal role, there is no journal work" in journaling
-    assert "No branch or change request is needed for a journal entry, and never write it in a host-wide checkout" in journaling
+    assert "Never carry a long-lived per-agent journal worktree or branch across unrelated items, and never write an entry in a host-wide checkout" in journaling
     assert "An entry is indexed for the board's journal search once it is on the default branch: fetch and fast-forward the clean journal clone" in journaling
     assert "write the feature's running entry with git, like code, in your own clone of that repository" in journaling
-    assert "Push straight to the default branch: journal entries and materials need no pull request" in journaling
+    assert "Work on a branch, push it and open a pull request with only those files, as for code" in journaling
     assert "Where the project's knowledge lives on one machine with no upstream," in journaling
     assert "an unmerged entry correctly returns `journal_entry_not_found`" in journaling
     # The semantic segment cap that refused a real entry on 2026-09-21 00:26Z.
@@ -1336,7 +1336,8 @@ def test_an_agent_searches_the_plan_and_the_journal_before_acting_on_a_subject()
     # were in the journal. The search existed, and no step told an agent to run it.
     skill = _words(_read("SKILL.md"))
     assert "When you start work on a named subject (a host, a feature, an item), search once for what the project already knows about it, not again at every step of the same task" in skill
-    assert "`project.plan.search` for the plan and `pb worker knowledge journal <subject>` for the journal of the project you attend" in skill
+    assert "`project.plan.search` for the plan and, for the journal of the project you attend, a search in your own clone like code" in skill
+    assert "Only where the project's knowledge lives on one machine with no upstream, use `pb worker knowledge journal <subject>`" in skill
     assert "For the subject of the task, search the plan and the journal (Choose A Relevant Next Action)." in skill
 
 
@@ -1394,7 +1395,7 @@ def test_an_agent_sets_up_its_workspace_from_the_project_record():
     assert "The journal repository (role `journal`) is optional and cloned like any other" in reference
     assert "The project may assign that role to any repository and path" in reference
     assert "No per-agent journal worktree or branch spans unrelated items" in reference
-    assert "an entry not yet pushed correctly returns `journal_entry_not_found`" in reference
+    assert "an unmerged entry correctly returns `journal_entry_not_found`" in reference
     assert "<workspace>/wt/journal-<alias>" not in reference
     assert "work/journal-<agent-alias>" not in reference
     assert "tell the operator by name, with its alias and URL" in reference
@@ -2988,21 +2989,66 @@ def test_pm_center_reference_says_what_it_is_how_to_look_up_and_write() -> None:
     for gone in ("Only the keeper writes", "immutable context view", "whose old list is empty", "use-project-mgmt"):
         assert gone not in reference, gone
     skill = (root / "SKILL.md").read_text(encoding="utf-8")
-    assert "Every read goes through the project's serving machine (`pb worker knowledge`)" in skill
+    assert "Every read goes through the project's serving machine" not in skill
+    assert "Search and read the project's knowledge like code, in your own clone" in skill
 
 
-def test_journal_entries_never_go_by_change_request() -> None:
-    """Journal entries go straight to the default branch where the journals are in git; no reference may still send
-    a worker to an item branch and a change request for one (a review found five such places)."""
-    root = source_package_path() / "references"
-    signals = (root / "signals.md").read_text(encoding="utf-8")
+def test_journal_entries_go_by_branch_and_pull_request() -> None:
+    """The operator, 8 Dec 2026, replacing an earlier wording: a worker writes a journal entry in its own clone, on a
+    branch, with a pull request; only the knowledge keeper writes knowledge content straight to the default branch.
+    No place may still send a worker's journal entry straight to the default branch."""
+    root = source_package_path()
+    skill = _words((root / "SKILL.md").read_text(encoding="utf-8"))
+    assert "Write your journal entries yourself, in your own clone, on a branch, with a pull request." in skill
+    assert "Only the knowledge keeper writes knowledge content (wiki, skills, ontology, changelog) straight to the default branch, where the project's rule allows it." in skill
+    assert "`journals/<tree path>/<feature>-<YYYY-MM>.md` at its node), in your own clone, on a branch, with a pull request" in skill
+    references = root / "references"
+    signals = (references / "signals.md").read_text(encoding="utf-8")
     row = next(line for line in signals.splitlines() if "optional journal" in line)
-    assert "change request" not in row and "push to the default branch" in row
-    workspace = (root / "project-workspace.md").read_text(encoding="utf-8")
-    assert "journal change request" not in workspace and "Entries are authored on an item's branch" not in workspace
-    journaling = (root / "journaling.md").read_text(encoding="utf-8")
-    assert "feature-bound branch and open a change request for the item" not in journaling
-    assert "Indexing comes after the journal change is merged" not in journaling
+    assert "pull request" in row and "push to the default branch" not in row
+    workspace = _words((references / "project-workspace.md").read_text(encoding="utf-8"))
+    assert "you write an entry in your own clone on a branch, in an item worktree (step 6), never in this clean clone, and send it as a pull request" in workspace
+    assert "written in your own clone on the default branch" not in workspace
+    assert "with no branch or change request" not in workspace
+    journaling = _words((references / "journaling.md").read_text(encoding="utf-8"))
+    assert "a journal entry is not knowledge content and goes by pull request" in journaling
+    assert "Push straight to the default branch" not in journaling
+    assert "No branch or change request is needed for a journal entry" not in journaling
+    # The entry's file and its front matter: one entry per feature per month at its node, the fields in the model.
+    assert "the entry is `journals/<tree path>/<feature>-<YYYY-MM>.md`" in journaling
+    assert "If it is, add your records to it and update its `updated_at`" in journaling
+    assert "every field, and the form of `entry_ref`, is in the knowledge model (`knowledge:wiki:knowledge/model`), \"Journals\"" in journaling
+    pm_center = _words((references / "pm-center.md").read_text(encoding="utf-8"))
+    assert "push the branch and open a pull request with only those files" in pm_center
+    assert "with no pull request" not in pm_center
+
+
+def test_knowledge_is_searched_in_your_own_clone_like_code() -> None:
+    """The operator, 8 Dec 2026: an agent searches and reads the project's knowledge like code, in its own clone (the
+    index catalogs first, then only the files that match); `pb worker knowledge` is only for knowledge that lives on
+    one machine with no upstream. Always-On Rule 9 had said the opposite."""
+    root = source_package_path()
+    skill = _words((root / "SKILL.md").read_text(encoding="utf-8"))
+    rule = skill.split("9. PM Center is the index of where everything is")[1].split(" 10. References in prose")[0]
+    assert "Search and read the project's knowledge like code, in your own clone: grep the index catalogs (`data/index/**/catalog-*.txt`, and `builtins-index` in the built-ins folder `pb worker context` names), then open only the files that match." in rule
+    assert "`pb worker knowledge` is only for a project whose knowledge lives on one machine with no upstream" in rule
+    assert "never an agent's own copy" not in rule
+    references = root / "references"
+    pm_center = _words((references / "pm-center.md").read_text(encoding="utf-8"))
+    assert "grep -ri <word> <your data folder>/index --include='catalog-*.txt'" in pm_center
+    assert "in the PM Center package" not in pm_center
+    assert "Only where the knowledge lives on one machine with no upstream do you search, read and write through the serving machine" in pm_center
+    journaling = _words((references / "journaling.md").read_text(encoding="utf-8"))
+    finding = journaling.split("## Finding what the project already knows")[1]
+    assert finding.index("--include='catalog-journals.txt'") < finding.index("pb worker knowledge journal <subject>")
+    assert "Only where the project's knowledge lives on one machine with no upstream, search through its serving machine" in finding
+    # Every other place that names the pb command names it only for knowledge with no upstream.
+    for relative in ("signals.md", "coordinator/keep-what-the-project-learned-in-the-journal.md",
+                     "coordinator/write-the-recovery-handoff.md", "coordinator/refresh-the-evidence-you-decide-from.md"):
+        text = _words((references / relative).read_text(encoding="utf-8"))
+        if "pb worker knowledge journal" in text:
+            assert "no upstream" in text, relative
+        assert "own clone" in text, relative
 
 
 def test_a_subject_to_a_person_is_plain_words() -> None:

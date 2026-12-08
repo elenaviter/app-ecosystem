@@ -309,13 +309,15 @@ absent, and the purpose refs come from the journal home as before
 `pb worker context` reads the project's journal home and every page in it
 (setup, facts, environment, instructions, runtime profiles) from your own
 clone, `<workspace>/<alias>/<path>`, for every worker, coordinator included.
-Journal entries on the default branch are indexed there by `pb worker journal-index`,
+You search and read the project's knowledge and journal here too, like code:
+grep the index catalogs, then open only the files that match ([Work through PM
+Center](pm-center.md)). Merged journal entries are indexed there by `pb worker journal-index`,
 `pb worker journal-search` searches them, and a journal view you serve to the
-board is read from there. Where the journals are in git, you write entries in
-this clone too: pull, edit the entry at its node, commit it with the index, and
-push it to the default branch, with no branch or change request
-([journaling](journaling.md), "Write and index an entry"). Index once the push
-is in; an entry not yet pushed correctly returns `journal_entry_not_found`. No host-wide checkout is
+board is read from there. Where the journals are in git, you write an entry in
+your own clone on a branch, in an item worktree (step 6), never in this clean
+clone, and send it as a pull request ([journaling](journaling.md), "Write and
+index an entry"). After it is merged, fetch and fast-forward the clean clone
+before indexing; an unmerged entry correctly returns `journal_entry_not_found`. No host-wide checkout is
 ever a source, however current it looks: another worker's or a person's
 checkout lags, or carries edits you cannot see, and a page read there looks
 like no page.
@@ -384,8 +386,9 @@ disturb the work in hand, and a disk does not fill with forgotten copies
   and `pb plan import` resolve the journal home from `pb worker context`,
   which is the clean clone. Until they take an explicit journal path, run them
   from the item's repository worktree with that path. A journal entry itself is
-  written in your own clone on the default branch, not in an item worktree
-  ([journaling](journaling.md)).
+  written on a branch in the item's worktree, or in its own journal worktree when
+  the item does not otherwise change the journal repository, and goes as a pull
+  request ([journaling](journaling.md)).
   `scripts/release-pb` runs in its
   own `wt/release-<version>` tree from `origin/main`.
 
