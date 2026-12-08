@@ -3010,3 +3010,13 @@ def test_a_subject_to_a_person_is_plain_words() -> None:
     essentials = (source_package_path() / "references" / "essentials.md").read_text(encoding="utf-8")
     assert "The subject of a `question`, `decision` or `blocked` mail to a person counts too" in essentials
     assert "never a ref, an item key or a code" in essentials
+
+
+def test_coordination_with_other_teams_goes_through_their_coordinators() -> None:
+    """Projects have no channel to each other; another team is reached through its coordinator, by a shared agent."""
+    root = source_package_path() / "references"
+    coordinator = " ".join((root / "coordinator" / "what-the-coordinator-is-for.md").read_text(encoding="utf-8").split())
+    assert "Coordination with other teams goes through their coordinators" in coordinator
+    assert "Projects have no channel to each other" in coordinator
+    rule = next((root / "collaboration").glob("rule-11-*.md")).read_text(encoding="utf-8")
+    assert "never its subject" in " ".join(rule.split())
