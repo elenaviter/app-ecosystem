@@ -2447,6 +2447,20 @@ def build_parser() -> argparse.ArgumentParser:
     _host_config(relay_profile)
     relay_profile.add_argument("--seconds", type=float, default=60.0)
 
+    keyring_parser = sub.add_parser(
+        "keyring", help="This machine's password store, where agents' credentials are kept."
+    )
+    keyring_commands = keyring_parser.add_subparsers(dest="keyring_command", required=True)
+    command = keyring_commands.add_parser(
+        "unlock",
+        help=(
+            "After a restart of a headless Linux machine: ask for the password store's password (never shown), "
+            "unlock the store so it stays open after this terminal closes, and restart this machine's relay. "
+            "It never resets a store."
+        ),
+    )
+    _host_config(command)
+
     relay_service = sub.add_parser(
         "relay-service", help="Manage the persistent per-machine relay user service."
     )
@@ -10105,6 +10119,22 @@ def _installing_pb() -> dict[str, Any] | None:
     return {"pb": pb, "version": installed_version, "python": sys.executable, "installed_at": utc_now()}
 
 
+def _keyring_command(args: Any) -> dict[str, Any]:
+    """W1236: pb keyring unlock."""
+
+    from .keyring_unlock import unlock
+    from .relay_service import RelayService
+
+    restart = None
+    try:
+        service = RelayService.create(resolve_host_config_path(args.config))
+        if service.definition_path.exists():
+            restart = service.restart
+    except DomainError:
+        restart = None   # no host configuration here: the store is still unlocked, and the result says so
+    return unlock(restart_relay=restart)
+
+
 def _relay_service_command(args: Any) -> dict[str, Any]:
     from .relay_service import RelayService
 
@@ -10736,6 +10766,17 @@ def main(argv: list[str] | None = None) -> int:
         if not ok:
             print(sentence, file=sys.stderr)
         return 0 if ok else 1
+    if args.command == "keyring":
+        # W1236 (review): the person reads one sentence after typing the password, never an envelope; JSON only when
+        # asked for by name. A refusal is its sentence on stderr and a non-zero exit.
+        asked = any(a == "--format" or a.startswith("--format=") for a in raw_argv) or bool(os.environ.get("PB_FORMAT"))
+        try:
+            result = _keyring_command(args)
+        except DomainError as exc:
+            print(json.dumps({"ok": False, "error": exc.to_dict()}, sort_keys=True) if asked else str(exc), file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": True, "result": result}, sort_keys=True) if asked else str(result.get("message") or ""))
+        return 0
     if args.command in ("machines", "machine"):
         # W1174: plain sentences for the person, like connect; the machine's own Card makes the calls.
         from .machine import machines_command
@@ -10801,6 +10842,8 @@ def main(argv: list[str] | None = None) -> int:
             result = _references_command(args)
         elif args.command == "procedure":
             result = _procedure_command(args)
+        elif args.command == "keyring":
+            result = _keyring_command(args)
         elif args.command == "relay-service":
             result = _relay_service_command(args)
         elif args.command == "relay-profile":

@@ -476,6 +476,8 @@ Until it is unlocked, no agent on the host can authorize or reach the board.
 
 **Unlock** (also the first time: then it creates the store with the password typed):
 
+**With a pb that has it (`pb keyring --help` answers), run `pb keyring unlock`** (W1236). It asks for the password (nothing is shown), unlocks the store so it stays open after the terminal closes, checks that pb sees it usable, and restarts this machine's relay. From the person's own computer it is one line: `ssh -t <user>@<machine> <the machine's pb path> keyring unlock`. It never resets a store. On an older pb, the line below does the unlock by hand:
+
 ```bash
 printf 'Password store password (not shown): '; read -rs P; echo; if [ -n "$P" ]; then systemctl --user stop gnome-keyring-daemon.socket gnome-keyring-daemon.service 2>/dev/null; pkill -u "$USER" -x gnome-keyring-d; printf %s "$P" | gnome-keyring-daemon --replace --unlock --components=secrets >/dev/null; echo "done; now run the check"; else echo "the password is empty; nothing changed"; fi; unset P
 ```

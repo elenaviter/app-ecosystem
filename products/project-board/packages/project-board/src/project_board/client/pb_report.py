@@ -114,6 +114,47 @@ def refresh_soon(path: Path, *, clock: Callable[[], float] = time.time, fetch: C
     return True
 
 
+def unlock_command(*, system: str | None = None, user: str | None = None, host: str | None = None,
+                   launcher: Path | None = None) -> str:
+    """W1236: the one line a person runs from their own computer after this Linux machine restarted, to unlock its
+    password store: ssh to it and run pb keyring unlock there, by the launcher's absolute path (a non-interactive ssh
+    shell often has no ~/.local/bin on its PATH). "" off Linux, where no such unlock exists."""
+
+    import getpass
+    import platform
+    import socket
+
+    if (system or platform.system()) != "Linux":
+        return ""
+    try:
+        login = user or getpass.getuser()
+    except Exception:  # noqa: BLE001 - no login name: no line
+        return ""
+    name = (host or socket.gethostname()).split(".")[0]
+    pb = launcher or Path.home() / ".local" / "bin" / "pb"
+    # Only the plain shape, never quoted: the person pastes this line on their own computer, and a quoted part could
+    # carry an ssh option (-oProxyCommand runs a local command). A login, host or path outside these classes: no line.
+    if not (_LOGIN.fullmatch(login or "") and _HOST.fullmatch(name or "") and _PATH.fullmatch(str(pb))):
+        return ""
+    return f"ssh -t {login}@{name} {pb} keyring unlock"
+
+
+_LOGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
+_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
+_PATH = re.compile(r"/[A-Za-z0-9._/-]{1,200}")
+
+
+def _reportable_unlock() -> str:
+    """The line, only where it can work: headless (a desktop session refuses the unlock) and the launcher present."""
+
+    from .prerequisites import Probes, graphical_session_active
+
+    launcher = Path.home() / ".local" / "bin" / "pb"
+    if not launcher.exists() or graphical_session_active(Probes()):
+        return ""
+    return unlock_command(launcher=launcher)
+
+
 def report(selection: Mapping[str, Any] | None, *, running_version: str, cache_path: Path,
            refresh: Callable[[Path], Any] = refresh_soon) -> dict[str, str]:
     """The machine read's pb fields: what runs, what kind of build, the newest release and, when behind, the line."""
@@ -136,7 +177,10 @@ def report(selection: Mapping[str, Any] | None, *, running_version: str, cache_p
         out["pb_latest_checked_at"] = str(cached.get("checked_at") or "")[:40]
     if build == "release" and version and latest and latest > version:
         out["update_command"] = f"pb source use-release --expect-version {latest}"
+    unlock = _reportable_unlock()
+    if unlock:
+        out["unlock_command"] = unlock   # W1236: sent while unlocked, shown when the machine stops reaching the board
     return out
 
 
-__all__ = ["CHECK_SECONDS", "padded", "refresh_latest", "refresh_soon", "report"]
+__all__ = ["CHECK_SECONDS", "padded", "refresh_latest", "refresh_soon", "report", "unlock_command"]

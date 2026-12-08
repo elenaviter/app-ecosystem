@@ -127,7 +127,8 @@ def test_a_missing_store_is_reported_without_creating_one(monkeypatch):
     item = prerequisites._keyring(prerequisites.Probes(keyring_state=lambda: (usable, detail)), "debian", mac=False)
     # W1012: no desktop session is proven here, so both cases are named and the
     # server line stays the ssh case's own.
-    assert item["fix"] == prerequisites.KEYRING_EITHER_FIX and item["fix"].endswith(KEYRING_UNLOCK_LINE)
+    # W1236: the headless fix names the one command now; the shell line stays for an older pb
+    assert item["fix"] == prerequisites.KEYRING_EITHER_FIX and item["fix"].endswith(prerequisites.KEYRING_UNLOCK_COMMAND)
 
 
 def test_a_store_that_never_answers_ends_in_time_instead_of_hanging(monkeypatch):
