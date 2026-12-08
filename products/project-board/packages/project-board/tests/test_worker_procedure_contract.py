@@ -632,9 +632,7 @@ def test_work_report_and_journal_rules() -> None:
     assert "no role means no journal work" in words
     assert "the common procedure never assumes a fixed home" in journaling
     assert "With no journal role, there is no journal work" in journaling
-    assert "Reuse the item's existing worktree when it already changes the journal repository" in journaling
-    assert "<workspace>/wt/<item>-<journal-alias>" in journaling
-    assert "Never carry a long-lived per-agent journal worktree or branch across unrelated items" in journaling
+    assert "No branch or change request is needed for a journal entry, and never write it in a host-wide checkout" in journaling
     assert "An entry is indexed for the board's journal search once it is on the default branch: fetch and fast-forward the clean journal clone" in journaling
     assert "write the feature's running entry with git, like code, in your own clone of that repository" in journaling
     assert "Push straight to the default branch: journal entries and materials need no pull request" in journaling
@@ -1396,7 +1394,7 @@ def test_an_agent_sets_up_its_workspace_from_the_project_record():
     assert "The journal repository (role `journal`) is optional and cloned like any other" in reference
     assert "The project may assign that role to any repository and path" in reference
     assert "No per-agent journal worktree or branch spans unrelated items" in reference
-    assert "an unmerged entry correctly returns `journal_entry_not_found`" in reference
+    assert "an entry not yet pushed correctly returns `journal_entry_not_found`" in reference
     assert "<workspace>/wt/journal-<alias>" not in reference
     assert "work/journal-<agent-alias>" not in reference
     assert "tell the operator by name, with its alias and URL" in reference
@@ -2991,3 +2989,17 @@ def test_pm_center_reference_says_what_it_is_how_to_look_up_and_write() -> None:
         assert gone not in reference, gone
     skill = (root / "SKILL.md").read_text(encoding="utf-8")
     assert "Every read goes through the project's serving machine (`pb worker knowledge`)" in skill
+
+
+def test_journal_entries_never_go_by_change_request() -> None:
+    """Journal entries go straight to the default branch where the journals are in git; no reference may still send
+    a worker to an item branch and a change request for one (a review found five such places)."""
+    root = source_package_path() / "references"
+    signals = (root / "signals.md").read_text(encoding="utf-8")
+    row = next(line for line in signals.splitlines() if "optional journal" in line)
+    assert "change request" not in row and "push to the default branch" in row
+    workspace = (root / "project-workspace.md").read_text(encoding="utf-8")
+    assert "journal change request" not in workspace and "Entries are authored on an item's branch" not in workspace
+    journaling = (root / "journaling.md").read_text(encoding="utf-8")
+    assert "feature-bound branch and open a change request for the item" not in journaling
+    assert "Indexing comes after the journal change is merged" not in journaling
