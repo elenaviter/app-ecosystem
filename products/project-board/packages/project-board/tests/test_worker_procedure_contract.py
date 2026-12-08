@@ -2960,3 +2960,20 @@ def test_the_coordinator_reports_one_table_and_the_rulings_not_yet_in_the_direct
     assert "not yet in the project's direction file" in moving
     assert "Report it as the report table (part 1)." in moving
     assert "Report only what moved" not in moving
+
+
+def test_pm_center_reference_says_what_it_is_how_to_look_up_and_write() -> None:
+    root = Path(__file__).resolve().parents[1] / "src/project_board/procedures/problem-board-worker"
+    reference = (root / "references/pm-center.md").read_text(encoding="utf-8")
+    for command in ("pb worker knowledge search", "pb worker knowledge read", "pb worker knowledge browse",
+                    "pb worker knowledge journal", "pb worker knowledge journal-read", "pb worker journal-write"):
+        assert command in reference, command
+    assert "**Journal entries are yours.**" in reference
+    assert "**Everything else is a hand-off to the keeper:**" in reference
+    assert "\"Start a project\" (`use-pm-center`)" in reference
+    assert "--query" not in reference  # #1317's commands take the words themselves
+    assert "until then, as a change to the journal's folder" in reference
+    for gone in ("Only the keeper writes", "immutable context view", "whose old list is empty", "use-project-mgmt"):
+        assert gone not in reference, gone
+    skill = (root / "SKILL.md").read_text(encoding="utf-8")
+    assert "Every read goes through the project's serving machine (`pb worker knowledge`)" in skill
