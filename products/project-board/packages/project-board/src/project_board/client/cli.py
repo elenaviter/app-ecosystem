@@ -7105,7 +7105,13 @@ def _do_split_options(args: Any) -> list[str]:
                               f"{before[i]!r} isn't one of pb do's options (--item, --clone, --project-ref, "
                               "--wait-seconds); the command's own arguments go after --.", status=400)
         value = inline or before[i + 1]
-        setattr(args, options[flag], float(value) if flag == "--wait-seconds" else value)
+        if flag == "--wait-seconds":
+            try:
+                value = float(value)
+            except ValueError:
+                raise DomainError("command_arguments_invalid",
+                                  f"--wait-seconds takes a number of seconds, not {value!r}.", status=400) from None
+        setattr(args, options[flag], value)
         i += 1 if inline else 2
     return after
 

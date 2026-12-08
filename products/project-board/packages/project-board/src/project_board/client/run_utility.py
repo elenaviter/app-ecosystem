@@ -174,7 +174,7 @@ def child_environment(base: Mapping[str, str], secrets: Mapping[str, str]) -> di
 
 
 def secret_forms(values: Iterable[str]) -> list[bytes]:
-    """Each value as written, in base64 (standard and URL-safe, with and without padding) and in hex, longest first.
+    """Each value as written, as a JSON string writes it, in base64 (standard and URL-safe, with and without padding) and in hex, longest first.
 
     Base64 also at the other two byte alignments, for a value inside a larger encoded string (Basic auth's
     ``user:token``): the characters that depend on the value alone, when there are at least 8 of them."""
@@ -195,6 +195,11 @@ def secret_forms(values: Iterable[str]) -> list[bytes]:
                     forms.add(middle)
         hexed = binascii.hexlify(raw)
         forms.update({hexed, hexed.upper()})
+        # As a JSON string writes it (a command's result.json, or JSON on its output): escaped quotes, backslashes,
+        # control characters, and non-ASCII as \uXXXX by default.
+        import json
+        for ascii_only in (True, False):
+            forms.add(json.dumps(value, ensure_ascii=ascii_only)[1:-1].encode("utf-8"))
     return sorted((form for form in forms if form), key=len, reverse=True)
 
 
@@ -308,7 +313,9 @@ def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: 
     except DomainError as exc:
         say(f"{exc} ({exc.code})")
         return 2
-    extra = {str(k): str(v) for k, v in (extra_env or {}).items() if k not in set(secrets)}
+    # The command's own variables, filtered like the inherited environment, and never a secret's name.
+    extra = {str(k): str(v) for k, v in (extra_env or {}).items()
+             if k not in set(secrets) and k not in SCRUBBED and not str(k).startswith(SCRUBBED_PREFIXES)}
     if not secrets:
         code_ = run_masked(argv, env={**child_environment(environ, {}), **extra}, cwd=cwd, secrets={},
                            stdout=stdout, stderr=stderr, label=label)

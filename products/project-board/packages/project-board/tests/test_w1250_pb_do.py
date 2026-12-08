@@ -225,3 +225,16 @@ def test_pb_dos_options_may_follow_the_name_and_the_commands_arguments_follow_th
     with pytest.raises(DomainError) as refused:
         cli._do_split_options(typo)
     assert refused.value.code == "command_arguments_invalid"
+
+
+def test_a_wait_that_isnt_a_number_is_refused_not_a_traceback():
+    args = cli.build_parser().parse_args(["do", "tasks.x", "--wait-seconds=abc"])
+    with pytest.raises(DomainError) as refused:
+        cli._do_split_options(args)
+    assert refused.value.code == "command_arguments_invalid"
+
+
+def test_a_value_is_masked_as_a_json_string_writes_it_too():
+    from project_board.client.run_utility import secret_forms
+    forms = secret_forms(['p"ss\\wörd'])
+    assert b'p\\"ss\\\\w\\u00f6rd' in forms and 'p\\"ss\\\\wörd'.encode() in forms
