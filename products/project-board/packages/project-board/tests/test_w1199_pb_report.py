@@ -10,8 +10,18 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from project_board.client import machine as machine_card, pb_report as pr
 from project_board.client.relay import ProblemBoardRelaySupervisor
+
+
+@pytest.fixture(autouse=True)
+def _no_unlock_line(monkeypatch):
+    # W1236 adds the unlock line on a headless Linux machine that has ~/.local/bin/pb, read from the machine running
+    # the tests (a release gate on such a machine). These tests check the version fields, so they never read the
+    # host; the unlock line has its own tests in test_w1236_keyring_unlock.py.
+    monkeypatch.setattr(pr, "_reportable_unlock", lambda: "")
 
 
 def _cache(path: Path, latest: str, checked_epoch: float = 1e12) -> None:
