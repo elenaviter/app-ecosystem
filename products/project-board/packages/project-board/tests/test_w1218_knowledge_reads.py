@@ -170,7 +170,9 @@ def _run(monkeypatch, tmp_path, *, receipt=None, refusal=None, held=None, argv=(
             raise refusal
         if held is not None:
             kr.hold_answer(tmp_path, REQUEST, held)
-        return receipt or {"request_id": REQUEST, "state": "requested", "relay_worker_name": "resident@m"}
+        # The relay call's own shape: {operation, object}, the board's answer in object (the live check, 8 Dec).
+        return receipt or {"operation": action, "object": {"request_id": REQUEST, "state": "requested",
+                                                           "relay_worker_name": "resident@m"}}
 
     monkeypatch.setattr(cli, "_coordinate_invoke", invoke)
     args = SimpleNamespace(action=argv[0], terms=list(argv[1:]), node="", limit=20, wait_seconds=1.0)
@@ -203,7 +205,7 @@ def test_the_boards_refusal_keeps_its_code_in_plain_words(monkeypatch, tmp_path,
 
 def test_a_receipt_without_a_request_id_is_refused(monkeypatch, tmp_path):
     with pytest.raises(DomainError) as refused:
-        _run(monkeypatch, tmp_path, receipt={"state": "requested"})
+        _run(monkeypatch, tmp_path, receipt={"operation": "project.core.view.request", "object": {"state": "requested"}})
     assert refused.value.code == "knowledge_request_unanswered"
 
 
