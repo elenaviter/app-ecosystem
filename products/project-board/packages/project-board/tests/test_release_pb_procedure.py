@@ -610,3 +610,55 @@ def test_prepare_and_publish_check_pm_center_first() -> None:
     publish = source[source.index("def publish("):source.index("def on_pypi(")]
     assert prepare.index("require_pm_center_published()") < prepare.index("pick_python(")
     assert publish.index("require_pm_center_published()") < publish.index("github_route(args)")
+
+
+# The Go client (project-board-client) ships with pb at the set's own version, published first by applications.
+
+def test_project_board_pins_one_go_client_at_a_date_time_version() -> None:
+    assert re.fullmatch(r"\d{4}\.\d{2}\.\d{2}\.\d{4}", release_pb.client_pin(REPOSITORY_ROOT))
+
+
+def test_a_go_client_pinned_at_another_release_is_refused_before_pypi_is_asked(monkeypatch) -> None:
+    asked: list[tuple[str, str]] = []
+    monkeypatch.setattr(release_pb, "on_pypi", lambda name, version: asked.append((name, version)) or True)
+    with pytest.raises(release_pb.ReleaseError, match="ships at the set's version"):
+        release_pb.require_client_published("2099.01.02.0304", REPOSITORY_ROOT)
+    assert asked == []
+
+
+def test_a_go_client_not_on_pypi_is_refused(monkeypatch) -> None:
+    pinned = release_pb.client_pin(REPOSITORY_ROOT)
+    monkeypatch.setattr(release_pb, "on_pypi", lambda name, version: False)
+    with pytest.raises(release_pb.ReleaseError, match="project-board-client-wheels"):
+        release_pb.require_client_published(pinned, REPOSITORY_ROOT)
+
+
+def test_the_go_client_at_this_release_on_pypi_lets_the_set_go(monkeypatch) -> None:
+    pinned = release_pb.client_pin(REPOSITORY_ROOT)
+    monkeypatch.setattr(release_pb, "on_pypi", lambda name, version: (name, version) == ("project-board-client", pinned))
+    # The pin may be written in either form of the same release.
+    assert release_pb.require_client_published(release_pb.canonical(pinned), REPOSITORY_ROOT) == release_pb.canonical(pinned)
+
+
+def test_a_project_board_without_a_go_client_pin_is_refused(tmp_path: Path) -> None:
+    pyproject = tmp_path / "products/project-board/packages/project-board/pyproject.toml"
+    pyproject.parent.mkdir(parents=True)
+    for text in ('dependencies = ["mcp==2.0.0"]\n', 'dependencies = [\'project-board-client==0.1.0; sys_platform == "linux"\']\n'):
+        pyproject.write_text(text, encoding="utf-8")
+        with pytest.raises(release_pb.ReleaseError, match="exactly one project-board-client=="):
+            release_pb.client_pin(tmp_path)
+
+
+def test_the_go_client_check_is_said_not_skipped_where_it_has_no_wheel(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(release_pb, "pm_center_platform", lambda: False)
+    assert "not run" in release_pb.check_client_runs(tmp_path)
+
+
+def test_prepare_and_publish_check_the_go_client_first() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    prepare = source[source.index("def prepare("):source.index("def release_commit(")]
+    publish = source[source.index("def publish("):source.index("def on_pypi(")]
+    assert prepare.index("require_client_published(args.version)") < prepare.index("pick_python(")
+    assert publish.index("require_client_published(args.version)") < publish.index("github_route(args)")
+    verify = source[source.index("def verify("):source.index("def add_scratch(")]
+    assert "check_client_runs(bin_dir)" in verify and "check_client_runs(smoke)" in source

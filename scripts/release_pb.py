@@ -40,6 +40,13 @@ wheel smoke and `verify` then prove the clean install can open PM Center: the
 relay finds the package and the viewer answers a `viewer_version` read of the
 built-in content.
 
+The Go client comes first too. `project-board` pins `project-board-client` (the
+program `pb agents` and the relay's work measures run), which applications
+publishes with its `project-board-client-wheels` workflow at the set's own
+version. `prepare` and `publish` refuse unless the pin names this release and
+that version is on PyPI. On the same three platforms the gate's wheel smoke and
+`verify` check that the clean install brings a runnable client.
+
 Every GitHub operation goes through the agent's governed route, `pb worker gh`
 and `pb worker push` for one named project (W454): never an ambient `gh`
 login, and never the deploy key. Environments and built distributions go in
@@ -116,6 +123,19 @@ PM_CENTER_OPENS = (
     "if not isinstance(answer, dict) or answer.get('isError'):\n"
     "    raise SystemExit('the viewer did not answer viewer_version')\n"
     "print('PM Center opens:', sorted(paths))\n"
+)
+# The Go client (project-board-client): published before the set, by applications' project-board-client-wheels
+# workflow, at the set's own version (its release.yaml names the pb set release it ships with). project-board pins it
+# for the same three platforms; `pb agents` and the relay's work measures run it.
+CLIENT = "project-board-client"
+CLIENT_PIN = re.compile(r"""['"]project-board-client==(\d{4}\.\d{2}\.\d{2}\.\d{4})\s*;""")
+# Run in the clean environment: the package finds its program and the program is executable.
+CLIENT_RUNS = (
+    "import os, project_board_client as c\n"
+    "program = str(c.program())\n"
+    "if not os.access(program, os.X_OK):\n"
+    "    raise SystemExit(f'{program} is not executable')\n"
+    "print('project-board-client program:', os.path.basename(program))\n"
 )
 VERSION_ROOTS = (
     "packages/app-foundation",
@@ -465,6 +485,7 @@ def gate(root: Path, version: str, python: str, scratch: Path) -> list[str]:
             if printed != f"problem-board {canonical(version)}":
                 raise ReleaseError(f"pb --version printed {printed!r}")
             report.append(f"project-board wheel smoke: {check_pm_center_opens(smoke)}")
+            report.append(f"project-board wheel smoke: {check_client_runs(smoke)}")
         report.append(f"{package.name}: {'tests passed, ' if package.tested else ''}build, twine check and wheel smoke passed")
     # The distributions go with the scratch folder; their hashes stay in the report.
     for package in SET:
@@ -507,6 +528,42 @@ def check_pm_center_opens(bin_dir: Path) -> str:
         return f"PM Center open check not run: {sys.platform}/{os.uname().machine} has no pm-center wheel"
     printed = run([bin_dir / "python", "-c", PM_CENTER_OPENS], env=clean_env(), capture=True).stdout.strip()
     return printed or "PM Center opens"
+
+
+def client_pin(root: Path = REPOSITORY) -> str:
+    """The project-board-client version project-board pins, or a refusal when it pins none."""
+
+    text = (root / "products/project-board/packages/project-board/pyproject.toml").read_text(encoding="utf-8")
+    found = CLIENT_PIN.findall(text)
+    if len(found) != 1:
+        raise ReleaseError(f"project-board must pin exactly one {CLIENT}==<YYYY.MM.DD.HHMM>; the Go client comes with pb")
+    return found[0]
+
+
+def require_client_published(version: str, root: Path = REPOSITORY) -> str:
+    """The Go client first, at the set's own version: pinned at this release and already on PyPI."""
+
+    pinned = client_pin(root)
+    if canonical(pinned) != canonical(version):
+        raise ReleaseError(
+            f"project-board pins {CLIENT}=={pinned}, but this release is {version}. The client ships at the set's "
+            f"version: release it from applications at {version} (src/project-board-client@1-0/release.yaml, then "
+            f"the project-board-client-wheels workflow with publish=true on main) and pin {CLIENT}=={version}.")
+    if not on_pypi(CLIENT, pinned):
+        raise ReleaseError(
+            f"{CLIENT}=={canonical(pinned)} is not on PyPI. Publish it first from applications (the "
+            f"project-board-client-wheels workflow, version {pinned}, publish=true on main), then run this step again.")
+    say(f"{CLIENT}=={canonical(pinned)} is on PyPI")
+    return canonical(pinned)
+
+
+def check_client_runs(bin_dir: Path) -> str:
+    """On a client platform (the same three as PM Center), the clean install brings a runnable Go client."""
+
+    if not pm_center_platform():
+        return f"Go client check not run: {sys.platform}/{os.uname().machine} has no {CLIENT} wheel"
+    printed = run([bin_dir / "python", "-c", CLIENT_RUNS], env=clean_env(), capture=True).stdout.strip()
+    return printed or "project-board-client runs"
 
 
 def require_clean(root: Path = REPOSITORY) -> None:
@@ -565,6 +622,7 @@ def prepare(args: argparse.Namespace) -> int:
     if tag_exists(args.version):
         raise ReleaseError(f"tag {args.version} already exists on origin")
     require_pm_center_published()
+    require_client_published(args.version)
     python = pick_python(args.python)
     root = REPOSITORY
     built_before = ignored_paths(root)
@@ -670,6 +728,7 @@ def publish(args: argparse.Namespace) -> int:
     commit = release_commit(args.version)
     say(f"release commit {commit[:12]} on origin/main")
     require_pm_center_published()
+    require_client_published(args.version)
     if args.dry_run:
         say(f"dry run: would tag {args.version} at {commit[:12]}, dispatch {WORKFLOW} package={SET_INPUT}, wait, then verify")
         return 0
@@ -719,6 +778,9 @@ def verify(args: argparse.Namespace) -> int:
         if pm_center_platform() and f"{PM_CENTER}==" not in frozen:
             raise ReleaseError(f"a clean install on this platform brought no {PM_CENTER}:\n{frozen}")
         say(check_pm_center_opens(bin_dir))
+        if pm_center_platform() and f"{CLIENT}=={canonical(version)}" not in frozen:
+            raise ReleaseError(f"a clean install on this platform brought no {CLIENT}=={canonical(version)}:\n{frozen}")
+        say(check_client_runs(bin_dir))
     finally:
         drop_scratch(scratch, getattr(args, "keep_scratch", False))
     print(f"\nHosts move to it with:\n\n  pb source use-release --expect-version {version}\n")
