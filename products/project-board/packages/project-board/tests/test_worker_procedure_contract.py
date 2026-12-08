@@ -3030,3 +3030,12 @@ def test_the_pages_follow_what_lands_and_what_breaks() -> None:
     assert "before telling the person it is documented" in text
     assert "match the behaviour of what landed" in text
     assert "tells the person it is not documented yet" in text
+
+
+def test_the_projects_own_commands_are_listed_and_run_through_the_approved_route() -> None:
+    """W1250: a worker finds the team's commands with pb worker commands and runs one with pb do, under the same
+    approval as run-utility."""
+    text = " ".join((source_package_path() / "references" / "pm-center.md").read_text(encoding="utf-8").split())
+    assert "pb worker commands" in text and "pb do <name>" in text
+    assert "through `pb worker run-utility`, so the same approval holds" in text
+    assert "`PB_OUTPUT_DIR`" in text and "result.json" in text
