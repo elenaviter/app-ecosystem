@@ -2948,3 +2948,15 @@ def test_a_project_without_pm_center_data_is_started_and_given_a_keeper() -> Non
     assert "Project Core" not in create
     assert "`knowledge init` creates the project's `project.yaml`" in create
     assert "names the project's **keeper**" in create and "Until one is named, hand-overs go to the" in create
+
+
+def test_the_coordinator_reports_one_table_and_the_rulings_not_yet_in_the_direction_file() -> None:
+    procedures = Path(__file__).resolve().parents[1] / "src/project_board/procedures"
+    moving = (
+        procedures / "problem-board-worker/references/coordinator/keep-the-work-moving.md"
+    ).read_text(encoding="utf-8")
+    assert "| Who | What | Item | State |" in moving
+    assert "Work that has no item gets one before the report" in moving
+    assert "not yet in the project's direction file" in moving
+    assert "Report it as the report table (part 1)." in moving
+    assert "Report only what moved" not in moving

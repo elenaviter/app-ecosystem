@@ -19,14 +19,28 @@ who moves it next, and does it need a person? Then:
   one lookup of what PM Center holds there (the built-in `find-a-resource` skill);
   hand on what waits on an unavailable owner
   ([collaboration Rule 16](../collaboration/rule-16-every-task-has-a-living-route-and-each-actor-knows-i.md));
-- report the result in the next regular `status` announcement
-  ([Keep the project announcement current](keep-the-project-announcement-current.md)):
-  what moved, what is stuck and why, what needs a person, pointing at the
-  items. After a window, wait until its ALL CLEAR has had its 30 minutes on
+- report the result as **the report table** (below) in the next regular
+  `status` announcement
+  ([Keep the project announcement current](keep-the-project-announcement-current.md)).
+  After a window, wait until its ALL CLEAR has had its 30 minutes on
   the board: the board shows only the newest announcement, so an early
   status would hide the ALL CLEAR;
 - look for open items that merged change requests name, and settle each as
   part 6 says.
+
+**The report table.** A triage's report and the morning report are one table,
+one row per piece of work, so whoever coordinates reports the same way:
+
+| Who | What | Item | State |
+| --- | --- | --- | --- |
+| the agent or person doing it | the work, in a few plain words | its key | where it really is: working, in review with whom, waiting on whom and for what, or done, with its evidence (a merged change request, a receipt) |
+
+- Work that has no item gets one before the report, so every row has a key.
+- Under the table, one line names the person's rulings since the last report
+  that are not yet in the project's direction file (with who adds them), or
+  says there are none.
+- Nothing else goes in the report: what needs the person is a row whose State
+  says so.
 
 *Replaces:* separate status mails to the person and the "where do we stand?"
 question. It adds no schedule: it is the reconcile read and the announcement
@@ -88,7 +102,7 @@ understanding."
 
 **7. Triage is a capacity match.** List the agents with capacity and no
 active task, and the open priority items with no active builder; pair them.
-Report only what moved, what is stuck and why, and what needs the person.
+Report it as the report table (part 1).
 
 **8. Plan in parallel, for today.** Plan across the whole team for today,
 never for "the next days". Split work into disjoint parts, each with one
