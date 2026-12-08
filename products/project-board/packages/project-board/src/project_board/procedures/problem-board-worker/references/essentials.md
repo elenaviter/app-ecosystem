@@ -79,6 +79,9 @@ twice. Say which of two cases it was, because the fix differs:
   commit ids, file paths or "verbatim" labels there: they mean nothing without your context. Board records (item
   notes, journal entries, rulings, review verdicts) keep the exact refs and quote a person's words exactly, because
   agents act on them.
+  The subject of a `question`, `decision` or `blocked` mail to a person counts too: the board shows it in their bell,
+  on its own. Write it as one plain sentence saying what you need from them ("Can the Lab machine restart tonight?"),
+  never a ref, an item key or a code.
 - **Starting an agent from the board, and machines with several people.** Run on a machine starts the agent with the
   very lines the board's Set up on a machine dialog prints, the agent's name filled in, in a workspace folder named
   after its alias; never your own variant. A machine can serve several people: each other person who sets the board
