@@ -26,7 +26,7 @@ dependencies = [
     # PM Center's programs and console (applications src/project-mgmt@1-0/wheel, published by its pm-center-wheels
     # workflow) ship the same three platform wheels; a serving machine needs them to show PM Center (W1147). Other
     # hosts still run pb without it, and their reads say the machine needs an update.
-    'pm-center==2026.12.06.1208; (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "linux" and (platform_machine == "x86_64" or platform_machine == "aarch64"))',
+    'pm-center==2026.12.08.0932; (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "linux" and (platform_machine == "x86_64" or platform_machine == "aarch64"))',
     "mcp==2.0.0",
     "packaging>=23,<27",
     "PyYAML>=6,<7",
