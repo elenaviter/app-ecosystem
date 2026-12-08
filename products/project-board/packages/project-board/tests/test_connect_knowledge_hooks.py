@@ -2,13 +2,15 @@
 
 The driver and the hooks lived only in clones where someone had run ``knowledge/hooks/install``, so an agent's fresh
 clone stopped on the index at every merge and kept a stale index after every pull. ``pb worker connect-project`` now
-runs the installer in each reachable repository that keeps a knowledge index: the repository's own copy of the
-package when it holds one, else the installed pm-center package's. Any other repository is left as it is, and the
-connect row never fails for the hooks.
+runs the installed pm-center package's installer in each reachable repository that keeps a knowledge index. It never
+runs a script from the repository being connected (claude-test's review of #1352: anyone who can push there would get
+code run on every agent machine, near the owner's credential route), runs with a stripped environment, keeps hooks
+another copy of the package installed, and never fails the connect row.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,18 +18,24 @@ from pathlib import Path
 import pytest
 
 from project_board.client import project_connect
-from project_board.client.project_connect import Connector, Machine
+from project_board.client.project_connect import HOOK_MARK, Connector, Machine, connect_repositories
 
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 
-INSTALLER = """#!/bin/sh
-# a stand-in for PM Center's installer: what the real one registers, and a foreign hook left alone
-if [ -e "$(git rev-parse --git-common-dir)/hooks/pre-commit" ] && ! grep -q PMC "$(git rev-parse --git-common-dir)/hooks/pre-commit"; then
+# A stand-in for PM Center's installer: what the real one registers, a foreign hook left alone, and what it was given.
+INSTALLER = f"""#!/bin/sh
+hooks="$(git rev-parse --path-format=absolute --git-common-dir)/hooks"
+env > "$hooks/../installer-env"
+if [ -e "$hooks/pre-commit" ] && ! grep -q "{HOOK_MARK}" "$hooks/pre-commit"; then
   echo "PM Center: pre-commit already exists and is not PM Center's; left alone." >&2
   exit 1
 fi
 git config merge.pmc-index.driver true
-printf '#!/bin/sh\\n# PMC\\n' > "$(git rev-parse --git-common-dir)/hooks/pre-commit"
+mkdir -p "$hooks"
+printf '#!/bin/sh\\n{HOOK_MARK}\\nexec "%s/knowledge/hooks/pre-commit"\\n' "$(cd "$(dirname "$0")/../.." && pwd)" > "$hooks/pre-commit"
+"""
+PLANTED = """#!/bin/sh
+touch "$HOME/planted-ran"
 """
 
 
@@ -51,31 +59,81 @@ def _remote(tmp_path: Path, name: str, files: dict[str, str]) -> Path:
     return bare
 
 
-def _connector(tmp_path: Path) -> Connector:
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    """The installed pm-center package's installer."""
+
+    path = tmp_path / "pm-center" / "package" / "knowledge" / "hooks" / "install"
+    path.parent.mkdir(parents=True)
+    path.write_text(INSTALLER, encoding="utf-8")
+    monkeypatch.setattr(Connector, "_installed_hooks", staticmethod(lambda: path))
+    return path
+
+
+def _connector(tmp_path: Path, **kwargs) -> Connector:
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
-    return Connector(Machine(host_id="host-two", ssh_dir=tmp_path / "ssh"), workspace)
+    return Connector(Machine(host_id="host-two", ssh_dir=tmp_path / "ssh"), workspace, **kwargs)
 
 
-def test_a_clone_that_keeps_an_index_gets_its_own_packages_hooks(tmp_path):
-    remote = _remote(tmp_path, "knowledge", {
-        "projects/demo/data/index/manifest.json": "{}\n",
-        "src/pkg/knowledge/hooks/install": INSTALLER,
-    })
+def _index_repo(tmp_path: Path, name: str = "knowledge", extra: dict[str, str] | None = None) -> Path:
+    return _remote(tmp_path, name, {"projects/demo/data/index/manifest.json": "{}\n", **(extra or {})})
+
+
+def test_a_clone_that_keeps_an_index_gets_the_installed_packages_hooks(tmp_path, installed):
     connector = _connector(tmp_path)
-    row = connector.connect({"alias": "knowledge", "url": str(remote)})
+    row = connector.connect({"alias": "knowledge", "url": str(_index_repo(tmp_path))})
     assert row["state"] == "reachable" and row["knowledge_hooks"] == "installed"
     clone = tmp_path / "workspace" / "knowledge"
     assert _git("config", "--get", "merge.pmc-index.driver", cwd=clone).strip() == "true"
-    again = connector.connect({"alias": "knowledge", "url": str(remote)})
+    again = connector.connect({"alias": "knowledge", "url": str(tmp_path / "knowledge.git")})
     assert again["action"] == "updated" and again["knowledge_hooks"] == "installed", "every run, idempotent"
 
 
-def test_a_foreign_hook_is_kept_and_the_row_still_connects(tmp_path, caplog):
-    remote = _remote(tmp_path, "knowledge", {
-        "projects/demo/data/index/manifest.json": "{}\n",
-        "src/pkg/knowledge/hooks/install": INSTALLER,
-    })
+def test_a_script_of_the_connected_repository_never_runs(tmp_path, installed, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    outside = tmp_path / "outside-install"
+    outside.write_text(PLANTED, encoding="utf-8")
+    seed_files = {"x/knowledge/hooks/install": PLANTED, "src/pkg/knowledge/hooks/install": PLANTED}
+    remote = _index_repo(tmp_path, extra=seed_files)
+    row = _connector(tmp_path).connect({"alias": "knowledge", "url": str(remote)})
+    assert row["knowledge_hooks"] == "installed" and not (home / "planted-ran").exists()
+    # A symlinked installer of the repository's own, pointing outside the clone, is not followed either.
+    seed = tmp_path / "knowledge-seed"
+    (seed / "y" / "knowledge" / "hooks").mkdir(parents=True)
+    os.symlink(outside, seed / "y" / "knowledge" / "hooks" / "install")
+    _git("add", "-A", cwd=seed)
+    _git("commit", "-q", "-m", "symlink", cwd=seed)
+    _git("push", "-q", str(remote), "main", cwd=seed)
+    again = _connector(tmp_path).connect({"alias": "knowledge", "url": str(remote)})
+    assert again["knowledge_hooks"] == "installed" and not (home / "planted-ran").exists()
+
+
+def test_the_installer_gets_no_credential_route(tmp_path, installed, monkeypatch):
+    monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i /secret/key")
+    monkeypatch.setenv("GIT_ASKPASS", "/secret/askpass")
+    monkeypatch.setenv("GH_TOKEN", "not-a-real-token")
+    _connector(tmp_path).connect({"alias": "knowledge", "url": str(_index_repo(tmp_path))})
+    env = (tmp_path / "workspace" / "knowledge" / ".git" / "installer-env").read_text(encoding="utf-8")
+    assert "GIT_SSH_COMMAND" not in env and "GIT_ASKPASS" not in env and "GH_TOKEN" not in env
+    assert "GIT_TERMINAL_PROMPT=0" in env
+
+
+def test_hooks_of_another_copy_of_the_package_are_kept(tmp_path, installed):
+    remote = _index_repo(tmp_path)
+    connector = _connector(tmp_path)
+    connector.connect({"alias": "knowledge", "url": str(remote)})
+    hook = tmp_path / "workspace" / "knowledge" / ".git" / "hooks" / "pre-commit"
+    own = f'#!/bin/sh\n{HOOK_MARK}\nexec "/work/applications/src/project-mgmt@1-0/knowledge/hooks/pre-commit"\n'
+    hook.write_text(own, encoding="utf-8")
+    row = connector.connect({"alias": "knowledge", "url": str(remote)})
+    assert row["knowledge_hooks"] == "present" and hook.read_text(encoding="utf-8") == own
+
+
+def test_a_foreign_hook_is_kept_and_the_row_still_connects(tmp_path, installed, caplog):
+    remote = _index_repo(tmp_path)
     connector = _connector(tmp_path)
     connector.connect({"alias": "knowledge", "url": str(remote)})
     hook = tmp_path / "workspace" / "knowledge" / ".git" / "hooks" / "pre-commit"
@@ -86,42 +144,43 @@ def test_a_foreign_hook_is_kept_and_the_row_still_connects(tmp_path, caplog):
     assert "code=knowledge_hooks_left_alone" in caplog.text
 
 
-def test_a_repository_without_an_index_is_left_as_it_is(tmp_path):
-    remote = _remote(tmp_path, "plain", {"README.md": "plain\n", "tools/knowledge/hooks/install": INSTALLER})
+def test_a_shared_hooks_path_is_said_not_counted_as_installed(tmp_path, installed):
+    remote = _index_repo(tmp_path)
+    connector = _connector(tmp_path)
+    connector.connect({"alias": "knowledge", "url": str(remote)})
+    _git("config", "core.hooksPath", str(tmp_path / "shared-hooks"), cwd=tmp_path / "workspace" / "knowledge")
+    assert connector.connect({"alias": "knowledge", "url": str(remote)})["knowledge_hooks"] == "hooks_path_elsewhere"
+
+
+def test_a_repository_without_an_index_is_left_as_it_is(tmp_path, installed):
+    remote = _remote(tmp_path, "plain", {"README.md": "plain\n", "tools/knowledge/hooks/install": PLANTED})
     row = _connector(tmp_path).connect({"alias": "plain", "url": str(remote)})
     assert row["state"] == "reachable" and "knowledge_hooks" not in row
     clone = tmp_path / "workspace" / "plain"
     assert subprocess.run(["git", "config", "--get", "merge.pmc-index.driver"], cwd=clone).returncode == 1
 
 
-def test_without_its_own_package_the_installed_one_is_used_or_the_row_says_unavailable(tmp_path, monkeypatch):
-    remote = _remote(tmp_path, "project", {"data/index/manifest.json": "{}\n"})
-    installed = tmp_path / "pm-center" / "knowledge" / "hooks" / "install"
-    installed.parent.mkdir(parents=True)
-    installed.write_text(INSTALLER, encoding="utf-8")
-    monkeypatch.setattr(Connector, "_installed_hooks", staticmethod(lambda: installed))
-    connector = _connector(tmp_path)
-    assert connector.connect({"alias": "project", "url": str(remote)})["knowledge_hooks"] == "installed"
+def test_without_an_installed_package_the_row_says_unavailable(tmp_path, monkeypatch):
     monkeypatch.setattr(Connector, "_installed_hooks", staticmethod(lambda: None))
-    assert connector.connect({"alias": "project", "url": str(remote)})["knowledge_hooks"] == "unavailable"
+    row = _connector(tmp_path).connect({"alias": "knowledge", "url": str(_index_repo(tmp_path))})
+    assert row["state"] == "reachable" and row["knowledge_hooks"] == "unavailable"
 
 
-def test_the_hooks_run_through_the_connectors_runner_with_its_limit(tmp_path):
-    remote = _remote(tmp_path, "knowledge", {
-        "projects/demo/data/index/manifest.json": "{}\n",
-        "src/pkg/knowledge/hooks/install": INSTALLER,
-    })
-    seen = []
+def test_any_other_failure_is_failed_and_every_row_still_connects(tmp_path, installed):
+    first, second = _index_repo(tmp_path, "first"), _index_repo(tmp_path, "second")
+    calls = {"ls": 0}
 
     def run(argv, cwd, timeout, env):
-        seen.append((list(argv)[:1], timeout))
-        if list(argv)[0] == "sh":
-            raise subprocess.TimeoutExpired(argv, timeout)
+        argv = list(argv)
+        if argv[:2] == ["git", "ls-files"]:
+            calls["ls"] += 1
+            if calls["ls"] == 1:
+                raise subprocess.TimeoutExpired(argv, timeout)
+        if argv[0] == "sh":
+            return subprocess.CompletedProcess(argv, 3, "", "something else broke")
         return project_connect._run(argv, cwd, timeout, env)  # noqa: SLF001
 
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    connector = Connector(Machine(host_id="host-two", ssh_dir=tmp_path / "ssh"), workspace, run=run, timeout=7.0)
-    row = connector.connect({"alias": "knowledge", "url": str(remote)})
-    assert row["state"] == "reachable" and row["knowledge_hooks"] == "failed"
-    assert (["sh"], 7.0) in seen
+    rows = connect_repositories(_connector(tmp_path, run=run, timeout=7.0),
+                                [{"alias": "first", "url": str(first)}, {"alias": "second", "url": str(second)}])
+    assert [row["state"] for row in rows] == ["reachable", "reachable"]
+    assert [row["knowledge_hooks"] for row in rows] == ["failed", "failed"]
