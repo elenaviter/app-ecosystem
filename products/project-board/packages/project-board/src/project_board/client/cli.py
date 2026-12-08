@@ -1766,8 +1766,9 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--node", default="", help="Only this product-tree node and below (search, journal).")
     command.add_argument("--limit", type=int, default=20, help="At most this many hits (1 to 20).")
     command.add_argument("--project-ref", default="")
-    command.add_argument("--wait-seconds", type=float, default=30.0,
-                         help="How long to wait for the serving machine's answer (default 30).")
+    command.add_argument("--wait-seconds", type=float, default=None,
+                         help="How long to wait for the serving machine's answer (default 30; 300 for journal-write, "
+                              "which may fetch, index and push).")
     command.add_argument("--title", default="", help="journal-write, a new entry: its title.")
     command.add_argument("--file", default="", help="journal-write, a new entry: the Markdown file with its text.")
     command.add_argument("--summary", default="", help="journal-write, a new entry: one line on what it records.")
@@ -3446,8 +3447,19 @@ def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_r
     if not request_id:
         raise DomainError("knowledge_request_unanswered", "The board didn't name the read it passed on; try again.",
                           status=502)
-    answer = knowledge_reads.wait_for_answer(config.field_root, request_id,
-                                             timeout=float(getattr(args, "wait_seconds", 30.0) or 30.0))
+    writing = tool == "journal_write"
+    wait = getattr(args, "wait_seconds", None)
+    try:
+        answer = knowledge_reads.wait_for_answer(config.field_root, request_id,
+                                                 timeout=float(wait or (300.0 if writing else 30.0)))
+    except DomainError as exc:
+        if writing and exc.code == "knowledge_answer_timeout":
+            # A write that is only slow still lands; writing again would add a second entry (claude-test's review).
+            raise DomainError("knowledge_write_unconfirmed",
+                              "No answer came in time, but the entry may still be written. Check with pb worker "
+                              "knowledge journal <words from its title> before you write it again.",
+                              status=409, details={"request_id": request_id}) from exc
+        raise
     elapsed_ms = int((time.monotonic() - started) * 1000)
     mcp = answer.get("answer") if isinstance(answer.get("answer"), Mapping) else {}
     content = mcp.get("structuredContent") if isinstance(mcp.get("structuredContent"), Mapping) else {}

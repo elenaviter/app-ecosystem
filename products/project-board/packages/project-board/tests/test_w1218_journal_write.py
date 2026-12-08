@@ -294,3 +294,48 @@ def test_every_write_result_names_what_the_keepers_hand_off_needs(repository):
     assert {key: landed[key] for key in ("mode", "node", "title", "author", "author_worker")} == {
         "mode": "new", "node": NODE, "title": "Relay idle cost", "author": "agent-a@host",
         "author_worker": "claude-code-agent-a"}
+
+
+
+def test_the_commit_names_its_request_so_a_repeat_can_be_recognised(repository):
+    _write(repository, NEW)
+    assert "PM-Center-Request: cv_" + "b2" * 16 in _git(repository.clone, "log", "-1", "--format=%B", "main")
+
+
+def test_a_link_inside_the_journal_never_takes_a_write_outside_it(repository, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "entry.md").write_text("x\n")
+    journal = repository.clone / "docs" / "journal" / "alpha"
+    journal.mkdir(parents=True)
+    (journal / "elsewhere").symlink_to(outside)
+    _git(repository.clone, "add", ".")
+    _git(repository.clone, "commit", "--quiet", "-m", "link")
+    edit = {"mode": "edit", "path": "docs/journal/alpha/elsewhere/entry.md",
+            "version": jw.entry_version(b"x\n"), "edits": [{"old": "x", "new": "y"}]}
+    with pytest.raises(DomainError) as refused:
+        _write(repository, edit)
+    assert refused.value.code == "journal_write_path_invalid"
+    assert (outside / "entry.md").read_text() == "x\n"
+
+
+def test_a_write_that_outlasts_its_wait_says_it_may_still_land(monkeypatch, tmp_path):
+    def invoke(args, *, action, object_ref, payload):
+        return {"request_id": "cv_" + "e5" * 16, "state": "requested"}
+
+    monkeypatch.setattr(cli, "_coordinate_invoke", invoke)
+
+    def never(*a, **kw):
+        raise DomainError("knowledge_answer_timeout", "late", status=409)
+
+    monkeypatch.setattr(cli.__dict__.get("knowledge_reads") or __import__(
+        "project_board.client.knowledge_reads", fromlist=["x"]), "wait_for_answer", never)
+    entry = tmp_path / "entry.md"
+    entry.write_text("t")
+    args = SimpleNamespace(action="journal-write", terms=[], node=NODE, limit=20, wait_seconds=None, title="T",
+                           file=str(entry), summary="", topic="", root="", path="", version="", edits="")
+    with pytest.raises(DomainError) as unconfirmed:
+        cli._knowledge_read(args, SimpleNamespace(field_root=tmp_path), SimpleNamespace(),
+                            SimpleNamespace(worker_name="w"), PROJECT)
+    assert unconfirmed.value.code == "knowledge_write_unconfirmed"
+    assert "pb worker knowledge journal" in str(unconfirmed.value)

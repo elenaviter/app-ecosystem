@@ -96,6 +96,16 @@ def entry_folder(root: Mapping[str, Any]) -> bool:
     return any(parts[i] == "data" and parts[i + 1] == "journals" for i in range(len(parts) - 1))
 
 
+def _inside(base: Path, relative: str | PurePosixPath) -> Path:
+    """``base / relative``, refused when a link inside the journal would take it outside ``base`` (claude-test's
+    review of #1318)."""
+
+    target = base / Path(*PurePosixPath(str(relative)).parts)
+    if not target.resolve().is_relative_to(base.resolve()):
+        raise _refuse("journal_write_path_invalid", "That path leads outside the journal.")
+    return target
+
+
 def compose(root: Mapping[str, Any], base: Path, value: Mapping[str, Any], *, project_ref: str,
             now: datetime) -> jw.Written:
     """The file to write, relative to ``base`` (the repository or machine folder holding the root)."""
@@ -105,7 +115,7 @@ def compose(root: Mapping[str, Any], base: Path, value: Mapping[str, Any], *, pr
     if str(value.get("mode") or "") == "edit":
         rel = jw.safe_relative(str(value.get("path") or ""))
         try:
-            current = (base / Path(*rel.parts)).read_bytes()
+            current = _inside(base, rel).read_bytes()
         except FileNotFoundError:
             raise _refuse("journal_write_entry_missing", "That entry is not in the journal now; search again.") \
                 from None
@@ -121,7 +131,7 @@ def compose(root: Mapping[str, Any], base: Path, value: Mapping[str, Any], *, pr
     else:
         relative = root_path / entry.path
     candidate, counter = relative, 2
-    while (base / Path(*candidate.parts)).exists():
+    while _inside(base, candidate).exists():
         candidate = relative.with_name(f"{relative.stem}-{counter}.md")
         counter += 1
     return jw.Written(path=str(candidate), data=entry.data, version=entry.version, entry_ref=entry.entry_ref)
@@ -205,11 +215,14 @@ def _about(value: Mapping[str, Any]) -> dict[str, str]:
             "author_worker": str(value.get("author_worker") or "")}
 
 
-def _message(written: jw.Written, value: Mapping[str, Any]) -> str:
+def _message(written: jw.Written, value: Mapping[str, Any], request_id: str = "") -> str:
     title = str(value.get("title") or "") or PurePosixPath(written.path).stem
     verb = "Journal edit" if str(value.get("mode") or "") == "edit" else "Journal"
     lines = [f"{verb}: {title[:120]}", "",
              "Written through PM Center by the project's serving machine (W1218)."]
+    if request_id:
+        # A repeat of a slow write can be recognised by its request (claude-test's review of #1318).
+        lines += ["", f"PM-Center-Request: {request_id}"]
     author, worker = str(value.get("author") or ""), str(value.get("author_worker") or "")
     if author and worker:
         lines += ["", f"Co-Authored-By: {author} <{worker}>"]
@@ -238,13 +251,13 @@ async def write_in_repository(*, clone: Path, repository: str, root: Mapping[str
                                        output=False)
             try:
                 written = await asyncio.to_thread(compose, root, work, value, project_ref=project_ref, now=now())
-                target = work / Path(*PurePosixPath(written.path).parts)
+                target = _inside(work, written.path)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(written.data)
                 index = await _index(work, written.path, program=program, package_root=package_root)
                 await relay_core_view._git(["add", "--", written.path, *([index] if index else [])], cwd=work,
                                            output=False)
-                await _commit(work, _message(written, value))
+                await _commit(work, _message(written, value, request_id))
                 code, err = await _git_result(["push", "--quiet", effective, f"HEAD:refs/heads/{branch}"],
                                               cwd=work, token=secret, askpass=askpass)
                 if code == 0:
@@ -318,7 +331,7 @@ async def write_on_machine(*, folder: Path, root: Mapping[str, Any], value: Mapp
 
     async with _lock(str(folder.resolve())):
         written = await asyncio.to_thread(compose, root, folder, value, project_ref=project_ref, now=now())
-        target = folder / Path(*PurePosixPath(written.path).parts)
+        target = _inside(folder, written.path)
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(f".{target.name}.{os.getpid()}.part")
         partial.write_bytes(written.data)
