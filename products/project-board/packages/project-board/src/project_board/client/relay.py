@@ -9425,7 +9425,8 @@ class ProblemBoardRelaySupervisor:
         # W1200: "Update" pb on this machine, pressed by its owner; only the owner's (first person's) Card takes it
         for item in [r for r in requests if r.get("action") == pb_update.ACTION]:
             if profile == str(machine_card.read_record(self.config_path).get("profile") or ""):
-                pb_update.start(item, config_dir=self.config_path.parent, report=self._pb_report())
+                pb_update.start(item, config_dir=self.config_path.parent, report=self._pb_report(),
+                                config_path=self.config_path)
             else:
                 logger.warning("Problem Board pb update outcome=refused code=pb_update_not_owner request=%s",
                                str(item.get("request_id") or "")[-12:])

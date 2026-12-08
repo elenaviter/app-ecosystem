@@ -69,15 +69,34 @@ def write_state(config_dir: str | Path, value: Mapping[str, Any]) -> None:
     os.replace(partial, path)
 
 
-def service_managed(environ: Mapping[str, str] | None = None) -> bool:
-    """Whether a service manager runs this relay and would start it again: systemd sets INVOCATION_ID for a unit's
-    process, launchd sets XPC_SERVICE_NAME for a job's."""
+def service_managed(config_path: str | Path, *, environ: Mapping[str, str] | None = None,
+                    cgroup: Callable[[], str] | None = None, system: str | None = None) -> bool:
+    """Whether this relay runs as its own installed relay service, which use-release restarts (claude-test's review of
+    #1334: INVOCATION_ID and XPC_SERVICE_NAME are set in desktop terminals too, so neither proves it): on Linux, this
+    process's systemd cgroup is the relay's unit; on macOS, launchd's XPC_SERVICE_NAME is the relay's job label."""
 
-    env = os.environ if environ is None else environ
-    return bool(str(env.get("INVOCATION_ID") or "").strip()) or str(env.get("XPC_SERVICE_NAME") or "0") not in ("", "0")
+    import platform
+
+    from .relay_service import _service_suffix
+
+    try:
+        suffix = _service_suffix(Path(config_path).expanduser().resolve())
+    except Exception:  # noqa: BLE001 - an unreadable config: not provably a service
+        return False
+    kind = str(system or platform.system())
+    if kind == "Linux":
+        if cgroup is None:
+            from .machine_agents import _own_service_cgroup as cgroup
+        return str(cgroup() or "").endswith(f"/kdcube-problem-board-relay-{suffix}.service")
+    if kind == "Darwin":
+        env = os.environ if environ is None else environ
+        return str(env.get("XPC_SERVICE_NAME") or "") == f"tech.kdcube.problem-board.relay.{suffix}"
+    return False
 
 
 def check(item: Mapping[str, Any], *, report: Mapping[str, Any], state: Mapping[str, Any], managed: bool) -> str:
+    """The code this request is refused with, or "" when the machine takes it. ``state`` is the state file: the last
+    request's own keys, and the last finished update under ``last_update`` (what Roll back goes back from)."""
     """The code this request is refused with, or "" when the machine takes it."""
 
     from .pb_report import padded
@@ -99,9 +118,9 @@ def check(item: Mapping[str, Any], *, report: Mapping[str, Any], state: Mapping[
     if target == running:
         return "pb_update_already_current"
     if mode == "rollback":
-        came_from = padded(state.get("previous"))
-        finished = str(state.get("finished_at") or "")
-        if state.get("state") != "updated" or target != came_from or not _within(finished, ROLLBACK_KEEP_SECONDS):
+        last = state.get("last_update") if isinstance(state.get("last_update"), Mapping) else {}
+        came_from = padded(last.get("previous"))
+        if not came_from or target != came_from or not _within(str(last.get("finished_at") or ""), ROLLBACK_KEEP_SECONDS):
             return "pb_update_rollback_unknown"
         return ""
     if target != padded(report.get("pb_latest")):
@@ -134,32 +153,44 @@ def _scoped(argv: Sequence[str]) -> list[str]:
     return tmux._scoped(argv, "update")
 
 
-def start(item: Mapping[str, Any], *, config_dir: str | Path, report: Mapping[str, Any],
-          spawn: Callable[..., Any] = subprocess.Popen, scope: Callable[[Sequence[str]], list[str]] = _scoped) -> str:
+def start(item: Mapping[str, Any], *, config_dir: str | Path, report: Mapping[str, Any], config_path: str | Path,
+          spawn: Callable[..., Any] = subprocess.Popen, scope: Callable[[Sequence[str]], list[str]] = _scoped,
+          managed: Callable[[str | Path], bool] = service_managed,
+          cgroup: Callable[[], str] | None = None) -> str:
     """Record the request and start the helper; returns "" or the code it was refused with (logged either way)."""
 
     from .pb_report import padded
 
     state = read_state(config_dir)
     request = str(item.get("request_id") or "")
-    code = check(item, report=report, state=state, managed=service_managed())
+    code = check(item, report=report, state=state, managed=managed(config_path))
     if code == "pb_update_seen":
         return code
     target, mode = padded(item.get("target_version")), str(item.get("mode") or "update")
     previous = padded(report.get("pb_version"))
+    argv = helper_argv(config_dir, request, target, previous, mode)
+    scoped = scope(argv)
+    if not code and scoped == argv:
+        if cgroup is None:
+            from .machine_agents import _own_service_cgroup as cgroup
+        if cgroup():
+            # claude-test's review of #1334: inside the relay's unit with no scope of its own, the helper would be
+            # stopped with the relay, mid-switch; refuse rather than leave the machine half switched
+            code = "pb_update_needs_scope"
     if code:
         write_state(config_dir, {**_kept(state), "request_id": request, "target": target, "mode": mode,
                                  "state": "refused", "code": code, "finished_at": _now()})
         LOGGER.warning("Problem Board pb update outcome=refused code=%s request=%s target=%s", code, request[-12:], target)
         return code
-    write_state(config_dir, {"request_id": request, "target": target, "previous": previous, "mode": mode,
-                             "state": "started", "code": "", "started_at": _now()})
+    write_state(config_dir, {**_kept(state), "request_id": request, "target": target, "previous": previous,
+                             "mode": mode, "state": "started", "code": "", "started_at": _now()})
     try:
-        spawn(helper_argv(config_dir, request, target, previous, mode, scope=scope), start_new_session=True,
-              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+        spawn(scoped, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL, close_fds=True)
     except OSError as exc:
-        write_state(config_dir, {"request_id": request, "target": target, "previous": previous, "mode": mode,
-                                 "state": "failed", "code": "pb_update_helper_unstarted", "finished_at": _now()})
+        write_state(config_dir, {**_kept(state), "request_id": request, "target": target, "previous": previous,
+                                 "mode": mode, "state": "failed", "code": "pb_update_helper_unstarted",
+                                 "finished_at": _now()})
         LOGGER.warning("Problem Board pb update outcome=failed code=pb_update_helper_unstarted request=%s error=%s",
                        request[-12:], type(exc).__name__)
         return "pb_update_helper_unstarted"
@@ -169,9 +200,11 @@ def start(item: Mapping[str, Any], *, config_dir: str | Path, report: Mapping[st
 
 
 def _kept(state: Mapping[str, Any]) -> dict[str, Any]:
-    """A refusal keeps what a later rollback needs from the last update."""
+    """What every later write keeps: the last finished update, whole (claude-test's review of #1334: a refused second
+    Update erased Roll back)."""
 
-    return {key: state[key] for key in ("previous",) if key in state and state.get("state") == "updated"}
+    last = state.get("last_update")
+    return {"last_update": dict(last)} if isinstance(last, Mapping) and last else {}
 
 
 def report_fields(config_dir: str | Path) -> dict[str, str]:
@@ -182,8 +215,9 @@ def report_fields(config_dir: str | Path) -> dict[str, str]:
         return {}
     out = {"pb_update_request": str(state.get("request_id") or ""), "pb_update_state": str(state.get("state") or ""),
            "pb_update_code": str(state.get("code") or "")}
-    if state.get("state") == "updated" and _within(str(state.get("finished_at") or ""), ROLLBACK_KEEP_SECONDS):
-        out["pb_rollback_version"] = str(state.get("previous") or "")
+    last = state.get("last_update") if isinstance(state.get("last_update"), Mapping) else {}
+    if last.get("previous") and _within(str(last.get("finished_at") or ""), ROLLBACK_KEEP_SECONDS):
+        out["pb_rollback_version"] = str(last.get("previous") or "")
     return out
 
 
@@ -195,10 +229,13 @@ def run(config_dir: str, request: str, target: str, previous: str, mode: str, *,
         from .release_install import active_pb, default_release_root
 
         pb = str(active_pb(default_release_root()))
-    base = {"request_id": request, "target": target, "previous": previous, "mode": mode, "started_at": _now()}
+    kept = _kept(read_state(config_dir))
+    base = {**kept, "request_id": request, "target": target, "previous": previous, "mode": mode, "started_at": _now()}
     try:
-        done = runner([pb, "source", "use-release", "--expect-version", target, "--wait-seconds", str(WAIT_SECONDS)],
-                      capture_output=True, text=True, timeout=HELPER_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
+        # --format json: the envelope this reads, whatever PB_FORMAT the service's environment carries (the review's nit)
+        done = runner([pb, "--format", "json", "source", "use-release", "--expect-version", target, "--wait-seconds",
+                       str(WAIT_SECONDS)], capture_output=True, text=True, timeout=HELPER_TIMEOUT_SECONDS,
+                      stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         value = {**base, "state": "failed", "code": "pb_update_timeout", "finished_at": _now()}
         write_state(config_dir, value)
@@ -211,7 +248,11 @@ def run(config_dir: str, request: str, target: str, previous: str, mode: str, *,
     # pb prints a success's envelope on stdout and a refusal's on stderr (cli.main, json form)
     answer = _envelope(done.stdout) or _envelope(done.stderr)
     error = answer.get("error") if isinstance(answer, Mapping) and isinstance(answer.get("error"), Mapping) else {}
-    if done.returncode == 0:
+    result = answer.get("result") if isinstance(answer, Mapping) and isinstance(answer.get("result"), Mapping) else {}
+    if done.returncode == 0 and result.get("relay_restart_required"):
+        # selected, but no installed service restarted the relay: it still runs the old version (the review's point 2)
+        state, code = "failed", "pb_update_restart_required"
+    elif done.returncode == 0:
         state = "updated"
     else:
         code = str(error.get("code") or "pb_update_failed")
@@ -219,6 +260,8 @@ def run(config_dir: str, request: str, target: str, previous: str, mode: str, *,
         details = error.get("details") if isinstance(error.get("details"), Mapping) else {}
         state = "rolled_back" if details.get("rollback") else "failed"
     value = {**base, "state": state, "code": code, "finished_at": _now()}
+    if state == "updated":
+        value["last_update"] = {"previous": previous, "target": target, "finished_at": value["finished_at"]}
     write_state(config_dir, value)
     return value
 
