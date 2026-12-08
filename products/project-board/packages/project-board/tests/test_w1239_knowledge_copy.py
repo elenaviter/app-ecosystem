@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import gzip
 import io
 import json
-import tarfile
+import zipfile
 
 from project_board.client import knowledge_copy
 
@@ -36,12 +35,13 @@ def test_the_copy_holds_the_sources_and_leaves_out_the_index_fixtures_and_large_
     assert names == ["journals/2026/12/w1239.md", "tests/w1/test.yaml", "wiki/start.md"]
     assert copy.manifest["omitted"] == ["materials/big.txt", "materials/picture.png", "tests/w1/fixtures/data.csv"]
     assert copy.manifest["commit"] == "abc123" and copy.digest == copy.manifest["digest"]
-    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(copy.archive))) as tar:
-        members = tar.getmembers()
-        assert members[0].name == knowledge_copy.MANIFEST_NAME
-        assert all(m.mode == 0o444 and m.mtime == 0 for m in members)
-        assert tar.extractfile("wiki/start.md").read() == b"Start here\n"
-        assert json.loads(tar.extractfile(knowledge_copy.MANIFEST_NAME).read())["digest"] == copy.digest
+    assert copy.archive[:2] == b"PK"   # a zip, which the board's attachment checks admit
+    with zipfile.ZipFile(io.BytesIO(copy.archive)) as archive:
+        members = archive.infolist()
+        assert members[0].filename == knowledge_copy.MANIFEST_NAME
+        assert all((m.external_attr >> 16) & 0o777 == 0o444 and m.date_time == (1980, 1, 1, 0, 0, 0) for m in members)
+        assert archive.read("wiki/start.md") == b"Start here\n"
+        assert json.loads(archive.read(knowledge_copy.MANIFEST_NAME))["digest"] == copy.digest
 
 
 def test_the_same_tree_gives_the_same_bytes_and_a_change_a_new_digest(tmp_path):

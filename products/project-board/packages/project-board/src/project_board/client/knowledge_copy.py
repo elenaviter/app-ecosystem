@@ -5,20 +5,20 @@ Read, in one read-only copy per project on each machine; the serving machine sta
 The coordinator's answers: test definitions and scenario text go in, fixtures stay out; the project's journal home goes
 in as journals/.
 
-This module builds the copy from the serving machine's synced knowledge at its pinned commit: a deterministic archive
-(sorted entries, fixed times and modes, so the same tree always gives the same bytes) and its manifest (each file's
+This module builds the copy from the serving machine's synced knowledge at its pinned commit: a deterministic zip
+(sorted entries, fixed times and modes, so the same tree always gives the same bytes; zip because the board's attachment
+checks admit it, as they do a mail attachment) and its manifest (each file's
 path, size and sha256). The manifest's digest is the copy's version, which every machine reports and the board compares.
 Nothing here uploads, publishes or writes outside the archive it returns.
 """
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import io
 import json
 import os
-import tarfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -33,7 +33,7 @@ SCHEMA = "pm-center.knowledge-copy.v1"
 
 @dataclass(frozen=True)
 class KnowledgeCopy:
-    archive: bytes          # .tar.gz of the copy, with the manifest as its first entry
+    archive: bytes          # a .zip of the copy, with the manifest as its first entry
     manifest: dict
     digest: str             # sha256 of the manifest's file list: the copy's version
 
@@ -88,16 +88,17 @@ def build(sources: Mapping[str, Path], *, commit: str = "") -> KnowledgeCopy:
     digest = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     manifest = {"schema": SCHEMA, "commit": commit, "digest": digest, "files": files, "omitted": sorted(omitted)}
     raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+    with zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_DEFLATED) as archive_file:
         def add(name: str, data: bytes) -> None:
-            info = tarfile.TarInfo(name)
-            info.size, info.mtime, info.mode, info.uid, info.gid, info.uname, info.gname = len(data), 0, 0o444, 0, 0, "", ""
-            tar.addfile(info, io.BytesIO(data))
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o100444 << 16   # a regular file, read-only
+            archive_file.writestr(info, data)
         add(MANIFEST_NAME, json.dumps(manifest, sort_keys=True, indent=1).encode())
         by_name = dict(entries)
         for row in files:
             add(row["path"], by_name[row["path"]].read_bytes())
-    archive = gzip.compress(raw.getvalue(), mtime=0)
+    archive = raw.getvalue()
     return KnowledgeCopy(archive=archive, manifest=manifest, digest=digest)
 
 
