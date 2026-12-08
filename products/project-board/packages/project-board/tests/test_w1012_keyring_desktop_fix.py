@@ -18,6 +18,7 @@ from project_board.client import prerequisites
 from project_board.client.prerequisites import (
     KEYRING_DESKTOP_FIX,
     KEYRING_EITHER_FIX,
+    KEYRING_UNLOCK_COMMAND,
     KEYRING_UNLOCK_LINE,
     Probes,
     check_prerequisites,
@@ -92,7 +93,7 @@ def test_anything_short_of_proof_names_both_cases_never_the_server_line_alone(se
     assert fix == KEYRING_EITHER_FIX
     assert fix != KEYRING_UNLOCK_LINE
     assert fix.index("do not run an unlock line") < fix.index("Only on a machine you reach over ssh")
-    assert fix.endswith(KEYRING_UNLOCK_LINE)
+    assert fix.endswith(KEYRING_UNLOCK_COMMAND)
 
 
 def test_loginctl_reads_are_bounded_in_sessions_and_use_the_uid_not_user():

@@ -169,6 +169,12 @@ shows nothing while you type; press Enter. The first time, it creates the store
 with that password. It also restarts the machine's password-store service, so
 that the unlocked store is the one the agents use.
 
+**With a pb that has it, one command does all of it:** `pb keyring unlock`. It
+asks for the password (nothing is shown), unlocks the store so it stays open
+after you close the terminal, checks it, and restarts the relay. From your own
+computer: `ssh -t <user>@<machine> <its pb path> keyring unlock`. On an older pb,
+use the line below.
+
 ```bash
 printf 'Password store password (not shown): '; read -rs P; echo; if [ -n "$P" ]; then systemctl --user stop gnome-keyring-daemon.socket gnome-keyring-daemon.service 2>/dev/null; pkill -u "$USER" -x gnome-keyring-d; printf %s "$P" | gnome-keyring-daemon --replace --unlock --components=secrets >/dev/null; echo "done; now run the check"; else echo "the password is empty; nothing changed"; fi; unset P
 ```
