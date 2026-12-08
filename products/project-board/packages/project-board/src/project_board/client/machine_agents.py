@@ -108,7 +108,35 @@ def _refuse(code: str, message: str) -> DomainError:
     return DomainError(code, message, status=409)
 
 
+# W1238 (8 Dec 2026): a session the relay started searched from "/" and macOS asked the operator for her network volumes
+# and Google Drive. Whatever an agent searches, the relay never starts one whose folder, or any folder it adds, is the
+# whole disk, the home folder (or anything holding it), a mounted volume, or a cloud-synced folder.
+def _wide_folder(folder: str, home: str) -> bool:
+    real = os.path.realpath(os.path.expanduser(folder))
+    if real == home or home.startswith(real.rstrip(os.sep) + os.sep) or real == os.sep:
+        return True
+    cloud = [os.path.join(home, "Library", "CloudStorage"), os.path.join(home, "Library", "Mobile Documents")]
+    return any(real == root or real.startswith(root + os.sep) for root in ["/Volumes", *cloud])
+
+
+def refuse_wide_launch_folders(cwd: str, argv: Sequence[str], *, home: str | None = None) -> None:
+    """Refuses a launch whose working folder or any ``--add-dir`` is too wide; says which and how to fix it."""
+
+    home = os.path.realpath(home or str(Path.home()))
+    words = [str(word) for word in argv]
+    added = [words[i + 1] for i, word in enumerate(words[:-1]) if word == "--add-dir"]
+    added += [word.split("=", 1)[1] for word in words if word.startswith("--add-dir=")]
+    for folder in ([cwd] if cwd else []) + added:
+        if folder and _wide_folder(folder, home):
+            _log("refused", "work_agent_launch_folder_too_wide")
+            raise _refuse("work_agent_launch_folder_too_wide",
+                          f"Its start line gives it {folder}, which is the whole disk, the home folder, a mounted "
+                          "volume or a cloud folder. Start it from its own workspace without that folder.")
+
+
+
 @dataclass(frozen=True)
+
 class AgentRequest:
     request_id: str
     action: str
@@ -361,6 +389,7 @@ class Tmux:
         return self._run(["tmux", "has-session", "-t", exact]).returncode == 0
 
     def start(self, name: str, cwd: str, argv: Sequence[str], env: Mapping[str, str] | None = None) -> str:
+        refuse_wide_launch_folders(cwd, argv)   # W1238: never a session over the whole disk, home or a cloud folder
         # -e sets a variable in the new session only (tmux 3.0+): the account folder, nothing from the request.
         extra = [word for key, value in (env or {}).items() for word in ("-e", f"{key}={value}")]
         result = self._run_scoped(["tmux", "new-session", "-d", "-P", "-F", "#{session_id}", "-s", name, "-c", cwd,
