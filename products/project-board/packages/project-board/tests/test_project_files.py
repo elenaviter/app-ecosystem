@@ -531,10 +531,12 @@ def test_a_queued_control_is_pulled_at_once_not_at_the_end_of_the_turn(tmp_path,
     first = relay.ProblemBoardHostRelayAdapter(config=scoped_config, field=field, client=client)
     second = relay.ProblemBoardHostRelayAdapter(config=scoped_config, field=field, client=client)
     # Adapters are rebuilt every discovery turn: one hook per project, the newest.
-    # W1068: the console's live input hook sits beside the controls hook; W1183: and the agent terminal's input hook.
+    # W1068: the console's live input hook sits beside the controls hook; W1183: and the agent terminal's input hook;
+    # W1218: and the answer to this agent's own PM Center read.
     assert list(client.hooks) == [f"problem-board.controls:{PROJECT_ID}",
                                   f"problem-board.core-view-input:work:project:{PROJECT_ID}",
-                                  f"problem-board.agent-terminal:work:project:{PROJECT_ID}"]
+                                  f"problem-board.agent-terminal:work:project:{PROJECT_ID}",
+                                  f"problem-board.core-view-answer:work:project:{PROJECT_ID}"]
     assert client.hooks[f"problem-board.controls:{PROJECT_ID}"] == second._on_push_event  # noqa: SLF001
     pulls: list[str] = []
     release = asyncio.Event()

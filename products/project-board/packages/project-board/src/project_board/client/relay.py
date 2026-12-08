@@ -43,7 +43,7 @@ from .codex_quota import (
     read_codex_quota, account_fingerprint, SOURCE_CODEX_APP_SERVER, QUOTA_REFRESH_SECONDS,
 )
 from .runtime_model import session_with_runtime_model
-from . import card_link, host_settings, machine as machine_card, machine_terminal, relay_core_view, relay_resident, relay_transcriber
+from . import card_link, host_settings, knowledge_reads, machine as machine_card, machine_terminal, relay_core_view, relay_resident, relay_transcriber
 from .workspace_size import REMEASURE_SECONDS, WorkspaceSizes, directory_bytes  # noqa: F401 - directory_bytes re-exported
 from .console_messages import ConsoleMessageCounts
 from .worktree_files import (
@@ -1647,6 +1647,9 @@ class ProblemBoardHostRelayAdapter:
             # W1183: the agent's terminal: its inputs arrive on this agent's live channel only, never stored.
             set_event_hook(f"{machine_terminal.HOOK_PREFIX}work:project:{config.project_id}",
                            self._on_terminal_input)
+            # W1218: the answer to this agent's own PM Center read arrives on its live channel only, never stored.
+            set_event_hook(f"{knowledge_reads.ANSWER_HOOK_PREFIX}work:project:{config.project_id}",
+                           self._on_core_view_answer)
         # Files cross the network by signed HTTP links, never inside a
         # control: outbound through an upload slot the control plane mints,
         # inbound by fetching the operator's signed download link. Both are
@@ -2937,6 +2940,24 @@ class ProblemBoardHostRelayAdapter:
         project_ref, request_id, tool, value, size = parsed
         if project_ref == f"work:project:{self.config.project_id}":
             relay_core_view.INPUT_STORE.put(project_ref, request_id, tool, value, size)
+        return True
+
+    def _on_core_view_answer(self, event: Mapping[str, Any]) -> bool:
+        """W1218: hold the board's answer to this agent's PM Center read for the command waiting on it; True for every
+        such push for this project, so the Data Bus client keeps no copy in its generic event queue."""
+
+        if not knowledge_reads.is_answer_event(event):
+            return False
+        parsed = knowledge_reads.answer_event(event)
+        own = f"work:project:{self.config.project_id}"
+        if parsed is None:
+            knowledge_reads.LOGGER.warning("Problem Board knowledge read outcome=refused code=knowledge_answer_invalid "
+                                           "project=%s", own)
+            return True
+        project_ref, request_id, payload = parsed
+        if project_ref != own:
+            return False   # another project's adapter on this client holds it
+        knowledge_reads.hold_answer(self.field.root, request_id, payload)
         return True
 
     def _on_terminal_input(self, event: Mapping[str, Any]) -> bool:
