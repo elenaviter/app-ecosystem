@@ -1,0 +1,279 @@
+"""W1218 part 2: an agent writes a journal entry through the project's serving machine.
+
+A new entry lands in the journal root's layout with PM Center's front matter. Edits apply all or none, and only while
+the entry is still at the version the agent read. In a repository the serving machine commits on the newest default
+branch (with the project's index when the entry is in a PM Center project) and pushes. A refused push goes to a branch
+with a pull request, and a push behind a newer commit is retried once.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from project_board.client import cli, journal_write as jw, relay_core_view, relay_journal_write as rjw
+from project_board.client.relay_resident import parse_input
+from project_board.contract.errors import DomainError
+
+NOW = datetime(2026, 12, 8, 2, 30, 0, tzinfo=timezone.utc)
+NODE = "knowledge:ontology:product-tree/relay/idle"
+PROJECT = "work:project:alpha-abc"
+ROOT = {"path": "docs/journal/alpha", "layout": "dated", "repository": "apps"}
+
+
+def _new(**kw):
+    values = {"title": "Relay idle cost", "node": NODE, "text": "What we measured.", "summary": "Idle CPU, measured.",
+              "project_ref": PROJECT, "author": "agent-a@host", "now": NOW, **kw}
+    return jw.new_entry(**values)
+
+
+# --- the entry itself --------------------------------------------------------------------------------------------
+
+def test_a_new_entry_has_the_front_matter_the_journal_reader_takes():
+    entry = _new()
+    assert entry.path == "2026/12/idle/relay-idle-cost.md"
+    head, body = entry.data.decode().split("\n---\n\n", 1)
+    front = yaml.safe_load(head.removeprefix("---\n"))
+    assert front["title"] == "Relay idle cost" and front["product_tree"] == [NODE]
+    assert front["recorded_at"] == front["updated_at"] == "2026-12-08T02:30:00Z"
+    assert front["project_ref"] == PROJECT and front["entry_ref"].startswith("work:journal:20261208T023000Z:")
+    assert body == "# Relay idle cost\n\nWhat we measured.\n"
+    assert entry.version == jw.entry_version(entry.data)
+
+
+@pytest.mark.parametrize("kw,code", [({"title": ""}, "journal_write_title_missing"),
+                                     ({"node": "relay"}, "journal_write_node_invalid"),
+                                     ({"text": "  "}, "journal_write_text_missing"),
+                                     ({"text": "x" * (jw.MAX_ENTRY_BYTES + 1)}, "journal_write_too_large")])
+def test_an_incomplete_entry_is_refused(kw, code):
+    with pytest.raises(DomainError) as refused:
+        _new(**kw)
+    assert refused.value.code == code
+
+
+def test_edits_apply_all_or_none_at_the_version_read():
+    current = _new().data
+    version = jw.entry_version(current)
+    later = datetime(2026, 12, 8, 3, 0, 0, tzinfo=timezone.utc)
+    done = jw.apply_edits(current, version=version, now=later,
+                          edits=[{"old": "What we measured.", "new": "What we measured, twice."},
+                                 {"old": "# Relay idle cost", "new": "# Relay idle cost, measured"}])
+    text = done.data.decode()
+    assert "What we measured, twice." in text and "# Relay idle cost, measured" in text
+    assert "updated_at: '2026-12-08T03:00:00Z'" in text and "recorded_at: '2026-12-08T02:30:00Z'" in text
+    with pytest.raises(DomainError) as stale:
+        jw.apply_edits(current, version="0" * 64, now=later, edits=[{"old": "What", "new": "x"}])
+    assert stale.value.code == "journal_write_conflict" and stale.value.details["version"] == version
+    with pytest.raises(DomainError) as twice:   # the second edit fails, so the first is not applied either
+        jw.apply_edits(current, version=version, now=later,
+                       edits=[{"old": "What we measured.", "new": "y"}, {"old": "e", "new": "z"}])
+    assert twice.value.code == "journal_write_edit_unmatched" and twice.value.details["edit"] == 1
+
+
+# --- which journal, and where in it ---------------------------------------------------------------------------------
+
+def test_the_root_is_the_one_holding_an_edit_or_named_or_else_the_first():
+    roots = [ROOT, {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}]
+    assert rjw.pick_root(roots, {"mode": "new"}) == ROOT
+    assert rjw.pick_root(roots, {"mode": "new", "root": "projects/alpha/data/journals/relay"}) == roots[1]
+    assert rjw.pick_root(roots, {"mode": "edit", "path": "projects/alpha/data/journals/relay/a.md"}) == roots[1]
+    for value, code in (({"mode": "edit", "path": "elsewhere/a.md"}, "journal_write_path_unknown"),
+                        ({"mode": "edit", "path": "../a.md"}, "journal_write_path_invalid"),
+                        ({"mode": "new", "root": "nope"}, "journal_write_root_unknown")):
+        with pytest.raises(DomainError) as refused:
+            rjw.pick_root(roots, value)
+        assert refused.value.code == code
+    with pytest.raises(DomainError) as none:
+        rjw.pick_root([], {"mode": "new"})
+    assert none.value.code == "journal_write_no_journal"
+
+
+def test_a_new_entry_goes_into_the_roots_layout_and_never_over_another(tmp_path):
+    value = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "t", "author": "a"}
+    dated = rjw.compose(ROOT, tmp_path, value, project_ref=PROJECT, now=NOW)
+    assert dated.path == "docs/journal/alpha/2026/12/idle/relay-idle-cost.md"
+    (tmp_path / dated.path).parent.mkdir(parents=True)
+    (tmp_path / dated.path).write_bytes(b"x")
+    assert rjw.compose(ROOT, tmp_path, value, project_ref=PROJECT, now=NOW).path.endswith("relay-idle-cost-2.md")
+    node_root = {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}
+    flat = rjw.compose(node_root, tmp_path, value, project_ref=PROJECT, now=NOW)
+    assert flat.path == "projects/alpha/data/journals/relay/2026-12-08-02-30-00-relay-idle-cost.md"
+
+
+# --- in a repository ------------------------------------------------------------------------------------------------
+
+def _git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repository(tmp_path, monkeypatch):
+    """A clone with one commit on main, the fetch and push faked at the network edge."""
+
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    _git(clone, "init", "--quiet", "-b", "main")
+    _git(clone, "config", "user.name", "resident")
+    _git(clone, "config", "user.email", "resident@example.invalid")
+    (clone / "README.md").write_text("x\n")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "--quiet", "-m", "base")
+    _git(clone, "remote", "add", "origin", "https://github.com/acme/apps.git")
+    state = SimpleNamespace(pushes=[], answers=[], heads=[])
+
+    async def fetch_newest(*, clone, core_path, state_root, project_id, token, expected_repository):
+        return _git(clone, "rev-parse", "main"), "main"
+
+    async def push(args, *, cwd, token="", askpass=None):
+        if args[0] != "push":
+            return 0, ""
+        state.pushes.append(args[-1])
+        code, err = state.answers.pop(0) if state.answers else (0, "")
+        if code == 0 and args[-1] == "HEAD:refs/heads/main":
+            _git(clone, "update-ref", "refs/heads/main", _git(cwd, "rev-parse", "HEAD"))
+        return code, err
+
+    monkeypatch.setattr(relay_core_view, "_fetch_newest", fetch_newest)
+    monkeypatch.setattr(rjw, "_git_result", push)
+    state.clone = clone
+    state.state_root = tmp_path / "state"
+    return state
+
+
+def _write(repository, value, **kw):
+    return asyncio.run(rjw.write_in_repository(
+        clone=repository.clone, repository="acme/apps", root=ROOT, value=value, state_root=repository.state_root,
+        project_id="alpha-abc", project_ref=PROJECT, request_id="cv_" + "b2" * 16, token=None,
+        now=lambda: NOW, **kw))
+
+
+NEW = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "What we measured.",
+       "author": "agent-a@host", "author_worker": "claude-code-agent-a"}
+
+
+def test_a_new_entry_is_committed_on_the_default_branch_and_pushed(repository):
+    landed = _write(repository, NEW)
+    assert landed["outcome"] == "pushed" and repository.pushes == ["HEAD:refs/heads/main"]
+    path = "docs/journal/alpha/2026/12/idle/relay-idle-cost.md"
+    assert landed["path"] == path and landed["commit"] == _git(repository.clone, "rev-parse", "main")
+    message = _git(repository.clone, "log", "-1", "--format=%B", "main")
+    assert message.startswith("Journal: Relay idle cost")
+    assert "Co-Authored-By: agent-a@host <claude-code-agent-a>" in message
+    data = _git(repository.clone, "show", f"main:{path}")
+    assert jw.entry_version((data + "\n").encode()) == landed["version"]
+    assert not (repository.state_root / "journal-writes" / ("cv_" + "b2" * 16)).exists()   # worktree removed
+    assert _git(repository.clone, "worktree", "list").count("\n") == 0
+
+
+def test_an_edit_is_applied_on_the_newest_commit_or_refused_with_its_version(repository):
+    first = _write(repository, NEW)
+    edit = {"mode": "edit", "path": first["path"], "version": first["version"],
+            "edits": [{"old": "What we measured.", "new": "What we measured, and why."}], "author": "agent-a@host"}
+    second = _write(repository, edit)
+    assert second["outcome"] == "pushed" and second["version"] != first["version"]
+    assert "and why." in _git(repository.clone, "show", f"main:{first['path']}")
+    with pytest.raises(DomainError) as stale:
+        _write(repository, edit)   # still at the first version: the entry moved on
+    assert stale.value.code == "journal_write_conflict" and stale.value.details["version"] == second["version"]
+
+
+def test_a_push_behind_a_newer_commit_is_retried_once(repository):
+    repository.answers = [(1, " ! [rejected] HEAD -> main (fetch first)"), (0, "")]
+    landed = _write(repository, NEW)
+    assert landed["outcome"] == "pushed" and repository.pushes == ["HEAD:refs/heads/main"] * 2
+
+
+def test_a_refused_push_goes_to_a_branch_with_a_pull_request(repository):
+    repository.answers = [(1, "remote: error: GH006: Protected branch update failed for refs/heads/main.")]
+    opened = []
+
+    def open_pr(repo, key, *, head, base, title, body):
+        opened.append((repo, head, base, title))
+        return "https://github.com/acme/apps/pull/7"
+
+    landed = _write(repository, NEW, open_pull_request=open_pr)
+    assert landed["outcome"] == "pr_opened" and landed["pr_url"] == "https://github.com/acme/apps/pull/7"
+    head = repository.pushes[-1].removeprefix("HEAD:refs/heads/")
+    assert head.startswith("journal/20261208-relay-idle-cost-") and opened == [
+        ("acme/apps", head, "main", "Journal: Relay idle cost")]
+
+
+def test_any_other_push_failure_is_refused_by_code(repository):
+    repository.answers = [(128, "fatal: unable to access")]
+    with pytest.raises(DomainError) as refused:
+        _write(repository, NEW)
+    assert refused.value.code == "journal_write_push_failed"
+
+
+def test_an_entry_in_a_pm_center_project_carries_its_index_in_the_same_commit(repository, tmp_path):
+    project = repository.clone / "projects" / "alpha" / "data"
+    (project / "index").mkdir(parents=True)
+    (project / "project.yaml").write_text("name: alpha\n")
+    (project / "index" / "index.json").write_text("{}\n")
+    _git(repository.clone, "add", ".")
+    _git(repository.clone, "commit", "--quiet", "-m", "project")
+    program = tmp_path / "knowledge"
+    program.write_text("#!/bin/sh\n# index-update --package P --project-root ROOT\n"
+                       "echo '{\"rebuilt\": true}' > \"$5/data/index/index.json\"\n")
+    program.chmod(0o755)
+    root = {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}
+    landed = asyncio.run(rjw.write_in_repository(
+        clone=repository.clone, repository="acme/apps", root=root, value=NEW, state_root=repository.state_root,
+        project_id="alpha-abc", project_ref=PROJECT, request_id="cv_" + "c3" * 16, token=None, now=lambda: NOW,
+        program=str(program), package_root="/pkg"))
+    changed = _git(repository.clone, "show", "--name-only", "--format=", "main").splitlines()
+    assert landed["outcome"] == "pushed" and "projects/alpha/data/index/index.json" in changed
+    assert landed["path"] in changed
+
+
+# --- the version a read gives, and the input the machine takes -------------------------------------------------------
+
+def test_a_journal_read_answer_gets_the_version_of_the_bytes_it_was_read_at(repository):
+    landed = _write(repository, NEW)
+    answer = {"structuredContent": {"repository": "apps", "path": landed["path"], "title": "Relay idle cost"}}
+    version = rjw.entry_version_at({"apps": str(repository.clone)},
+                                   {"core": {"repository": "apps", "commit": landed["commit"]}}, answer)
+    assert version == landed["version"]
+    assert rjw.entry_version_at({}, {}, answer) == ""
+
+
+def test_the_machine_takes_a_journal_write_up_to_its_own_cap_and_reads_at_16_kb():
+    def push(tool, size):
+        return {"data": {"kind": "project.resident.view.input.v1",
+                         "refs": {"request_id": "cv_" + "d4" * 16, "project_ref": PROJECT},
+                         "payload": {"tool": tool, "input": {"text": "x" * size}}}}
+
+    assert parse_input(push("journal_write", 200_000)).tool == "journal_write"
+    with pytest.raises(relay_core_view.CoreViewError):
+        parse_input(push("knowledge_search", 20_000))
+    with pytest.raises(relay_core_view.CoreViewError):
+        parse_input(push("journal_write", rjw.WRITE_INPUT_MAX_BYTES + 1))
+
+
+# --- the command ----------------------------------------------------------------------------------------------------
+
+def test_the_command_builds_a_new_entry_or_an_edit_from_its_files(tmp_path):
+    entry = tmp_path / "entry.md"
+    entry.write_text("What we measured.")
+    args = SimpleNamespace(path="", version="", edits="", title="Relay idle cost", node=NODE, file=str(entry),
+                           summary="Idle CPU.", topic="", root="")
+    assert cli._journal_write_input(args) == {"mode": "new", "node": NODE, "title": "Relay idle cost",
+                                              "text": "What we measured.", "summary": "Idle CPU."}
+    edits = tmp_path / "edits.json"
+    edits.write_text(json.dumps([{"old": "a", "new": "b"}]))
+    args = SimpleNamespace(path="docs/a.md", version="v1", edits=str(edits), title="", node="", file="")
+    assert cli._journal_write_input(args) == {"mode": "edit", "path": "docs/a.md", "version": "v1",
+                                              "edits": [{"old": "a", "new": "b"}]}
+    with pytest.raises(DomainError) as incomplete:
+        cli._journal_write_input(SimpleNamespace(path="docs/a.md", version="", edits="", title="", node="", file=""))
+    assert incomplete.value.code == "work_journal_edit_incomplete"
+    with pytest.raises(DomainError) as missing:
+        cli._journal_write_input(SimpleNamespace(path="", version="", edits="", title="T", node="", file=""))
+    assert missing.value.code == "work_journal_entry_incomplete"

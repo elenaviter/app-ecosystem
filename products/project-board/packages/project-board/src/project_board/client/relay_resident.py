@@ -37,6 +37,7 @@ from ..contract.resident_view import RESIDENT_VIEW_INPUT_EVENT, RESIDENT_VIEW_IN
 from . import machine_folders
 from . import machine_index
 from . import relay_core_view
+from . import relay_journal_write
 from .host_config import is_inside
 from .io import atomic_write_json, exclusive_lock, read_json, utc_now
 
@@ -359,9 +360,13 @@ def parse_input(event: Any) -> ResidentInput | None:
     except Exception:  # noqa: BLE001 - unmeasurable is refused, never logged
         raise relay_core_view.CoreViewError("core_view_input_invalid", "The pushed input cannot be measured.",
                                             step="input") from None
-    if size > RESIDENT_VIEW_INPUT_MAX_BYTES:
-        raise relay_core_view.CoreViewError("core_view_input_too_large", "The pushed input is larger than 16 KB.",
-                                            step="input")
+    # W1218 part 2: an agent's journal write carries its entry, so it may be larger; every read keeps 16 KB.
+    tool = str(payload.get("tool") or "")[:64]
+    limit = relay_journal_write.WRITE_INPUT_MAX_BYTES if tool == relay_journal_write.JOURNAL_WRITE_TOOL \
+        else RESIDENT_VIEW_INPUT_MAX_BYTES
+    if size > limit:
+        raise relay_core_view.CoreViewError("core_view_input_too_large", "The pushed input is larger than this "
+                                            "machine takes.", step="input")
     try:
         revision: int | None = int(refs["card_revision"]) if str(refs.get("card_revision") or "") else None
     except (TypeError, ValueError):
@@ -1185,6 +1190,10 @@ class ResidentServer:
                                    "This machine is answering many console reads; try again in a moment.", "queue",
                                    time.monotonic()))
             return True
+        if parsed.tool == relay_journal_write.JOURNAL_WRITE_TOOL:
+            # W1218 part 2: an agent's journal write (the board admits it only from an agent attending the project).
+            self._spawn(self.journal_write(parsed))
+            return True
         self._spawn(self.serve(parsed))
         return True
 
@@ -1271,6 +1280,12 @@ class ResidentServer:
                     reuse_only=relay_core_view.reuse_only_supported() and not self._warm_failed)
             if relay_core_view.snapshot_not_ready(answer):
                 self.warm_soon()
+            if read.tool == "journal_read" and isinstance(answer, Mapping):
+                # W1218 part 2: the entry's version (sha256 of its bytes at this commit), so the agent can edit it.
+                version = await asyncio.to_thread(relay_journal_write.entry_version_at, source.repositories or {},
+                                                  source.source_pins or {}, answer)
+                if version:
+                    answer = {**answer, "_meta": {**dict(answer.get("_meta") or {}), "pb_entry_version": version}}
             size = relay_core_view.answer_bytes(answer)
             if source.snapshot_root and not relay_core_view.reuse_only_supported():
                 await asyncio.to_thread(prune_pins, Path(source.snapshot_root))
@@ -1302,6 +1317,90 @@ class ResidentServer:
         relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,
                                     request=read.request_id, commit=commit, answer_size=size,
                                     elapsed_ms=int((time.monotonic() - started) * 1000), steps=steps)
+        return True, ""
+
+    async def journal_write(self, read: ResidentInput) -> tuple[bool, str]:
+        """W1218 part 2: apply one agent's journal write to the project's journal and answer with where it landed."""
+
+        started = time.monotonic()
+        step, commit = "lease", ""
+        try:
+            if self.lease is None or (read.card_revision is not None
+                                      and read.card_revision != self.lease.card_revision):
+                await self.register()
+            step = "location"
+            source = self._settled(await self.source())
+            pins = dict(source.source_pins or {})
+            core = pins.get("core") if isinstance(pins.get("core"), Mapping) else None
+            if source.builtin or core is None:
+                raise relay_core_view.CoreViewError("journal_write_not_set_up",
+                                                    "PM Center isn't set up for this project, so it has no journal.",
+                                                    step="location")
+            repositories = dict(source.repositories or {})
+            settings = await self._settings_at(Path(repositories[str(core["repository"])]), str(core["commit"]),
+                                               str(core.get("path") or "."))
+            roots = [row for row in (settings.get("journals") or []) if isinstance(row, Mapping)]
+            step = "write"
+            root = relay_journal_write.pick_root(roots, read.input)
+            if str(root.get("host") or ""):
+                if str(root["host"]) != self.host_id:
+                    raise relay_core_view.CoreViewError("journal_write_root_elsewhere",
+                                                        "This journal is kept on another machine.", step="write")
+                folder = Path(os.path.expanduser("~")) if str(root["path"]).startswith("~") else Path("/")
+                result = await relay_journal_write.write_on_machine(
+                    folder=folder, root={**root, "path": str(root["path"]).lstrip("~/").lstrip("/")},
+                    value=read.input, project_ref=self.project_ref, request_id=read.request_id)
+            else:
+                label = str(root.get("repository") or "")
+                clone = repositories.get(label)
+                repository = self._repository_for(label) or (
+                    relay_core_view._github_repository(str((self.lease.knowledge if self.lease else {}).get(
+                        "repository") or "")) if label == str(core["repository"]) else "")
+                if not clone or not repository:
+                    raise relay_core_view.CoreViewError("journal_write_root_unreadable",
+                                                        "This machine has no copy of the journal's repository.",
+                                                        step="write")
+                program, package_root = "", ""
+                with contextlib.suppress(Exception):
+                    from .push_index_check import knowledge_program
+
+                    program = knowledge_program()
+                    package_root = str(relay_core_view.package_paths().get("package_root") or "")
+                result = await relay_journal_write.write_in_repository(
+                    clone=Path(clone), repository=repository, root=root, value=read.input,
+                    state_root=self.state_root, project_id=self.project_id, project_ref=self.project_ref,
+                    request_id=read.request_id, token=self.token_for(repository), program=program,
+                    package_root=package_root)
+                commit = str(result.get("commit") or "")
+            step = "publish"
+            answer = {"structuredContent": result,
+                      "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
+            await self._governed(relay_core_view.PUBLISH_ACTION,
+                                 {"request_id": read.request_id, "answer": answer, "source_commit": commit},
+                                 "publish")
+        except relay_core_view.CoreViewError as exc:
+            return await self._fail(read, exc.code, exc.reason, exc.step, started, commit)
+        except DomainError as exc:
+            if step == "publish":
+                return False, exc.code
+            code = exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "") else "journal_write_failed"
+            reason = str(exc) or "The entry could not be written."
+            current = str((exc.details or {}).get("version") or "")
+            if current:
+                # The agent re-reads and redoes its edits against this version (W1218 part 2).
+                reason = f"{reason} Current version: {current}"
+            return await self._fail(read, code, reason, step, started, commit)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - every write ends with a code
+            LOGGER.warning("Problem Board resident outcome=failed code=journal_write_failed step=%s project=%s "
+                           "request=%s relay=%s error=%s", step, self.project_ref, read.request_id,
+                           self.relay_label, type(exc).__name__)
+            return await self._fail(read, "journal_write_failed", "The entry could not be written.", step, started,
+                                    commit)
+        relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,
+                                    request=read.request_id, commit=commit,
+                                    elapsed_ms=int((time.monotonic() - started) * 1000))
         return True, ""
 
     async def _counted_folders(self, read: ResidentInput) -> tuple[bool, str]:

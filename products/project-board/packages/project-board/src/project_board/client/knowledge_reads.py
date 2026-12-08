@@ -45,6 +45,7 @@ ACTIONS = {
     "browse": "knowledge_browse",
     "journal": "journal_search",
     "journal-read": "journal_read",
+    "journal-write": "journal_write",
 }
 
 # What an agent reads for each code, in plain words; the code is printed with it.
@@ -261,6 +262,9 @@ def render_brief(action: str, answer: Mapping[str, Any]) -> str:
     content = _content(answer)
     if isinstance(content, str):
         return content
+    if action == "journal-write" and isinstance(content, Mapping):
+        where = content.get("pr_url") or content.get("commit") or content.get("branch") or content.get("host") or ""
+        return f"{content.get('outcome') or 'written'}: {content.get('path') or '-'} {where}".rstrip()
     if isinstance(content, Mapping):
         listed = next((content[key] for key in _LIST_KEYS if isinstance(content.get(key), list)), None)
     else:
