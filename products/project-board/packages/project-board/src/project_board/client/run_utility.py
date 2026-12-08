@@ -241,14 +241,14 @@ def _pump(source: BinaryIO, sink: BinaryIO, masker: Masker) -> None:
 
 
 def run_masked(argv: Sequence[str], *, env: Mapping[str, str], cwd: Path, secrets: Mapping[str, str],
-               stdout: BinaryIO, stderr: BinaryIO) -> int:
+               stdout: BinaryIO, stderr: BinaryIO, label: str = "pb run-utility") -> int:
     forms = secret_forms(secrets.values())
     try:
         child = subprocess.Popen(list(argv), env=dict(env), cwd=str(cwd), stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE)
     except OSError as exc:
         # The message names the program only; it was not given a value.
-        stderr.write(f"pb run-utility: the utility didn't start ({exc.strerror or 'unknown error'}).\n".encode())
+        stderr.write(f"{label}: the utility didn't start ({exc.strerror or 'unknown error'}).\n".encode())
         return 127
     pumps = [threading.Thread(target=_pump, args=(child.stdout, stdout, Masker(forms)), daemon=True),
              threading.Thread(target=_pump, args=(child.stderr, stderr, Masker(forms)), daemon=True)]
@@ -263,13 +263,43 @@ def run_masked(argv: Sequence[str], *, env: Mapping[str, str], cwd: Path, secret
 Call = Callable[[str, Mapping[str, Any]], Mapping[str, Any]]
 
 
+RESULT_MAX_BYTES = 64 * 1024
+
+
+def show_result(path: Path, secrets: Mapping[str, str], stdout: BinaryIO) -> None:
+    """W1250: a command's ``result.json``, shown after its output with the same masking; a missing file shows
+    nothing, and one that is too large or isn't JSON is named, not shown."""
+
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return
+    if len(raw) > RESULT_MAX_BYTES:
+        stdout.write(f"result.json: {len(raw)} bytes, more than {RESULT_MAX_BYTES}; not shown\n".encode())
+        return
+    try:
+        import json
+        json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        stdout.write(b"result.json: not valid JSON; not shown\n")
+        return
+    masker = Masker(secret_forms(secrets.values()))
+    stdout.write(b"result.json:\n" + masker.feed(raw) + masker.flush() + b"\n")
+    stdout.flush()
+
+
 def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: Sequence[str], call: Call,
                 clone: Path, cwd: Path, host_id: str, environ: Mapping[str, str],
-                stdout: BinaryIO, stderr: BinaryIO) -> int:
-    """Pin the code, get the approved values (or ask for the approval), and run the program with them."""
+                stdout: BinaryIO, stderr: BinaryIO, extra_env: Mapping[str, str] | None = None,
+                result_path: Path | None = None, label: str = "pb run-utility") -> int:
+    """Pin the code, get the approved values (or ask for the approval), and run the program with them.
+
+    W1250 (``pb do``): ``extra_env`` adds the command's own variables, never a secret's name; ``result_path`` is the
+    ``result.json`` shown after the run, masked like the output. A command that reads no secret needs no approval:
+    its pinned code runs as the agent could run it, with no value to protect."""
 
     def say(text: str) -> None:
-        stderr.write(f"pb run-utility: {text}\n".encode())
+        stderr.write(f"{label}: {text}\n".encode())
         stderr.flush()
 
     try:
@@ -278,6 +308,13 @@ def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: 
     except DomainError as exc:
         say(f"{exc} ({exc.code})")
         return 2
+    extra = {str(k): str(v) for k, v in (extra_env or {}).items() if k not in set(secrets)}
+    if not secrets:
+        code_ = run_masked(argv, env={**child_environment(environ, {}), **extra}, cwd=cwd, secrets={},
+                           stdout=stdout, stderr=stderr, label=label)
+        if result_path is not None:
+            show_result(result_path, {}, stdout)
+        return code_
     try:
         answer = call(ISSUE, {"utility_id": utility_id, "digest": pinned.digest})
     except DomainError as exc:
@@ -299,11 +336,14 @@ def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: 
         return 1
     values = {str(name): str(value) for name, value in values.items()}
     try:
-        return run_masked(argv, env=child_environment(environ, values), cwd=cwd, secrets=values,
-                          stdout=stdout, stderr=stderr)
+        env = {**child_environment(environ, {}), **extra, **values}
+        code_ = run_masked(argv, env=env, cwd=cwd, secrets=values, stdout=stdout, stderr=stderr, label=label)
+        if result_path is not None:
+            show_result(result_path, values, stdout)
+        return code_
     finally:
         values.clear()
 
 
 __all__ = ["Masker", "PinnedCode", "child_environment", "pin_code", "program_argv", "run_masked", "run_utility",
-           "secret_forms"]
+           "secret_forms", "show_result"]
