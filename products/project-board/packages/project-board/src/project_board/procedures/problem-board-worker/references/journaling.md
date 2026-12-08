@@ -48,14 +48,14 @@ repository with role `journal`, that role may name any repository and path;
 the common procedure never assumes a fixed home. With no journal role, there
 is no journal work: keep decisions and findings in the plan item.
 
-Author an entry in the current work item's worktree at the configured journal
-path. Reuse the item's existing worktree when it already changes the journal
-repository; otherwise make `<workspace>/wt/<item>-<journal-alias>` on a
-feature-bound branch and open a change request for the item. Never carry a
-long-lived per-agent journal worktree or branch across unrelated items. After
-the change request is merged, fast-forward your clean clone and index and
-search the merged entry there, never from a host-wide checkout
-([project-workspace](project-workspace.md), steps 5 and 6).
+Where the journals are in git, write an entry in your own clone of the journal
+repository, at the configured journal path: pull the default branch, edit the
+entry at its node, commit it with the index, and push it to the default branch
+("Write and index an entry" below). No branch or change request is needed for a
+journal entry, and never write it in a host-wide checkout. Once it is on the
+default branch, index and search it there ([project-workspace](project-workspace.md),
+steps 5 and 6). Where the knowledge lives on one machine with no upstream, write
+through the serving machine instead.
 
 ## When to write: at milestones
 
@@ -87,9 +87,9 @@ a later agent:
 A status, a head, a merge, an install or an approval is not a reason for an
 entry: progress and the release ledger live on the work item, in its notes and
 reports. A long item may need several entries or one; a routine item may need
-none. Indexing comes after the journal change is merged and the clean clone is
-fast-forwarded. An unmerged entry is intentionally absent from that clone, so
-`journal_entry_not_found` before merge is not an indexing failure.
+none. Indexing comes after the entry is on the default branch and your clone is
+current. An entry not yet pushed is intentionally absent from the default
+branch, so `journal_entry_not_found` before the push is not an indexing failure.
 
 ## What a record carries
 
