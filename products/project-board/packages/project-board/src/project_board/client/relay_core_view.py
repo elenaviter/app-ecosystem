@@ -1265,6 +1265,7 @@ def builtin_source(package_root: Path, *, snapshot_root: str | Path = "") -> Cor
     the package's console fixture, as before (0.2.2 and later; ``package_paths`` refuses a package without one,
     core_view_package_too_old)."""
 
+    global _NOT_SET_UP_LOGGED
     board = builtins_fallback_folder() if not_set_up_supported() else ""
     if board and snapshot_root:
         # One folder per copy (claude-test's review of #1333): a newer copy never prunes a folder a read still uses.
@@ -1272,12 +1273,12 @@ def builtin_source(package_root: Path, *, snapshot_root: str | Path = "") -> Cor
         try:
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError as exc:
+            _NOT_SET_UP_LOGGED = ""   # the next success is said at INFO, so the log shows the recovery (claude-test)
             LOGGER.warning("Problem Board core view outcome=failed code=core_view_not_set_up_folder step=source error=%s",
                            type(exc).__name__)
         else:
             # Every console read asks for its source: the outcome is logged at INFO once per copy in use, then at DEBUG
             # (it was ~2,800 identical INFO lines a day on dev-main, 8 Dec 2026); a failure above is logged every time.
-            global _NOT_SET_UP_LOGGED
             level = logging.INFO if _NOT_SET_UP_LOGGED != board else logging.DEBUG
             _NOT_SET_UP_LOGGED = board
             LOGGER.log(level, "Problem Board core view outcome=not_set_up code=- step=source builtins=machine_copy "
