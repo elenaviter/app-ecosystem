@@ -1850,7 +1850,7 @@ def build_parser() -> argparse.ArgumentParser:
     command = worker_commands.add_parser(
         "waits",
         help=(
-            "List your own requests that wait on a person in the project (W1254): a utility's secrets approval, "
+            "List your own requests that wait on a person in the project: a utility's secrets approval, "
             "each with its state, reminders and answer. An answer also comes to you as a message; nothing waits here."
         ),
     )
