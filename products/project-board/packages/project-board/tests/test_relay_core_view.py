@@ -1227,3 +1227,19 @@ def test_a_knowledge_read_without_an_index_pin_gets_the_one_the_viewer_serves(tm
     arguments = publish["payload"]["answer"]["structuredContent"]["arguments"]
     assert arguments == {"query": "headers", "limit": 3, "index": {"path": "fake-index.json", "sha256": "0" * 64}}
     assert (package / "booted").exists()
+
+
+@pytest.mark.parametrize("pin,kept", [
+    ({"path": "knowledge-query/abc/manifest.json", "sha256": "a" * 64}, True),
+    ({"path": "/etc/manifest.json", "sha256": "a" * 64}, False),
+    ({"path": "knowledge-query/../../x.json", "sha256": "a" * 64}, False),
+    ({"path": "knowledge-query/abc/manifest.json", "sha256": "short"}, False),
+    ({"path": "", "sha256": "a" * 64}, False),
+    ("not a pin", False),
+])
+def test_only_an_index_pin_of_the_viewers_own_shape_is_passed_on(pin, kept):
+    """A note on #1323: the pin the bootstrap names is checked before an agent's read carries it."""
+    from project_board.client import relay_core_view as rcv
+
+    got = rcv._bootstrap_index({"structuredContent": {"index": pin}})
+    assert (got == {"path": pin["path"], "sha256": pin["sha256"]}) if kept else got is None

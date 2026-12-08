@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -69,8 +70,6 @@ def _native(op: str, **fields: Any) -> dict[str, Any]:
     """A knowledge tool's input as PM Center's reader takes it (knowledge/backend/api.schema.json, ``request``): the
     console's own form. The serving machine adds the index pin it serves (the live check, 8 Dec: the reader refused
     a bare input with "Knowledge operation differs from the selected tool")."""
-
-    import uuid
 
     return {"schema_version": "1.0", "record_type": "knowledge_request", "request_id": f"k{uuid.uuid4().hex[:24]}",
             "op": op, **fields}
