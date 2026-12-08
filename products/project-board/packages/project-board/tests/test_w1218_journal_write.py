@@ -392,3 +392,64 @@ def test_a_new_entry_goes_to_the_journals_node_that_holds_its_node(tmp_path):
     with pytest.raises(DomainError) as other:
         rjw.pick_root([relay, voice], {**value, "root": relay["path"]})
     assert other.value.code == "journal_write_node_outside_home" and other.value.details["covering_root"] == voice["path"]
+
+
+# --- the coordinator's timing ask and the keeper's two notes (8 Dec 2026) --------------------------------------------
+
+def test_a_write_checks_out_only_the_project_and_its_linked_builtins_and_commits_only_the_entry(repository, tmp_path):
+    clone = repository.clone
+    program = tmp_path / "knowledge"     # index-update finds the linked built-ins checked out, else it fails
+    program.write_text("#!/bin/sh\ntest -f \"$5/../../src/pkg/data/skills/x/SKILL.md\" || exit 3\n")
+    program.chmod(0o755)
+    for relative, text in {"projects/alpha/data/project.yaml": "name: alpha\nbuiltins:\n  repository: apps\n"
+                                                                "  path: src/pkg/data\n",
+                           "projects/alpha/data/index/index.json": "{}\n",
+                           "src/pkg/data/skills/x/SKILL.md": "# x\n", "elsewhere/big.txt": "y\n"}.items():
+        (clone / relative).parent.mkdir(parents=True, exist_ok=True)
+        (clone / relative).write_text(text)
+    _git(clone, "add", ".")
+    _git(clone, "commit", "--quiet", "-m", "project")
+    root = {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}
+    commit = _git(clone, "rev-parse", "main")
+    assert asyncio.run(rjw._sparse_paths(clone, commit, root)) == ["/projects/alpha/", "/src/pkg/data/"]
+    assert asyncio.run(rjw._sparse_paths(clone, commit, ROOT)) == ["/docs/journal/alpha/"]   # outside any project
+    landed = asyncio.run(rjw.write_in_repository(
+        clone=clone, repository="acme/apps", root=root, value=NEW, state_root=repository.state_root,
+        project_id="alpha-abc", project_ref=PROJECT, request_id="cv_" + "d4" * 16, token=None, now=lambda: NOW,
+        program=str(program), package_root="/pkg"))
+    assert _git(clone, "show", "--name-only", "--format=", "main").splitlines() == [landed["path"]]
+    assert _git(clone, "show", "main:elsewhere/big.txt") == "y"          # the rest of the tree is untouched
+    # the clone's shared config is left as it was (claude-test's review: no extensions.worktreeConfig)
+    assert "worktreeconfig" not in _git(clone, "config", "--list", "--local").lower()
+    assert "sparsecheckout" not in _git(clone, "config", "--list", "--local").lower()
+
+
+def test_the_write_logs_its_steps(repository, caplog):
+    import logging
+
+    with caplog.at_level(logging.INFO, logger=rjw.LOGGER.name):
+        _write(repository, NEW)
+    line = next(r.getMessage() for r in caplog.records if "outcome=pushed" in r.getMessage())
+    steps = line.split("steps=", 1)[1]
+    assert [part.split(":")[0] for part in steps.split(",")] == [
+        "lock", "token", "fetch", "worktree", "compose", "index", "commit", "push"]
+
+
+def test_an_edit_names_the_entrys_title_and_node_for_the_keeper(repository):
+    first = _write(repository, NEW)
+    edit = {"mode": "edit", "path": first["path"], "version": first["version"],
+            "edits": [{"old": "What we measured.", "new": "What we measured, and why."}], "author": "agent-a@host"}
+    second = _write(repository, edit)
+    assert second["title"] == "Relay idle cost" and second["node"] == NODE and second["mode"] == "edit"
+
+
+def test_the_keeper_gets_no_placement_request_for_its_own_write():
+    from types import SimpleNamespace
+
+    from project_board.client import cli
+
+    field = SimpleNamespace(read_project_roles=lambda project_id: {
+        "knowledge-keeper": {"holder": {"worker_name": "claude-code-keeper"}}})
+    answer = {"structuredContent": {"path": "p.md", "mode": "new"}}
+    assert cli._journal_handoff(SimpleNamespace(), PROJECT, "cv_x", answer, field=field,
+                                identity=SimpleNamespace(worker_name="claude-code-keeper")) == "own_write"
