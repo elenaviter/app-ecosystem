@@ -5,7 +5,8 @@ relay queue, whose answers are files), holds them in memory, never prints, logs 
 the child's output before it reaches the terminal: the value as written, its base64 and its hex, also when it is
 split across two reads. The approval pins the code: for a ``repo:`` reference the git object of its path in a clean
 clone (``git rev-parse HEAD:<path>``), for a ``machine:`` reference the sha256 of the file. pb runs only a program
-inside that path, directly or through a plain interpreter with no option before the file.
+inside that path that the clone tracks at HEAD, directly or through a system interpreter (found in a fixed list of
+system folders, never on the caller's PATH) with no option before the file.
 
 What stays possible, and what the approval sentence says: a program that reads a value can reveal it like any
 program; a call outside the pinned path is not pinned.
@@ -31,6 +32,12 @@ REQUEST = "project.utility.secrets.request"
 WAITING_CODES = frozenset({"work_utility_secrets_not_approved", "work_utility_secrets_code_changed"})
 MASK = b"[secret]"
 INTERPRETERS = frozenset({"sh", "bash", "zsh", "python", "python3", "node"})
+# Where an interpreter is taken from: never the caller's PATH, where a shim earlier on it would run instead and read the
+# values without touching the pinned code.
+SYSTEM_BIN = ("/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin")
+# zsh reads no startup file; Python ignores PYTHON* variables, the user's site folder and bytecode caches (-B also
+# keeps it from writing a __pycache__ into the pinned folder, which would then read as a local change).
+INTERPRETER_FLAGS = {"zsh": ("-f",), "python": ("-E", "-s", "-B"), "python3": ("-E", "-s", "-B")}
 # pb's own credentials and the variables that make an interpreter run other code than the pinned file.
 SCRUBBED = frozenset({
     "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "PB_TOKEN", "PB_BEARER",
@@ -47,6 +54,7 @@ class PinnedCode:
     digest: str
     root: Path        # the file or folder the digest pins
     is_folder: bool
+    top: Path | None = None   # the clone a repo: pin was read from; a program in it must be tracked at HEAD
 
 
 def _refuse(code: str, message: str) -> DomainError:
@@ -75,11 +83,13 @@ def pin_code(code: str, *, clone: Path, host_id: str) -> PinnedCode:
             raise _refuse("run_utility_code_missing", f"{path} isn't in this clone's HEAD.")
         dirty = _git(top, "diff", "--quiet", "HEAD", "--", path).returncode != 0
         untracked = _git(top, "ls-files", "--others", "--exclude-standard", "--", path).stdout.strip()
-        if dirty or untracked:
+        # A file the repository ignores (a *.local.sh, a cache) is code the digest doesn't cover, so it counts too.
+        ignored = _git(top, "ls-files", "--others", "--ignored", "--exclude-standard", "--", path).stdout.strip()
+        if dirty or untracked or ignored:
             raise _refuse("run_utility_code_changed_locally",
-                          f"{path} has local changes; commit or restore them, "
-                          "so the code that runs is the code approved.")
-        return PinnedCode(f"git:{found.stdout.strip()}", (top / path).resolve(), kind == "tree")
+                          f"{path} has local changes or files the repository ignores; commit, restore or remove "
+                          "them, so the code that runs is the code approved.")
+        return PinnedCode(f"git:{found.stdout.strip()}", (top / path).resolve(), kind == "tree", top.resolve())
     machine = _MACHINE.fullmatch(code)
     if machine:
         host, path = machine.groups()
@@ -98,9 +108,32 @@ def _inside(path: Path, pinned: PinnedCode) -> bool:
     return resolved == pinned.root or (pinned.is_folder and pinned.root in resolved.parents)
 
 
+def system_interpreter(name: str) -> str:
+    """The interpreter's absolute path in a system folder; a name is never looked up on the caller's PATH."""
+
+    given = Path(name)
+    if given.name not in INTERPRETERS:
+        raise _refuse("run_utility_program_not_pinned", "Only the utility's own file runs, or a plain interpreter.")
+    folders = [str(given.parent)] if given.is_absolute() else list(SYSTEM_BIN)
+    for folder in folders:
+        candidate = Path(folder) / given.name
+        if folder in SYSTEM_BIN and candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    raise _refuse("run_utility_interpreter_not_found",
+                  f"{given.name} isn't in the system folders ({', '.join(SYSTEM_BIN)}); pb runs only a system "
+                  "interpreter, never one found first on your PATH.")
+
+
+def _tracked(target: Path, pinned: PinnedCode) -> bool:
+    if pinned.top is None:
+        return True   # a machine: pin is one file, whose own sha256 is the digest
+    relative = target.resolve().relative_to(pinned.top).as_posix()
+    return _git(pinned.top, "cat-file", "-e", f"HEAD:{relative}").returncode == 0
+
+
 def program_argv(command: Sequence[str], pinned: PinnedCode, *, cwd: Path) -> list[str]:
-    """The pinned file run directly, or a plain interpreter followed at once by the pinned file. zsh runs with -f, so
-    no startup file runs before the program."""
+    """The pinned file run directly, or a system interpreter followed at once by the pinned file. The file must be
+    tracked at HEAD, so an ignored file beside the pinned code never runs as the utility."""
 
     if not command:
         raise _refuse("run_utility_command_missing", "Give the command after --, starting with the utility's file.")
@@ -110,13 +143,18 @@ def program_argv(command: Sequence[str], pinned: PinnedCode, *, cwd: Path) -> li
         if command[1].startswith("-") or not _inside(target, pinned):
             raise _refuse("run_utility_program_not_pinned",
                           "The interpreter's first argument must be the utility's own file; no option before it.")
-        flags = ["-f"] if first.name == "zsh" else []
-        return [command[0], *flags, str(target.resolve()), *command[2:]]
-    target = first if first.is_absolute() else cwd / first
-    if not _inside(target, pinned):
+        program = [system_interpreter(command[0]), *INTERPRETER_FLAGS.get(first.name, ())]
+        rest = command[2:]
+    else:
+        target = first if first.is_absolute() else cwd / first
+        if not _inside(target, pinned):
+            raise _refuse("run_utility_program_not_pinned",
+                          "Only the utility's own file runs: the approval pins its code, not other programs.")
+        program, rest = [], command[1:]
+    if not _tracked(target, pinned):
         raise _refuse("run_utility_program_not_pinned",
-                      "Only the utility's own file runs: the approval pins its code, not other programs.")
-    return [str(target.resolve()), *command[1:]]
+                      "Only a file this clone tracks at HEAD runs: the approval pins tracked code, not other files.")
+    return [*program, str(target.resolve()), *rest]
 
 
 def child_environment(base: Mapping[str, str], secrets: Mapping[str, str]) -> dict[str, str]:
@@ -127,7 +165,10 @@ def child_environment(base: Mapping[str, str], secrets: Mapping[str, str]) -> di
 
 
 def secret_forms(values: Iterable[str]) -> list[bytes]:
-    """Each value as written, in base64 (standard and URL-safe, with and without padding) and in hex, longest first."""
+    """Each value as written, in base64 (standard and URL-safe, with and without padding) and in hex, longest first.
+
+    Base64 also at the other two byte alignments, for a value inside a larger encoded string (Basic auth's
+    ``user:token``): the characters that depend on the value alone, when there are at least 8 of them."""
 
     forms: set[bytes] = set()
     for value in values:
@@ -137,6 +178,12 @@ def secret_forms(values: Iterable[str]) -> list[bytes]:
         forms.add(raw)
         for encoded in (base64.b64encode(raw), base64.urlsafe_b64encode(raw)):
             forms.update({encoded, encoded.rstrip(b"=")})
+        for shift in (0, 1, 2):
+            for encode in (base64.b64encode, base64.urlsafe_b64encode):
+                encoded = encode(b"\0" * shift + raw)
+                middle = encoded[-(-8 * shift // 6):(8 * (shift + len(raw))) // 6]
+                if len(middle) >= 8:
+                    forms.add(middle)
         hexed = binascii.hexlify(raw)
         forms.update({hexed, hexed.upper()})
     return sorted((form for form in forms if form), key=len, reverse=True)

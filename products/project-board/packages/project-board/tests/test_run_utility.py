@@ -70,16 +70,51 @@ def test_the_child_environment_drops_pb_credentials_and_code_injection_variables
 def test_only_the_pinned_file_runs(tmp_path):
     folder = tmp_path / "tool"
     folder.mkdir()
-    (folder / "run.zsh").write_text("echo hi\n")
+    (folder / "run.sh").write_text("echo hi\n")
     pinned = module.PinnedCode("git:" + "a" * 40, folder.resolve(), True)
-    for command in (["env"], ["zsh", "-c", "echo $API_TOKEN"], ["python3", "-m", "http.server"],
-                    ["zsh", str(tmp_path / "other.zsh")], ["/usr/bin/env"]):
+    for command in (["env"], ["sh", "-c", "echo $API_TOKEN"], ["python3", "-m", "http.server"],
+                    ["sh", str(tmp_path / "other.sh")], ["/usr/bin/env"]):
         with pytest.raises(DomainError) as refused:
             module.program_argv(command, pinned, cwd=tmp_path)
         assert refused.value.code == "run_utility_program_not_pinned"
-    assert module.program_argv(["zsh", "tool/run.zsh", "x"], pinned, cwd=tmp_path) == [
-        "zsh", "-f", str((folder / "run.zsh").resolve()), "x"]
-    assert module.program_argv(["tool/run.zsh"], pinned, cwd=tmp_path) == [str((folder / "run.zsh").resolve())]
+    sh = module.system_interpreter("sh")
+    assert module.program_argv(["sh", "tool/run.sh", "x"], pinned, cwd=tmp_path) == [
+        sh, str((folder / "run.sh").resolve()), "x"]
+    assert module.program_argv(["tool/run.sh"], pinned, cwd=tmp_path) == [str((folder / "run.sh").resolve())]
+
+
+def test_the_interpreter_comes_from_the_system_folders_never_the_callers_path(tmp_path, monkeypatch):
+    """The keeper's review of 8 Dec, point 5: a python3 shim first on PATH is not what runs."""
+
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    shim = shims / "python3"
+    shim.write_text("#!/bin/sh\necho shim\n")
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shims}:/usr/bin:/bin")
+    folder = tmp_path / "tool"
+    folder.mkdir()
+    (folder / "run.py").write_text("print('hi')\n")
+    pinned = module.PinnedCode("git:" + "a" * 40, folder.resolve(), True)
+    if not any((Path(path) / "python3").is_file() for path in module.SYSTEM_BIN):
+        pytest.skip("no system python3 on this machine")
+    argv = module.program_argv(["python3", "tool/run.py"], pinned, cwd=tmp_path)
+    assert str(Path(argv[0]).parent) in module.SYSTEM_BIN and argv[0] != str(shim)
+    assert argv[1:4] == ["-E", "-s", "-B"]
+    with pytest.raises(DomainError) as refused:
+        module.program_argv([str(shim), "tool/run.py"], pinned, cwd=tmp_path)
+    assert refused.value.code == "run_utility_interpreter_not_found"
+
+
+def test_the_masker_hides_a_value_inside_a_larger_encoded_string():
+    """The keeper's review, point 6: Basic auth's user:token encodes the value at another byte alignment."""
+
+    for prefix in (b"user:", b"ab:", b"x:"):
+        encoded = base64.b64encode(prefix + VALUE.encode() + b"@host")
+        masker = module.Masker(module.secret_forms([VALUE]))
+        out = masker.feed(b"Authorization: Basic " + encoded + b"\n") + masker.flush()
+        start = -(-8 * len(prefix) // 6)
+        assert module.MASK in out and encoded[start:start + 12] not in out
 
 
 def _repo(tmp_path: Path) -> Path:
@@ -110,6 +145,26 @@ def test_the_digest_is_the_git_object_of_a_clean_code_path(tmp_path):
     with pytest.raises(DomainError) as refused:
         module.pin_code(f"machine:spark1.{machine_file}", clone=clone, host_id="dev")
     assert refused.value.code == "run_utility_wrong_machine"
+
+
+def test_an_ignored_or_untracked_file_in_the_pinned_folder_never_runs(tmp_path):
+    """The keeper's review of 8 Dec, point 4: a file the repository ignores is not the pinned code."""
+
+    clone = _repo(tmp_path)
+    (clone / ".gitignore").write_text("*.local.sh\n")
+    subprocess.run(["git", "-C", str(clone), "add", ".gitignore"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(clone), "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm",
+                    "ignore"], check=True, capture_output=True)
+    pinned = module.pin_code("repo:example/tools/tools/example", clone=clone, host_id="dev")
+    assert module.program_argv(["sh", "tools/example/run.zsh"], pinned, cwd=clone)[-1].endswith("run.zsh")
+    (clone / "tools" / "example" / "env.local.sh").write_text("echo $API_TOKEN\n")
+    with pytest.raises(DomainError) as refused:
+        module.pin_code("repo:example/tools/tools/example", clone=clone, host_id="dev")
+    assert refused.value.code == "run_utility_code_changed_locally"
+    # Even with a pin taken before the file appeared, the file isn't tracked at HEAD, so it never runs.
+    with pytest.raises(DomainError) as refused:
+        module.program_argv(["sh", "tools/example/env.local.sh"], pinned, cwd=clone)
+    assert refused.value.code == "run_utility_program_not_pinned"
 
 
 def test_a_first_run_asks_for_approval_and_an_approved_run_gets_masked_values(tmp_path):
