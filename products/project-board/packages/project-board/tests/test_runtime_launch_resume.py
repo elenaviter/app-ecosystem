@@ -83,8 +83,9 @@ def test_model_presence_is_bound_to_the_exact_runtime_process(runtime, command, 
 
 
 @pytest.mark.parametrize("runtime,command,env", [
-    ("codex", ["codex", "app-server"], {"CODEX_THREAD_ID": SESSION}),
-    ("codex", ["codex", "resume", "different"], {"CODEX_THREAD_ID": SESSION}),
+    # W1217: a Codex home without thread-writer locks gives no evidence; test_w1217_codex_presence covers the locks
+    ("codex", ["codex", "app-server"], {"CODEX_THREAD_ID": SESSION, "CODEX_HOME": "/nonexistent/codex-home"}),
+    ("codex", ["codex", "resume", "different"], {"CODEX_THREAD_ID": SESSION, "CODEX_HOME": "/nonexistent/codex-home"}),
     ("claude-code", ["claude"], {}),
     ("claude-code", ["claude"], {"CLAUDE_CODE_SESSION_ID": "different"}),
     ("claude-code", ["node", "/tmp/other/cli.js"], {"CLAUDE_CODE_SESSION_ID": SESSION}),

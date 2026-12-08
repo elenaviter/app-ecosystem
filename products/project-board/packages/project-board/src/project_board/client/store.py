@@ -3683,8 +3683,8 @@ class SharedFieldStore:
         with exclusive_lock(self.control / "locks" / f"worker-{clean_name}.lock"):
             row = read_json(path)
             current = row.get("model_session_binding") if isinstance(row.get("model_session_binding"), Mapping) else {}
-            if (current.get("session_id"), current.get("pid"), current.get("start")) == (
-                    binding.get("session_id"), binding.get("pid"), binding.get("start")):
+            keys = ("session_id", "pid", "start", "codex_home")   # W1217: the Codex home locates its thread lock
+            if tuple(current.get(key) for key in keys) == tuple(binding.get(key) for key in keys):
                 return "unchanged"
             row["model_session_binding"] = dict(binding)
             atomic_write_json(path, row)
