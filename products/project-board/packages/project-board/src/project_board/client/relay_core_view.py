@@ -1259,8 +1259,39 @@ def builtin_source(package_root: Path) -> CoreSource:
 VIEWER_PIN_KEYS = ("core", "results")
 
 
+# W1219: where this machine keeps the board's copy of PM Center's built-ins (builtins_cache), set by the relay when it
+# starts; None outside a relay.
+BUILTINS_ROOT: Path | None = None
+
+
+def builtins_fallback_supported() -> bool:
+    """Whether the installed viewer takes ``builtins_fallback`` (W1219): its ``capabilities()`` names it."""
+
+    try:
+        module = importlib.import_module(PACKAGE_MODULE)
+        return "builtins_fallback" in tuple(getattr(module, "capabilities", lambda: ())())
+    except Exception:  # noqa: BLE001 - an older viewer would refuse the key: it is not sent
+        return False
+
+
+def builtins_fallback_folder() -> str:
+    """The data folder of the board's built-ins this machine holds, when the viewer takes it; else ""."""
+
+    if BUILTINS_ROOT is None or not builtins_fallback_supported():
+        return ""
+    from .builtins_cache import current_folder
+
+    folder = current_folder(BUILTINS_ROOT)
+    return str(folder) if folder is not None and (folder / "builtins-index" / "manifest.json").is_file() else ""
+
+
 def viewer_config(source: CoreSource, package_root: Path, *, reuse_only: bool = False) -> dict[str, Any]:
     config = {**dict(source.config_base), "package_root": str(package_root), "project_root": str(source.project_root)}
+    fallback = builtins_fallback_folder()
+    if fallback and not source.builtin:
+        # W1219: the board's built-ins serve the built-in branch when the project's own setting gives none this
+        # machine can read; the project's setting wins whenever it resolves (the viewer decides, and logs which).
+        config["builtins_fallback"] = fallback
     if reuse_only and (source.source_pins or source.snapshot_root):
         # a person's read only reads what the background build prepared; it never copies or derives (W1166)
         config["snapshot_reuse_only"] = True

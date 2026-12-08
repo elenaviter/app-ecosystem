@@ -7364,6 +7364,7 @@ class ProblemBoardRelaySupervisor:
                                                        if self._machine_agents is not None else [])
         # W1219: PM Center's built-ins, as the board hands them out, kept beside the host config for every Card here.
         self._builtins_root = self.config_path.parent / "pm-center-builtins"
+        relay_core_view.BUILTINS_ROOT = self._builtins_root   # W1219 step 2: the viewer's built-in fallback
         self._machine_presence.builtins_digest = lambda: builtins_cache.held_digest(self._builtins_root)
         self._access_updates: dict[str, Any] = {}   # one running access update per machine Card
         self._access_done: dict[str, str] = {}      # request id -> the new Card's profile, once swapped
