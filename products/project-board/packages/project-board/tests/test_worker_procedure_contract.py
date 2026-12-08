@@ -635,7 +635,10 @@ def test_work_report_and_journal_rules() -> None:
     assert "Reuse the item's existing worktree when it already changes the journal repository" in journaling
     assert "<workspace>/wt/<item>-<journal-alias>" in journaling
     assert "Never carry a long-lived per-agent journal worktree or branch across unrelated items" in journaling
-    assert "An entry written as a change request is indexed after it merges: fetch and fast-forward the clean journal clone" in journaling
+    assert "An entry is indexed for the board's journal search once it is on the default branch: fetch and fast-forward the clean journal clone" in journaling
+    assert "write the feature's running entry with git, like code, in your own clone of that repository" in journaling
+    assert "Push straight to the default branch: a journal entry needs no pull request" in journaling
+    assert "Where the project's knowledge lives on one machine with no upstream," in journaling
     assert "an unmerged entry correctly returns `journal_entry_not_found`" in journaling
     # The semantic segment cap that refused a real entry on 2026-09-21 00:26Z.
     assert "semantic name at most 64 characters of `a-z0-9-`, else `journal_entry_ref_invalid`" in journaling

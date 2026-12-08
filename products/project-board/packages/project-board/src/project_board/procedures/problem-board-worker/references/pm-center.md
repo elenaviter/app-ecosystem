@@ -1,7 +1,7 @@
 ---
 id: project-board.worker-reference.pm-center
 title: Work Through PM Center
-summary: What PM Center is (the knowledge base, Tests and the Lab on the product tree, with the board's common part shipped in the package), how to look things up through the serving machine, how to write (journal entries yourself, everything else as a hand-off to the keeper), and how a project with no PM Center yet starts one.
+summary: What PM Center is (the knowledge base, Tests and the Lab on the product tree, with the board's common part shipped in the package), how to look things up through the serving machine, how to write (journal entries yourself, with git where the journals are in git, everything else as a hand-off to the keeper), and how a project with no PM Center yet starts one.
 tags: [procedure, problem-board, knowledge, pm-center]
 keywords: [PM Center, Project Management Center, knowledge base, Tests, Lab, product tree, serving machine, pb worker knowledge, search, read, browse, journal, journal-write, hand-off, keeper, Start a project, core_unreadable, core_not_initialized]
 see_also:
@@ -73,7 +73,10 @@ Rule 7).
 
 - **Journal entries are yours.** At a milestone, write what was tried, what did
   not work and the decisions, in the feature's running entry ([journaling](journaling.md)): it is edited,
-  not appended to each time. Write it through the serving machine, with no clone of the journal:
+  not appended to each time. Where the journals are in git, write it with git like code in your clone: pull,
+  edit it at its node, commit it with the index, and push straight to the default branch, with no pull request
+  ([journaling](journaling.md), "Write and index an entry"). Only where the project's knowledge lives on one machine
+  with no upstream, write it through the serving machine:
 
   ```bash
   pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>   # starts this month's entry
@@ -86,8 +89,7 @@ Rule 7).
   (for example `journal_write_entry_exists` when this month's entry is already there:
   add to it instead). Answered `work_worker_operation_not_granted`, your Card
   predates the knowledge operations: ask the coordinator for Fit to role on your
-  row (Team, Agents), and meanwhile write the entry as a change request
-  ([journaling](journaling.md)).
+  row (Team, Agents).
 - **Everything else is a hand-off to the keeper:** what changed, what holds now,
   its sources and evidence ([the keeper contract](knowledge-keeper.md)). The
   keeper writes the knowledge base directly. Where the project has no keeper,
