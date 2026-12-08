@@ -147,3 +147,20 @@ def test_parts_that_dont_make_the_named_digest_are_refused_whole(tmp_path):
     outcomes = [bc.accept(tmp_path, p) for p in forged]
     assert outcomes[-1] in {"builtins_digest_mismatch", "builtins_push_invalid", "builtins_unpack_failed"}
     assert bc.held_digest(tmp_path) == ""
+
+
+
+def test_an_archive_that_expands_beyond_the_cap_is_refused_without_expanding_it_whole(tmp_path, monkeypatch):
+    monkeypatch.setattr(bc, "MAX_EXTRACTED_BYTES", 1024)
+    bomb = _archive({"wiki/zeros.md": bytes(64 * 1024)})
+    assert bc.accept(tmp_path, _push(bomb)) == "builtins_unpack_failed"
+    assert bc.held_digest(tmp_path) == ""
+
+
+def test_an_unexpected_error_is_a_coded_outcome_never_a_lost_exception(tmp_path, monkeypatch, caplog):
+    def broken(root, event):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(bc, "_accept", broken)
+    assert bc.accept(tmp_path, _push(_archive(FILES))) == "builtins_accept_failed"
+    assert "code=builtins_accept_failed" in caplog.text

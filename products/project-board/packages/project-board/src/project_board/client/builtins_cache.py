@@ -21,7 +21,6 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
-import gzip
 import hashlib
 import io
 import logging
@@ -81,7 +80,9 @@ def _extract(archive: bytes, target: Path) -> int:
     """Regular files and folders of a tar.gz into ``target``, nothing outside it; returns the bytes written."""
 
     written = 0
-    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(archive)), mode="r:") as tar:
+    # Streamed, so the per-member cap bounds memory too (claude-test's review: a whole decompress first could
+    # expand a small archive of zeros far beyond the cap).
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         for member in tar.getmembers():
             name = PurePosixPath(member.name)
             if name.is_absolute() or ".." in name.parts or not name.parts:
@@ -151,7 +152,11 @@ def accept(root: str | Path, event: Mapping[str, Any]) -> str:
     (already held) or the refusal's code."""
 
     with _LOCK:
-        return _accept(Path(root), event)
+        try:
+            return _accept(Path(root), event)
+        except Exception as exc:  # noqa: BLE001 - run on an executor: every outcome is coded and logged, never lost
+            _log("failed", "builtins_accept_failed", error=type(exc).__name__)
+            return "builtins_accept_failed"
 
 
 def _accept(root: Path, event: Mapping[str, Any]) -> str:
