@@ -207,6 +207,12 @@ def _candidate_transcripts(runtime_kind: str, session_id: str, home: Path) -> li
     return found
 
 
+def transcripts_of(runtime_kind: str, session_id: str, home: str | Path | None = None) -> list[Path]:
+    """This session's own transcript files on this machine (W1226: the work measures read the same ones)."""
+
+    return _candidate_transcripts(runtime_kind, session_id, Path(home).expanduser() if home else Path.home())
+
+
 def _tail_records(path: Path, since: str) -> list[dict]:
     """The records at or after ``since``, read backwards from the end in chunks, so a long transcript costs only its
     last day."""
