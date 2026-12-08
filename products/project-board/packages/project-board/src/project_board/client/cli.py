@@ -10766,6 +10766,17 @@ def main(argv: list[str] | None = None) -> int:
         if not ok:
             print(sentence, file=sys.stderr)
         return 0 if ok else 1
+    if args.command == "keyring":
+        # W1236 (review): the person reads one sentence after typing the password, never an envelope; JSON only when
+        # asked for by name. A refusal is its sentence on stderr and a non-zero exit.
+        asked = any(a == "--format" or a.startswith("--format=") for a in raw_argv) or bool(os.environ.get("PB_FORMAT"))
+        try:
+            result = _keyring_command(args)
+        except DomainError as exc:
+            print(json.dumps({"ok": False, "error": exc.to_dict()}, sort_keys=True) if asked else str(exc), file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": True, "result": result}, sort_keys=True) if asked else str(result.get("message") or ""))
+        return 0
     if args.command in ("machines", "machine"):
         # W1174: plain sentences for the person, like connect; the machine's own Card makes the calls.
         from .machine import machines_command

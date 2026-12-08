@@ -105,17 +105,20 @@ def unlock(
                 except ProcessLookupError:
                     pass
         # setsid -f: the daemon runs in its own session, so closing this terminal doesn't end it (the store would lock
-        # again). The password goes on its standard input only.
+        # again). The password goes on its standard input only. Its output goes to /dev/null, as the shell line did:
+        # the forked daemon inherits those descriptors, and pipes would keep this call waiting until its timeout.
+        # setsid -f returns once it has forked, so its code says only that the fork happened; whether the store is
+        # unlocked is decided by pb's own probe below.
         started = run(["setsid", "-f", DAEMON, "--replace", "--unlock", "--components=secrets"],
-                      input=password.encode("utf-8"), capture_output=True, timeout=STEP_TIMEOUT_SECONDS,
-                      check=False, env=env)
+                      input=password.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                      timeout=STEP_TIMEOUT_SECONDS, check=False, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         _log("failed", "keyring_unlock_start_failed", "start", error=type(exc).__name__)
         raise DomainError("keyring_unlock_start_failed",
                           f"The password store didn't start ({type(exc).__name__}); nothing was reset. "
                           "Run pb keyring unlock again.", status=500) from exc
     finally:
-        password = ""   # noqa: F841 - drop the only reference
+        password = ""   # noqa: F841 - this name no longer holds it (other copies are the interpreter's to free)
     if getattr(started, "returncode", 1) != 0:
         _log("failed", "keyring_unlock_start_failed", "start", returncode=getattr(started, "returncode", ""))
         raise DomainError("keyring_unlock_start_failed",

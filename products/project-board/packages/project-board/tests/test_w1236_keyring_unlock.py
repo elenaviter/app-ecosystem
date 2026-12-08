@@ -30,11 +30,12 @@ def _probes(states, *, system="Linux", desktop=False, daemon=True):
 
 class Calls:
     def __init__(self):
-        self.commands, self.inputs, self.killed = [], [], []
+        self.commands, self.inputs, self.killed, self.kwargs = [], [], [], []
 
     def run(self, command, *args, **kwargs):
         self.commands.append(list(command))
         self.inputs.append(kwargs.get("input"))
+        self.kwargs.append(kwargs)
         if command[0] == "pgrep":
             return SimpleNamespace(returncode=0, stdout="4242\n4243\n")
         return SimpleNamespace(returncode=0, stdout="", stderr=b"")
@@ -61,6 +62,8 @@ def test_a_locked_store_is_unlocked_in_its_own_session_with_the_password_only_on
     start = next(c for c in calls.commands if "--unlock" in c)
     assert start[:2] == ["setsid", "-f"] and SECRET not in " ".join(start)          # never on a command line
     assert calls.inputs[calls.commands.index(start)] == SECRET.encode()            # only on its standard input
+    kwargs = calls.kwargs[calls.commands.index(start)]
+    assert kwargs["stdout"] is subprocess.DEVNULL and kwargs["stderr"] is subprocess.DEVNULL   # no pipes to wait on
     assert calls.killed == [4242, 4243]                                            # leftover daemons by exact PID
     assert ["systemctl", "--user", "stop", *keyring_unlock.UNITS] in calls.commands
     assert SECRET not in caplog.text and SECRET not in str(result)                 # never logged or returned
@@ -126,5 +129,25 @@ def test_a_linux_machine_reports_the_one_line_that_unlocks_it_from_another_compu
                                     launcher=Path("/home/elena/.local/bin/pb"))
     assert line == "ssh -t elena@spark1 /home/elena/.local/bin/pb keyring unlock"
     assert pb_report.unlock_command(system="Darwin", user="elena", host="mac") == ""
-    odd = pb_report.unlock_command(system="Linux", user="a b", host="h", launcher=Path("/x y/pb"))
-    assert odd == "ssh -t 'a b@h' '/x y/pb' keyring unlock"   # quoted, so a copy runs as shown
+    # never quoted: a quoted part could carry an ssh option that runs a command on the person's own computer
+    for user, host, launcher in (("a b", "h", "/x/pb"), ("-oProxyCommand=sh", "h", "/x/pb"), ("u", "h;rm", "/x/pb"),
+                                 ("u", "h", "/x y/pb"), ("u", "-oX", "/x/pb"), ("u", "h", "x/pb"), ("u=1", "h", "/x/pb")):
+        assert pb_report.unlock_command(system="Linux", user=user, host=host, launcher=Path(launcher)) == "", user
+
+
+
+def test_the_person_reads_one_sentence_not_an_envelope(monkeypatch, capsys):
+    from project_board.client import cli
+
+    monkeypatch.delenv("PB_FORMAT", raising=False)
+    monkeypatch.setattr(cli, "_keyring_command", lambda args: {"state": "unlocked", "message": "The store is unlocked."})
+    assert cli.main(["keyring", "unlock"]) == 0
+    assert capsys.readouterr().out == "The store is unlocked.\n"
+
+    def refuses(args):
+        raise DomainError("keyring_unlock_still_locked", "The store is still locked; nothing was reset.")
+
+    monkeypatch.setattr(cli, "_keyring_command", refuses)
+    assert cli.main(["keyring", "unlock"]) == 1
+    out = capsys.readouterr()
+    assert out.out == "" and out.err == "The store is still locked; nothing was reset.\n"

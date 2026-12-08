@@ -122,7 +122,6 @@ def unlock_command(*, system: str | None = None, user: str | None = None, host: 
 
     import getpass
     import platform
-    import shlex
     import socket
 
     if (system or platform.system()) != "Linux":
@@ -133,9 +132,27 @@ def unlock_command(*, system: str | None = None, user: str | None = None, host: 
         return ""
     name = (host or socket.gethostname()).split(".")[0]
     pb = launcher or Path.home() / ".local" / "bin" / "pb"
-    if not login or not name:
+    # Only the plain shape, never quoted: the person pastes this line on their own computer, and a quoted part could
+    # carry an ssh option (-oProxyCommand runs a local command). A login, host or path outside these classes: no line.
+    if not (_LOGIN.fullmatch(login or "") and _HOST.fullmatch(name or "") and _PATH.fullmatch(str(pb))):
         return ""
-    return f"ssh -t {shlex.quote(f'{login}@{name}')} {shlex.quote(str(pb))} keyring unlock"
+    return f"ssh -t {login}@{name} {pb} keyring unlock"
+
+
+_LOGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
+_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
+_PATH = re.compile(r"/[A-Za-z0-9._/-]{1,200}")
+
+
+def _reportable_unlock() -> str:
+    """The line, only where it can work: headless (a desktop session refuses the unlock) and the launcher present."""
+
+    from .prerequisites import Probes, graphical_session_active
+
+    launcher = Path.home() / ".local" / "bin" / "pb"
+    if not launcher.exists() or graphical_session_active(Probes()):
+        return ""
+    return unlock_command(launcher=launcher)
 
 
 def report(selection: Mapping[str, Any] | None, *, running_version: str, cache_path: Path,
@@ -160,7 +177,7 @@ def report(selection: Mapping[str, Any] | None, *, running_version: str, cache_p
         out["pb_latest_checked_at"] = str(cached.get("checked_at") or "")[:40]
     if build == "release" and version and latest and latest > version:
         out["update_command"] = f"pb source use-release --expect-version {latest}"
-    unlock = unlock_command()
+    unlock = _reportable_unlock()
     if unlock:
         out["unlock_command"] = unlock   # W1236: sent while unlocked, shown when the machine stops reaching the board
     return out
