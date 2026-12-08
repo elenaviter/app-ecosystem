@@ -33,10 +33,13 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Awaitable, Callable, Mapping
+
+import yaml
 
 from ..contract.errors import DomainError
 from . import journal_write as jw
@@ -273,11 +276,23 @@ def _open_pull_request(repository: str, key: str, *, head: str, base: str, title
     return str(answer.get("html_url") or "") if isinstance(answer, Mapping) else ""
 
 
-def _about(value: Mapping[str, Any]) -> dict[str, str]:
-    """What the keeper's hand-off names besides the place: the write's kind, node, title and author."""
+def _about(value: Mapping[str, Any], written: jw.Written | None = None) -> dict[str, str]:
+    """What the keeper's hand-off names besides the place: the write's kind, node, title and author.
 
-    return {"mode": str(value.get("mode") or "new"), "node": str(value.get("node") or ""),
-            "title": str(value.get("title") or ""), "author": str(value.get("author") or ""),
+    An edit names no title or node of its own, so they come from the entry's front matter (the keeper's note on
+    W1218: an edit's placement request named no title)."""
+
+    front: Mapping[str, Any] = {}
+    if written is not None and not (value.get("title") and value.get("node")):
+        with contextlib.suppress(Exception):
+            text = written.data.decode("utf-8")
+            if text.startswith("---\n"):
+                loaded = yaml.safe_load(text[4:].split("\n---", 1)[0])
+                front = loaded if isinstance(loaded, Mapping) else {}
+    tree = front.get("product_tree")
+    node = str(value.get("node") or (tree[0] if isinstance(tree, list) and tree else "") or "")
+    return {"mode": str(value.get("mode") or "new"), "node": node,
+            "title": str(value.get("title") or front.get("title") or ""), "author": str(value.get("author") or ""),
             "author_worker": str(value.get("author_worker") or "")}
 
 
@@ -295,6 +310,64 @@ def _message(written: jw.Written, value: Mapping[str, Any], request_id: str = ""
     return "\n".join(lines) + "\n"
 
 
+async def _sparse_paths(clone: Path, commit: str, root: Mapping[str, Any]) -> list[str]:
+    """The folders a write needs checked out (the coordinator's timing ask, 8 Dec 2026: a full worktree of the
+    applications repository is 12,613 files, 2.9 s; these are about 580, 0.5 s): the PM Center project holding the
+    journal root, and the built-ins folder its settings link in the same repository (index-update reads it; without it
+    the index is refused, builtins_origin_unavailable). A root outside any project is checked out by itself."""
+
+    root_path = PurePosixPath(str(root.get("path") or ""))
+    candidates = [root_path, *root_path.parents]
+    for folder in candidates:
+        if str(folder) in ("", "."):
+            continue
+        settings = f"{folder}/data/project.yaml"
+        try:
+            raw = await relay_core_view._git(["show", f"{commit}:{settings}"], cwd=clone)
+        except Exception:  # noqa: BLE001 - not this folder
+            continue
+        paths = [f"/{folder}/"]
+        with contextlib.suppress(Exception):
+            loaded = yaml.safe_load(raw.decode("utf-8")) or {}
+            builtins = loaded.get("builtins") if isinstance(loaded, Mapping) else None
+            label = str((builtins or {}).get("repository") or "") if isinstance(builtins, Mapping) else ""
+            place = str((builtins or {}).get("path") or "").strip("/") if isinstance(builtins, Mapping) else ""
+            if place and ".." not in PurePosixPath(place).parts and label in ("", str(root.get("repository") or "")):
+                paths.append(f"/{place}/")
+        return paths
+    return [f"/{root_path}/"] if str(root_path) not in ("", ".") else []
+
+
+async def _checkout(clone: Path, work: Path, commit: str, root: Mapping[str, Any]) -> None:
+    """A worktree of ``commit`` with only the folders the write needs (:func:`_sparse_paths`); all of it when they
+    can't be named."""
+
+    paths = await _sparse_paths(clone, commit, root)
+    if not paths:
+        await relay_core_view._git(["worktree", "add", "--detach", "--quiet", str(work), commit], cwd=clone,
+                                   output=False)
+        return
+    await relay_core_view._git(["worktree", "add", "--detach", "--quiet", "--no-checkout", str(work), commit],
+                               cwd=clone, output=False)
+    await relay_core_view._git(["sparse-checkout", "set", "--no-cone", *paths], cwd=work, output=False)
+    await relay_core_view._git(["checkout", "--quiet", "--detach", commit], cwd=work, output=False)
+
+
+class _Steps:
+    """Milliseconds per step of one write, for its log line (reads log theirs; writes logged steps=-)."""
+
+    def __init__(self) -> None:
+        self._at, self.parts = time.monotonic(), []
+
+    def mark(self, name: str) -> None:
+        now = time.monotonic()
+        self.parts.append(f"{name}:{int((now - self._at) * 1000)}")
+        self._at = now
+
+    def __str__(self) -> str:
+        return ",".join(self.parts) or "-"
+
+
 async def write_in_repository(*, clone: Path, repository: str, root: Mapping[str, Any], value: Mapping[str, Any],
                               state_root: Path, project_id: str, project_ref: str, request_id: str,
                               token: Callable[[], Awaitable[str]] | None, program: str = "", package_root: str = "",
@@ -302,37 +375,45 @@ async def write_in_repository(*, clone: Path, repository: str, root: Mapping[str
                               open_pull_request: Callable[..., str] = _open_pull_request) -> dict[str, Any]:
     """Apply the write to the newest default branch, commit with its index, and push (or open a pull request)."""
 
+    steps = _Steps()
     async with _lock(str(clone.resolve())):
+        steps.mark("lock")
         secret = await token() if token is not None else ""
         askpass = relay_core_view._askpass(state_root) if secret else None
+        steps.mark("token")
         work = state_root / "journal-writes" / request_id
         for attempt in range(1, PUSH_ATTEMPTS + 1):
             commit, branch = await relay_core_view._fetch_newest(
                 clone=clone, core_path="", state_root=state_root, project_id=project_id, token=token,
                 expected_repository=repository)
             effective = (await relay_core_view._git(["remote", "get-url", "origin"], cwd=clone)).decode().strip()
+            steps.mark("fetch")
             shutil.rmtree(work, ignore_errors=True)
             work.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            await relay_core_view._git(["worktree", "add", "--detach", "--quiet", str(work), commit], cwd=clone,
-                                       output=False)
+            await _checkout(clone, work, commit, root)
+            steps.mark("worktree")
             try:
                 written = await asyncio.to_thread(compose, root, work, value, project_ref=project_ref, now=now())
                 target = _inside(work, written.path)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(written.data)
+                steps.mark("compose")
                 index = await _index(work, written.path, program=program, package_root=package_root)
+                steps.mark("index")
                 await relay_core_view._git(["add", "--", written.path, *([index] if index else [])], cwd=work,
                                            output=False)
                 await _commit(work, _message(written, value, request_id))
+                steps.mark("commit")
                 code, err = await _git_result(["push", "--quiet", effective, f"HEAD:refs/heads/{branch}"],
                                               cwd=work, token=secret, askpass=askpass)
+                steps.mark("push")
                 if code == 0:
                     pushed = (await relay_core_view._git(["rev-parse", "HEAD"], cwd=work)).decode().strip()
-                    LOGGER.info("Problem Board journal write outcome=pushed code=- project=%s request=%s commit=%s",
-                                project_ref, request_id, pushed[:12])
+                    LOGGER.info("Problem Board journal write outcome=pushed code=- project=%s request=%s commit=%s "
+                                "steps=%s", project_ref, request_id, pushed[:12], steps)
                     return {"outcome": "pushed", "path": written.path, "repository": str(root.get("repository")),
                             "version": written.version, "commit": pushed, "branch": branch,
-                            "entry_ref": written.entry_ref, **_about(value)}
+                            "entry_ref": written.entry_ref, **_about(value, written)}
                 if _PROTECTED.search(err):
                     return await _pull_request(work, effective, written, value, repository=repository,
                                                base=branch, secret=secret, askpass=askpass, project_ref=project_ref,
@@ -343,7 +424,7 @@ async def write_in_repository(*, clone: Path, repository: str, root: Mapping[str
                                 "request=%s", project_ref, request_id)
                     continue
                 LOGGER.warning("Problem Board journal write outcome=failed code=journal_write_push_failed project=%s "
-                               "request=%s", project_ref, request_id)
+                               "request=%s steps=%s", project_ref, request_id, steps)
                 raise _refuse("journal_write_push_failed", "The journal's repository did not take the entry; try again.")
             finally:
                 with contextlib.suppress(Exception):
@@ -386,7 +467,7 @@ async def _pull_request(work: Path, effective: str, written: jw.Written, value: 
                    "request=%s branch=%s", project_ref, request_id, head)
     return {"outcome": "pr_opened", "path": written.path, "repository": str(root.get("repository")),
             "version": written.version, "branch": head, "pr_url": url, "entry_ref": written.entry_ref,
-            **_about(value)}
+            **_about(value, written)}
 
 
 async def write_on_machine(*, folder: Path, root: Mapping[str, Any], value: Mapping[str, Any], project_ref: str,
@@ -404,7 +485,7 @@ async def write_on_machine(*, folder: Path, root: Mapping[str, Any], value: Mapp
         os.replace(partial, target)
     LOGGER.info("Problem Board journal write outcome=written code=- project=%s request=%s", project_ref, request_id)
     return {"outcome": "written", "path": written.path, "host": str(root.get("host") or ""),
-            "version": written.version, "entry_ref": written.entry_ref, **_about(value)}
+            "version": written.version, "entry_ref": written.entry_ref, **_about(value, written)}
 
 
 def entry_version_at(repositories: Mapping[str, str], pins: Mapping[str, Any], answer: Mapping[str, Any]) -> str:

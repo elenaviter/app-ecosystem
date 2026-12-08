@@ -3476,7 +3476,7 @@ def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_r
     version = str(meta.get("pb_entry_version") or (content.get("version") if tool == "journal_write" else "") or "")
     handoff = ""
     if tool == "journal_write":
-        handoff = _journal_handoff(args, project_ref, request_id, mcp)
+        handoff = _journal_handoff(args, project_ref, request_id, mcp, field=field, identity=identity)
     return {
         "schema": "problem-board.knowledge-read.v1",
         "version": version,
@@ -3548,12 +3548,23 @@ def _journal_write_sized(value: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
-def _journal_handoff(args: Any, project_ref: str, request_id: str, answer: Mapping[str, Any]) -> str:
+def _journal_handoff(args: Any, project_ref: str, request_id: str, answer: Mapping[str, Any], *,
+                     field: Any = None, identity: Any = None) -> str:
     """After a journal write, the keeper's hand-off (the coordinator's design, 8 Dec 2026: "the keeper's hand-off
-    after each write is the review"): one request mail naming the entry. Returns "sent", or the code it failed with;
-    the write itself stands either way."""
+    after each write is the review"): one request mail naming the entry. Returns "sent", "own_write" when the writer
+    is the knowledge keeper itself (the keeper's note on W1218: it got placement requests for its own writes), or the
+    code it failed with; the write itself stands either way."""
 
     import tempfile
+
+    if field is not None and identity is not None:
+        try:
+            holder = dict(field.read_project_roles(parse_ref(project_ref).object_id).get("knowledge-keeper") or {})
+            holder = holder.get("holder") if isinstance(holder.get("holder"), Mapping) else {}
+        except (DomainError, OSError, ValueError):
+            holder = {}
+        if holder and str(holder.get("worker_name") or "") == str(getattr(identity, "worker_name", "") or ""):
+            return "own_write"
 
     landed = answer.get("structuredContent") if isinstance(answer.get("structuredContent"), Mapping) else {}
     where = str(landed.get("pr_url") or landed.get("commit") or landed.get("branch") or "")
