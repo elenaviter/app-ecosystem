@@ -1,7 +1,7 @@
 ---
 id: project-board.worker-reference.pm-center
 title: Work Through PM Center
-summary: What PM Center is (the knowledge base, Tests and the Lab on the product tree, with the board's common part shipped in the package), how to look things up through the serving machine, how to write (journal entries yourself, everything else as a hand-off to the keeper), and how a project with no PM Center yet starts one.
+summary: What PM Center is (the knowledge base, Tests and the Lab on the product tree, with the board's common part shipped in the package), how to look things up through the serving machine, how to write (journal entries yourself, with git where the journals are in git, everything else as a hand-off to the keeper), and how a project with no PM Center yet starts one.
 tags: [procedure, problem-board, knowledge, pm-center]
 keywords: [PM Center, Project Management Center, knowledge base, Tests, Lab, product tree, serving machine, pb worker knowledge, search, read, browse, journal, journal-write, hand-off, keeper, Start a project, core_unreadable, core_not_initialized]
 see_also:
@@ -30,15 +30,16 @@ it under its built-in branch beside its own nodes.
 
 ## Look things up
 
-Every read goes through the project's **serving machine**, which keeps the
-project's one copy current and its index built. You need no clone of the
-knowledge for reading. The *lasting practice*: each machine that works on the
-project holds one read-only copy of its knowledge, kept at the serving
-machine's version, and you search that folder like code with your own tools
-(`grep`, file search, reading a file). The *current practice*, until that copy
-is on your machine: where the knowledge is in a repository you have, pull your
-clone and search its data folder the same way; otherwise use the commands below.
-The operator, 8 Dec 2026: "al what is more natural is more sustainable".
+Where the project's knowledge is in a git repository (most projects), your own
+clone of it is your copy: pull it, then search its data folder like code with
+your own tools (`grep`, file search, reading a file), the area's catalog first
+(in `index/catalog/`, one line per entry). You also edit and write there, and
+send the change with git. The index is committed with the data, so a pull
+brings it current; you never rebuild it to read. The operator, 8 Dec 2026, to
+one copy per agent, its own clone: "wyes. agents have one copy each". The
+console reads the serving machine's clone. Only where the knowledge lives on
+one machine with no upstream do you read through the serving machine, with the
+commands below.
 
 ```bash
 pb worker knowledge search <words>        # summaries of what matches; --node <node id> narrows it, --limit N (at most 20)
@@ -73,7 +74,10 @@ Rule 7).
 
 - **Journal entries are yours.** At a milestone, write what was tried, what did
   not work and the decisions, in the feature's running entry ([journaling](journaling.md)): it is edited,
-  not appended to each time. Write it through the serving machine, with no clone of the journal:
+  not appended to each time. Where the journals are in git, write it with git like code in your clone: pull,
+  edit it at its node, commit it with the index, and push straight to the default branch, with no pull request
+  ([journaling](journaling.md), "Write and index an entry"). Only where the project's knowledge lives on one machine
+  with no upstream, write it through the serving machine:
 
   ```bash
   pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>   # starts this month's entry
@@ -86,8 +90,7 @@ Rule 7).
   (for example `journal_write_entry_exists` when this month's entry is already there:
   add to it instead). Answered `work_worker_operation_not_granted`, your Card
   predates the knowledge operations: ask the coordinator for Fit to role on your
-  row (Team, Agents), and meanwhile write the entry as a change request
-  ([journaling](journaling.md)).
+  row (Team, Agents).
 - **Everything else is a hand-off to the keeper:** what changed, what holds now,
   its sources and evidence ([the keeper contract](knowledge-keeper.md)). The
   keeper writes the knowledge base directly. Where the project has no keeper,
