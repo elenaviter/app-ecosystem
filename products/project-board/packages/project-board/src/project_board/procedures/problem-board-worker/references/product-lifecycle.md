@@ -22,7 +22,9 @@ A change moves through the same steps every time, each one starting from what th
 2. **Build** it on a branch, with its tests and its documentation.
 3. **Review**: someone else reads that exact version. A change to a screen also has its builder walk it on real data
    before it merges, with screenshots on the item at desktop and phone sizes; the review reads them. Once walked and
-   reviewed, it ships without waiting for a person's yes, and the person questions what they don't like. *Lasting
+   reviewed, it ships without waiting for a person's yes, and the person questions what they don't like. A change of
+   behaviour, wording or product shape stays the person's decision
+   ([Keep the work moving](coordinator/keep-the-work-moving.md), part 5); walking the screen doesn't replace it. *Lasting
    practice, promoted 8 Dec 2026.*
 4. **Merge** it.
 5. **Put it where it runs.** The coordinator brings every machine the change runs on to a version that has it: the
@@ -74,7 +76,7 @@ each, how it deploys and releases, its test routines. Those grow from the team's
    project gets it, PM Center's built-ins under Project Board or this skill, marked lasting (it holds until someone
    changes it on purpose) or current (dated, naming what replaces it). A new project starts with what earlier
    projects proved. The steps, from experimenting to promoting, are PM Center's built-in skill **Learning what works
-   for your project** (`knowledge:skill:project-board/projects/learn-what-works`). The operator, 8 Dec 2026: "i want
+   for your project** (`knowledge:skill:project-board/projects/learn-what-works`). The operator, 8 Dec 2026: "yes but i want
    to make sure that teams are encoraged by board in overal to experiment with and identify practices—specifically those
    that are effective, successful, and appropriate—and then adopt them for your own use, drawing upon the project’s body
    of knowledge".
