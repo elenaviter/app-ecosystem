@@ -29,7 +29,8 @@ class Calls:
         return subprocess.CompletedProcess(list(argv), code, stdout=out, stderr=err)
 
 
-def _tmux(calls, *, cgroup=SERVICE, systemd_run="/usr/bin/systemd-run"):
+def _tmux(calls, *, cgroup=SERVICE, systemd_run="/usr/bin/systemd-run", probe=True):
+    ma._scope_probe = probe
     tmux = ma.Tmux(run=calls)
     tmux._cgroup = lambda: cgroup
     tmux._which = lambda name: systemd_run if name == "systemd-run" else None
@@ -64,14 +65,29 @@ def test_outside_systemd_or_without_systemd_run_nothing_changes():
         assert tmux._run.argv[0][:2] == ["tmux", "new-session"]
 
 
-def test_when_systemd_run_refuses_the_start_runs_as_before_and_says_so_once(caplog):
-    ma._scope_fallback_logged = False
-    calls = Calls([(1, "", "Failed to connect to bus: No medium found (systemd-run)"), (0, "$4\n", "")])
+def test_when_no_scope_can_be_made_tmux_runs_as_before_and_it_is_said_once(caplog):
+    """claude-e-main's review of #1314: systemd-run's own errors never name it, so a probe decides, once."""
+
+    ma._scope_probe = None
+    calls = Calls([(1, "", "Failed to connect to user scope bus via local transport: No such file or directory"),
+                   (0, "$4\n", ""), (0, "$5\n", "")])
     caplog.set_level("WARNING", logger=ma.logger.name)
-    assert _tmux(calls).start("claude-one", "/w", ["claude"]) == "$4"
-    assert calls.argv[0][0] == "systemd-run" and calls.argv[1][:2] == ["tmux", "new-session"]
+    tmux = _tmux(calls, probe=None)
+    assert tmux.start("claude-one", "/w", ["claude"]) == "$4"
+    assert tmux.start("claude-two", "/w", ["claude"]) == "$5"
+    assert calls.argv[0] == ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", "true"]   # the probe, once
+    assert calls.argv[1][:2] == ["tmux", "new-session"] and calls.argv[2][:2] == ["tmux", "new-session"]
     assert [r.getMessage() for r in caplog.records if "scope_unavailable" in r.getMessage()] == [
-        "Problem Board machine agent outcome=scope_unavailable code=work_agent_tmux_scope_failed step=session"]
+        "Problem Board machine agent outcome=scope_unavailable code=work_agent_tmux_scope_failed step=probe"]
+
+
+def test_a_working_probe_is_made_once_and_every_start_is_scoped():
+    calls = Calls([(0, "", ""), (0, "$4\n", ""), (0, "$5\n", "")])
+    tmux = _tmux(calls, probe=None)
+    tmux.start("claude-one", "/w", ["claude"])
+    tmux.start("claude-two", "/w", ["claude"])
+    assert calls.argv[0][-1] == "true" and calls.argv[1][0] == "systemd-run" and calls.argv[2][0] == "systemd-run"
+    assert len(calls.argv) == 3
 
 
 def test_a_tmux_failure_inside_the_scope_is_not_retried_outside_it():

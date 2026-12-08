@@ -259,7 +259,7 @@ def is_program(args: str, program: str) -> bool:
 # each relay stop or restart (a pb update included). A tmux call that may start the server therefore runs in a
 # transient scope of its own, so the server outlives the relay; macOS (launchd) is unaffected.
 _SERVICE_CGROUP = re.compile(r"^0::(/.*\.service)$", re.M)
-_scope_fallback_logged = False
+_scope_probe: bool | None = None   # whether "systemd-run --user --scope" works here; probed once per process
 
 
 def _own_service_cgroup(read: Callable[[str], str] | None = None) -> str:
@@ -288,29 +288,35 @@ class Tmux:
         self._cgroup = _own_service_cgroup
         self._which = shutil.which
 
-    def _scoped(self, argv: Sequence[str], kind: str) -> list[str]:
-        """W1217: ``argv`` run in a transient systemd scope when this relay is a systemd service, so a tmux server it
-        starts lives outside the relay's control group; unchanged elsewhere."""
+    def _scope_works(self) -> bool:
+        """Whether a transient user scope can be made here, probed once per process (claude-e-main's review of
+        #1314: systemd-run's own errors never name it, so its output can't tell a scope failure from tmux's)."""
 
-        if not self._cgroup() or not self._which("systemd-run"):
+        global _scope_probe
+        if _scope_probe is None:
+            try:
+                probe = self._run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", "true"])
+                _scope_probe = probe.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                _scope_probe = False
+            if not _scope_probe:
+                logger.warning("Problem Board machine agent outcome=scope_unavailable code=work_agent_tmux_scope_failed "
+                               "step=probe")
+        return _scope_probe
+
+    def _scoped(self, argv: Sequence[str], kind: str) -> list[str]:
+        """W1217: ``argv`` run in a transient systemd scope when this relay is a systemd service and a scope can be
+        made, so a tmux server it starts lives outside the relay's control group; unchanged otherwise."""
+
+        if not self._cgroup() or not self._which("systemd-run") or not self._scope_works():
             return list(argv)
         return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={_scope_unit(kind)}", "--",
                 *argv]
 
     def _run_scoped(self, argv: Sequence[str], kind: str) -> "subprocess.CompletedProcess[str]":
-        """Run ``argv`` in its own scope; if systemd-run itself refuses (no user bus, say), run it as before, once
-        logged with a code, so a Run never fails for this."""
+        """Run ``argv`` in its own scope when one can be made (``_scope_works``), else as before."""
 
-        global _scope_fallback_logged
-        scoped = self._scoped(argv, kind)
-        result = self._run(scoped)
-        if scoped[:1] == ["systemd-run"] and result.returncode != 0 and "systemd-run" in (result.stderr or "")[:200]:
-            if not _scope_fallback_logged:
-                _scope_fallback_logged = True
-                logger.warning("Problem Board machine agent outcome=scope_unavailable code=work_agent_tmux_scope_failed "
-                               "step=%s", kind)
-            result = self._run(list(argv))
-        return result
+        return self._run(self._scoped(argv, kind))
 
     def rescue_server(self, busctl: Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"] | None = None,
                       read: Callable[[str], str] | None = None) -> str:
