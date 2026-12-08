@@ -175,6 +175,39 @@ def test_an_open_asking_for_the_stream_sends_through_the_stream_route(tmp_path):
     assert not world.frames()        # no screen copies for a streamed terminal
 
 
+def test_every_stream_message_carries_its_opening_id_and_a_restarted_relay_sends_a_new_one(tmp_path):
+    """W1258, the keeper's review of #2098: delivery is at least once, so the page can't tell a restarted stream from a
+    late copy of the old first screen by its number. Each opening of the terminal has its own stream id, sent with
+    every stream message; a restarted relay (a new TerminalHost) opening it again uses a new one."""
+
+    from test_w1183_machine_terminal import push, run, settle
+
+    def opening():
+        world = _world(tmp_path / f"w{len(ids)}")
+        streamed = []
+
+        async def route(project_ref, action, payload):
+            streamed.append(dict(payload))
+
+        world.host.stream_for = lambda name: route if name == "claude-w1183" else None
+
+        async def go():
+            world.send(push("open", 1 if not ids else 7, worker_name="claude-w1183", mode="stream"))
+            await settle(0.2)
+            await world.host.aclose()
+
+        run(go())
+        assert streamed and streamed[0]["state"] == "screen"
+        assert len({m["stream"] for m in streamed}) == 1, streamed     # one id for every message of the opening
+        assert all(len(m["stream"]) <= 64 and m["stream"].replace("-", "").replace("_", "").isalnum() for m in streamed)
+        ids.append(streamed[0]["stream"])
+
+    ids: list[str] = []
+    opening()
+    opening()                        # the relay restarted: the board's renewal opens the terminal again
+    assert ids[0] != ids[1]
+
+
 class _PipeTmux:
     def __init__(self, has_pipe):
         self.has_pipe, self.piped = has_pipe, []

@@ -940,3 +940,76 @@ def test_no_history_while_paused(tmp_path):
         await world.host.aclose()
 
     run(go())
+
+
+# --- W1258: an open terminal survives a relay restart -------------------------------------------------------------
+
+def test_after_a_restart_the_boards_renewed_open_reattaches_and_keys_go_on_from_its_seq(tmp_path, monkeypatch):
+    """The board pushes the open again with every renewal, numbered with the last seq it used. A relay that restarted
+    (a new TerminalHost, nothing of the terminal kept) opens it afresh on the same tmux session and sends a screen;
+    the next keys go at once, never waiting out a gap."""
+
+    monkeypatch.setattr(mt, "GAP_SECONDS", 5.0)   # a gap wait would show as keys not sent within the test
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("keys", 2, text="before"))
+        await settle()
+        assert world.tmux.sent == [("text", "before")]
+        await world.host.aclose()                  # the relay stops; the tmux session goes on
+        published = len(world.published)
+        restarted = World.__new__(World)
+        restarted.__dict__.update(world.__dict__)
+        runner = world.host.runner
+
+        async def publish(project_ref, action, payload):
+            world.published.append(dict(payload))
+
+        restarted.host = mt.TerminalHost(SimpleNamespace(), lambda name: publish if name == "claude-w1183" else None,
+                                         tmux=world.tmux, runner=lambda host: runner, capture_seconds=0.01)
+        restarted.send(push("open", 7, worker_name="claude-w1183"))   # the renewal's open, seq 7 last used
+        restarted.send(push("open", 7, worker_name="claude-w1183"))   # the next renewal: a repeat, nothing new
+        await settle(0.03)
+        restarted.send(push("keys", 8, text="after"))
+        await settle()
+        assert world.tmux.sent == [("text", "before"), ("text", "after")]
+        assert any(p["state"] == "frame" for p in world.published[published:])
+        assert list(restarted.host.terminals) == [TID]
+        await restarted.host.aclose()
+
+    run(go())
+
+
+def test_a_stopping_relay_tells_each_open_terminal_its_machine_is_reconnecting_within_a_bound(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        assert await world.host.farewell() == 1
+        notice = world.published[-1]
+        assert notice == {"terminal_id": TID, "state": "unavailable", "code": "work_agent_terminal_machine_reconnecting"}
+        await world.host.aclose()
+        assert await world.host.farewell() == 0    # nothing open: nothing said
+
+    run(go())
+
+
+def test_a_farewell_that_cannot_reach_the_board_never_holds_the_stop(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+
+        async def hangs(project_ref, action, payload):
+            await asyncio.sleep(30)
+
+        world.host.publish_for = lambda name: hangs
+        started = asyncio.get_running_loop().time()
+        assert await world.host.farewell(timeout=0.1) == 0
+        assert asyncio.get_running_loop().time() - started < 1.0
+        await world.host.aclose()
+
+    run(go())
