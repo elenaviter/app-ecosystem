@@ -1532,6 +1532,26 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("gh_args", nargs=argparse.REMAINDER, help="gh's own arguments, after --.")
 
     command = worker_commands.add_parser(
+        "run-utility",
+        help=(
+            "Run a project utility with the project secrets an admin approved for it. The values reach only "
+            "the utility's environment and are masked in its output; pb never prints or stores them. The first "
+            "run asks for the approval and stops; run it again once a project admin approved it. Example: "
+            "`pb worker run-utility knowledge:record-utility:<path> --code repo:<owner>/<repo>/<path> "
+            "--secrets API_TOKEN -- zsh tool.zsh <args>`."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("utility_id", help="The utility record's id, knowledge:record-utility:<path>.")
+    command.add_argument("--code", required=True, help="The record's code reference, as written on it.")
+    command.add_argument("--secrets", required=True, help="The secret names the record declares, comma-separated.")
+    command.add_argument("--clone", default="", help="The clone of the code's repository; default this folder.")
+    command.add_argument("--project-ref", default="", help="The project, when this agent attends several.")
+    command.add_argument("command_args", nargs=argparse.REMAINDER,
+                         help="After --: the utility's own file (or an interpreter and that file) and its arguments.")
+
+    command = worker_commands.add_parser(
         "push",
         help=(
             "git push with your owner's GitHub key or not at all: when the key is unavailable or "
@@ -3679,6 +3699,12 @@ def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dic
 def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict[str, Any]) -> dict[str, Any]:
     """The relay call behind ``pb coordinate``, for commands that build their own payload (W1048)."""
 
+    from ..contract.worker_operation_contract import RUN_UTILITY_ONLY_OPERATIONS, run_utility_only_error
+
+    if action in RUN_UTILITY_ONLY_OPERATIONS:
+        # The relay route keeps every answer in a file until it is read, so a secret value never takes it.
+        error = run_utility_only_error(action)
+        raise DomainError(error["code"], error["message"], status=error["status"], details=error["details"])
     # The catalog shows a misplaced or missing field before any relay is used.
     require_coordinate_shape(action, object_ref, payload)
     identity = _identity(args)
@@ -6818,6 +6844,43 @@ def _git_credential_command(args: Any, *, stdin: Any = None, stdout: Any = None)
         else:
             print(f"pb GitHub key: {_key_failure(exc)}", file=sys.stderr)
     return 0
+
+
+def _run_utility_command(args: Any) -> int:
+    """pb's own direct call for the approved secrets (never the relay queue), then the masked run."""
+
+    from .run_utility import run_utility
+
+    command = list(args.command_args or [])
+    if command[:1] == ["--"]:
+        command = command[1:]
+    try:
+        identity = _identity(args)
+        config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
+        channel = config.worker(identity)
+        if channel is None:
+            raise DomainError("work_worker_channel_missing",
+                              "This session has no worker channel on this host: run pb worker listen first.")
+        project_ref = _resolve_project_ref(args, config, SharedFieldStore(config.field_root), identity,
+                                           required=True)
+    except DomainError as exc:
+        print(f"pb run-utility: {exc} ({exc.code})", file=sys.stderr)
+        return 1
+    project_channel = replace(channel, profile=channel.profile_for(project_ref))
+
+    def call(action: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        envelope = asyncio.run(_coordinate_direct(config=config, channel=project_channel, action=action,
+                                                  object_ref=project_ref, payload=dict(payload)))
+        result = envelope.get("object") if isinstance(envelope, Mapping) else None
+        return result if isinstance(result, Mapping) else {}
+
+    cwd = Path.cwd()
+    return run_utility(
+        utility_id=str(args.utility_id or ""), code=str(args.code or ""),
+        secrets=[name.strip() for name in str(args.secrets or "").split(",") if name.strip()],
+        command=command, call=call, clone=Path(args.clone).expanduser() if args.clone else cwd, cwd=cwd,
+        host_id=str(getattr(config, "host_id", "") or ""), environ=os.environ,
+        stdout=sys.stdout.buffer, stderr=sys.stderr.buffer)
 
 
 def _gh_command(args: Any) -> int:
@@ -10764,6 +10827,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "worker" and getattr(args, "worker_command", "") == "push":
         # git's own output and exit code are the command's.
         return _push_command(args)
+    if args.command == "worker" and getattr(args, "worker_command", "") == "run-utility":
+        # The utility's own output (masked) and exit code are the command's.
+        return _run_utility_command(args)
     if args.command == "worker" and getattr(args, "worker_command", "") == "gh":
         # gh's own output and exit code are the command's.
         return _gh_command(args)

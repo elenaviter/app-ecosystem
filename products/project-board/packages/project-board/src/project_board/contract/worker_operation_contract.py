@@ -267,6 +267,20 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    "project.utility.secrets.request": {
+        "description": (
+            "Ask for the project secrets a utility reads, at its code's digest; a project admin approves that "
+            "utility, those names and that digest. Names and digests only."
+        ),
+        "grants": ("work:relay",),
+    },
+    "project.utility.secrets.issue": {
+        "description": (
+            "pb's run-utility gets a utility's approved project secrets for one run, placed only in that run's "
+            "environment. Never stored, ledgered or logged; never sent through pb coordinate."
+        ),
+        "grants": ("work:relay",),
+    },
     "project.worker.card_confirm": {
         "description": (
             "The agent's own Card confirms a further project's consent Card with "
@@ -927,6 +941,8 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.machines.list",
         "project.machine.settings.set",
         "project.machine.settings.report",
+        "project.utility.secrets.request",
+        "project.utility.secrets.issue",
         "project.knowledge.set",
         "project.settings.update",
         "project.files.edit",
@@ -1119,11 +1135,27 @@ PERSON_ONLY_OPERATIONS = frozenset({
 })
 MACHINE_ONLY_OPERATIONS = frozenset({"machine.register", "machine.attachments.list", "machine.attach.request",
                                      "machine.agent.report"})
+# An answer that carries project secret values. Only pb's run-utility asks for it, on its own direct call, and
+# places the values in the child's environment; pb coordinate refuses it, because the relay route keeps every answer
+# in a file until it is read.
+RUN_UTILITY_ONLY_OPERATIONS = frozenset({"project.utility.secrets.issue"})
+
+
+def run_utility_only_error(operation: str) -> dict[str, Any]:
+    return {
+        "code": "work_coordinate_run_utility_only",
+        "message": "This answer carries secret values; only pb worker run-utility asks for it.",
+        "status": 400,
+        "details": {"operation": operation},
+    }
+
 PERSON_ONLY_HINT = "Only a signed-in person on the board can do this."
 MACHINE_ONLY_HINT = "Only the machine's own Card can do this."
 
 
 __all__ = [
+    "RUN_UTILITY_ONLY_OPERATIONS",
+    "run_utility_only_error",
     "PERSON_ONLY_OPERATIONS",
     "MACHINE_ONLY_OPERATIONS",
     "PERSON_ONLY_HINT",
