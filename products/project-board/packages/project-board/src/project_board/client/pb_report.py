@@ -114,6 +114,30 @@ def refresh_soon(path: Path, *, clock: Callable[[], float] = time.time, fetch: C
     return True
 
 
+def unlock_command(*, system: str | None = None, user: str | None = None, host: str | None = None,
+                   launcher: Path | None = None) -> str:
+    """W1236: the one line a person runs from their own computer after this Linux machine restarted, to unlock its
+    password store: ssh to it and run pb keyring unlock there, by the launcher's absolute path (a non-interactive ssh
+    shell often has no ~/.local/bin on its PATH). "" off Linux, where no such unlock exists."""
+
+    import getpass
+    import platform
+    import shlex
+    import socket
+
+    if (system or platform.system()) != "Linux":
+        return ""
+    try:
+        login = user or getpass.getuser()
+    except Exception:  # noqa: BLE001 - no login name: no line
+        return ""
+    name = (host or socket.gethostname()).split(".")[0]
+    pb = launcher or Path.home() / ".local" / "bin" / "pb"
+    if not login or not name:
+        return ""
+    return f"ssh -t {shlex.quote(f'{login}@{name}')} {shlex.quote(str(pb))} keyring unlock"
+
+
 def report(selection: Mapping[str, Any] | None, *, running_version: str, cache_path: Path,
            refresh: Callable[[Path], Any] = refresh_soon) -> dict[str, str]:
     """The machine read's pb fields: what runs, what kind of build, the newest release and, when behind, the line."""
@@ -136,7 +160,10 @@ def report(selection: Mapping[str, Any] | None, *, running_version: str, cache_p
         out["pb_latest_checked_at"] = str(cached.get("checked_at") or "")[:40]
     if build == "release" and version and latest and latest > version:
         out["update_command"] = f"pb source use-release --expect-version {latest}"
+    unlock = unlock_command()
+    if unlock:
+        out["unlock_command"] = unlock   # W1236: sent while unlocked, shown when the machine stops reaching the board
     return out
 
 
-__all__ = ["CHECK_SECONDS", "padded", "refresh_latest", "refresh_soon", "report"]
+__all__ = ["CHECK_SECONDS", "padded", "refresh_latest", "refresh_soon", "report", "unlock_command"]

@@ -115,3 +115,16 @@ def test_the_command_is_registered():
         pytest.skip("no parser factory to inspect")
     args = parser.parse_args(["keyring", "unlock"])
     assert args.command == "keyring" and args.keyring_command == "unlock"
+
+
+def test_a_linux_machine_reports_the_one_line_that_unlocks_it_from_another_computer():
+    from pathlib import Path
+
+    from project_board.client import pb_report
+
+    line = pb_report.unlock_command(system="Linux", user="elena", host="spark1.local",
+                                    launcher=Path("/home/elena/.local/bin/pb"))
+    assert line == "ssh -t elena@spark1 /home/elena/.local/bin/pb keyring unlock"
+    assert pb_report.unlock_command(system="Darwin", user="elena", host="mac") == ""
+    odd = pb_report.unlock_command(system="Linux", user="a b", host="h", launcher=Path("/x y/pb"))
+    assert odd == "ssh -t 'a b@h' '/x y/pb' keyring unlock"   # quoted, so a copy runs as shown
