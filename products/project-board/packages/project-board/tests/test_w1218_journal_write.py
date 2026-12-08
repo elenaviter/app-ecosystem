@@ -122,9 +122,15 @@ def test_a_new_entry_starts_the_features_running_entry_for_the_month_and_is_neve
     node_root = {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}
     flat = rjw.compose(node_root, tmp_path, value, project_ref=PROJECT, now=NOW)
     assert flat.path == "projects/alpha/data/journals/relay/idle/relay-cost-2026-12.md"
-    other = rjw.compose(node_root, tmp_path, {**value, "node": "knowledge:ontology:product-tree/voice"},
-                        project_ref=PROJECT, now=NOW)
-    assert other.path == "projects/alpha/data/journals/relay/relay-cost-2026-12.md"   # the home itself
+    home_node = rjw.compose(node_root, tmp_path, {**value, "node": "knowledge:ontology:product-tree/relay"},
+                            project_ref=PROJECT, now=NOW)
+    assert home_node.path == "projects/alpha/data/journals/relay/relay-cost-2026-12.md"   # the home's own node
+    # a node outside the home is refused, never filed in the home (the keeper, 8 Dec 2026)
+    with pytest.raises(DomainError) as outside:
+        rjw.compose(node_root, tmp_path, {**value, "node": "knowledge:ontology:product-tree/voice"},
+                    project_ref=PROJECT, now=NOW)
+    assert outside.value.code == "journal_write_node_outside_home"
+    assert str(outside.value) == "This journal holds the relay part of the product tree; voice isn't in it."
     with pytest.raises(DomainError) as unnamed:
         rjw.compose(node_root, tmp_path, {**value, "feature": ""}, project_ref=PROJECT, now=NOW)
     assert unnamed.value.code == "journal_write_feature_missing"
@@ -375,3 +381,14 @@ def test_on_a_root_at_data_journals_itself_the_entry_lands_in_its_nodes_whole_tr
     assert written.path == "projects/quickstart-works/data/journals/project-board/agents/agent-terminal-2026-12.md"
     assert str(rjw.node_folder(PurePosixPath("projects/quickstart-works/data/journals"),
                                "knowledge:ontology:product-tree/project-board/agents")) == "project-board/agents"
+
+
+
+def test_a_new_entry_goes_to_the_journals_node_that_holds_its_node(tmp_path):
+    relay = {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}
+    voice = {"path": "projects/alpha/data/journals/voice", "layout": "dated", "repository": "apps"}
+    value = {"mode": "new", "node": "knowledge:ontology:product-tree/voice/transcription", "feature": "x"}
+    assert rjw.pick_root([relay, voice], value) == voice
+    with pytest.raises(DomainError) as other:
+        rjw.pick_root([relay, voice], {**value, "root": relay["path"]})
+    assert other.value.code == "journal_write_node_outside_home" and other.value.details["covering_root"] == voice["path"]

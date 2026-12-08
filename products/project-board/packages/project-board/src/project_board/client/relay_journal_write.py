@@ -96,9 +96,19 @@ def pick_root(roots: list[Mapping[str, Any]], value: Mapping[str, Any]) -> Mappi
     if named:
         for row in declared:
             if str(row["path"]) == named:
+                if entry_folder(row) and not covers(row, str(value.get("node") or "")):
+                    other = next((r for r in nodes if covers(r, str(value.get("node") or ""))), None)
+                    if other is not None:
+                        raise _refuse("journal_write_node_outside_home",
+                                      f"That journal doesn't hold this node; {other['path']} does.",
+                                      root=named, covering_root=str(other["path"]))
                 return writable(row)
         raise _refuse("journal_write_root_unknown", "The project declares no journal at that path.")
-    return nodes[0] if nodes else declared[0]
+    # the journals node whose home holds the entry's node, the most specific first; else the first (compose refuses)
+    node = str(value.get("node") or "")
+    covering = sorted((r for r in nodes if covers(r, node)), key=lambda r: len(_home(PurePosixPath(str(r["path"])))),
+                      reverse=True)
+    return covering[0] if covering else (nodes[0] if nodes else declared[0])
 
 
 def entry_folder(root: Mapping[str, Any]) -> bool:
@@ -142,6 +152,11 @@ def compose(root: Mapping[str, Any], base: Path, value: Mapping[str, Any], *, pr
                          text=str(value.get("text") or ""), summary=str(value.get("summary") or ""),
                          topic=feature, project_ref=project_ref, author=author, now=now,
                          keywords=list(value.get("keywords") or []), see_also=list(value.get("see_also") or []))
+    if entry_folder(root) and not covers(root, str(value.get("node") or "")):
+        home = "/".join(_home(root_path)) or "whole"
+        raise _refuse("journal_write_node_outside_home",
+                      f"This journal holds the {home} part of the product tree; {'/'.join(_tree(str(value.get('node') or ''))) or 'that node'} "
+                      "isn't in it.", root=str(root_path), node=str(value.get("node") or ""))
     if entry_folder(root):
         # A journals node's folders are the product tree's nodes, never months: the folder of the node the entry names
         # (the home itself unless the node is deeper), one running entry per feature per month, <feature>-<YYYY-MM>.md
@@ -159,16 +174,30 @@ def compose(root: Mapping[str, Any], base: Path, value: Mapping[str, Any], *, pr
     return jw.Written(path=str(relative), data=entry.data, version=entry.version, entry_ref=entry.entry_ref)
 
 
+def _home(root_path: PurePosixPath) -> tuple[str, ...]:
+    parts = root_path.parts
+    return next((parts[i + 2:] for i in range(len(parts) - 1) if parts[i] == "data" and parts[i + 1] == "journals"), ())
+
+
+def _tree(node: str) -> tuple[str, ...]:
+    return PurePosixPath(str(node or "").split("product-tree/", 1)[-1]).parts if "product-tree/" in str(node) else ()
+
+
+def covers(root: Mapping[str, Any], node: str) -> bool:
+    """Whether a journals node's home holds ``node``: the node is the home's tree or below it."""
+
+    home, tree = _home(PurePosixPath(str(root.get("path") or ""))), _tree(node)
+    return bool(tree) and tuple(tree[:len(home)]) == tuple(home)
+
+
 def node_folder(root_path: PurePosixPath, node: str) -> PurePosixPath:
     """The folder under a journals node's home for ``node``: the part of the node's tree path below the home's own
-    (``data/journals/project-board`` with node ``.../product-tree/project-board/agents`` is ``agents``), else the
-    home itself."""
+    (``data/journals/project-board`` with node ``.../product-tree/project-board/agents`` is ``agents``), or the home
+    itself for the home's own node. A root at data/journals itself has no home below it, so the node's whole tree path
+    is its folder (Quickstart's declared root; claude-test's review of #1325). A node outside the home is refused by
+    :func:`compose`, never filed in the home (the keeper, 8 Dec 2026)."""
 
-    parts = root_path.parts
-    home = next((parts[i + 2:] for i in range(len(parts) - 1) if parts[i] == "data" and parts[i + 1] == "journals"), ())
-    tree = PurePosixPath(str(node or "").split("product-tree/", 1)[-1]).parts if "product-tree/" in str(node) else ()
-    # A root at data/journals itself has no home below it: the node's whole tree path is its folder (Quickstart's
-    # declared root; claude-test's review of #1325).
+    home, tree = _home(root_path), _tree(node)
     if tuple(tree[:len(home)]) == tuple(home) and len(tree) > len(home):
         return PurePosixPath(*tree[len(home):])
     return PurePosixPath(".")
