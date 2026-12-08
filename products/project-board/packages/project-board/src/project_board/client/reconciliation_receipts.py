@@ -20,6 +20,8 @@ Layout, per project and reporting worker (the agent)::
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import shutil
@@ -53,6 +55,10 @@ PENDING = "pending"
 MARKER = "marker.json"
 MAX_BYTES_PER_AGENT = 50 * 1024 * 1024
 MAX_RECORDS_PER_AGENT = 50_000
+# W1215: a run whose only information is the same report failures the last stored receipt carried (a retirement
+# notice still pending, a Card still unbound) refreshes that receipt at most this often, not on every run. On
+# dev-main such repeats were most of the board's reconciliation rows.
+REPEATED_FAILURES_REFRESH_SECONDS = 24 * 3600
 
 
 def receipt_carries_information(receipt: Mapping[str, Any]) -> bool:
@@ -64,6 +70,35 @@ def receipt_carries_information(receipt: Mapping[str, Any]) -> bool:
         or receipt.get("failure_notices")
         or receipt.get("report_failures")
     )
+
+
+def report_failures_key(receipt: Mapping[str, Any]) -> str:
+    """The set of (original, code) a receipt's report failures name, as one digest; "" when it has none."""
+
+    pairs = sorted({(str(row.get("source_message_ref") or ""), str(row.get("code") or ""))
+                    for row in receipt.get("report_failures") or [] if isinstance(row, Mapping)})
+    if not pairs:
+        return ""
+    return hashlib.sha256(json.dumps(pairs).encode("utf-8")).hexdigest()
+
+
+def _repeats_last_receipt(marker: Mapping[str, Any], receipt: Mapping[str, Any]) -> bool:
+    """True when the run holds only the report failures the last stored receipt already holds, and that receipt is
+    younger than the refresh interval (W1215)."""
+
+    if (int(receipt.get("archived_count") or 0) or receipt.get("archived_mailboxes")
+            or receipt.get("failure_notices")):
+        return False
+    key = report_failures_key(receipt)
+    if not key or key != str(marker.get("last_report_failures_key") or ""):
+        return False
+    try:
+        last = datetime.fromisoformat(str(marker.get("last_receipt_at") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - last).total_seconds() < REPEATED_FAILURES_REFRESH_SECONDS
 
 
 def record_receipt(
@@ -81,8 +116,10 @@ def record_receipt(
 
     normalized = normalize_receipt(receipt)
     clean_worker = _require_reporter(normalized, worker_name)
-    if not receipt_carries_information(normalized):
-        # LS1: a run that changed nothing leaves no receipt, only the marker.
+    if not receipt_carries_information(normalized) or _repeats_last_receipt(
+            read_marker(field, project_id, clean_worker), normalized):
+        # LS1: a run that changed nothing leaves no receipt, only the marker; W1215: nor does one that only
+        # repeats the last receipt's report failures, until that receipt is a day old.
         _write_marker(field, project_id, clean_worker, normalized, stored=False)
         return {"schema": LOCAL_RECEIPT_RECORD_SCHEMA, "receipt": normalized, "publication": {}, "stored": False}
     path = pending_path(field, project_id, clean_worker, normalized["receipt_id"])
@@ -332,6 +369,7 @@ def _write_marker(
         if stored:
             marker["last_receipt_ref"] = str(receipt.get("receipt_ref") or "")
             marker["last_receipt_at"] = str(receipt.get("completed_at") or "")
+            marker["last_report_failures_key"] = report_failures_key(receipt)
         atomic_write_json(path, marker)
 
 
@@ -407,6 +445,8 @@ def _require_reporter(receipt: Mapping[str, Any], worker_name: str) -> str:
 
 
 __all__ = [
+    "REPEATED_FAILURES_REFRESH_SECONDS",
+    "report_failures_key",
     "LOCAL_MARKER_SCHEMA",
     "LOCAL_RECEIPT_RECORD_SCHEMA",
     "MAX_BYTES_PER_AGENT",
