@@ -19,7 +19,7 @@ def _cache(path: Path, latest: str, checked_epoch: float = 1e12) -> None:
                                 "checked_epoch": checked_epoch}))
 
 
-def _report(tmp_path, selection, running="2026.12.07.1953", latest="2026.12.08.0344"):
+def _report(tmp_path, selection, running="2026.12.08.1013", latest="2026.12.08.0344"):
     cache = tmp_path / "pb-latest.json"
     if latest:
         _cache(cache, latest)
@@ -44,7 +44,7 @@ def test_a_current_release_or_a_field_build_gets_no_update_line(tmp_path):
     current = _report(tmp_path, {"mode": "released", "version": "2026.12.8.344"}, running="2026.12.08.0344")
     assert current["pb_version"] == "2026.12.08.0344" and "update_command" not in current
     field = _report(tmp_path, {"mode": "snapshot", "commit": "a" * 40})
-    assert field["pb_build"] == "field" and field["pb_version"] == "2026.12.07.1953"
+    assert field["pb_build"] == "field" and field["pb_version"] == "2026.12.08.1013"
     assert "update_command" not in field
     source = _report(tmp_path, {})
     assert source["pb_build"] == "source" and "update_command" not in source

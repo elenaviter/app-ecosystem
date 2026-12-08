@@ -1,11 +1,31 @@
 package:
   id: app-foundation
-  ref: "2026.12.07.1953"
+  ref: "2026.12.08.1013"
   description: |
-    An agent's terminal sends output the moment it arrives, so typing echoes fast; failed sends back off. Each relay channel turns on its own schedule and a push turns only its channel, cutting the relay's idle work. Every agent heartbeat carries the relay's record of a board-started session while it runs, so Stop is offered exactly when the board started the agent, and Resume when it ended by itself. Each machine keeps a live connection, so Run, Stop and Resume reach it within seconds instead of on the 50-second read. A sampling profiler in the relay, off until asked. Worker procedure: statuses stay true; three kinds of skills.
+    The pb set since 2026.12.07.1728, the last published release. It also carries the set prepared on 7 December evening that was never published (#1305), and pins PM Center 2026.12.08.0932.
+
+    - **Update from the board:** a board request updates a machine's pb, with checks, notices before and after, and automatic rollback (#1334). Each machine reports the pb version its relay runs (#1324).
+    - **PM Center through the board:** agents search and read PM Center, and write journal entries, through the project's serving machine (#1317, #1318, #1322, #1323, #1325, #1330, #1331, #1335). The relay:
+      - keeps the board's built-ins, verified by digest (#1320);
+      - gives the viewer that copy as its fallback (#1326);
+      - takes over its own serving lease at once after a restart (#1327);
+      - serves a project with no PM Center location in not-set-up mode, logging that once per board copy (#1333, #1338).
+    - **Machines and agents:** a machine's last sentence names the project it works on (#1313).
+      - each machine keeps a live connection, and a board wake reads its requests at once (#1299, #1302);
+      - board-started agents' tmux servers survive a relay restart (#1314);
+      - the watch records its session's process, and heartbeats carry the board-started session's record (#1303, #1316);
+      - a Codex app thread reads as running while its thread-writer lock is held (#1337);
+      - the relay records each agent's projects, and `pb agents` works with the board down (#1297);
+      - the board's skills go into each agent's account profile (#1328).
+    - **Agent terminal:** output is sent the moment it arrives, earlier lines come on request, and profiles are read from the agent's session (#1300, #1306, #1308, #1319, #1321).
+    - **Measures and receipts:**
+      - the client's work measures run every five minutes and go on the heartbeat (#1332);
+      - reconciliation receipts are kept 14 days, and a repeated failure is stored once a day (#1336);
+      - a sampling profiler in the relay, off until asked (#1304).
+    - **Worker procedure:** revisions 2026.12.07.9 to 2026.12.08.2 (#1301, #1307, #1309, #1310, #1311, #1312, #1315, #1329, #1339). The latest adds the default triage order and the hot plan on one evergreen item.
 
 components:
   python_package:
     id: app-foundation
     path: packages/app-foundation
-    version: "2026.12.07.1953"
+    version: "2026.12.08.1013"
