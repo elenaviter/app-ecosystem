@@ -1100,7 +1100,8 @@ class ResidentServer:
             request = relay_core_view.CoreViewRequest(request_id=f"warm-{uuid.uuid4().hex[:12]}",
                                                       tool="viewer_bootstrap", input={})
             answer = await relay_core_view.answer_read(request, source, relay_core_view.package_paths(),
-                                                       state_root=self.state_root)
+                                                       state_root=self.state_root,
+                                                       timeout=relay_core_view.WARM_TIMEOUT_SECONDS)
             if answer.get("isError"):
                 # A viewer that served a refusal (a stale index, say) prepared nothing: the warm failed, with the
                 # viewer's own code, so reads show that reason, never "getting ready" (review of #1166).

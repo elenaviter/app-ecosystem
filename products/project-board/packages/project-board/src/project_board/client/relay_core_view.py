@@ -67,6 +67,10 @@ CORE_VIEW_CAPABILITY = "core-view"
 PUBLISH_ACTION = "project.core.view.publish"
 FAIL_ACTION = "project.core.view.fail"
 CORE_VIEW_TIMEOUT_SECONDS = 30
+# The resident's warm prepares a whole commit's snapshot in the background, which no person waits for: on 8 Dec 2026
+# a full rebuild took 22-29 s on dev-main, and two warms were killed at the read's 30 s before the third finished. A
+# warm gets its own limit; a person's read keeps the read's.
+WARM_TIMEOUT_SECONDS = 300.0
 GIT_TIMEOUT_SECONDS = 60
 # The board refuses an answer above 1 MiB; one above that is not sent.
 CORE_VIEW_MAX_ANSWER_BYTES = 1_048_576
