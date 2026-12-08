@@ -1146,7 +1146,7 @@ def run_utility_only_error(operation: str) -> dict[str, Any]:
         "code": "work_coordinate_run_utility_only",
         "message": "This answer carries secret values; only pb worker run-utility asks for it.",
         "status": 400,
-        "details": {"operation": operation},
+        "details": dict(operation=operation),
     }
 
 PERSON_ONLY_HINT = "Only a signed-in person on the board can do this."
