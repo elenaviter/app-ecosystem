@@ -2966,7 +2966,7 @@ def test_pm_center_reference_says_what_it_is_how_to_look_up_and_write() -> None:
     root = Path(__file__).resolve().parents[1] / "src/project_board/procedures/problem-board-worker"
     reference = (root / "references/pm-center.md").read_text(encoding="utf-8")
     for command in ("pb worker knowledge search", "pb worker knowledge read", "pb worker knowledge browse",
-                    "pb worker knowledge journal", "pb worker knowledge journal-read", "pb worker journal-write"):
+                    "pb worker knowledge journal", "pb worker knowledge journal-read", "pb worker knowledge journal-write"):
         assert command in reference, command
     assert "**Journal entries are yours.**" in reference
     assert "**Everything else is a hand-off to the keeper:**" in reference

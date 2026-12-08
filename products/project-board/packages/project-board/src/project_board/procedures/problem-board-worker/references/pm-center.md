@@ -62,7 +62,7 @@ Rule 7).
 
 - **Journal entries are yours.** At a milestone, write what was tried, what did
   not work and the decisions, in the feature's running entry ([journaling](journaling.md)): it is edited,
-  not appended to each time. Write it with `pb worker journal-write` where your
+  not appended to each time. Write it with `pb worker knowledge journal-write` where your
   client has it; until then, as a change to the journal's folder in the
   project's repository, through a pull request.
 - **Everything else is a hand-off to the keeper:** what changed, what holds now,
