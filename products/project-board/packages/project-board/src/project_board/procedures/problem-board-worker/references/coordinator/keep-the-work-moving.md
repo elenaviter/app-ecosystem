@@ -33,7 +33,7 @@ one row per piece of work, so whoever coordinates reports the same way:
 
 | Who | What | Item | State |
 | --- | --- | --- | --- |
-| the agent or person doing it | the work, in a few plain words | its key | where it really is: working, in review with whom, waiting on whom and for what, done with its evidence |
+| the agent or person doing it | the work, in a few plain words | its key | where it really is: working, in review with whom, waiting on whom and for what, or done, with its evidence (a merged change request, a receipt) |
 
 - Work that has no item gets one before the report, so every row has a key.
 - Under the table, one line names the person's rulings since the last report
