@@ -1772,7 +1772,11 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--title", default="", help="journal-write, a new entry: its title.")
     command.add_argument("--file", default="", help="journal-write, a new entry: the Markdown file with its text.")
     command.add_argument("--summary", default="", help="journal-write, a new entry: one line on what it records.")
-    command.add_argument("--topic", default="", help="journal-write, a new entry: its folder (default: the node's).")
+    command.add_argument("--topic", default="", help="journal-write, a new entry: the feature's path, e.g. voice/transcription "
+                                                      "(default: from the title); one running entry per feature a month.")
+    command.add_argument("--keywords", default="", help="journal-write, a new entry: comma-separated keywords.")
+    command.add_argument("--see-also", action="append", default=[], help="journal-write, a new entry: a reference "
+                                                                        "(item, mail, repo:...); repeat for more.")
     command.add_argument("--root", default="", help="journal-write: the journal's path when the project has several.")
     command.add_argument("--path", default="", help="journal-write, an edit: the entry's path, from journal.")
     command.add_argument("--version", default="", help="journal-write, an edit: the version journal-read printed.")
@@ -3516,6 +3520,12 @@ def _journal_write_input(args: Any) -> dict[str, Any]:
     for key in ("summary", "topic", "root"):
         if str(getattr(args, key, "") or ""):
             value[key] = str(getattr(args, key))
+    words = [w.strip() for w in str(getattr(args, "keywords", "") or "").split(",") if w.strip()]
+    if words:
+        value["keywords"] = words
+    refs = [str(r).strip() for r in (getattr(args, "see_also", None) or []) if str(r).strip()]
+    if refs:
+        value["see_also"] = refs
     return _journal_write_sized(value)
 
 

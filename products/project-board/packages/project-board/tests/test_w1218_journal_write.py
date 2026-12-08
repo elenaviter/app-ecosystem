@@ -37,13 +37,18 @@ def _new(**kw):
 # --- the entry itself --------------------------------------------------------------------------------------------
 
 def test_a_new_entry_has_the_front_matter_the_journal_reader_takes():
-    entry = _new()
-    assert entry.path == "2026/12/idle/relay-idle-cost.md"
+    entry = _new(topic="relay/idle-cost", keywords=["relay", "idle"], see_also=["repo:app-ecosystem/x.md"])
+    assert entry.path == "2026/12/relay/idle-cost.md"     # <year>/<month>/<feature path>.md, the running entry
     head, body = entry.data.decode().split("\n---\n\n", 1)
     front = yaml.safe_load(head.removeprefix("---\n"))
     assert front["title"] == "Relay idle cost" and front["product_tree"] == [NODE]
     assert front["recorded_at"] == front["updated_at"] == "2026-12-08T02:30:00Z"
     assert front["project_ref"] == PROJECT and front["entry_ref"].startswith("work:journal:20261208T023000Z:")
+    assert front["entry_ref"].endswith(":relay-idle-cost")
+    assert (front["keywords"], front["see_also"]) == (["relay", "idle"], ["repo:app-ecosystem/x.md"])
+    assert list(front) == ["entry_ref", "project_ref", "title", "summary", "keywords", "see_also", "recorded_at",
+                           "updated_at", "product_tree"]     # the procedure's one template, and the node
+    assert _new().path == "2026/12/relay-idle-cost.md"       # no feature named: the title's
     assert body == "# Relay idle cost\n\nWhat we measured.\n"
     assert entry.version == jw.entry_version(entry.data)
 
@@ -80,10 +85,17 @@ def test_edits_apply_all_or_none_at_the_version_read():
 # --- which journal, and where in it ---------------------------------------------------------------------------------
 
 def test_the_root_is_the_one_holding_an_edit_or_named_or_else_the_first():
+    assert rjw.pick_root([ROOT], {"mode": "new"}) == ROOT          # a project with only a dated folder writes there
     roots = [ROOT, {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}]
-    assert rjw.pick_root(roots, {"mode": "new"}) == ROOT
+    assert rjw.pick_root(roots, {"mode": "new"}) == roots[1]       # the journals node, wherever it is declared
     assert rjw.pick_root(roots, {"mode": "new", "root": "projects/alpha/data/journals/relay"}) == roots[1]
     assert rjw.pick_root(roots, {"mode": "edit", "path": "projects/alpha/data/journals/relay/a.md"}) == roots[1]
+    # The older dated folder is history once a journals node is declared (the keeper, 8 Dec 2026).
+    for value in ({"mode": "edit", "path": "docs/journal/alpha/2026/12/a.md"},
+                  {"mode": "new", "root": "docs/journal/alpha"}):
+        with pytest.raises(DomainError) as history:
+            rjw.pick_root(roots, value)
+        assert history.value.code == "journal_write_root_history"
     for value, code in (({"mode": "edit", "path": "elsewhere/a.md"}, "journal_write_path_unknown"),
                         ({"mode": "edit", "path": "../a.md"}, "journal_write_path_invalid"),
                         ({"mode": "new", "root": "nope"}, "journal_write_root_unknown")):
@@ -95,16 +107,22 @@ def test_the_root_is_the_one_holding_an_edit_or_named_or_else_the_first():
     assert none.value.code == "journal_write_no_journal"
 
 
-def test_a_new_entry_goes_into_the_roots_layout_and_never_over_another(tmp_path):
+def test_a_new_entry_goes_into_the_roots_layout_and_this_months_entry_is_never_written_twice(tmp_path):
     value = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "t", "author": "a"}
     dated = rjw.compose(ROOT, tmp_path, value, project_ref=PROJECT, now=NOW)
-    assert dated.path == "docs/journal/alpha/2026/12/idle/relay-idle-cost.md"
+    assert dated.path == "docs/journal/alpha/2026/12/relay-idle-cost.md"
     (tmp_path / dated.path).parent.mkdir(parents=True)
     (tmp_path / dated.path).write_bytes(b"x")
-    assert rjw.compose(ROOT, tmp_path, value, project_ref=PROJECT, now=NOW).path.endswith("relay-idle-cost-2.md")
+    with pytest.raises(DomainError) as exists:
+        rjw.compose(ROOT, tmp_path, value, project_ref=PROJECT, now=NOW)
+    assert exists.value.code == "journal_write_entry_exists" and exists.value.details["path"] == dated.path
+    # A journals node: the folders are the tree's nodes, the month in the file name.
     node_root = {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}
-    flat = rjw.compose(node_root, tmp_path, value, project_ref=PROJECT, now=NOW)
-    assert flat.path == "projects/alpha/data/journals/relay/2026-12-08-02-30-00-relay-idle-cost.md"
+    flat = rjw.compose(node_root, tmp_path, {**value, "topic": "idle-cost"}, project_ref=PROJECT, now=NOW)
+    assert flat.path == "projects/alpha/data/journals/relay/idle/2026-12-08-02-30-00-idle-cost.md"
+    other = rjw.compose(node_root, tmp_path, {**value, "node": "knowledge:ontology:product-tree/voice"},
+                        project_ref=PROJECT, now=NOW)
+    assert other.path == "projects/alpha/data/journals/relay/2026-12-08-02-30-00-relay-idle-cost.md"   # the home
 
 
 # --- in a repository ------------------------------------------------------------------------------------------------
@@ -161,7 +179,7 @@ NEW = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "What we
 def test_a_new_entry_is_committed_on_the_default_branch_and_pushed(repository):
     landed = _write(repository, NEW)
     assert landed["outcome"] == "pushed" and repository.pushes == ["HEAD:refs/heads/main"]
-    path = "docs/journal/alpha/2026/12/idle/relay-idle-cost.md"
+    path = "docs/journal/alpha/2026/12/relay-idle-cost.md"
     assert landed["path"] == path and landed["commit"] == _git(repository.clone, "rev-parse", "main")
     message = _git(repository.clone, "log", "-1", "--format=%B", "main")
     assert message.startswith("Journal: Relay idle cost")

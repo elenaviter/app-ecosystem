@@ -3,9 +3,12 @@
 The operator, 7 Dec 2026 about 22:47Z: "this is not how i see journal should write. sometimes the write is patching of
 many areas in the page. it is not append". So a write is either:
 
-- **a new entry**: its title, product-tree node, summary and text. It lands in the journal root's dated layout,
-  ``YYYY/MM/<topic>/<slug>.md``, with the front matter PM Center's journal reader takes (entry_ref, project_ref, title,
-  summary, recorded_at, updated_at, product_tree); or
+- **a new entry**: the feature's running entry for the month, as the worker procedure's journaling page says
+  ("The running entry: one per feature per month"; "Write and index an entry"). Its front matter is the one template:
+  entry_ref, project_ref, title, summary, keywords, see_also, recorded_at, updated_at, plus the product_tree node the
+  reader files it under. Its place: ``<root>/<YYYY>/<MM>/<feature path>.md`` in a dated root, and
+  ``<root>/<node folder>/<feature>-<YYYY-MM>.md`` in a PM Center journals node (whose folders are the tree's nodes).
+  When this month's entry exists already, a new one is refused with its path, so the agent adds to it with edits; or
 - **edits to an existing entry**: a list of ``{old, new}`` text pairs and the version the agent read. Every ``old``
   must match exactly once. All of them are applied, or none, and only while the entry is still at that version.
   Otherwise the write is refused with the current version, so the agent re-reads and redoes it.
@@ -59,9 +62,18 @@ def _stamp(now: datetime) -> str:
     return now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def feature_path(feature: str, title: str) -> PurePosixPath:
+    """The feature's path, nested as deep as it says (``voice/transcription-service``), each part a slug."""
+
+    parts = [slug(part, limit=60) for part in str(feature or "").split("/") if part.strip()]
+    return PurePosixPath(*(parts or [slug(title)]))
+
+
 def new_entry(*, title: str, node: str, text: str, summary: str = "", topic: str = "", project_ref: str,
-              author: str, now: datetime, taken: Sequence[str] = ()) -> Written:
-    """A new entry's path (relative to the root) and bytes; ``taken`` names paths already present."""
+              author: str = "", now: datetime, keywords: Sequence[str] = (), see_also: Sequence[str] = (),
+              taken: Sequence[str] = ()) -> Written:
+    """A new running entry's dated path (relative to the root) and bytes. ``author`` goes to the commit, not the
+    front matter (the procedure's one template); ``taken`` is unused and kept for callers."""
 
     title = " ".join(str(title or "").split())
     if not title:
@@ -72,22 +84,18 @@ def new_entry(*, title: str, node: str, text: str, summary: str = "", topic: str
     body = str(text or "").strip()
     if not body:
         raise _refuse("journal_write_text_missing", "A new journal entry needs its text.")
-    folder = slug(topic or PurePosixPath(node).name, limit=40)
-    base = PurePosixPath(now.strftime("%Y")) / now.strftime("%m") / folder
-    name = slug(title)
-    path = base / f"{name}.md"
-    counter = 2
-    while str(path) in set(taken):
-        path = base / f"{name}-{counter}.md"
-        counter += 1
+    feature = feature_path(topic, title)
+    path = PurePosixPath(now.strftime("%Y")) / now.strftime("%m") / feature.with_suffix(".md")
     stamp = _stamp(now)
+    name = slug("-".join(feature.parts), limit=64)
     entry_ref = f"work:journal:{now.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}:{uuid.uuid4()}:{name}"
     front = {
         "entry_ref": entry_ref,
         "project_ref": project_ref,
         "title": title,
         "summary": " ".join(str(summary or "").split()) or title,
-        "author": author,
+        "keywords": [str(word).strip() for word in keywords if str(word).strip()],
+        "see_also": [str(ref).strip() for ref in see_also if str(ref).strip()],
         "recorded_at": stamp,
         "updated_at": stamp,
         "product_tree": [node],

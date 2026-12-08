@@ -72,21 +72,33 @@ def pick_root(roots: list[Mapping[str, Any]], value: Mapping[str, Any]) -> Mappi
     declared = [row for row in roots if isinstance(row, Mapping) and str(row.get("path") or "")]
     if not declared:
         raise _refuse("journal_write_no_journal", "This project declares no journal to write to.")
+    # The keeper, 8 Dec 2026: journals follow the product tree; a project whose journals node is declared keeps its
+    # older dated folders for history, and nothing new goes there, so a write is refused in them.
+    nodes = [row for row in declared if entry_folder(row)]
+
+    def writable(row: Mapping[str, Any]) -> Mapping[str, Any]:
+        if nodes and not entry_folder(row):
+            raise _refuse("journal_write_root_history",
+                          "That journal folder is kept for history; write in the project's journals node instead.",
+                          root=str(row.get("path") or ""))
+        return row
+
     if str(value.get("mode") or "") == "edit":
         rel = jw.safe_relative(str(value.get("path") or ""))
         repository = str(value.get("repository") or "")
-        for row in declared:
-            root = PurePosixPath(str(row["path"]))
-            if rel.is_relative_to(root) and (not repository or repository == str(row.get("repository") or "")):
-                return row
-        raise _refuse("journal_write_path_unknown", "That path is in none of the project's journals.")
+        holding = [row for row in declared if rel.is_relative_to(PurePosixPath(str(row["path"])))
+                   and (not repository or repository == str(row.get("repository") or ""))]
+        if not holding:
+            raise _refuse("journal_write_path_unknown", "That path is in none of the project's journals.")
+        # the deepest root holding the path (a node folder may sit inside an older root)
+        return writable(max(holding, key=lambda row: len(PurePosixPath(str(row["path"])).parts)))
     named = str(value.get("root") or "")
     if named:
         for row in declared:
             if str(row["path"]) == named:
-                return row
+                return writable(row)
         raise _refuse("journal_write_root_unknown", "The project declares no journal at that path.")
-    return declared[0]
+    return nodes[0] if nodes else declared[0]
 
 
 def entry_folder(root: Mapping[str, Any]) -> bool:
@@ -124,17 +136,35 @@ def compose(root: Mapping[str, Any], base: Path, value: Mapping[str, Any], *, pr
         return jw.Written(path=str(rel), data=written.data, version=written.version)
     entry = jw.new_entry(title=str(value.get("title") or ""), node=str(value.get("node") or ""),
                          text=str(value.get("text") or ""), summary=str(value.get("summary") or ""),
-                         topic=str(value.get("topic") or ""), project_ref=project_ref, author=author, now=now)
+                         topic=str(value.get("topic") or ""), project_ref=project_ref, author=author, now=now,
+                         keywords=list(value.get("keywords") or []), see_also=list(value.get("see_also") or []))
     if entry_folder(root):
-        name = f"{now.strftime('%Y-%m-%d-%H-%M-%S')}-{PurePosixPath(entry.path).name}"
-        relative = root_path / name
+        # A journals node's folders are the product tree's nodes, never months: the folder of the node the entry names
+        # (the home itself unless the node is deeper), the file named by its time and title, as the team's entries
+        # are (the keeper, 8 Dec 2026: "<YYYY-MM-DD-HH-MM-SS>-<slug>.md").
+        feature = jw.feature_path(str(value.get("topic") or ""), str(value.get("title") or ""))
+        relative = root_path / node_folder(root_path, str(value.get("node") or "")) / \
+            f"{now.astimezone(timezone.utc).strftime('%Y-%m-%d-%H-%M-%S')}-{feature.name}.md"
     else:
         relative = root_path / entry.path
-    candidate, counter = relative, 2
-    while _inside(base, candidate).exists():
-        candidate = relative.with_name(f"{relative.stem}-{counter}.md")
-        counter += 1
-    return jw.Written(path=str(candidate), data=entry.data, version=entry.version, entry_ref=entry.entry_ref)
+    if _inside(base, relative).exists():
+        raise _refuse("journal_write_entry_exists",
+                      f"This month's entry for the feature exists: add your records to it with --path {relative} "
+                      "and --edits (read it with journal-read first).", path=str(relative))
+    return jw.Written(path=str(relative), data=entry.data, version=entry.version, entry_ref=entry.entry_ref)
+
+
+def node_folder(root_path: PurePosixPath, node: str) -> PurePosixPath:
+    """The folder under a journals node's home for ``node``: the part of the node's tree path below the home's own
+    (``data/journals/project-board`` with node ``.../product-tree/project-board/agents`` is ``agents``), else the
+    home itself."""
+
+    parts = root_path.parts
+    home = next((parts[i + 2:] for i in range(len(parts) - 1) if parts[i] == "data" and parts[i + 1] == "journals"), ())
+    tree = PurePosixPath(str(node or "").split("product-tree/", 1)[-1]).parts if "product-tree/" in str(node) else ()
+    if home and tuple(tree[:len(home)]) == tuple(home) and len(tree) > len(home):
+        return PurePosixPath(*tree[len(home):])
+    return PurePosixPath(".")
 
 
 def _project_of(base: Path, relative: str) -> Path | None:
