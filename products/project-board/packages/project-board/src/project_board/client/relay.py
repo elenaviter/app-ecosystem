@@ -1678,6 +1678,7 @@ class ProblemBoardHostRelayAdapter:
         # and only then is the worker published again. This keeps one governed
         # call per idle cycle instead of two.
         self._published_interval: int | None = None
+        self._published_gone = False   # W1253: whether the last publish said the agent's program is gone
         # W278 part B: per project, the signature of the files in flight last
         # published, so an unchanged set rides no heartbeat.
         # W875: the child adapters rebuilt every cycle share these with the
@@ -2858,11 +2859,18 @@ class ProblemBoardHostRelayAdapter:
         # Always sent by this client: {"unavailable": code} replaces an earlier line
         # (review P2); only a client older than W1014 omits the field.
         payload["resume_details"] = details
+        # W1253: a channel whose agent program clearly doesn't run (quit, or gone before this relay restarted) is
+        # never published as present. Opening its channel once counted as a heartbeat and kept it shown running for
+        # three intervals; the board keeps its last heartbeat when this says so. An unknown answer sends nothing.
+        gone = await asyncio.to_thread(self._program_gone)
+        if gone:
+            payload["program_running"] = False
         response = await self._account_action(
             payload,
             lambda: self.client.action(object_ref="work:worker:self", action="worker.publish", payload=payload),
         )
         self._published_interval = interval
+        self._published_gone = gone
         remote = _object_result(response)
         self._record_attendance_observation(remote)
         local = await run_off_loop(
@@ -6324,10 +6332,13 @@ class ProblemBoardHostRelayAdapter:
     async def _ensure_registration(
         self, *, reconcile_ceiling_seconds: int | None = None
     ) -> dict[str, Any] | None:
-        """Publish once per connection, or again when the advertised interval changes."""
+        """Publish once per connection, or again when the advertised interval changes, or when the agent's program
+        went gone or came back since the last publish (W1253: the board shows it Stopped within a cycle, not after its
+        heartbeat window of three intervals). The gone state is the one the heartbeat gate last read; no new read."""
 
         interval = int(reconcile_ceiling_seconds or self.config.reconcile_ceiling_seconds)
-        if self._published_interval == interval:
+        gone = _PROGRAM_GONE.get(str(getattr(self.config, "worker_name", "") or ""), False)
+        if self._published_interval == interval and self._published_gone == gone:
             return None
         return await self._publish_worker(reconcile_ceiling_seconds=interval)
 
