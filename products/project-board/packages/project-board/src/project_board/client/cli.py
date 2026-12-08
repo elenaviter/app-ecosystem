@@ -1815,6 +1815,19 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--edits", default="", help="journal-write, an edit: a JSON file, a list of {old, new}.")
 
     command = worker_commands.add_parser(
+        "commands",
+        help=(
+            "List the project's own commands (W1250): its utility records with a command block, read through the "
+            "serving machine. Each runs as `pb do <name>`; a name pb can't run as listed is shown refused, with why."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", default="")
+    command.add_argument("--wait-seconds", type=float, default=None,
+                         help="How long to wait for each of the serving machine's answers (default 30).")
+
+    command = worker_commands.add_parser(
         "workspace-migrate",
         help=(
             "Move this agent's first project into its own folder, <alias>/<project>/ "
@@ -3536,6 +3549,66 @@ def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_r
         "elapsed_ms": elapsed_ms,
         "text": knowledge_reads.render_brief(str(args.action), answer),
         "answer": answer.get("answer"),
+    }
+
+
+def _core_view_ask(args: Any, config: Any, project_ref: str, tool: str,
+                   value: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+    """One read through the project's serving machine: (the held answer, who served it). Refusals as _knowledge_read
+    gives them: the board's code, in plain words."""
+    from . import knowledge_reads
+    try:
+        receipt = _coordinate_invoke(args, action="project.core.view.request", object_ref=project_ref,
+                                     payload={"tool": tool, "input": dict(value)})
+    except DomainError as exc:
+        raise DomainError(exc.code, knowledge_reads.refusal(exc.code, str(exc)), status=exc.status,
+                          details=dict(exc.details or {})) from exc
+    result = next((receipt[key] for key in ("object", "result") if isinstance(receipt.get(key), Mapping)), receipt)
+    request_id = str(result.get("request_id") or "")
+    if not request_id:
+        raise DomainError("knowledge_request_unanswered", "The board didn't name the read it passed on; try again.",
+                          status=502)
+    wait = getattr(args, "wait_seconds", None)
+    answer = knowledge_reads.wait_for_answer(config.field_root, request_id, timeout=float(wait or 30.0))
+    return dict(answer), str(result.get("relay_worker_name") or answer.get("relay_worker_name") or "")
+
+
+def _team_commands(args: Any, config: Any, field: Any, identity: Any, project_ref: str) -> dict[str, Any]:
+    """W1250: the project's own commands, from its utility records' command blocks, read through the serving machine:
+    one flat browse of the utility records (a few pages at most), then one read of each."""
+    from . import team_commands as tc
+    project_ref = project_ref or _attended_project_ref(field, identity.worker_name)
+    started = time.monotonic()
+    ids: list[str] = []
+    cursor, served_by, source_commit = "", "", ""
+    for _page in range(tc.MAX_PAGES):
+        answer, served_by = _core_view_ask(args, config, project_ref, "knowledge_browse", tc.browse_input(cursor))
+        source_commit = str(answer.get("source_commit") or source_commit)
+        page, cursor = tc.browse_page(tc.structured(answer))
+        ids.extend(page)
+        if not cursor:
+            break
+    records = []
+    for record_id in ids:
+        answer, _ = _core_view_ask(args, config, project_ref, "knowledge_read", tc.read_input(record_id))
+        fm = tc.front_matter(tc.structured(answer))
+        if fm is not None:
+            records.append((record_id, fm))
+    listed = tc.command_list(records, tc.reserved_names(build_parser()))
+    logging.getLogger(__name__).info(
+        "pb commands listed worker_name=%s project=%s utilities=%d commands=%d refused=%d codes=%s",
+        identity.worker_name, project_ref, len(ids), len(listed["commands"]), len(listed["refused"]),
+        ",".join(sorted({r["code"] for r in listed["refused"]})) or "-")
+    return {
+        "schema": "problem-board.team-commands.v1",
+        "project_ref": project_ref,
+        "served_by": served_by,
+        "source_commit": source_commit,
+        "utilities_read": len(ids),
+        "more": bool(cursor),
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+        **listed,
+        "text": tc.render_brief(listed),
     }
 
 
@@ -8180,6 +8253,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
     project_id = parsed_project.object_id if parsed_project is not None else ""
     if args.worker_command == "knowledge":
         return _knowledge_read(args, config, field, identity, project_ref)
+    if args.worker_command == "commands":
+        return _team_commands(args, config, field, identity, project_ref)
     if args.worker_command == "return-confirm":
         from .return_reconciliation import ReturnReconciliation
         coordinator = _fresh_return_coordinator(args, field)
@@ -8842,7 +8917,7 @@ def _attended_project_ref(field: SharedFieldStore, worker_name: str) -> str:
 
 # W1098: the worker commands that act for one project and take it from the folder when none is named. The GitHub
 # key session (push, gh, the git credential helper) resolves the same way.
-FOLDER_PROJECT_COMMANDS = frozenset({"send", "journal-search", "knowledge"})   # W1098 audit gap 3: the journal of the folder's project
+FOLDER_PROJECT_COMMANDS = frozenset({"send", "journal-search", "knowledge", "commands"})   # W1098 audit gap 3: the journal of the folder's project
 
 
 def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd: str | Path | None = None) -> str:

@@ -110,8 +110,9 @@ def test_a_single_project_agent_is_not_resolved_by_folder(tmp_path, monkeypatch)
 
 def test_send_and_journal_search_take_their_project_from_the_folder():
     # Reads that span projects (receive, inbox, leases) never do: they would hide another project's mail. W1218: a
-    # PM Center read (pb worker knowledge) is for one project, so it takes the folder's too.
-    assert cli.FOLDER_PROJECT_COMMANDS == frozenset({"send", "journal-search", "knowledge"})
+    # PM Center read (pb worker knowledge) is for one project, so it takes the folder's too, and so does W1250's list of
+    # the project's own commands (pb worker commands).
+    assert cli.FOLDER_PROJECT_COMMANDS == frozenset({"send", "journal-search", "knowledge", "commands"})
 
 
 def test_the_github_key_is_asked_for_with_the_resolved_projects_card(tmp_path, monkeypatch):
