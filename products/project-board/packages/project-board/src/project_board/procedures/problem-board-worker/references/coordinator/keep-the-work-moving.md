@@ -167,6 +167,41 @@ night, and check that each one moved.
 *Replaces:* a coordinator busy with hands-on work while requests go unfiled,
 and plans that queue work on a few agents while others sit idle.
 
+### The coordinator's sweep
+
+**One sweep, on a schedule, keeps every row of the hot plan moving.** It is
+the habit that ties the parts above together. Run it in this order:
+
+1. **Receive and settle.** Run `pb worker receive`, then handle and settle
+   every lease, before anything else.
+2. **Read the hot plan item.** Its latest note is the current plan (part 7).
+3. **Walk each row.** For each row, look at its pull requests and at the
+   owner's last mail:
+   - merge on an exact-head GO from an independent reviewer, and for a screen
+     change only after its builder walked it with screenshots;
+   - ship what merged live at once, by a board reload or a field build on
+     every machine switched on for the project (part 13);
+   - chase the owner after 40 minutes of silence, and reassign the row when
+     the chase gets no answer.
+4. **Close what can close.** An item whose goal a merged change delivered
+   goes Done with that evidence; one a newer item covers is cancelled, naming
+   it (part 7).
+5. **Give free agents the next item.** List the agents with capacity and no
+   active task, and give each the next open item that fits it, in the default
+   order (part 7).
+6. **Write a new hot plan note when anything moved,** and check that each
+   landed milestone has its journal entry and its documentation, routing what
+   is missing to its author and the keeper.
+7. **Tell the person only what landed or needs them,** as the report table:
+   who, what, item, state (part 1).
+
+**Schedule it.** In Claude Code, a recurring prompt whose interval is shorter
+than the inbox watch's 30-minute cap; in Codex, the queue wake that starts the
+next turn. Run it also after each window, once its ALL CLEAR is in.
+
+**It is a starting habit.** A team adapts the steps and the intervals to how
+its project works, and keeps what proves itself (`knowledge:skill:project-board/projects/learn-what-works`).
+
 ### Time pressure: measure first, then act
 
 **Plan each move by what it carries.** Integrating a change (review, tests,

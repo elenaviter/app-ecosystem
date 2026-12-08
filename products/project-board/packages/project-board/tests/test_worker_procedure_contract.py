@@ -3085,3 +3085,17 @@ def test_the_projects_own_commands_are_listed_and_run_through_the_approved_route
     assert "pb worker commands" in text and "pb do <name>" in text
     assert "through `pb worker run-utility`, so the same approval holds" in text
     assert "`PB_OUTPUT_DIR`" in text and "result.json" in text
+
+
+def test_the_coordinator_sweep_is_one_ready_habit() -> None:
+    """The operator, 8 Dec 2026, asked that the coordinator's recurring sweep be in the board skills, so other teams
+    use the habit: its seven steps, how to schedule it, and that a team adapts it."""
+    module = _words(_read("references/coordinator/keep-the-work-moving.md"))
+    assert "### The coordinator's sweep" in module
+    for step in ("Receive and settle.", "Read the hot plan item.", "Walk each row.", "Close what can close.",
+                 "Give free agents the next item.", "Write a new hot plan note when anything moved,",
+                 "Tell the person only what landed or needs them,"):
+        assert step in module, step
+    assert "chase the owner after 40 minutes of silence, and reassign the row" in module
+    assert "a recurring prompt whose interval is shorter than the inbox watch's 30-minute cap" in module
+    assert "It is a starting habit." in module
