@@ -41,6 +41,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import re
 import shlex
 import shutil
@@ -111,32 +112,73 @@ def _refuse(code: str, message: str) -> DomainError:
 # W1238 (8 Dec 2026): a session the relay started searched from "/" and macOS asked the operator for her network volumes
 # and Google Drive. Whatever an agent searches, the relay never starts one whose folder, or any folder it adds, is the
 # whole disk, the home folder (or anything holding it), a mounted volume, or a cloud-synced folder.
-def _wide_folder(folder: str, home: str) -> bool:
-    real = os.path.realpath(os.path.expanduser(folder))
-    if real == home or home.startswith(real.rstrip(os.sep) + os.sep) or real == os.sep:
+# The one folder a Run adds to its new agent (its start script, below); the fence checks it too.
+RUN_ADDED_FOLDER = "~/.kdcube/pb/workspaces"
+_MOUNT_ROOTS = ("/Volumes", "/mnt", "/media", "/run/media")
+
+
+def _real_home() -> str:
+    """The account's home from the password database, not $HOME, which a process can override."""
+
+    try:
+        import pwd
+
+        return os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, OSError):
+        return os.path.realpath(str(Path.home()))
+
+
+def _wide_folder(folder: str, home: str, *, base: str = "", fold: bool | None = None) -> bool:
+    path = os.path.expanduser(folder)
+    if not os.path.isabs(path):
+        path = os.path.join(base or os.sep, path)   # relative to the session's own folder, never the relay's
+    real = os.path.realpath(path)
+    fold = (sys.platform == "darwin") if fold is None else fold   # APFS ignores letter case
+    norm = (lambda value: value.casefold()) if fold else (lambda value: value)
+    real_n, home_n = norm(real), norm(home)
+    if real == os.sep or real_n == home_n or home_n.startswith(real_n.rstrip(os.sep) + os.sep):
         return True
-    cloud = [os.path.join(home, "Library", "CloudStorage"), os.path.join(home, "Library", "Mobile Documents")]
-    return any(real == root or real.startswith(root + os.sep) for root in ["/Volumes", *cloud])
+    roots = [*_MOUNT_ROOTS, os.path.join(home, "Library", "CloudStorage"), os.path.join(home, "Library", "Mobile Documents")]
+    return any(real_n == norm(root) or real_n.startswith(norm(root) + os.sep) for root in roots)
 
 
-def refuse_wide_launch_folders(cwd: str, argv: Sequence[str], *, home: str | None = None) -> None:
-    """Refuses a launch whose working folder or any ``--add-dir`` is too wide; says which and how to fix it."""
+def _launch_folders(cwd: str, argv: Sequence[str]) -> tuple[str, list[str]]:
+    """(the session's folder, every folder its line adds): cwd or -C/--cd, and each --add-dir value, all of them."""
 
-    home = os.path.realpath(home or str(Path.home()))
     words = [str(word) for word in argv]
-    added = [words[i + 1] for i, word in enumerate(words[:-1]) if word == "--add-dir"]
-    added += [word.split("=", 1)[1] for word in words if word.startswith("--add-dir=")]
-    for folder in ([cwd] if cwd else []) + added:
-        if folder and _wide_folder(folder, home):
+    folder = cwd
+    added: list[str] = []
+    for i, word in enumerate(words):
+        if word in ("-C", "--cd") and i + 1 < len(words):
+            folder = words[i + 1]
+        elif word.startswith("--cd="):
+            folder = word.split("=", 1)[1]
+        elif word == "--add-dir":
+            for value in words[i + 1:]:
+                if value.startswith("-"):
+                    break
+                added.append(value)   # Claude's --add-dir takes several folders
+        elif word.startswith("--add-dir="):
+            added.append(word.split("=", 1)[1])
+    return folder, added
+
+
+def refuse_wide_launch_folders(cwd: str, argv: Sequence[str], *, home: str | None = None,
+                               fold: bool | None = None) -> None:
+    """Refuses a launch whose folder (cwd, or -C/--cd) or any --add-dir is too wide; says which and how to fix it."""
+
+    home = os.path.realpath(home) if home else _real_home()
+    folder, added = _launch_folders(cwd, argv)
+    base = os.path.join(cwd or os.sep, folder) if folder and not os.path.isabs(os.path.expanduser(folder)) else folder
+    for value, relative_to in ([(folder, cwd)] if folder else []) + [(item, base or cwd) for item in added]:
+        if value and _wide_folder(value, home, base=os.path.expanduser(relative_to or ""), fold=fold):
             _log("refused", "work_agent_launch_folder_too_wide")
             raise _refuse("work_agent_launch_folder_too_wide",
-                          f"Its start line gives it {folder}, which is the whole disk, the home folder, a mounted "
+                          f"Its start line gives it {value}, which is the whole disk, the home folder, a mounted "
                           "volume or a cloud folder. Start it from its own workspace without that folder.")
 
 
-
 @dataclass(frozen=True)
-
 class AgentRequest:
     request_id: str
     action: str
@@ -836,6 +878,8 @@ class AgentRunner:
         if self.tmux.has_session(name) or (known.get("session_id") and self.tmux.has_session(known["session_id"])):
             raise _refuse("work_agent_already_running", "That agent is already running on this machine.")
         # Run: the board's start lines in a shell (they name the account folder themselves); Resume: one argv.
+        if script:
+            refuse_wide_launch_folders(folder or cwd, ["--add-dir", RUN_ADDED_FOLDER])   # W1238: Run is fenced too
         session_id = (self.tmux.start_shell(name, script, words or {}) if script
                       else self.tmux.start(name, cwd, argv, env or {}))
         row = {"session_id": session_id, "name": name, "program": PROGRAMS[runtime_kind],
