@@ -334,7 +334,12 @@ async def _sparse_paths(clone: Path, commit: str, root: Mapping[str, Any]) -> li
             place = str((builtins or {}).get("path") or "").strip("/") if isinstance(builtins, Mapping) else ""
             if place and ".." not in PurePosixPath(place).parts and label in ("", str(root.get("repository") or "")):
                 paths.append(f"/{place}/")
+            elif place:
+                # index-update will refuse (builtins_origin_unavailable); the log says why (claude-test's review)
+                LOGGER.warning("Problem Board journal write outcome=sparse code=journal_write_builtins_elsewhere "
+                               "project=%s builtins_repository=%s", folder, label or "-")
         return paths
+    LOGGER.info("Problem Board journal write outcome=sparse code=journal_write_root_outside_project root=%s", root_path)
     return [f"/{root_path}/"] if str(root_path) not in ("", ".") else []
 
 
@@ -349,8 +354,14 @@ async def _checkout(clone: Path, work: Path, commit: str, root: Mapping[str, Any
         return
     await relay_core_view._git(["worktree", "add", "--detach", "--quiet", "--no-checkout", str(work), commit],
                                cwd=clone, output=False)
-    await relay_core_view._git(["sparse-checkout", "set", "--no-cone", *paths], cwd=work, output=False)
-    await relay_core_view._git(["checkout", "--quiet", "--detach", commit], cwd=work, output=False)
+    # The worktree's own sparse file, and sparse mode for this checkout only: `git sparse-checkout set` would switch
+    # on extensions.worktreeConfig in the clone's shared config, for good (claude-test's review of #1330). The index's
+    # skip-worktree bits then keep the rest of the tree in the commit.
+    git_dir = Path((await relay_core_view._git(["rev-parse", "--absolute-git-dir"], cwd=work)).decode().strip())
+    (git_dir / "info").mkdir(parents=True, exist_ok=True)
+    (git_dir / "info" / "sparse-checkout").write_text("".join(f"{path}\n" for path in paths), encoding="utf-8")
+    await relay_core_view._git(["-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", "checkout",
+                                "--quiet", "--detach", commit], cwd=work, output=False)
 
 
 class _Steps:

@@ -419,6 +419,9 @@ def test_a_write_checks_out_only_the_project_and_its_linked_builtins_and_commits
         program=str(program), package_root="/pkg"))
     assert _git(clone, "show", "--name-only", "--format=", "main").splitlines() == [landed["path"]]
     assert _git(clone, "show", "main:elsewhere/big.txt") == "y"          # the rest of the tree is untouched
+    # the clone's shared config is left as it was (claude-test's review: no extensions.worktreeConfig)
+    assert "worktreeconfig" not in _git(clone, "config", "--list", "--local").lower()
+    assert "sparsecheckout" not in _git(clone, "config", "--list", "--local").lower()
 
 
 def test_the_write_logs_its_steps(repository, caplog):
