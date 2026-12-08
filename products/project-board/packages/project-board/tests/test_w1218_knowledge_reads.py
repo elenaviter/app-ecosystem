@@ -35,17 +35,40 @@ def _answered(structured):
 
 # --- the commands' inputs -------------------------------------------------------------------------------------------
 
+def _without_id(value):
+    assert value.get("request_id", "k").startswith("k")
+    return {k: v for k, v in value.items() if k != "request_id"}
+
+
+NATIVE = {"schema_version": "1.0", "record_type": "knowledge_request"}
+
+
 def test_each_action_asks_its_reading_tool_with_the_viewers_input():
-    assert kr.tool_input("search", ["relay", "idle"], node="knowledge:ontology:product-tree/relay") == (
-        "knowledge_search", {"query": "relay idle", "limit": 20,
-                             "filters": {"product_tree": ["knowledge:ontology:product-tree/relay"]}})
-    assert kr.tool_input("read", ["knowledge:wiki:relay/idle"]) == ("knowledge_read", {"id": "knowledge:wiki:relay/idle"})
-    assert kr.tool_input("browse", []) == ("knowledge_browse", {})
-    assert kr.tool_input("browse", ["relay"]) == ("knowledge_browse", {"folder": "relay"})
+    tool, value = kr.tool_input("search", ["relay", "idle"], node="knowledge:ontology:product-tree/relay")
+    assert tool == "knowledge_search" and _without_id(value) == {
+        **NATIVE, "op": "search", "query": "relay idle", "mode": "lexical", "limit": 20,
+        "filters": {"product_tree": ["knowledge:ontology:product-tree/relay"]}}
+    tool, value = kr.tool_input("read", ["knowledge:wiki:relay/idle"])
+    assert tool == "knowledge_read" and _without_id(value) == {**NATIVE, "op": "read", "entity": "item",
+                                                               "id": "knowledge:wiki:relay/idle"}
+    assert _without_id(kr.tool_input("read", ["t1"], entity="test")[1])["entity"] == "test"
+    tool, value = kr.tool_input("browse", [])
+    assert tool == "knowledge_browse" and _without_id(value) == {**NATIVE, "op": "browse", "folder": "", "limit": 20}
+    assert _without_id(kr.tool_input("browse", ["relay"])[1])["folder"] == "relay"
     assert kr.tool_input("journal", ["terminal"], limit=50) == ("journal_search", {"limit": 20, "query": "terminal"})
     assert kr.tool_input("journal", []) == ("journal_search", {"limit": 20})
     assert kr.tool_input("journal-read", ["journal/2026.12.07.x.md"]) == ("journal_read",
                                                                          {"path": "journal/2026.12.07.x.md"})
+    with pytest.raises(DomainError) as refused:
+        kr.tool_input("read", ["x"], entity="page")
+    assert refused.value.code == "work_knowledge_entity_invalid"
+
+
+def test_a_read_shows_the_item_it_found():
+    answer = {"answer": {"structuredContent": {"record_type": "knowledge_read_response",
+                                               "results": [{"id": "k:1", "title": "Relay idle", "body": "Text."}]}}}
+    assert kr.render_brief("read", answer) == "# Relay idle\n\nText."
+    assert kr.render_brief("read", {"answer": {"structuredContent": {"results": []}}}) == "Nothing found."
 
 
 @pytest.mark.parametrize("action,terms,code", [
@@ -175,7 +198,7 @@ def _run(monkeypatch, tmp_path, *, receipt=None, refusal=None, held=None, argv=(
                                                            "relay_worker_name": "resident@m"}}
 
     monkeypatch.setattr(cli, "_coordinate_invoke", invoke)
-    args = SimpleNamespace(action=argv[0], terms=list(argv[1:]), node="", limit=20, wait_seconds=1.0)
+    args = SimpleNamespace(action=argv[0], terms=list(argv[1:]), node="", limit=20, wait_seconds=1.0, entity="item")
     config = SimpleNamespace(field_root=tmp_path)
     identity = SimpleNamespace(worker_name="claude-code-x")
     return calls, cli._knowledge_read(args, config, SimpleNamespace(), identity, PROJECT)
@@ -183,8 +206,10 @@ def _run(monkeypatch, tmp_path, *, receipt=None, refusal=None, held=None, argv=(
 
 def test_the_command_asks_through_the_relay_and_prints_the_answer(monkeypatch, tmp_path):
     calls, result = _run(monkeypatch, tmp_path, held=_answered({"items": [{"id": "k:1", "title": "One"}]}))
-    assert calls == [("project.core.view.request", PROJECT,
-                      {"tool": "knowledge_search", "input": {"query": "relay", "limit": 20}})]
+    [(action, project, payload)] = calls
+    assert (action, project, payload["tool"]) == ("project.core.view.request", PROJECT, "knowledge_search")
+    assert _without_id(payload["input"]) == {**NATIVE, "op": "search", "query": "relay", "mode": "lexical",
+                                             "limit": 20}
     assert result["schema"] == "problem-board.knowledge-read.v1" and result["served_by"] == "resident@m"
     assert result["text"] == "k:1  One" and result["source_commit"] == "c0ffee1234567890"
     brief = render_envelope({"ok": True, "result": result})
