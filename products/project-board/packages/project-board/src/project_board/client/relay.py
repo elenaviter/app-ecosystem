@@ -5845,7 +5845,9 @@ class ProblemBoardHostRelayAdapter:
         # every ~7 s against a 30 s interval). Any other change (state, presence, model, limit, wake) still goes now.
         session_forces = session_delta is not None and self._session_times(
             project_ref=project_ref, projected=session_delta) is None
-        heartbeat_sent = force_heartbeat or session_forces or files_changed or info_pending or alias_pending or report_pending or (
+        # W1233 (claude-app-eg's review): an agent's read waiting for a fresh team makes this poll a heartbeat now
+        team_refresh_id, team_wanted = self._team_wanted(project_ref)
+        heartbeat_sent = force_heartbeat or session_forces or files_changed or info_pending or alias_pending or report_pending or bool(team_refresh_id) or (
             self._project_heartbeat_wait(
                 project_ref=project_ref,
                 sessions=agent_sessions,
@@ -5872,7 +5874,6 @@ class ProblemBoardHostRelayAdapter:
                 **reply_request.payload(),
             }
             # W1233: the team only when this relay's is older than TEAM_REFRESH_SECONDS, or an agent asked afresh.
-            team_refresh_id, team_wanted = self._team_wanted(project_ref)
             if not team_wanted and "reply_protocol" in heartbeat_payload:
                 heartbeat_payload["team_wanted"] = False
             # W827 S2b: when to send is decided above and unchanged (W875);
@@ -5950,7 +5951,8 @@ class ProblemBoardHostRelayAdapter:
         read of the team". The team is asked for when this relay holds none, holds one older than
         TEAM_REFRESH_SECONDS, or an agent's read is waiting for a fresh one."""
 
-        reader = getattr(self.field, "team_refresh_pending", None)   # a narrow field (tests) has none: no request
+        # a narrow adapter or field (tests) has none: no request
+        reader = getattr(getattr(self, "field", None), "team_refresh_pending", None)
         try:
             pending = str(reader(self.config.project_id) or "") if callable(reader) else ""
         except (DomainError, OSError):

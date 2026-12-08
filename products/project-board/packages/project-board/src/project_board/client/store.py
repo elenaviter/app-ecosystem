@@ -10958,7 +10958,9 @@ class SharedFieldStore:
         with exclusive_lock(self._project_lock(clean_id)):
             path = self._project_dir(clean_id) / "team-refresh.json"
             record = dict(read_json(path, required=False) or {})
-            if str(record.get("request_id") or "") == request_id:
+            # The team synced after this request was written: it answers this one and anything older, whatever newer
+            # request arrived meanwhile (that one stays pending for the next heartbeat; claude-app-eg's review).
+            if request_id and request_id > str(record.get("answered_id") or ""):
                 record.update(answered_id=request_id, answered_at=utc_now())
                 atomic_write_json(path, record)
 

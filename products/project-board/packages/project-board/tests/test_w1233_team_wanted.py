@@ -85,3 +85,37 @@ def test_an_agent_read_waits_for_the_relays_answer_then_reads_the_fresh_team(tmp
     clock = iter([0.0, 0.0, 9.0])
     team, fresh = team_refresh.fresh_project_team(field, "p1", sleep=lambda s: None, clock=lambda: next(clock))
     assert fresh is False   # nobody answered within the wait: the held team, said as not fresh
+
+
+def test_an_answer_covers_its_request_and_older_ones_while_a_newer_one_stays_pending(tmp_path):
+    """claude-app-eg's review: req2 written while the heartbeat for req1 was out must not lose req1's answer."""
+    field = SharedFieldStore(tmp_path / "field")
+    field._project_dir("p1").mkdir(parents=True, exist_ok=True)
+    req1 = field.request_team_refresh("p1")
+    req2 = field.request_team_refresh("p1")
+    field.answer_team_refresh("p1", req1)          # the team synced for the heartbeat prepared with req1
+    assert field.team_refresh_answered("p1", req1)
+    assert not field.team_refresh_answered("p1", req2) and field.team_refresh_pending("p1") == req2
+
+
+def test_a_waiting_agent_read_makes_this_poll_a_heartbeat_though_the_interval_has_not_passed(monkeypatch):
+    """claude-app-eg's review: without this, the woken poll sent nothing and the read timed out."""
+    import pytest
+    from test_w1177_heartbeat_only_running import _adapter
+
+    adapter = _adapter(monkeypatch, None)
+    for name, value in {"_session_report_delta": (None, "s"), "_assignment_files_delta": (None, "f"),
+                        "_store_reads_delta": (None, "r"), "_worker_info": ({}, False),
+                        "_alias_request": ({}, False), "_workspace_report": ({}, False)}.items():
+        setattr(adapter, name, lambda *args, _value=value, **kwargs: _value)
+    adapter._assignment_files_signatures = {}
+    adapter._project_heartbeat_wait = lambda **kwargs: 25      # not due for 25 s
+    adapter._heartbeat_sent_at, adapter._monotonic = {}, lambda: 0.0
+    adapter._team_wanted = lambda project_ref: ("", False)
+    prepared = adapter._prepare_project_heartbeat(project_ref="work:project:p1", agent_sessions=[],
+                                                  force_heartbeat=False)
+    assert prepared["heartbeat_sent"] is False                 # nothing waiting: the interval holds
+    adapter._team_wanted = lambda project_ref: ("team-refresh_1", True)
+    adapter._heartbeat_teams = lambda: (_ for _ in ()).throw(RuntimeError("built"))
+    with pytest.raises(RuntimeError, match="built"):           # a read waiting: the heartbeat is built now
+        adapter._prepare_project_heartbeat(project_ref="work:project:p1", agent_sessions=[], force_heartbeat=False)
