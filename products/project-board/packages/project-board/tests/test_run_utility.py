@@ -115,7 +115,7 @@ def test_the_digest_is_the_git_object_of_a_clean_code_path(tmp_path):
 def test_a_first_run_asks_for_approval_and_an_approved_run_gets_masked_values(tmp_path):
     clone = _repo(tmp_path)
     script = clone / "tools" / "example" / "run.zsh"
-    script.write_text('echo "token=$API_TOKEN"\n')
+    script.write_text('echo "token=$API_TOKEN"\n')   # run with sh: zsh isn't on every machine
     subprocess.run(["git", "-C", str(clone), "-c", "user.email=t@example.com", "-c", "user.name=T", "commit",
                     "-qam", "y"], check=True, capture_output=True)
     calls: list[tuple[str, dict]] = []
@@ -132,7 +132,7 @@ def test_a_first_run_asks_for_approval_and_an_approved_run_gets_masked_values(tm
     def run():
         out, err = io.BytesIO(), io.BytesIO()
         code = module.run_utility(utility_id=UTILITY, code="repo:example/tools/tools/example",
-                                  secrets=["API_TOKEN"], command=["zsh", "tools/example/run.zsh"], call=call,
+                                  secrets=["API_TOKEN"], command=["sh", "tools/example/run.zsh"], call=call,
                                   clone=clone, cwd=clone, host_id="dev", environ={"PATH": "/usr/bin:/bin"},
                                   stdout=out, stderr=err)
         return code, out.getvalue(), err.getvalue()
