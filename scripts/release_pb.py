@@ -42,9 +42,10 @@ built-in content.
 
 The Go client comes first too. `project-board` pins `project-board-client` (the
 program `pb agents` and the relay's work measures run), which applications
-publishes with its `project-board-client-wheels` workflow at the set's own
-version. `prepare` and `publish` refuse unless the pin names this release and
-that version is on PyPI. On the same three platforms the gate's wheel smoke and
+publishes with its `project-board-client-wheels` workflow when the Go client
+changes, not with every set. The pin names the newest published client and
+moves only then. `prepare` and `publish` refuse until the pinned version is on
+PyPI. On the same three platforms the gate's wheel smoke and
 `verify` check that the clean install brings a runnable client.
 
 Every GitHub operation goes through the agent's governed route, `pb worker gh`
@@ -124,9 +125,9 @@ PM_CENTER_OPENS = (
     "    raise SystemExit('the viewer did not answer viewer_version')\n"
     "print('PM Center opens:', sorted(paths))\n"
 )
-# The Go client (project-board-client): published before the set, by applications' project-board-client-wheels
-# workflow, at the set's own version (its release.yaml names the pb set release it ships with). project-board pins it
-# for the same three platforms; `pb agents` and the relay's work measures run it.
+# The Go client (project-board-client): published by applications' project-board-client-wheels workflow when the Go
+# client changes, never with every set; project-board pins the newest published client, and the pin moves only then.
+# It is pinned for the same three platforms; `pb agents` and the relay's work measures run it.
 CLIENT = "project-board-client"
 CLIENT_PIN = re.compile(r"""['"]project-board-client==(\d{4}\.\d{2}\.\d{2}\.\d{4})\s*;""")
 # Run in the clean environment: the package finds its program and the program is executable.
@@ -540,15 +541,11 @@ def client_pin(root: Path = REPOSITORY) -> str:
     return found[0]
 
 
-def require_client_published(version: str, root: Path = REPOSITORY) -> str:
-    """The Go client first, at the set's own version: pinned at this release and already on PyPI."""
+def require_client_published(root: Path = REPOSITORY) -> str:
+    """The Go client the set pins is already on PyPI. Its version is the client's own release, not the set's: the
+    client is published only when it changes, and the pin moves only then."""
 
     pinned = client_pin(root)
-    if canonical(pinned) != canonical(version):
-        raise ReleaseError(
-            f"project-board pins {CLIENT}=={pinned}, but this release is {version}. The client ships at the set's "
-            f"version: release it from applications at {version} (src/project-board-client@1-0/release.yaml, then "
-            f"the project-board-client-wheels workflow with publish=true on main) and pin {CLIENT}=={version}.")
     if not on_pypi(CLIENT, pinned):
         raise ReleaseError(
             f"{CLIENT}=={canonical(pinned)} is not on PyPI. Publish it first from applications (the "
@@ -622,7 +619,7 @@ def prepare(args: argparse.Namespace) -> int:
     if tag_exists(args.version):
         raise ReleaseError(f"tag {args.version} already exists on origin")
     require_pm_center_published()
-    require_client_published(args.version)
+    require_client_published()
     python = pick_python(args.python)
     root = REPOSITORY
     built_before = ignored_paths(root)
@@ -728,7 +725,7 @@ def publish(args: argparse.Namespace) -> int:
     commit = release_commit(args.version)
     say(f"release commit {commit[:12]} on origin/main")
     require_pm_center_published()
-    require_client_published(args.version)
+    require_client_published()
     if args.dry_run:
         say(f"dry run: would tag {args.version} at {commit[:12]}, dispatch {WORKFLOW} package={SET_INPUT}, wait, then verify")
         return 0
@@ -778,8 +775,9 @@ def verify(args: argparse.Namespace) -> int:
         if pm_center_platform() and f"{PM_CENTER}==" not in frozen:
             raise ReleaseError(f"a clean install on this platform brought no {PM_CENTER}:\n{frozen}")
         say(check_pm_center_opens(bin_dir))
-        if pm_center_platform() and f"{CLIENT}=={canonical(version)}" not in frozen:
-            raise ReleaseError(f"a clean install on this platform brought no {CLIENT}=={canonical(version)}:\n{frozen}")
+        client = canonical(client_pin())
+        if pm_center_platform() and f"{CLIENT}=={client}" not in frozen:
+            raise ReleaseError(f"a clean install on this platform brought no {CLIENT}=={client}:\n{frozen}")
         say(check_client_runs(bin_dir))
     finally:
         drop_scratch(scratch, getattr(args, "keep_scratch", False))

@@ -28,6 +28,16 @@ clean install opens PM Center: the relay finds the package, and its viewer
 answers one read of the built-in content. Elsewhere they say the check did not
 run.
 
+`project-board` also pins `project-board-client`, the Go client that `pb agents`
+and the relay's work measures run, on the same three platforms. applications
+publishes it with its `project-board-client-wheels` workflow **only when the Go
+client changes**, never with every set: a set release does not re-publish the
+client. The pin names the newest published client and moves only when a new
+client is published. `prepare`
+and `publish` refuse until the pinned version is on PyPI; the gate's wheel
+smoke and `verify` prove that a clean install brings a client program that
+runs.
+
 1. **Write the release notes.** *The maintainer who cuts the release.* One short file saying
    what changed since the last release. It becomes the description in each
    release record.
