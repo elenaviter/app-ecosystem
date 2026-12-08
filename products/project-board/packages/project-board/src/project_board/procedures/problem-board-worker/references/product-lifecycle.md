@@ -75,8 +75,8 @@ each, how it deploys and releases, its test routines. Those grow from the team's
    changes it on purpose) or current (dated, naming what replaces it). A new project starts with what earlier
    projects proved. The steps, from experimenting to promoting, are PM Center's built-in skill **Learning what works
    for your project** (`knowledge:skill:project-board/projects/learn-what-works`). The operator, 8 Dec 2026: "i want
-   to make sure that teams are encoraged by board in overal to experiment with and identify practices, specifically
-   those that are effective, successful, and appropriate, and then adopt them for your own use, drawing upon the
-   project's body of knowledge".
+   to make sure that teams are encoraged by board in overal to experiment with and identify practices—specifically those
+   that are effective, successful, and appropriate—and then adopt them for your own use, drawing upon the project’s body
+   of knowledge".
 
 The board skill stays the shared base; a team's own steps live with the team ([Work through PM Center](pm-center.md)).
