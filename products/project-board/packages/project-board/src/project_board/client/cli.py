@@ -9614,7 +9614,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
         log.warning("pb worker context step=block code=core_block_not_written project=%s location=%s error=%s",
                     project_id, location, type(exc).__name__)
         try:
-            remove_skill_links(workspace)
+            remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
         except OSError:
             pass
         return {"state": "not_written", "reason": type(exc).__name__, "code": "core_block_not_written",
@@ -9633,7 +9633,8 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
 
 
 def _publish_lock_failed(workspace: str, *, alias: str, runtime_kind: str, project_id: str,
-                         files: Mapping[str, Any], location: str, error: OSError, core_branch: bool) -> dict[str, Any]:
+                         files: Mapping[str, Any], location: str, error: OSError, core_branch: bool,
+                         builtins_root: Path | None = None) -> dict[str, Any]:
     """Review of #1065: the workspace publish lock cannot be taken; retire what pb can, and say what remains.
 
     Nothing new is published without the lock. pb's Core skill links go and the block becomes a coded failure,
@@ -9649,7 +9650,7 @@ def _publish_lock_failed(workspace: str, *, alias: str, runtime_kind: str, proje
         code, project_id, location, type(error).__name__)
     not_retired: list[str] = []
     try:
-        remove_skill_links(workspace)
+        remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
     except OSError:
         not_retired.append("skill_links")
     body = render_package_absent_body(
@@ -9718,7 +9719,8 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
             lock.__enter__()
         except OSError as exc:
             return _publish_lock_failed(workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
-                                        files=files, location=location, error=exc, core_branch=core_branch)
+                                        files=files, location=location, error=exc, core_branch=core_branch,
+                                        builtins_root=builtins_root)
         try:
             if core_branch:
                 return _core_block(

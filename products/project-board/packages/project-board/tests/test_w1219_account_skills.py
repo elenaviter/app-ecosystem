@@ -176,3 +176,23 @@ def test_inspect_names_the_folder_each_skill_loads_from_and_logs_a_clash(tmp_pat
     (tmp_path / ".agents/skills/both/SKILL.md").write_text("# x\n")
     [codex] = acc.loaded_from("codex", workspace, home=tmp_path)
     assert codex["clash"] == "skill_clash_both_shown" and " and " in codex["loads"]
+
+
+def test_a_failed_publish_lock_also_retires_a_workspace_link_into_the_boards_copy(world, tmp_path, monkeypatch):
+    """claude-test's review of #1328: the failure paths remove pb's links into the board's copy too."""
+    from project_board.client.cli import _publish_lock_failed
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "acct"))
+    root = tmp_path / "pm-center-builtins"
+    data = _board_copy(root)
+    other = tmp_path / "other-project"
+    other.mkdir()
+    acc.install(tmp_path / "acct" / "skills", root, _builtins(data, other), workspace=str(other),
+                project_names={"use-pm-center"})
+    _context(world, root)
+    link = world.workspace / ".claude/skills/use-pm-center"
+    assert link.is_symlink()
+    _publish_lock_failed(str(world.workspace), alias="alias", runtime_kind="claude-code", project_id="demo",
+                         files={"known": True, "files": [], "files_revision": 5}, location="git:apps/projects/demo",
+                         error=OSError("locked"), core_branch=True, builtins_root=root)
+    assert not link.is_symlink()
