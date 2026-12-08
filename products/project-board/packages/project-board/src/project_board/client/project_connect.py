@@ -16,6 +16,12 @@ repository on the project card in ``<workspace>/<alias>``, one state each:
 - ``left_unchanged``: reachable, but the folder holds another repository,
   uncommitted work or a history that does not fast-forward. Nothing is forced.
 
+A reachable repository that keeps a PM Center knowledge index also gets PM
+Center's git hooks (``knowledge_hooks`` on its row): the index merge driver, the
+commit hook that carries the index, and the hooks that refresh it after a pull
+or a rebase. The installer is the repository's own copy of the package when it
+holds one, else the installed pm-center package's.
+
 Each row also says whether this agent can open pull requests there
 (``pull_requests``, W304 finding 23): ``ready`` when gh is signed in with
 write access, ``missing`` with the reason, ``not_applicable`` for a local or
@@ -513,7 +519,52 @@ class Connector:
             if not lock_was_there and lock.exists():
                 lock.unlink(missing_ok=True)
             return row("unreachable", f"git did not answer within {int(limit)}s; nothing was left locked. Run again.")
-        return row("reachable", "", action=action, branch=branch)
+        hooks = self._knowledge_hooks(folder)
+        return row("reachable", "", action=action, branch=branch, **({"knowledge_hooks": hooks} if hooks else {}))
+
+    def _knowledge_hooks(self, folder: Path) -> str:
+        """Install PM Center's git hooks in a clone that keeps a knowledge index; "" for any other repository.
+
+        The index merge driver's gaps (8 Dec 2026, the coordinator's go for (c)): the driver and the hooks were in a
+        clone only where someone ran the installer, so an agent's fresh clone stopped on the index at every merge and
+        kept a stale index after every pull. ``installed``, ``left_alone`` (a hook of the repository's own is kept; the
+        installer names it), ``failed`` or ``unavailable`` (no installer found). The connect row never fails for it."""
+
+        tracked = self._git(["ls-files", "--", "*/data/index/manifest.json", "data/index/manifest.json",
+                             "*/knowledge/hooks/install"], folder)
+        if tracked.returncode != 0:
+            return ""
+        files = [line for line in tracked.stdout.splitlines() if line.strip()]
+        if not any(name.endswith("data/index/manifest.json") for name in files):
+            return ""
+        own = [name for name in files if name.endswith("knowledge/hooks/install")]
+        installer = folder / own[0] if len(own) == 1 else self._installed_hooks()
+        if installer is None or not installer.is_file():
+            _log_hooks("unavailable", "knowledge_hooks_installer_missing", folder)
+            return "unavailable"
+        try:
+            done = self.run(["sh", str(installer)], folder, self.timeout, self._ssh_env(False))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            _log_hooks("failed", "knowledge_hooks_install_failed", folder, error=type(exc).__name__)
+            return "failed"
+        if done.returncode == 0:
+            return "installed"
+        if "left alone" in (done.stderr or ""):
+            _log_hooks("left_alone", "knowledge_hooks_left_alone", folder)
+            return "left_alone"
+        _log_hooks("failed", "knowledge_hooks_install_failed", folder, exit=done.returncode)
+        return "failed"
+
+    @staticmethod
+    def _installed_hooks() -> Path | None:
+        """The installed pm-center package's hook installer, or None."""
+
+        try:
+            import pm_center
+
+            return Path(pm_center.paths()["package_root"]) / "knowledge" / "hooks" / "install"
+        except Exception:  # noqa: BLE001 - no pm-center here: the row says unavailable
+            return None
 
     def _remove_partial_clone(self, folder: Path) -> str:
         """A clone that did not finish leaves nothing behind, so the next run clones afresh."""
@@ -526,6 +577,12 @@ class Connector:
             return ""
         shutil.rmtree(folder, ignore_errors=True)
         return " The partial folder was removed; run again." if not folder.exists() else f" Remove {folder} by hand before running again."
+
+
+def _log_hooks(outcome: str, code: str, folder: Path, **fields: Any) -> None:
+    extra = "".join(f" {key}={value}" for key, value in fields.items())
+    LOGGER.warning("Problem Board connect outcome=%s code=%s step=knowledge_hooks repository=%s%s",
+                   outcome, code, folder.name, extra)
 
 
 def _with(row: Callable[..., dict[str, Any]], **fixed: Any) -> Callable[..., dict[str, Any]]:
