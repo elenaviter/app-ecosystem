@@ -8331,6 +8331,30 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "<project-ref> for the project that item belongs to.",
                 details={"argument": "--project-ref", "work_ref": str(args.work_ref)},
             )
+        if project_id:
+            # W1249: mail into a project this agent does not attend was queued, answered OK, refused by the board,
+            # and then retried for ever. The operator, 8 Dec 2026: "it simply should stop on the firts attempt",
+            # "only shread agent can coomunicate with that project". Refused here, before anything is queued.
+            try:
+                attended = {
+                    str(ref) for ref in field.read_worker(identity.worker_name).get("attended_project_refs") or []
+                    if str(ref or "").strip()
+                }
+            except DomainError:
+                attended = None  # no local record to judge by: the board decides
+            if attended is not None and project_ref not in attended:
+                logging.getLogger(__name__).warning(
+                    "pb mail refused worker_name=%s code=field_mail_sender_not_attending step=send project=%s",
+                    identity.worker_name, project_ref,
+                )
+                raise DomainError(
+                    "field_mail_sender_not_attending",
+                    f"This agent does not attend {project_ref}, so it cannot send mail into it: only that project's "
+                    "members, and an agent shared with it, can. Nothing was queued. Send it from an agent that "
+                    "attends that project, or ask that project's coordinator through one.",
+                    status=403,
+                    details={"project_ref": project_ref, "attended_project_refs": sorted(attended)},
+                )
         direct_address = str(args.recipient or "").strip().lower()
         if direct_address in OPERATOR_RECIPIENTS:
             # Operator mail reaches Telegram as written (W563, operator 2026-10-05).
