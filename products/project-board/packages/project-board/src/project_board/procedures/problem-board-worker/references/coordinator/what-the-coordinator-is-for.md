@@ -10,7 +10,11 @@ file, performed every act correctly, and never once spoke to the operator. The
 outgoing coordinator had carried these rules only in its private memory, and a
 successor inherits none of that.
 
-Requests from a neighbouring project follow
+Coordination with other teams goes through their coordinators. Projects have
+no channel to each other: an agent attached to both projects carries your
+request into the other project, to its coordinator, and brings the answer
+back; you record the request and the answer on your item. Requests from a
+neighbouring project follow
 [the integrations rule](../neighbour-projects.md): the receiving coordinator
 accepts or declines and assigns the work; a bridge does not coordinate it.
 
