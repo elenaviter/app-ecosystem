@@ -250,7 +250,7 @@ def test_the_machine_takes_a_journal_write_up_to_its_own_cap_and_reads_at_16_kb(
                          "refs": {"request_id": "cv_" + "d4" * 16, "project_ref": PROJECT},
                          "payload": {"tool": tool, "input": {"text": "x" * size}}}}
 
-    assert parse_input(push("journal_write", 200_000)).tool == "journal_write"
+    assert parse_input(push("journal_write", 150_000)).tool == "journal_write"
     with pytest.raises(relay_core_view.CoreViewError):
         parse_input(push("knowledge_search", 20_000))
     with pytest.raises(relay_core_view.CoreViewError):
@@ -277,3 +277,20 @@ def test_the_command_builds_a_new_entry_or_an_edit_from_its_files(tmp_path):
     with pytest.raises(DomainError) as missing:
         cli._journal_write_input(SimpleNamespace(path="", version="", edits="", title="T", node="", file=""))
     assert missing.value.code == "work_journal_entry_incomplete"
+
+
+def test_an_entry_too_large_for_one_write_is_refused_before_it_is_sent(tmp_path):
+    entry = tmp_path / "entry.md"
+    entry.write_text("x" * 210_000)
+    args = SimpleNamespace(path="", version="", edits="", title="Big", node=NODE, file=str(entry), summary="",
+                           topic="", root="")
+    with pytest.raises(DomainError) as refused:
+        cli._journal_write_input(args)
+    assert refused.value.code == "work_journal_entry_too_large"
+
+
+def test_every_write_result_names_what_the_keepers_hand_off_needs(repository):
+    landed = _write(repository, NEW)
+    assert {key: landed[key] for key in ("mode", "node", "title", "author", "author_worker")} == {
+        "mode": "new", "node": NODE, "title": "Relay idle cost", "author": "agent-a@host",
+        "author_worker": "claude-code-agent-a"}

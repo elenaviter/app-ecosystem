@@ -3490,7 +3490,8 @@ def _journal_write_input(args: Any) -> dict[str, Any]:
         if not isinstance(edits, list):
             raise DomainError("work_journal_edits_unreadable", "--edits must be a JSON list of {old, new}.",
                               status=400)
-        return {"mode": "edit", "path": str(args.path), "version": str(args.version), "edits": edits}
+        return _journal_write_sized({"mode": "edit", "path": str(args.path), "version": str(args.version),
+                                     "edits": edits})
     if not str(args.title or "") or not str(args.node or "") or not str(args.file or ""):
         raise DomainError("work_journal_entry_incomplete",
                           "A new entry names --node (its product-tree node), --title and --file (its text).",
@@ -3503,6 +3504,20 @@ def _journal_write_input(args: Any) -> dict[str, Any]:
     for key in ("summary", "topic", "root"):
         if str(getattr(args, key, "") or ""):
             value[key] = str(getattr(args, key))
+    return _journal_write_sized(value)
+
+
+def _journal_write_sized(value: dict[str, Any]) -> dict[str, Any]:
+    """Refuse here, with a sentence, a write the board would refuse for its size (200 KB as sent)."""
+
+    from .relay_journal_write import WRITE_INPUT_MAX_BYTES
+
+    sent = len(json.dumps({"tool": "journal_write", "input": value}, ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8"))
+    if sent > WRITE_INPUT_MAX_BYTES - 2_000:   # room for the author the board adds
+        raise DomainError("work_journal_entry_too_large",
+                          "The entry is larger than one write takes (about 200 KB); split it into two entries.",
+                          status=400, details={"bytes": sent})
     return value
 
 
@@ -3518,6 +3533,9 @@ def _journal_handoff(args: Any, project_ref: str, request_id: str, answer: Mappi
     subject = f"Journal entry for placement: {str(landed.get('path') or '')[:160]}"
     body = (
         f"I wrote a journal entry through PM Center (W1218). Please place it and clarify it as needed.\n\n"
+        f"- Kind: {'an edit' if landed.get('mode') == 'edit' else 'a new entry'}\n"
+        f"- Title: {landed.get('title') or '-'}\n- Node: {landed.get('node') or '-'}\n"
+        f"- Author: {landed.get('author') or '-'} ({landed.get('author_worker') or '-'})\n"
         f"- Path: {landed.get('path') or '-'}\n- Repository: {landed.get('repository') or landed.get('host') or '-'}\n"
         f"- Outcome: {landed.get('outcome') or '-'} {where}\n- Version: {landed.get('version') or '-'}\n"
         f"- Entry: {landed.get('entry_ref') or '-'}\n- Request: {request_id}\n"

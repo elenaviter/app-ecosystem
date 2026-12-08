@@ -45,7 +45,8 @@ from . import relay_core_view
 LOGGER = logging.getLogger("project_board.relay.journal_write")
 
 JOURNAL_WRITE_TOOL = "journal_write"
-WRITE_INPUT_MAX_BYTES = 300_000
+# The board's cap on an agent's journal write (AGENT_WRITE_MAX_INPUT_BYTES): under the Data Bus's smallest package limit.
+WRITE_INPUT_MAX_BYTES = 200_000
 PUSH_ATTEMPTS = 2
 INDEX_TIMEOUT_SECONDS = 180
 _LOCKS: dict[str, asyncio.Lock] = {}
@@ -196,6 +197,14 @@ def _open_pull_request(repository: str, key: str, *, head: str, base: str, title
     return str(answer.get("html_url") or "") if isinstance(answer, Mapping) else ""
 
 
+def _about(value: Mapping[str, Any]) -> dict[str, str]:
+    """What the keeper's hand-off names besides the place: the write's kind, node, title and author."""
+
+    return {"mode": str(value.get("mode") or "new"), "node": str(value.get("node") or ""),
+            "title": str(value.get("title") or ""), "author": str(value.get("author") or ""),
+            "author_worker": str(value.get("author_worker") or "")}
+
+
 def _message(written: jw.Written, value: Mapping[str, Any]) -> str:
     title = str(value.get("title") or "") or PurePosixPath(written.path).stem
     verb = "Journal edit" if str(value.get("mode") or "") == "edit" else "Journal"
@@ -244,7 +253,7 @@ async def write_in_repository(*, clone: Path, repository: str, root: Mapping[str
                                 project_ref, request_id, pushed[:12])
                     return {"outcome": "pushed", "path": written.path, "repository": str(root.get("repository")),
                             "version": written.version, "commit": pushed, "branch": branch,
-                            "entry_ref": written.entry_ref}
+                            "entry_ref": written.entry_ref, **_about(value)}
                 if _PROTECTED.search(err):
                     return await _pull_request(work, effective, written, value, repository=repository,
                                                base=branch, secret=secret, askpass=askpass, project_ref=project_ref,
@@ -297,7 +306,8 @@ async def _pull_request(work: Path, effective: str, written: jw.Written, value: 
     LOGGER.warning("Problem Board journal write outcome=pr_opened code=journal_write_push_protected project=%s "
                    "request=%s branch=%s", project_ref, request_id, head)
     return {"outcome": "pr_opened", "path": written.path, "repository": str(root.get("repository")),
-            "version": written.version, "branch": head, "pr_url": url, "entry_ref": written.entry_ref}
+            "version": written.version, "branch": head, "pr_url": url, "entry_ref": written.entry_ref,
+            **_about(value)}
 
 
 async def write_on_machine(*, folder: Path, root: Mapping[str, Any], value: Mapping[str, Any], project_ref: str,
@@ -315,7 +325,7 @@ async def write_on_machine(*, folder: Path, root: Mapping[str, Any], value: Mapp
         os.replace(partial, target)
     LOGGER.info("Problem Board journal write outcome=written code=- project=%s request=%s", project_ref, request_id)
     return {"outcome": "written", "path": written.path, "host": str(root.get("host") or ""),
-            "version": written.version, "entry_ref": written.entry_ref}
+            "version": written.version, "entry_ref": written.entry_ref, **_about(value)}
 
 
 def entry_version_at(repositories: Mapping[str, str], pins: Mapping[str, Any], answer: Mapping[str, Any]) -> str:
