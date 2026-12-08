@@ -136,21 +136,27 @@ def compose(root: Mapping[str, Any], base: Path, value: Mapping[str, Any], *, pr
         return jw.Written(path=str(rel), data=written.data, version=written.version)
     entry = jw.new_entry(title=str(value.get("title") or ""), node=str(value.get("node") or ""),
                          text=str(value.get("text") or ""), summary=str(value.get("summary") or ""),
-                         topic=str(value.get("topic") or ""), project_ref=project_ref, author=author, now=now,
+                         topic=str(value.get("feature") or value.get("topic") or ""), project_ref=project_ref,
+                         author=author, now=now,
                          keywords=list(value.get("keywords") or []), see_also=list(value.get("see_also") or []))
+    feature = str(value.get("feature") or value.get("topic") or "").strip()
+    if not feature:
+        raise _refuse("journal_write_feature_missing",
+                      "Name the feature whose running entry this starts (--feature, a short slug such as agent-terminal).")
     if entry_folder(root):
         # A journals node's folders are the product tree's nodes, never months: the folder of the node the entry names
-        # (the home itself unless the node is deeper), the file named by its time and title, as the team's entries
-        # are (the keeper, 8 Dec 2026: "<YYYY-MM-DD-HH-MM-SS>-<slug>.md").
-        feature = jw.feature_path(str(value.get("topic") or ""), str(value.get("title") or ""))
+        # (the home itself unless the node is deeper), one running entry per feature per month, <feature>-<YYYY-MM>.md
+        # (the worker procedure's journaling page, on the operator's rulings of 1 Dec 2026; the keeper, 8 Dec).
         relative = root_path / node_folder(root_path, str(value.get("node") or "")) / \
-            f"{now.astimezone(timezone.utc).strftime('%Y-%m-%d-%H-%M-%S')}-{feature.name}.md"
+            f"{jw.slug(feature, limit=60)}-{now.astimezone(timezone.utc).strftime('%Y-%m')}.md"
     else:
         relative = root_path / entry.path
     if _inside(base, relative).exists():
+        # First look for this month's entry: when it exists, records are added to it, never a second file.
         raise _refuse("journal_write_entry_exists",
-                      f"This month's entry for the feature exists: add your records to it with --path {relative} "
-                      "and --edits (read it with journal-read first).", path=str(relative))
+                      f"This month's entry for the feature exists: read it with journal-read {relative}, then add "
+                      f"your records with --path {relative} --version <from journal-read> --edits <file>.",
+                      path=str(relative))
     return jw.Written(path=str(relative), data=entry.data, version=entry.version, entry_ref=entry.entry_ref)
 
 

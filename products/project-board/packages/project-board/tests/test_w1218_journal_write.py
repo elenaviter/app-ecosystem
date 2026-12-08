@@ -107,22 +107,27 @@ def test_the_root_is_the_one_holding_an_edit_or_named_or_else_the_first():
     assert none.value.code == "journal_write_no_journal"
 
 
-def test_a_new_entry_goes_into_the_roots_layout_and_this_months_entry_is_never_written_twice(tmp_path):
-    value = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "t", "author": "a"}
+def test_a_new_entry_starts_the_features_running_entry_for_the_month_and_is_never_written_twice(tmp_path):
+    value = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "t", "author": "a",
+             "feature": "relay-cost"}
     dated = rjw.compose(ROOT, tmp_path, value, project_ref=PROJECT, now=NOW)
-    assert dated.path == "docs/journal/alpha/2026/12/relay-idle-cost.md"
+    assert dated.path == "docs/journal/alpha/2026/12/relay-cost.md"
     (tmp_path / dated.path).parent.mkdir(parents=True)
     (tmp_path / dated.path).write_bytes(b"x")
     with pytest.raises(DomainError) as exists:
         rjw.compose(ROOT, tmp_path, value, project_ref=PROJECT, now=NOW)
     assert exists.value.code == "journal_write_entry_exists" and exists.value.details["path"] == dated.path
-    # A journals node: the folders are the tree's nodes, the month in the file name.
+    assert "journal-read" in str(exists.value) and "--edits" in str(exists.value)
+    # A journals node: the folders are the tree's nodes, one running entry per feature a month.
     node_root = {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}
-    flat = rjw.compose(node_root, tmp_path, {**value, "topic": "idle-cost"}, project_ref=PROJECT, now=NOW)
-    assert flat.path == "projects/alpha/data/journals/relay/idle/2026-12-08-02-30-00-idle-cost.md"
+    flat = rjw.compose(node_root, tmp_path, value, project_ref=PROJECT, now=NOW)
+    assert flat.path == "projects/alpha/data/journals/relay/idle/relay-cost-2026-12.md"
     other = rjw.compose(node_root, tmp_path, {**value, "node": "knowledge:ontology:product-tree/voice"},
                         project_ref=PROJECT, now=NOW)
-    assert other.path == "projects/alpha/data/journals/relay/2026-12-08-02-30-00-relay-idle-cost.md"   # the home
+    assert other.path == "projects/alpha/data/journals/relay/relay-cost-2026-12.md"   # the home itself
+    with pytest.raises(DomainError) as unnamed:
+        rjw.compose(node_root, tmp_path, {**value, "feature": ""}, project_ref=PROJECT, now=NOW)
+    assert unnamed.value.code == "journal_write_feature_missing"
 
 
 # --- in a repository ------------------------------------------------------------------------------------------------
@@ -172,14 +177,14 @@ def _write(repository, value, **kw):
         now=lambda: NOW, **kw))
 
 
-NEW = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "What we measured.",
+NEW = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "What we measured.", "feature": "relay-cost",
        "author": "agent-a@host", "author_worker": "claude-code-agent-a"}
 
 
 def test_a_new_entry_is_committed_on_the_default_branch_and_pushed(repository):
     landed = _write(repository, NEW)
     assert landed["outcome"] == "pushed" and repository.pushes == ["HEAD:refs/heads/main"]
-    path = "docs/journal/alpha/2026/12/relay-idle-cost.md"
+    path = "docs/journal/alpha/2026/12/relay-cost.md"
     assert landed["path"] == path and landed["commit"] == _git(repository.clone, "rev-parse", "main")
     message = _git(repository.clone, "log", "-1", "--format=%B", "main")
     assert message.startswith("Journal: Relay idle cost")
@@ -219,7 +224,7 @@ def test_a_refused_push_goes_to_a_branch_with_a_pull_request(repository):
     landed = _write(repository, NEW, open_pull_request=open_pr)
     assert landed["outcome"] == "pr_opened" and landed["pr_url"] == "https://github.com/acme/apps/pull/7"
     head = repository.pushes[-1].removeprefix("HEAD:refs/heads/")
-    assert head.startswith("journal/20261208-relay-idle-cost-") and opened == [
+    assert head.startswith("journal/20261208-relay-cost-") and opened == [
         ("acme/apps", head, "main", "Journal: Relay idle cost")]
 
 
@@ -281,9 +286,10 @@ def test_the_command_builds_a_new_entry_or_an_edit_from_its_files(tmp_path):
     entry = tmp_path / "entry.md"
     entry.write_text("What we measured.")
     args = SimpleNamespace(path="", version="", edits="", title="Relay idle cost", node=NODE, file=str(entry),
-                           summary="Idle CPU.", topic="", root="")
+                           summary="Idle CPU.", feature="relay-cost", root="")
     assert cli._journal_write_input(args) == {"mode": "new", "node": NODE, "title": "Relay idle cost",
-                                              "text": "What we measured.", "summary": "Idle CPU."}
+                                              "text": "What we measured.", "summary": "Idle CPU.",
+                                              "feature": "relay-cost"}
     edits = tmp_path / "edits.json"
     edits.write_text(json.dumps([{"old": "a", "new": "b"}]))
     args = SimpleNamespace(path="docs/a.md", version="v1", edits=str(edits), title="", node="", file="")
@@ -301,7 +307,7 @@ def test_an_entry_too_large_for_one_write_is_refused_before_it_is_sent(tmp_path)
     entry = tmp_path / "entry.md"
     entry.write_text("x" * 210_000)
     args = SimpleNamespace(path="", version="", edits="", title="Big", node=NODE, file=str(entry), summary="",
-                           topic="", root="")
+                           feature="big", root="")
     with pytest.raises(DomainError) as refused:
         cli._journal_write_input(args)
     assert refused.value.code == "work_journal_entry_too_large"
@@ -351,7 +357,7 @@ def test_a_write_that_outlasts_its_wait_says_it_may_still_land(monkeypatch, tmp_
     entry = tmp_path / "entry.md"
     entry.write_text("t")
     args = SimpleNamespace(action="journal-write", terms=[], node=NODE, limit=20, wait_seconds=None, title="T",
-                           file=str(entry), summary="", topic="", root="", path="", version="", edits="")
+                           file=str(entry), summary="", feature="t", root="", path="", version="", edits="")
     with pytest.raises(DomainError) as unconfirmed:
         cli._knowledge_read(args, SimpleNamespace(field_root=tmp_path), SimpleNamespace(),
                             SimpleNamespace(worker_name="w"), PROJECT)
