@@ -63,6 +63,8 @@ UNVERIFIED_REASONS = {
     "skill_ledger_unreadable": "the data place's skills/verified.yaml could not be read",
     "skill_name_shipped_by_pb": "pb installs the skill of this name itself, from its release (pb procedure install)",
     "skill_shadowed_by_project": "the project has its own skill of this name, which is the one used",
+    "skill_account_refused": "a folder or link of this name is already in this agent's account profile, and pb never "
+                             "overwrites it",
 }
 # The skills pb ships and installs with its release; a data place's copy of one is never linked over it (W1190).
 SHIPPED_NAMES = frozenset({"problem-board-worker"})
@@ -95,6 +97,7 @@ class SkillLinks:
     builtins_place: str = ""   # W1190: where the built-in skills were read (``<repository>:<path>``)
     builtins_code: str = ""    # W1190: why they were not ("" when read, or when the project declares none)
     builtin_orphans: list[str] = field(default_factory=list)
+    account_dir: str = ""      # W1219 step 3: the account profile's skills folder the built-ins were installed in
 
 
 class FolderHasLink(Exception):
@@ -243,18 +246,23 @@ def _inside_workspace(workspace: Path, directory: Path) -> bool:
     return True
 
 
-def _managed(link: Path, views: Path) -> bool:
-    """A link pb made: a symlink whose target is inside the workspace's context views."""
+def _managed(link: Path, views: Path, extra_roots: Iterable[Path] = ()) -> bool:
+    """A link pb made: a symlink whose target is inside the workspace's context views, or inside the board's copy of
+    the built-ins (``extra_roots``, W1219 step 3)."""
 
     if not link.is_symlink():
         return False
     target = Path(os.path.normpath(link.parent / os.readlink(link)))
-    return views == target or views in target.parents
+    return any(root == target or root in target.parents for root in (views, *extra_roots))
 
 
-def ensure_skill_links(workspace: str | Path, runtime_kind: str, skills: Iterable[CoreSkill]) -> SkillLinks:
-    """Link each skill into the runtime's skill folder; remove pb's links to skills that are gone."""
+def ensure_skill_links(workspace: str | Path, runtime_kind: str, skills: Iterable[CoreSkill], *,
+                       extra_roots: Iterable[Path] = ()) -> SkillLinks:
+    """Link each skill into the runtime's skill folder; remove pb's links to skills that are gone.
 
+    ``extra_roots``: further places pb's links may point into (the board's copy of the built-ins, W1219 step 3)."""
+
+    extra_roots = tuple(extra_roots)
     workspace = Path(workspace)
     result = SkillLinks(skills=list(skills))
     relative = SKILL_DIRS.get(runtime_kind)
@@ -286,7 +294,7 @@ def ensure_skill_links(workspace: str | Path, runtime_kind: str, skills: Iterabl
         link = directory / name
         target = os.path.relpath(skill.folder, directory)
         if link.is_symlink() or link.exists():
-            if not _managed(link, views):
+            if not _managed(link, views, extra_roots):
                 result.refused.append((name, "skill_name_taken"))
                 continue
             if os.readlink(link) == target:
@@ -299,11 +307,11 @@ def ensure_skill_links(workspace: str | Path, runtime_kind: str, skills: Iterabl
         os.replace(temporary, link)   # re-pointed in one step: a reader sees the old view or the new one
         result.linked.append(name)
     for entry in sorted(directory.iterdir()) if directory.is_dir() else []:
-        if entry.name not in wanted and _managed(entry, views):
+        if entry.name not in wanted and _managed(entry, views, extra_roots):
             entry.unlink()
             result.removed.append(entry.name)
     for skill in result.skills:
-        if not skill.verified:
+        if not skill.verified and skill.code != "skill_in_account_profile":
             LOGGER.info("pb worker context step=skills outcome=not_linked code=%s skill=%s digest=%s", skill.code,
                         skill.skill_id or skill.name, skill.digest[:12])
     LOGGER.info("pb worker context step=skills outcome=linked runtime=%s linked=%d not_verified=%d refused=%d "
@@ -312,10 +320,12 @@ def ensure_skill_links(workspace: str | Path, runtime_kind: str, skills: Iterabl
     return result
 
 
-def remove_skill_links(workspace: str | Path) -> list[str]:
-    """Remove every link pb made into the context views (a project whose skills are not read from a Core)."""
+def remove_skill_links(workspace: str | Path, *, extra_roots: Iterable[Path] = ()) -> list[str]:
+    """Remove every link pb made into the context views, or into ``extra_roots`` (a project whose skills are not read
+    from a Core)."""
 
     workspace = Path(workspace)
+    extra_roots = tuple(extra_roots)
     views = Path(os.path.normpath(workspace / ".pb" / "context"))
     removed: list[str] = []
     for relative in SKILL_DIRS.values():
@@ -323,7 +333,7 @@ def remove_skill_links(workspace: str | Path) -> list[str]:
         if not _inside_workspace(workspace, directory):
             continue
         for entry in sorted(directory.iterdir()) if directory.is_dir() else []:
-            if _managed(entry, views):
+            if _managed(entry, views, extra_roots):
                 entry.unlink()
                 removed.append(f"{relative}/{entry.name}")
     return removed
@@ -352,6 +362,11 @@ def render_skills(links: SkillLinks) -> list[str]:
             reason = BUILTINS_REASONS.get(links.builtins_code, links.builtins_code)
             place = f" (`{links.builtins_place}`)" if links.builtins_place else ""
             lines.append(f"Not on this machine{place}: {reason} ({links.builtins_code}).")
+        elif links.account_dir:
+            # W1219 step 3: the board's skills live once in the agent's account profile
+            lines.append(f"Read from {links.builtins_place}. Each is installed once the keeper has verified it in "
+                         f"the built-ins' `skills/verified.yaml`, in this agent's account profile (`{links.account_dir}`)"
+                         "; a project skill of the same name wins, in this workspace.")
         else:
             lines.append(f"Read from `{links.builtins_place}` at the same commit. Each is installed once the keeper "
                          "has verified it in the built-ins' `skills/verified.yaml`; a project skill of the same "
@@ -366,7 +381,11 @@ def _skill_line(skill: CoreSkill, links: SkillLinks, refused: Mapping[str, str])
     """One skill's line: its owner, and where (or why not) it is linked."""
 
     owner = f"owner `{skill.owner}`" + ("" if skill.owner_declared else ", not declared in knowledge.skill_owners")
-    if not skill.verified:
+    if skill.code == "skill_in_account_profile":
+        where = f"installed in this agent's account profile as `{links.account_dir}/{skill.name}`"
+    elif skill.code == "skill_shadowed_by_project":
+        where = "the project's version, in this workspace, is the one used (skill_shadowed_by_project)"
+    elif not skill.verified:
         where = f"not installed: {UNVERIFIED_REASONS.get(skill.code, skill.code)} ({skill.code}"
         where += f"; folder `{skill.relative}`, digest `{skill.digest}`)" if skill.digest else ")"
     elif skill.name in refused:

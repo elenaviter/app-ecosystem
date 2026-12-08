@@ -7968,9 +7968,17 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 else None
             ),
         }
+        from .account_skills import loaded_from
+
+        try:
+            # W1219 step 3 (the keeper): per skill, the folder this agent's runtime loads it from, clashes named
+            skills_loaded = loaded_from(channel.runtime_kind, Path.cwd())
+        except OSError:
+            skills_loaded = []
         return {
             "config": str(path),
             "channel": channel_row,
+            "skills": skills_loaded,
             "authorization": inspect_profile_metadata(config, channel.profile),
             "worker": worker,
             "session": field.worker_listener_session(identity.worker_name),
@@ -9080,6 +9088,7 @@ def _worker_project_context(
                       if args is not None else None),
         governs=_card_governs(field, parsed.object_id, str(getattr(channel, "worker_name", "") or ""), files,
                               knowledge, repositories.get("repositories") or []),
+        builtins_root=_board_builtins_root(config),
     ) if on_host else {})
     if files.get("known"):
         card_fields: dict[str, Any] = {"project_card": "known", "project_goal": files["goal"]}
@@ -9327,9 +9336,23 @@ def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge
     return resolve
 
 
-def _view_skills(view: Any, workspace: str) -> tuple[list[Any], list[str], dict[str, Any]]:
+def _board_builtins_root(config: Any) -> Path | None:
+    """W1219: where this machine keeps the board's copy of PM Center's built-ins (beside relay.json), else None."""
+
+    path = getattr(config, "path", None)
+    return Path(path).parent / "pm-center-builtins" if path else None
+
+
+def _view_skills(view: Any, workspace: str, *, runtime_kind: str = "",
+                 builtins_root: Path | None = None) -> tuple[list[Any], list[str], dict[str, Any]]:
     """W1190: the view's project skills and the package's built-in ones together, the project's ledger orphans, and
-    what the links record says of the built-ins (``builtins_place``, ``builtins_code``, ``builtin_orphans``)."""
+    what the links record says of the built-ins (``builtins_place``, ``builtins_code``, ``builtin_orphans``).
+
+    W1219 step 3: when this machine holds the board's copy of the built-ins, they come from it and go into this
+    agent's account profile (:mod:`account_skills`); the workspace links only a built-in the profile withholds
+    because another project served through it has its own of that name, and only when this project hasn't."""
+
+    from dataclasses import replace
 
     from .core_skills import core_skills_verified, with_builtin_skills
 
@@ -9338,21 +9361,89 @@ def _view_skills(view: Any, workspace: str) -> tuple[list[Any], list[str], dict[
     code = str(getattr(view, "builtins_code", "") or "")
     meta: dict[str, Any] = {"builtins_place": str(getattr(view, "builtins_place", "") or ""),
                             "builtins_code": "" if code == "builtins_unset" else code, "builtin_orphans": []}
+    board = _board_builtins_folder(builtins_root)
+    if board is not None:
+        builtin, meta["builtin_orphans"] = core_skills_verified(board, Path(workspace), builtin=True)
+        meta.update(builtins_place=BOARD_BUILTINS_PLACE, builtins_code="", builtins_managed_root=str(builtins_root))
+        account = _account_builtins(workspace, runtime_kind, builtins_root, builtin, {skill.name for skill in skills})
+        if account is not None:
+            meta["account"] = account
+            in_profile = dict.fromkeys(account.linked, "skill_in_account_profile")
+            in_profile.update({name: "skill_account_refused" for name, _code in account.refused})
+            builtin = [replace(skill, verified=False, code=in_profile[skill.name])
+                       if skill.verified and skill.name in in_profile else skill for skill in builtin]
+        return with_builtin_skills(skills, builtin), orphans, meta
     if builtin_root is not None:
         builtin, meta["builtin_orphans"] = core_skills_verified(builtin_root, Path(workspace), builtin=True)
         skills = with_builtin_skills(skills, builtin)
     return skills, orphans, meta
 
 
+BOARD_BUILTINS_PLACE = "the board's copy on this machine"
+
+
+def _board_builtins_folder(builtins_root: Path | None) -> Path | None:
+    """The data folder of the board's copy this machine holds, with its skills, else None (W1219)."""
+
+    if builtins_root is None:
+        return None
+    from .builtins_cache import current_folder
+
+    folder = current_folder(builtins_root)
+    return folder if folder is not None and (folder / "skills").is_dir() else None
+
+
+def _account_builtins(workspace: str, runtime_kind: str, builtins_root: Path | None, builtin: list[Any],
+                      project_names: set[str]) -> Any:
+    """Install the built-in skills into this agent's account profile (W1219 step 3); None when it can't, logged."""
+
+    from .account_skills import account_skill_dir, install
+
+    directory = account_skill_dir(runtime_kind)
+    if directory is None or builtins_root is None:
+        return None
+    try:
+        return install(directory, builtins_root, builtin, workspace=str(workspace), project_names=project_names)
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "pb worker context step=account_skills outcome=failed code=account_skills_failed profile=%s error=%s",
+            directory, type(exc).__name__)
+        return None
+
+
+def _account_builtins_without_data(workspace: str, runtime_kind: str, builtins_root: Path | None) -> None:
+    """W1219 step 3: a project with no PM Center data place still gets the board's skills in the account profile
+    ("also before the project has PM Center data"); it has no project skills, so it shadows nothing."""
+
+    board = _board_builtins_folder(builtins_root)
+    if board is None or not workspace:
+        return
+    from .core_skills import core_skills_verified
+
+    builtin, _orphans = core_skills_verified(board, Path(workspace), builtin=True)
+    _account_builtins(workspace, runtime_kind, builtins_root, builtin, set())
+
+
+def _managed_roots(meta: Mapping[str, Any]) -> tuple[Path, ...]:
+    """W1219 step 3: the board's copy is a second place pb's workspace links may point into."""
+
+    root = meta.get("builtins_managed_root")
+    return (Path(os.path.normpath(root)),) if root else ()
+
+
 def _with_links_meta(links: Any, orphans: list[str], meta: Mapping[str, Any]) -> Any:
     links.orphans = orphans
     for key, value in meta.items():
-        setattr(links, key, value)
+        if key == "account":
+            links.account_dir = str(getattr(value, "directory", "") or "")
+        elif key != "builtins_managed_root":
+            setattr(links, key, value)
     return links
 
 
 def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, location: str,
-                        core_context: Callable[[], Any] | None) -> tuple[list[str], bool, Any]:
+                        core_context: Callable[[], Any] | None,
+                        builtins_root: Path | None = None) -> tuple[list[str], bool, Any]:
     """W1190: the skills section, whether pb's links stand, and the view they refer to (None when they don't), for a
     project whose card lists its files. The caller publishes that view once the block refers to it (W1190 C: the
     relay's "behind" check compares with the current view).
@@ -9385,11 +9476,13 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
         else:
             if not view.data_root.is_dir():
                 return [], False, None
-            skills, orphans, meta = _view_skills(view, workspace)
+            skills, orphans, meta = _view_skills(view, workspace, runtime_kind=runtime_kind,
+                                                 builtins_root=builtins_root)
             if not skills and not orphans and not meta["builtins_code"]:
                 return [], False, None
             try:
-                links = ensure_skill_links(workspace, runtime_kind, skills)
+                links = ensure_skill_links(workspace, runtime_kind, skills,
+                                           extra_roots=_managed_roots(meta))
             except OSError as exc:
                 log.warning("pb worker context step=skills code=skill_links_failed project=%s location=%s error=%s",
                             project_id, location, type(exc).__name__)
@@ -9407,7 +9500,8 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
 def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: str, files: Mapping[str, Any],
                 knowledge: Mapping[str, Any], knowledge_fields: Mapping[str, Any], location: str,
                 core_context: Callable[[], Any] | None,
-                governs: Callable[[], bool] | None = None) -> dict[str, Any]:
+                governs: Callable[[], bool] | None = None,
+                builtins_root: Path | None = None) -> dict[str, Any]:
     """W1082 track B: the block (and skill links) of a project whose files are in a ``git:`` Core.
 
     The Core is read at its default branch's newest commit, never from this clone's working tree. Every failure,
@@ -9470,9 +9564,10 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
             if area is not None:
                 # B3/B4: skills get their own section, each with its owner, linked where this runtime discovers
                 # skills; they leave the further-files list.
-                skills, orphans, meta = _view_skills(view, workspace)
+                skills, orphans, meta = _view_skills(view, workspace, runtime_kind=runtime_kind,
+                                                     builtins_root=builtins_root)
                 try:
-                    links = ensure_skill_links(workspace, runtime_kind, skills)
+                    links = ensure_skill_links(workspace, runtime_kind, skills, extra_roots=_managed_roots(meta))
                     skills_linked = True
                 except OSError as exc:
                     links = SkillLinks(skills=skills, refused=[(skill.name, "skill_links_failed") for skill in skills])
@@ -9497,9 +9592,11 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
             location=location, state=state_name, code=code,
             reason=_PACKAGE_ABSENT_REASONS.get(state_name, "it is not readable from this host."))
     if not skills_linked:
-        # No Core view was read (or its links failed): no pb skill link may outlive it.
+        # No Core view was read (or its links failed): no pb skill link may outlive it. The board's skills still go
+        # into the account profile (W1219 step 3).
+        _account_builtins_without_data(workspace, runtime_kind, builtins_root)
         try:
-            remove_skill_links(workspace)
+            remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
         except OSError as exc:
             log.warning("pb worker context step=skills code=skill_links_not_removed project=%s location=%s "
                         "error=%s", project_id, location, type(exc).__name__)
@@ -9517,7 +9614,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
         log.warning("pb worker context step=block code=core_block_not_written project=%s location=%s error=%s",
                     project_id, location, type(exc).__name__)
         try:
-            remove_skill_links(workspace)
+            remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
         except OSError:
             pass
         return {"state": "not_written", "reason": type(exc).__name__, "code": "core_block_not_written",
@@ -9536,7 +9633,8 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
 
 
 def _publish_lock_failed(workspace: str, *, alias: str, runtime_kind: str, project_id: str,
-                         files: Mapping[str, Any], location: str, error: OSError, core_branch: bool) -> dict[str, Any]:
+                         files: Mapping[str, Any], location: str, error: OSError, core_branch: bool,
+                         builtins_root: Path | None = None) -> dict[str, Any]:
     """Review of #1065: the workspace publish lock cannot be taken; retire what pb can, and say what remains.
 
     Nothing new is published without the lock. pb's Core skill links go and the block becomes a coded failure,
@@ -9552,7 +9650,7 @@ def _publish_lock_failed(workspace: str, *, alias: str, runtime_kind: str, proje
         code, project_id, location, type(error).__name__)
     not_retired: list[str] = []
     try:
-        remove_skill_links(workspace)
+        remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
     except OSError:
         not_retired.append("skill_links")
     body = render_package_absent_body(
@@ -9577,7 +9675,8 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                          knowledge: Mapping[str, Any] | None = None,
                          knowledge_fields: Mapping[str, Any] | None = None,
                          core_context: Callable[[], Any] | None = None,
-                         governs: Callable[[], bool] | None = None) -> dict[str, Any]:
+                         governs: Callable[[], bool] | None = None,
+                         builtins_root: Path | None = None) -> dict[str, Any]:
     """W802: write, refresh or remove the workspace's project-files block; never fails the calling command.
 
     Operator, 2026-10-13: "CLAUDE.md / AGENTS.md made from project file (which we have multiple of them).",
@@ -9620,13 +9719,14 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
             lock.__enter__()
         except OSError as exc:
             return _publish_lock_failed(workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
-                                        files=files, location=location, error=exc, core_branch=core_branch)
+                                        files=files, location=location, error=exc, core_branch=core_branch,
+                                        builtins_root=builtins_root)
         try:
             if core_branch:
                 return _core_block(
                     workspace, runtime_kind=runtime_kind, alias=alias, project_id=project_id, files=files,
                     knowledge=knowledge or {}, knowledge_fields=knowledge_fields or {}, location=location,
-                    core_context=core_context, governs=governs)
+                    core_context=core_context, governs=governs, builtins_root=builtins_root)
             if governs is not None and not governs():
                 return {"state": "superseded", "written": [], "code": "core_context_superseded"}
             # The card's files; the skills still come from the project's data place (W1190). With no Core read, pb's
@@ -9634,9 +9734,12 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
             rows = [listed_file(workspace, row) for row in listed]
             skill_lines, skills_linked, skills_view = _card_branch_skills(
                 workspace, runtime_kind=runtime_kind, project_id=project_id, location=location,
-                core_context=core_context)
+                core_context=core_context, builtins_root=builtins_root)
             if not skills_linked:
-                remove_skill_links(workspace)
+                remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
+                # W1219 step 3: no project skills were read here, so the board's skills go into the account profile
+                # alone ("also before the project has PM Center data")
+                _account_builtins_without_data(workspace, runtime_kind, builtins_root)
             body = None
             if skill_lines:
                 from .workspace_instructions import render_body

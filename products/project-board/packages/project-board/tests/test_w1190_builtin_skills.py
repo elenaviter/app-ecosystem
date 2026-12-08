@@ -83,7 +83,7 @@ def test_the_projects_skill_of_the_same_name_wins(world):
     _block(world, lambda: _snapshot(world))
     assert (_link(world, "route-work") / "SKILL.md").read_text(encoding="utf-8") == SKILL
     text = _text(world)
-    assert "the project has its own skill of this name, which is the one used (skill_shadowed_by_project;" in text
+    assert "the project's version, in this workspace, is the one used (skill_shadowed_by_project)" in text
     assert "skill_name_duplicate" not in text
 
 
@@ -93,7 +93,7 @@ def test_an_unverified_project_skill_still_shadows_the_builtin_one(world):
     _commit(world.seed, {"projects/demo/data/skills/verified.yaml": "skills: []\n"}, "unverify", verify=False)
     _block(world, lambda: _snapshot(world))
     assert not _link(world, "route-work").exists()
-    assert "(skill_shadowed_by_project;" in _text(world)
+    assert "(skill_shadowed_by_project)" in _text(world)
 
 
 def test_builtins_in_another_repository_are_named_not_on_this_machine(world):
