@@ -34,14 +34,14 @@ def test_versions_are_zero_padded_as_the_board_compares_them():
 
 
 def test_a_release_behind_the_newest_reports_the_line_pb_prints_for_an_update(tmp_path):
-    out = _report(tmp_path, {"mode": "released", "version": "2026.12.7.1728"})
+    out = _report(tmp_path, {"mode": "released", "version": "2026.12.7.1728"}, running="2026.12.07.1728")
     assert out == {"pb_build": "release", "pb_version": "2026.12.07.1728", "pb_latest": "2026.12.08.0344",
                    "pb_latest_checked_at": "2026-12-08T03:00:00Z",
                    "update_command": "pb source use-release --expect-version 2026.12.08.0344"}
 
 
 def test_a_current_release_or_a_field_build_gets_no_update_line(tmp_path):
-    current = _report(tmp_path, {"mode": "released", "version": "2026.12.8.344"})
+    current = _report(tmp_path, {"mode": "released", "version": "2026.12.8.344"}, running="2026.12.08.0344")
     assert current["pb_version"] == "2026.12.08.0344" and "update_command" not in current
     field = _report(tmp_path, {"mode": "snapshot", "commit": "a" * 40})
     assert field["pb_build"] == "field" and field["pb_version"] == "2026.12.07.1953"
@@ -51,8 +51,14 @@ def test_a_current_release_or_a_field_build_gets_no_update_line(tmp_path):
 
 
 def test_without_a_newest_release_read_yet_only_what_runs_is_reported(tmp_path):
-    out = _report(tmp_path, {"mode": "released", "version": "2026.12.7.1728"}, latest="")
-    assert out == {"pb_build": "release", "pb_version": "2026.12.07.1728"}
+    out = _report(tmp_path, {"mode": "released", "version": "2026.12.7.1728"}, latest="", running="")
+    assert out == {"pb_build": "release", "pb_version": "2026.12.07.1728"}   # the selection, when the code names none
+
+
+def test_a_relay_not_restarted_after_a_switch_shows_the_version_it_still_runs(tmp_path):
+    out = _report(tmp_path, {"mode": "released", "version": "2026.12.8.344"}, running="2026.12.07.1728")
+    assert out["pb_version"] == "2026.12.07.1728"
+    assert out["update_command"] == "pb source use-release --expect-version 2026.12.08.0344"
 
 
 def test_the_newest_release_is_read_at_most_every_few_hours_and_a_failure_keeps_the_last(tmp_path, caplog):
@@ -71,9 +77,13 @@ def test_the_newest_release_is_read_at_most_every_few_hours_and_a_failure_keeps_
     def broken():
         raise TimeoutError("index away")
 
-    pr.refresh_latest(cache, fetch=broken, clock=lambda: first + pr.CHECK_SECONDS + 1)
+    failed_at = first + pr.CHECK_SECONDS + 1
+    pr.refresh_latest(cache, fetch=broken, clock=lambda: failed_at)
     assert json.loads(cache.read_text())["latest"] == "2026.12.08.0344"
     assert "code=pb_latest_unread" in caplog.text
+    # a failed read is asked again after RETRY_SECONDS, not the full interval
+    assert not pr.refresh_soon(cache, clock=lambda: failed_at + pr.RETRY_SECONDS - 5, fetch=fetch, start=lambda j: j())
+    assert pr.refresh_soon(cache, clock=lambda: failed_at + pr.RETRY_SECONDS + 5, fetch=fetch, start=lambda j: j())
 
 
 def test_a_yanked_newest_is_skipped(tmp_path):
@@ -104,6 +114,9 @@ def test_the_relay_reports_from_its_own_selection(tmp_path, monkeypatch):
     from project_board.client import relay_source
 
     monkeypatch.setattr(relay_source, "read_selection", lambda root: {"mode": "released", "version": "2026.12.7.1728"})
+    import project_board
+
+    monkeypatch.setattr(project_board, "__version__", "2026.12.07.1728")
     monkeypatch.setattr(pr, "refresh_soon", lambda path, **kw: False)
     _cache(supervisor.config_path.parent / "pb-latest.json", "2026.12.08.0344")
     out = supervisor._pb_report()

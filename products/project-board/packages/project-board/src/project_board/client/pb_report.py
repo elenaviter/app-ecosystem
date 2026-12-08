@@ -4,8 +4,9 @@ The operator, about 01:00Z on 8 Dec 2026, through the coordinator: Mint and spar
 showed it. The board half (kdcube/applications #1944) keeps what the relay reports per machine and never fetches
 releases itself. This module builds that report, sent on every machine read (``machine.attachments.list``):
 
-- ``pb_version``: the version running, zero-padded ``YYYY.MM.DD.HHMM``. For a release it is the selected release; for
-  a field build it is the version its source carries.
+- ``pb_version``: the version running, zero-padded ``YYYY.MM.DD.HHMM``: the version of the code this relay runs, so a
+  machine switched to a newer release whose relay hasn't restarted still shows the old one (claude-test's review: that
+  quiet staleness is the case the operator met). The selected release fills in only when the running code names none.
 - ``pb_build``: ``release`` (a published release), ``field`` (a build of a source commit, ``pb source use-code``) or
   ``source`` (a development checkout with no selection).
 - ``pb_latest`` and ``pb_latest_checked_at``: the newest published release on the package index pip uses, read at
@@ -29,6 +30,9 @@ from typing import Any, Callable, Mapping
 LOGGER = logging.getLogger("project_board.relay.pb_report")
 
 CHECK_SECONDS = 6 * 3600.0
+# A failed read is asked again sooner than a good one, so a machine that started while the index was away soon
+# shows the newest release (claude-test's review).
+RETRY_SECONDS = 1800.0
 _VERSION = re.compile(r"^(\d{4})\.(\d{1,2})\.(\d{1,2})\.(\d{1,4})$")
 _REFRESHING = threading.Lock()
 
@@ -71,7 +75,7 @@ def refresh_latest(path: Path, *, fetch: Callable[[], Any] | None = None, clock:
     except Exception as exc:  # noqa: BLE001 - the index may be away; the last answer stays
         LOGGER.warning("Problem Board pb report outcome=failed code=pb_latest_unread error=%s", type(exc).__name__)
         cached = read_cache(path)
-        cached["checked_epoch"] = clock()   # wait the interval before asking again
+        cached["checked_epoch"] = clock() - CHECK_SECONDS + RETRY_SECONDS   # ask again after RETRY_SECONDS
         _write(path, cached)
         return cached
     value = {"latest": padded(newest), "checked_at": now(), "checked_epoch": clock()}
@@ -117,7 +121,7 @@ def report(selection: Mapping[str, Any] | None, *, running_version: str, cache_p
     refresh(cache_path)
     mode = str((selection or {}).get("mode") or "")
     if mode == "released":
-        build, version = "release", padded((selection or {}).get("version"))
+        build, version = "release", padded(running_version) or padded((selection or {}).get("version"))
     elif mode == "snapshot":
         build, version = "field", padded(running_version)
     else:
