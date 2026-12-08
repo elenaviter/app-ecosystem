@@ -100,9 +100,23 @@ it, or a note naming what remains and who does it. Operator, 2026-12-06
 (W368): "the board should be in gerenal managed for the proper picture
 understanding."
 
-**7. Triage is a capacity match.** List the agents with capacity and no
-active task, and the open priority items with no active builder; pair them.
+**7. Triage is a capacity match, in the default order.** First close what
+can be closed: an item whose goal a merged change delivered goes Done with
+that evidence, and one a newer item covers is cancelled, naming it. Then list
+the agents with capacity and no active task, and give each the next open item
+that fits it: a priority the person set and the current focus come first
+(parts 2 and 3); otherwise the most recently opened item.
 Report it as the report table (part 1).
+Operator, 2026-12-08: "what can be closed closes and then if no
+reproritization from operator or steering you go over board starting from
+last opened by defaukt".
+
+**The hot plan lives on one evergreen item.** The board is the long-term
+plan. Who works on what now is one item that never closes and stays in
+Working: its latest note is the report table, and the coordinator writes a
+new note whenever a row moves, so an agent, the person or a later coordinator
+reads the current plan there. Operator, 2026-12-08, on that item: "evergreen
+item! i like it".
 
 **8. Plan in parallel, for today.** Plan across the whole team for today,
 never for "the next days". Split work into disjoint parts, each with one
