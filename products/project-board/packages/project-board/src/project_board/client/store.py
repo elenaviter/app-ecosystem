@@ -3660,6 +3660,36 @@ class SharedFieldStore:
             atomic_write_json(path, row)
             return row
 
+    def refresh_session_binding(self, worker_name: str, binding: Mapping[str, Any]) -> str:
+        """W1217: keep the native session's process binding current when the session started without
+        ``pb worker listen`` (a board Run or Resume, or a hand resume).
+
+        The binding is what the relay samples for the board's model presence (``model_session``); without one the
+        board shows the session "unknown", and with a stale one "absent", although the agent runs. The watch every
+        Claude Code session keeps calls this at its start, from inside the session's own process tree. Only a binding
+        that found the runtime process (a ``pid``) for this worker's own session replaces the stored one, and only
+        when it differs. Returns "updated", "unchanged" or why nothing was written; it never touches the listener.
+        """
+
+        if type(binding.get("pid")) is not int or not binding.get("start"):
+            return "no_process"
+        worker = self.read_worker(worker_name)
+        clean_name = str(worker.get("worker_name") or "")
+        if not clean_name or worker.get("pool_status") != "active":
+            return "not_active"
+        if str(binding.get("session_id") or "") != str(worker.get("runtime_session_id") or ""):
+            return "other_session"
+        path = self._worker_path(clean_name)
+        with exclusive_lock(self.control / "locks" / f"worker-{clean_name}.lock"):
+            row = read_json(path)
+            current = row.get("model_session_binding") if isinstance(row.get("model_session_binding"), Mapping) else {}
+            if (current.get("session_id"), current.get("pid"), current.get("start")) == (
+                    binding.get("session_id"), binding.get("pid"), binding.get("start")):
+                return "unchanged"
+            row["model_session_binding"] = dict(binding)
+            atomic_write_json(path, row)
+            return "updated"
+
     def listen_worker(
         self,
         worker_name: str,
