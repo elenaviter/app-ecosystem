@@ -104,8 +104,8 @@ understanding."
 can be closed: an item whose goal a merged change delivered goes Done with
 that evidence, and one a newer item covers is cancelled, naming it. Then list
 the agents with capacity and no active task, and give each the next open item
-that fits it: a priority the person set and the current focus come first
-(parts 2 and 3); otherwise the most recently opened item.
+that fits it: a priority the person or the steering set and the current
+focus come first (parts 2 and 3); otherwise the most recently opened item.
 Report it as the report table (part 1).
 Operator, 2026-12-08: "what can be closed closes and then if no
 reproritization from operator or steering you go over board starting from
