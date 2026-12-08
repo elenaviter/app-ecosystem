@@ -216,6 +216,27 @@ def test_the_command_asks_through_the_relay_and_prints_the_answer(monkeypatch, t
     assert brief.splitlines()[1].startswith(f"knowledge search · {PROJECT} · served by resident@m · ")
     assert brief.splitlines()[1].endswith("· commit c0ffee123456") and "k:1  One" in brief
     assert "structuredContent" not in brief          # the raw answer only in --format json
+    # W1264: a serving machine that names no origin for the built-ins is said to, not guessed
+    assert result["searched"] == ["built-ins: the serving machine does not name their origin"]
+
+
+def test_the_answer_names_every_source_it_searched(monkeypatch, tmp_path):
+    """W1264: the project's knowledge at its pinned commit, and where the built-in branch came from."""
+
+    held = _answered({"items": []})
+    held["answer"]["_meta"] = {
+        "source_pins": {"core": {"repository": "applications", "path": "projects/one", "commit": "5a03abac457681adc0d5"}},
+        "builtins_origin": "machine_copy:" + "ab" * 32}
+    _calls, result = _run(monkeypatch, tmp_path, held=held)
+    assert result["searched"] == ["project knowledge applications/projects/one @5a03abac4576",
+                                  "built-ins: the board's copy on the serving machine (abababababab)"]
+    for origin, phrase in (("copies", "built-ins: the project's own copies"), ("none", "built-ins: none"),
+                           ("project", "built-ins: the origin the project's settings name"),
+                           ("later-kind", "built-ins: later-kind")):
+        assert cli._knowledge_sources({"builtins_origin": origin}) == [phrase]
+    brief = render_envelope({"ok": True, "result": result}).splitlines()
+    assert ("searched: project knowledge applications/projects/one @5a03abac4576 · built-ins: the board's copy on "
+            "the serving machine (abababababab)") in brief
 
 
 @pytest.mark.parametrize("code,sentence", [

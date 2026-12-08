@@ -221,3 +221,17 @@ def test_a_project_with_no_location_is_served_not_set_up_with_the_boards_copy(tm
     module.capabilities = lambda: ("not_set_up_mode",)
     monkeypatch.setattr(rcv, "BUILTINS_ROOT", tmp_path / "none")        # no copy held yet: the fixture
     assert rcv.viewer_config(rcv.builtin_source(package, snapshot_root=tmp_path / "s"), package)["demo"] is True
+
+
+def test_worker_context_names_the_copy_this_machine_holds(tmp_path):
+    """W1264: pb worker context gives the built-ins folder, so an agent searches it and names it without guessing."""
+
+    assert bc.context_fields(None) == {"builtins_state": "unknown", "builtins_folder": "", "builtins_digest": ""}
+    assert bc.context_fields(tmp_path) == {"builtins_state": "missing", "builtins_folder": "", "builtins_digest": ""}
+    archive = _archive(FILES)
+    assert bc.accept(tmp_path, _push(archive)) == "accepted"
+    digest = hashlib.sha256(archive).hexdigest()
+    fields = bc.context_fields(tmp_path)
+    assert fields == {"builtins_state": "current", "builtins_folder": str(bc.current_folder(tmp_path)),
+                      "builtins_digest": digest}
+    assert fields["builtins_folder"].endswith(f"{digest}/data")

@@ -314,6 +314,8 @@ def _render_result(result: Any, flags: list[str]) -> list[str]:
             extra.append(f"version: {result['version']}")
         if result.get("keeper_handoff"):
             extra.append(f"keeper hand-off: {result['keeper_handoff']}")
+        if result.get("searched"):
+            extra.append("searched: " + " · ".join(str(source) for source in result["searched"]))
         return [head, *extra, ""] + str(result.get("text") or "").splitlines()
     if schema == "problem-board.team-commands.v1":
         # W1250: the project's own commands, one line each, then what was refused and why.
