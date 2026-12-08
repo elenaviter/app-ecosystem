@@ -6818,6 +6818,17 @@ class ProblemBoardHostRelayAdapter:
             executor=self._store_thread(),
         )
 
+    def attended_project_refs(self) -> list[str] | None:
+        """W1198: the projects the board last said this agent attends, or None before the first read."""
+
+        if not self._attendance_cache.get("initialized"):
+            return None
+        return sorted({
+            str(item.get("project_ref"))
+            for item in self._attendance_cache.get("items") or []
+            if isinstance(item, Mapping) and item.get("project_ref")
+        })
+
     async def poll_attendances_once(self) -> dict[str, Any]:
         """Discover and poll the current project of this session-bound worker."""
 
@@ -7444,6 +7455,11 @@ class ProblemBoardRelaySupervisor:
         # success, written for `pb worker inspect` from a thread, at most
         # every relay_channel_status.WRITE_INTERVAL_SECONDS.
         self._channel_status = ChannelStatusBook()
+        # W1198: what the relay last knew of each channel's projects survives a restart while the board is down
+        try:
+            self._channel_status.seed_projects(self.config_path)
+        except Exception:  # noqa: BLE001 - a status record never stops the relay
+            logger.warning("Problem Board channel status seed failed", exc_info=True)
         self._channel_status_write: asyncio.Future | None = None
         # A running turn's own wake and the cycle's wake for that channel take
         # turns; the cycle skips a wake the turn is giving right now.
@@ -10800,6 +10816,10 @@ class ProblemBoardRelaySupervisor:
                 operation="attendance.reconcile",
             ):
                 result = await session.adapter.poll_attendances_once()
+            attended = getattr(session.adapter, "attended_project_refs", None)
+            refs = attended() if callable(attended) else None
+            if isinstance(refs, list):
+                self._channel_status.note_projects(channel.worker_name, refs)   # W1198: pb agents, board down
             self._transcriber_note_connection(channel.worker_name, session)
             if coordinate["claimed"]:
                 result = {**dict(result), "coordinate_requests": coordinate}
