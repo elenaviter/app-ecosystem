@@ -370,6 +370,10 @@ def _write_marker(
             marker["last_receipt_ref"] = str(receipt.get("receipt_ref") or "")
             marker["last_receipt_at"] = str(receipt.get("completed_at") or "")
             marker["last_report_failures_key"] = report_failures_key(receipt)
+        elif not receipt.get("report_failures"):
+            # W1215 (claude-app-eg's review): a clean run ends the repeat, so a failure that clears and comes back
+            # is recorded again at once
+            marker["last_report_failures_key"] = ""
         atomic_write_json(path, marker)
 
 

@@ -73,10 +73,18 @@ def test_a_pending_notice_is_recorded_once_a_day_not_every_run(field, monkeypatc
                                    receipt=_run(5, later, [PENDING, other], archived=0))["stored"] is True
 
 
-def test_a_run_with_no_failures_after_a_failing_one_still_keeps_nothing(field):
+def test_a_failure_that_clears_and_comes_back_is_recorded_again(field):
     now = datetime.now(timezone.utc).replace(microsecond=0)
     receipts.record_receipt(field, PROJECT, worker_name=WORKER, receipt=_run(1, now - timedelta(hours=1), [PENDING]))
     assert receipts.record_receipt(field, PROJECT, worker_name=WORKER, receipt=_run(2, now, []))["stored"] is False
-    # the failure coming back after a clean run repeats the last stored receipt, so it waits for the day too
+    assert receipts.read_marker(field, PROJECT, WORKER)["last_report_failures_key"] == ""
+    # claude-app-eg's review: it cleared, then came back; that is information again
     assert receipts.record_receipt(field, PROJECT, worker_name=WORKER,
-                                   receipt=_run(3, now + timedelta(minutes=1), [PENDING]))["stored"] is False
+                                   receipt=_run(3, now + timedelta(minutes=1), [PENDING]))["stored"] is True
+
+
+def test_a_changed_reason_under_the_same_original_and_code_is_a_repeat(field):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    receipts.record_receipt(field, PROJECT, worker_name=WORKER, receipt=_run(1, now - timedelta(hours=1), [PENDING]))
+    reworded = dict(PENDING, reason="Still pending.", notice_recipient="claude-code-other")
+    assert receipts.record_receipt(field, PROJECT, worker_name=WORKER, receipt=_run(2, now, [reworded]))["stored"] is False

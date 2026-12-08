@@ -142,6 +142,9 @@ information is the same set of report failures (the same originals, the same
 codes) that the last stored receipt holds keeps no new receipt until that
 receipt is a day old. A retirement notice that stays pending, for example, is
 recorded once a day, not on every run. The marker still counts every run.
+Only the original and the code make a failure the same: new wording or another
+notice recipient for them is a repeat. A run with no report failures ends the
+repeat, so a failure that clears and comes back is recorded again at once.
 
 Locally, a receipt waits in its worker's `pending/` folder until every
 publication batch is terminal, then moves to the hour folder of the run and
