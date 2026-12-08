@@ -7362,6 +7362,8 @@ class ProblemBoardRelaySupervisor:
         # W1177 decision B: each Card's unreported outcomes ride its presence read while it lacks an operation
         self._machine_presence.kept = lambda profile: (self._machine_agents.kept(profile)
                                                        if self._machine_agents is not None else [])
+        # W1199: the machine's pb (version, build, newest release, update line) rides every machine read.
+        self._machine_presence.pb_report = self._pb_report
         # W1219: PM Center's built-ins, as the board hands them out, kept beside the host config for every Card here.
         self._builtins_root = self.config_path.parent / "pm-center-builtins"
         self._machine_presence.builtins_digest = lambda: builtins_cache.held_digest(self._builtins_root)
@@ -9590,6 +9592,21 @@ class ProblemBoardRelaySupervisor:
         if connected is None or recovering is None or callable(connected) or callable(recovering):
             return False   # an unknown client shape: never closed on a guess
         return not bool(connected) and not bool(recovering)
+
+    def _pb_report(self) -> dict[str, str]:
+        """W1199: this machine's pb, from its source selection and the running package's version."""
+
+        from project_board import __version__
+
+        from . import pb_report
+        from .relay_source import client_source_root, read_selection
+
+        try:
+            selection = read_selection(client_source_root(self.config_path))
+        except DomainError:
+            selection = {}
+        return pb_report.report(selection, running_version=__version__,
+                                cache_path=self.config_path.parent / "pb-latest.json")
 
     def _on_machine_wake(self, event: Any) -> bool:
         """The board's wake for this machine (W1177 pushed control): read the machine's attachments now. The wake
