@@ -193,6 +193,24 @@ def test_worker_context_shows_the_section_once_the_board_has_sent_it(tmp_path, m
     assert context["knowledge_release"] == "0.2.0" and context["knowledge_revision"] == 1
     assert context["knowledge_keeper_host"] == "" and context["knowledge_keeper_here"] is False
 
+    # W1264: the built-ins copy this machine holds, beside the relay's config, is named too
+    import hashlib
+
+    from test_w1219_builtins_cache import FILES as BUILTIN_FILES, _archive, _push
+    from project_board.client import builtins_cache
+
+    assert context["builtins_state"] in ("missing", "unknown") and context["builtins_folder"] == ""
+    from project_board.client import cli
+
+    root = tmp_path / "relay" / "pm-center-builtins"  # beside the relay's config, wherever this test keeps it
+    monkeypatch.setattr(cli, "_board_builtins_root", lambda _config: root)
+    archive = _archive(BUILTIN_FILES)
+    assert builtins_cache.accept(root, _push(archive)) == "accepted"
+    context = _cli(identity, "context", "--project-ref", PROJECT_REF)
+    digest = hashlib.sha256(archive).hexdigest()
+    assert (context["builtins_state"], context["builtins_digest"]) == ("current", digest)
+    assert context["builtins_folder"] == str(root / digest / "data")
+
 
 def test_coordinate_refuses_an_unknown_host_before_calling_the_board(tmp_path, monkeypatch):
     import json as _json

@@ -68,6 +68,20 @@ def current_folder(root: str | Path) -> Path | None:
     return Path(root) / digest / "data" if digest else None
 
 
+def context_fields(root: str | Path | None) -> dict[str, str]:
+    """The ``builtins_*`` fields of ``pb worker context``: the folder of the built-ins copy this machine holds (the data
+    folder with project.yaml, wiki, skills and builtins-index), to search beside the project's own knowledge and to
+    give PM Center's program as PM_CENTER_BUILTINS when it asks. ``builtins_state`` is ``current`` with a copy,
+    ``missing`` while the board has sent none here, ``unknown`` when this relay keeps no copy folder."""
+
+    if root is None:
+        return {"builtins_state": "unknown", "builtins_folder": "", "builtins_digest": ""}
+    digest = held_digest(root)
+    if not digest:
+        return {"builtins_state": "missing", "builtins_folder": "", "builtins_digest": ""}
+    return {"builtins_state": "current", "builtins_folder": str(Path(root) / digest / "data"), "builtins_digest": digest}
+
+
 def is_builtins_event(event: Any) -> bool:
     try:
         data = event.get("data") if isinstance(event.get("data"), Mapping) else event

@@ -3568,8 +3568,31 @@ def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_r
         "source_commit": str(answer.get("source_commit") or ""),
         "elapsed_ms": elapsed_ms,
         "text": knowledge_reads.render_brief(str(args.action), answer),
+        "searched": _knowledge_sources(meta),
         "answer": answer.get("answer"),
     }
+
+
+def _knowledge_sources(meta: Mapping[str, Any]) -> list[str]:
+    """W1264: every source the serving machine searched, each in one phrase: the project's knowledge at its pinned
+    commit, and where the built-in branch came from (``builtins_origin``: the project's own setting, the board's copy
+    on that machine by digest, or the package). A serving machine that names no origin is said to, not guessed."""
+
+    pins = meta.get("source_pins") if isinstance(meta.get("source_pins"), Mapping) else {}
+    core = pins.get("core") if isinstance(pins.get("core"), Mapping) else {}
+    sources = []
+    if core.get("repository"):
+        sources.append("project knowledge {}/{} @{}".format(
+            core.get("repository"), core.get("path") or "", str(core.get("commit") or "")[:12]))
+    origin = str(meta.get("builtins_origin") or "")
+    kind, _, digest = origin.partition(":")
+    if kind == "machine_copy":
+        sources.append(f"built-ins: the board's copy on the serving machine ({digest[:12]})")
+    elif origin:
+        sources.append(f"built-ins: {origin}")
+    else:
+        sources.append("built-ins: the serving machine does not name their origin")
+    return sources
 
 
 def _core_view_ask(args: Any, config: Any, project_ref: str, tool: str,
@@ -9447,6 +9470,12 @@ def _worker_project_context(
         files_fields.update(journals_check(
             workspace, knowledge=knowledge, journal_home_ref=str(journal.get("journal_home_ref") or ""),
             project_ref=project_ref))
+    # W1264: where this machine's copy of the built-ins is, so an agent searches it beside the project's knowledge
+    # and can name it to PM Center's program (PM_CENTER_BUILTINS) without guessing a path
+    if on_host:
+        from .builtins_cache import context_fields as builtins_context_fields
+
+        files_fields.update(builtins_context_fields(_board_builtins_root(config)))
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
     rules = (_project_files_block(
         workspace, channel, parsed.object_id, files, knowledge=knowledge, knowledge_fields=files_fields,
