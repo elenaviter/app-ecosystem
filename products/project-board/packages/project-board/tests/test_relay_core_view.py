@@ -65,6 +65,9 @@ for line in sys.stdin:
                                   capture_output=True, text=True).stdout
         else:
             text = wiki.read_text() if wiki.exists() else None
+        booting = message["params"]["name"] == "viewer_bootstrap"
+        if booting:
+            (HERE / "booted").write_text("1")   # W1218: a native read without an index pin reads it first
         send({"jsonrpc": "2.0", "id": message["id"], "result": {
             "content": [{"type": "text", "text": "ok"}],
             "structuredContent": {"tool": message["params"]["name"], "arguments": message["params"]["arguments"],
@@ -73,7 +76,8 @@ for line in sys.stdin:
                                   "demo": config.get("demo", False), "sources": config.get("sources"),
                                   "tests_visible": config.get("tests_visible"),
                                   "results": config.get("results"),
-                                  "project_root": config["project_root"], "package_root": config["package_root"]},
+                                  "project_root": config["project_root"], "package_root": config["package_root"],
+                                  **({"index": {"path": "fake-index.json", "sha256": "0" * 64}} if booting else {})},
             "_meta": {"project": "fake"}}})
 '''
 
@@ -258,7 +262,9 @@ def _run(tmp_path, workspace, control, *, location="git:applications/core"):
 def test_an_allowed_read_is_answered_unchanged_at_the_remote_default_branchs_newest_commit(
         tmp_path, package, core_clone, caplog):
     caplog.set_level("INFO", logger="project_board.relay.core_view")
-    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "headers", "limit": 3}))
+    # The console sends the index pin it read at bootstrap with every read, so its input passes through unchanged.
+    console_input = {"query": "headers", "limit": 3, "index": {"path": "i.json", "sha256": "1" * 64}}
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", console_input))
     [publish] = board.named("project.core.view.publish")
     assert publish["object_ref"] == PROJECT_REF
     assert set(publish["payload"]) == {"request_id", "answer", "source_commit"}
@@ -270,7 +276,7 @@ def test_an_allowed_read_is_answered_unchanged_at_the_remote_default_branchs_new
     assert answer["_meta"] == {"project": "fake"}
     structured = answer["structuredContent"]
     # A native knowledge tool gets the board's input as its arguments.
-    assert structured["arguments"] == {"query": "headers", "limit": 3}
+    assert structured["arguments"] == console_input
     # Read from the snapshot at the fetched commit: not the stale, dirty working tree.
     assert structured["wiki"] == "newest\n"
     assert structured["demo"] is False and structured["tests_visible"] is True
@@ -1210,3 +1216,14 @@ def test_an_unreadable_capabilities_probe_sends_no_machine_and_says_so_once(monk
     caplog.set_level(logging.WARNING, logger="project_board.relay.core_view")
     assert cv.machine_supported() is False and cv.machine_supported() is False
     assert caplog.text.count("outcome=unsupported code=capabilities_unreadable step=probe capability=machine") == 1
+
+
+
+def test_a_knowledge_read_without_an_index_pin_gets_the_one_the_viewer_serves(tmp_path, package, core_clone):
+    """W1218: an agent's pb worker knowledge can't know the index pin; the serving machine reads it with
+    viewer_bootstrap in the same viewer session and sends the read with it, as the console does."""
+    board = _run(tmp_path, core_clone.workspace, _control("knowledge_search", {"query": "headers", "limit": 3}))
+    [publish] = board.named("project.core.view.publish")
+    arguments = publish["payload"]["answer"]["structuredContent"]["arguments"]
+    assert arguments == {"query": "headers", "limit": 3, "index": {"path": "fake-index.json", "sha256": "0" * 64}}
+    assert (package / "booted").exists()

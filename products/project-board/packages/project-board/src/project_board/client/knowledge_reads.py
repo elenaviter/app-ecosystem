@@ -65,7 +65,19 @@ REFUSALS = {
 }
 
 
-def tool_input(action: str, terms: list[str], *, node: str = "", limit: int = SEARCH_LIMIT) -> tuple[str, dict]:
+def _native(op: str, **fields: Any) -> dict[str, Any]:
+    """A knowledge tool's input as PM Center's reader takes it (knowledge/backend/api.schema.json, ``request``): the
+    console's own form. The serving machine adds the index pin it serves (the live check, 8 Dec: the reader refused
+    a bare input with "Knowledge operation differs from the selected tool")."""
+
+    import uuid
+
+    return {"schema_version": "1.0", "record_type": "knowledge_request", "request_id": f"k{uuid.uuid4().hex[:24]}",
+            "op": op, **fields}
+
+
+def tool_input(action: str, terms: list[str], *, node: str = "", limit: int = SEARCH_LIMIT,
+               entity: str = "item") -> tuple[str, dict]:
     """(tool, input) for one command; raises DomainError for a missing or unknown argument."""
 
     tool = ACTIONS.get(action)
@@ -79,14 +91,16 @@ def tool_input(action: str, terms: list[str], *, node: str = "", limit: int = SE
         raise DomainError("work_knowledge_id_missing",
                           "Name what to read: an id from search, or a journal path from journal.", status=400)
     if action == "search":
-        payload: dict[str, Any] = {"query": text, "limit": limit}
+        payload: dict[str, Any] = _native("search", query=text, mode="lexical", limit=limit)
         if node:
             payload["filters"] = {"product_tree": [node]}
         return tool, payload
     if action == "read":
-        return tool, {"id": text}
+        if entity not in {"item", "test"}:
+            raise DomainError("work_knowledge_entity_invalid", "--entity is item or test.", status=400)
+        return tool, _native("read", entity=entity, id=text)
     if action == "browse":
-        return tool, ({"folder": text} if text else {})
+        return tool, _native("browse", folder=text, limit=limit)
     if action == "journal":
         payload = {"limit": limit}
         if text:
@@ -265,6 +279,16 @@ def render_brief(action: str, answer: Mapping[str, Any]) -> str:
     if action == "journal-write" and isinstance(content, Mapping):
         where = content.get("pr_url") or content.get("commit") or content.get("branch") or content.get("host") or ""
         return f"{content.get('outcome') or 'written'}: {content.get('path') or '-'} {where}".rstrip()
+    if action == "read" and isinstance(content, Mapping) and isinstance(content.get("results"), list):
+        # A read answers {results: [the item]}: show the item itself.
+        found = [row for row in content["results"] if isinstance(row, Mapping)]
+        if not found:
+            return "Nothing found."
+        content = found[0]
+        title = content.get("title") or content.get("name") or ""
+        text = content.get("body") or content.get("text") or content.get("markdown") or content.get("content") or ""
+        if text:
+            return (f"# {title}\n\n" if title else "") + str(text)
     if isinstance(content, Mapping):
         listed = next((content[key] for key in _LIST_KEYS if isinstance(content.get(key), list)), None)
     else:

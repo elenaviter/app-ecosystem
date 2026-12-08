@@ -1764,6 +1764,8 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("action", choices=["search", "read", "browse", "journal", "journal-read", "journal-write"])
     command.add_argument("terms", nargs="*", help="The words to search for, or the id, folder or journal path.")
     command.add_argument("--node", default="", help="Only this product-tree node and below (search, journal).")
+    command.add_argument("--entity", choices=["item", "test"], default="item",
+                         help="read: an item (the default: pages, skills, terms, records) or a test.")
     command.add_argument("--limit", type=int, default=20, help="At most this many hits (1 to 20).")
     command.add_argument("--project-ref", default="")
     command.add_argument("--wait-seconds", type=float, default=None,
@@ -3430,7 +3432,8 @@ def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_r
         tool, value = "journal_write", _journal_write_input(args)
     else:
         tool, value = knowledge_reads.tool_input(str(args.action), list(args.terms or []), node=str(args.node or ""),
-                                                 limit=int(args.limit or knowledge_reads.SEARCH_LIMIT))
+                                                 limit=int(args.limit or knowledge_reads.SEARCH_LIMIT),
+                                                 entity=str(getattr(args, "entity", "") or "item"))
     started = time.monotonic()
     try:
         receipt = _coordinate_invoke(args, action="project.core.view.request", object_ref=project_ref,

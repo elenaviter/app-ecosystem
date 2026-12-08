@@ -1296,9 +1296,28 @@ async def _read_response(stdout: asyncio.StreamReader, wanted: int) -> dict[str,
             return dict(message)
 
 
+def _bootstrap_index(result: Mapping[str, Any]) -> Any:
+    """The index pin a ``viewer_bootstrap`` result names (structured, or its JSON text), else None."""
+
+    content = result.get("structuredContent")
+    if not isinstance(content, Mapping):
+        for block in result.get("content") or []:
+            if isinstance(block, Mapping) and block.get("type") == "text":
+                try:
+                    content = json.loads(str(block.get("text") or ""))
+                except ValueError:
+                    content = None
+                break
+    return content.get("index") if isinstance(content, Mapping) else None
+
+
 async def call_viewer(executable: str, config_path: Path, tool: str, arguments: Mapping[str, Any], *,
-                      cwd: Path, timeout: float | None = None) -> dict[str, Any]:
-    """One ``tools/call`` over MCP stdio; the result object unchanged. The process is killed on timeout."""
+                      cwd: Path, timeout: float | None = None, fill_index: bool = False) -> dict[str, Any]:
+    """One ``tools/call`` over MCP stdio; the result object unchanged. The process is killed on timeout.
+
+    ``fill_index`` (W1218): a knowledge read that names no index pin (an agent's ``pb worker knowledge``, which can't
+    know it) gets the one this viewer serves, read with ``viewer_bootstrap`` first in the same session, as the
+    console reads it once and sends it with every read."""
 
     timeout = CORE_VIEW_TIMEOUT_SECONDS if timeout is None else timeout
 
@@ -1326,9 +1345,24 @@ async def call_viewer(executable: str, config_path: Path, tool: str, arguments: 
             raise CoreViewError("core_view_viewer_error", "The Project Core viewer refused to start the session.",
                                 step="viewer")
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": dict(arguments)}})
+        call_arguments = dict(arguments)
+        number = 2
+        if fill_index:
+            send({"jsonrpc": "2.0", "id": number, "method": "tools/call",
+                  "params": {"name": "viewer_bootstrap", "arguments": {}}})
+            await process.stdin.drain()  # type: ignore[union-attr]
+            booted = await _read_response(process.stdout, number)  # type: ignore[arg-type]
+            index = _bootstrap_index(booted.get("result") or {}) if isinstance(booted.get("result"), Mapping) else None
+            if index is None:
+                raise CoreViewError("core_view_index_unknown",
+                                    "PM Center on this machine named no index to read; try again in a moment.",
+                                    step="viewer")
+            call_arguments["index"] = index
+            number = 3
+        send({"jsonrpc": "2.0", "id": number, "method": "tools/call",
+              "params": {"name": tool, "arguments": call_arguments}})
         await process.stdin.drain()  # type: ignore[union-attr]
-        return await _read_response(process.stdout, 2)  # type: ignore[arg-type]
+        return await _read_response(process.stdout, number)  # type: ignore[arg-type]
 
     try:
         response = await asyncio.wait_for(exchange(), timeout)
@@ -1372,8 +1406,11 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             json.dump(viewer_config(source, package_root, reuse_only=reuse_only), stream)
-        answer = await call_viewer(paths["project_viewer"], config_path, request.tool, tool_arguments(request),
-                                   cwd=state_root, timeout=timeout)
+        arguments = tool_arguments(request)
+        answer = await call_viewer(paths["project_viewer"], config_path, request.tool, arguments,
+                                   cwd=state_root, timeout=timeout,
+                                   fill_index=request.tool in NATIVE_TOOLS and request.tool != "knowledge_snapshot"
+                                   and request.tool != "viewer_artifact_chunk" and "index" not in arguments)
     finally:
         config_path.unlink(missing_ok=True)
     if answer_bytes(answer) > CORE_VIEW_MAX_ANSWER_BYTES:
