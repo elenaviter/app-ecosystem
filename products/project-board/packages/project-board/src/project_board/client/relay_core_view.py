@@ -1253,6 +1253,9 @@ def not_set_up_supported() -> bool:
         return False
 
 
+_NOT_SET_UP_LOGGED = ""   # the board copy whose not_set_up outcome was last logged at INFO
+
+
 def builtin_source(package_root: Path, *, snapshot_root: str | Path = "") -> CoreSource:
     """What a project with no PM Center location is served.
 
@@ -1272,7 +1275,13 @@ def builtin_source(package_root: Path, *, snapshot_root: str | Path = "") -> Cor
             LOGGER.warning("Problem Board core view outcome=failed code=core_view_not_set_up_folder step=source error=%s",
                            type(exc).__name__)
         else:
-            LOGGER.info("Problem Board core view outcome=not_set_up code=- step=source builtins=machine_copy")
+            # Every console read asks for its source: the outcome is logged at INFO once per copy in use, then at DEBUG
+            # (it was ~2,800 identical INFO lines a day on dev-main, 8 Dec 2026); a failure above is logged every time.
+            global _NOT_SET_UP_LOGGED
+            level = logging.INFO if _NOT_SET_UP_LOGGED != board else logging.DEBUG
+            _NOT_SET_UP_LOGGED = board
+            LOGGER.log(level, "Problem Board core view outcome=not_set_up code=- step=source builtins=machine_copy "
+                              "copy=%s", Path(board).parent.name[:12])
             return CoreSource(project_root=Path(board), source_commit="", builtin=True,
                               config_base={"not_set_up": True, "builtins_fallback": board},
                               snapshot_root=str(folder))
