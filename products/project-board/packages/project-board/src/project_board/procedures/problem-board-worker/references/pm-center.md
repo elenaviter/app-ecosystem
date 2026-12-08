@@ -35,16 +35,18 @@ clone of it is your copy: pull it, then search its data folder like code with
 your own tools (`grep`, file search, reading a file). Grep the index catalogs
 first: `data/index/<tree path>/catalog-*.txt` (knowledge, journals, procedures,
 tests; one line per entry, with its node), and for the board's common part the
-built-ins' `builtins-index` in the PM Center package. Then open only the files
-that match. You also edit and write there, and send the change with git.
+built-ins' own `builtins-index` in the built-ins folder `pb worker context`
+names (the board's copy on this machine; the installed package carries none).
+Your data folder is the project's PM Center location in your clone, which
+`pb worker context` also prints. Then open only the files that match. You also edit and write there, and send the change with git.
 The index is committed with the data, so a pull brings it current; you never
 rebuild it to read. The operator, 8 Dec 2026, to one copy per agent, its own
 clone: "wyes. agents have one copy each". The console reads the serving
 machine's clone.
 
 ```bash
-grep -ri <word> <clone>/<project>/data/index --include='catalog-*.txt'          # what matches, one line per entry
-grep -ri <word> <clone>/<project>/data/index --include='catalog-journals.txt'   # the journal only
+grep -ri <word> <your data folder>/index --include='catalog-*.txt'               # what matches, one line per entry
+grep -ri <word> <your data folder>/index --include='catalog-journals.txt'        # the journal only
 ```
 
 Only where the knowledge lives on one machine with no upstream do you search,

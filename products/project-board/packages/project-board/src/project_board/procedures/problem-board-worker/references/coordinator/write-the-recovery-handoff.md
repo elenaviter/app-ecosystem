@@ -39,7 +39,7 @@ interface to find the real ones). Keep it in the handoff's locators.
 | report on an assignment | `pb worker report --assignment-ref <ref> --ownership-version <n>` |
 | read an item field whole | `pb worker item-read --item-key <Wn> --field <name>` |
 | read a note whole | `pb worker note-read --item-key <Wn> --note-ref <ref>` |
-| search the journal | in your own clone: `grep -ri <words> <clone>/<project>/data/index --include='catalog-journals.txt'`; only for knowledge with no upstream, `pb worker knowledge journal <words>` |
+| search the journal | in your own clone: `grep -ri <words> <your data folder>/index --include='catalog-journals.txt'`; only for knowledge with no upstream, `pb worker knowledge journal <words>` |
 | read one item | `pb coordinate project.plan.item` |
 | edit an item | `pb coordinate plan.item.update` |
 | add a note | `pb coordinate plan.note.append` |

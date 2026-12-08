@@ -237,8 +237,8 @@ Before trying something on a named subject, search the journal of the project yo
 clone, pulled: grep its journals catalogs, then open only the entries that match.
 
 ```bash
-grep -ri <subject> <clone>/<project>/data/index --include='catalog-journals.txt'   # one line per entry, with its node
-grep -ril <subject> <clone>/<project>/data/journals                                # the entries themselves
+grep -ri <subject> <your data folder>/index --include='catalog-journals.txt'        # one line per entry, with its node
+grep -ril <subject> <your data folder>/journals                                     # the entries themselves
 ```
 
 Only where the project's knowledge lives on one machine with no upstream, search through its serving machine

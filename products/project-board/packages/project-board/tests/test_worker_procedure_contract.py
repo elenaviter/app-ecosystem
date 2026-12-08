@@ -3030,12 +3030,13 @@ def test_knowledge_is_searched_in_your_own_clone_like_code() -> None:
     root = source_package_path()
     skill = _words((root / "SKILL.md").read_text(encoding="utf-8"))
     rule = skill.split("9. PM Center is the index of where everything is")[1].split(" 10. References in prose")[0]
-    assert "Search and read the project's knowledge like code, in your own clone: grep the index catalogs (`data/index/**/catalog-*.txt`, and the built-ins' `builtins-index`), then open only the files that match." in rule
+    assert "Search and read the project's knowledge like code, in your own clone: grep the index catalogs (`data/index/**/catalog-*.txt`, and `builtins-index` in the built-ins folder `pb worker context` names), then open only the files that match." in rule
     assert "`pb worker knowledge` is only for a project whose knowledge lives on one machine with no upstream" in rule
     assert "never an agent's own copy" not in rule
     references = root / "references"
     pm_center = _words((references / "pm-center.md").read_text(encoding="utf-8"))
-    assert "grep -ri <word> <clone>/<project>/data/index --include='catalog-*.txt'" in pm_center
+    assert "grep -ri <word> <your data folder>/index --include='catalog-*.txt'" in pm_center
+    assert "in the PM Center package" not in pm_center
     assert "Only where the knowledge lives on one machine with no upstream do you search, read and write through the serving machine" in pm_center
     journaling = _words((references / "journaling.md").read_text(encoding="utf-8"))
     finding = journaling.split("## Finding what the project already knows")[1]
