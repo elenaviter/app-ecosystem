@@ -132,14 +132,24 @@ project-reader role. A worker caller must be active and currently linked to the
 project. Both responses state the retention policy and return an opaque cursor
 bound to the caller, project, query, and last row.
 
-Completed remote receipts have a rolling 30-day window measured from
+Completed remote receipts have a rolling 14-day window measured from
 `published_at`. Incomplete remote publications have a seven-day recovery
 window. A new publication prunes both windows in the same transaction.
+
+A run keeps a receipt only when it carries information: it archived mail,
+delivered a failure notice, or hit a report failure. A run whose only
+information is the same set of report failures (the same originals, the same
+codes) that the last stored receipt holds keeps no new receipt until that
+receipt is a day old. A retirement notice that stays pending, for example, is
+recorded once a day, not on every run. The marker still counts every run.
+Only the original and the code make a failure the same: new wording or another
+notice recipient for them is a repeat. A run with no report failures ends the
+repeat, so a failure that clears and comes back is recorded again at once.
 
 Locally, a receipt waits in its worker's `pending/` folder until every
 publication batch is terminal, then moves to the hour folder of the run and
 names the outcome in its file name: `published` or `refused`. The host removes
-hour folders of published receipts after 30 days. A refused receipt is kept:
+hour folders of published receipts after 14 days. A refused receipt is kept:
 its evidence never reached the service. A publication needs
 `mail.reconciliation.publish` on the worker's Card.
 
@@ -202,7 +212,7 @@ number of operations in flight.
 
 | Store | Path and record key | Pending/read path | Terminal bound | Normal read cost |
 | --- | --- | --- | --- | --- |
-| reconciliation receipts | project, reporter, creation hour, receipt id | reporter `pending/`; marker is overwritten | published: 30 days, 50 MiB, 50,000 records; refused evidence is retained and emits a bound error | recovery reads reporter `pending/` |
+| reconciliation receipts | project, reporter, creation hour, receipt id | reporter `pending/`; marker is overwritten | published: 14 days, 50 MiB, 50,000 records; refused evidence is retained and emits a bound error | recovery reads reporter `pending/` |
 | outbox | project, worker, creation hour, outbox id | worker `pending/` and `leased/` | 30 days, 200 MiB, 100,000 records | claim reads only in-flight rows; id lookup opens one indexed day or encoded hour |
 | service events | project, actor, creation hour, event id | none | 30 days, 100 MiB, 50,000 records | tails open newest hours only; activity reads the newest file name |
 | mail idempotency | project, sender, creation hour, request hash | none | 30 days, 100 MiB, 50,000 records | exact hash lookup inside the retained day indexes |
