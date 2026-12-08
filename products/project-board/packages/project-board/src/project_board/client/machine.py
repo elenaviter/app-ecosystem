@@ -634,6 +634,9 @@ class Presence:
         self.kept: Callable[[str], list[str]] | None = None
         self._swept = False                      # the access update's orphan sweep, once per relay start
         self._again = False                      # W1177 pushed control: a wake came while a read was running
+        # W1219: the digest of PM Center's built-ins this machine holds ("" for none), reported on every read so the
+        # board pushes a newer copy; None (a caller that doesn't set it) reports nothing.
+        self.builtins_digest: Callable[[], str] | None = None
 
     def tick(self, host: Any, config_path: str | Path, call: Callable[..., Awaitable[Any]]) -> Any:
         """Start one read when it is due and none is running; returns the started task, or None."""
@@ -743,6 +746,11 @@ class Presence:
 
     def _access_payload(self, profile: str) -> dict[str, Any]:
         payload: dict[str, Any] = {}
+        if callable(self.builtins_digest):
+            try:
+                payload["builtins_digest"] = str(self.builtins_digest() or "")
+            except Exception:  # noqa: BLE001 - an unreadable copy reports none, and the board offers it again
+                payload["builtins_digest"] = ""
         missing = sorted(self.access_missing.get(profile) or ())
         if missing:
             payload["access_missing"] = missing
