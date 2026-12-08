@@ -59,7 +59,11 @@ from ..contract.heartbeat_reply import (
 )
 from ..contract.operation_identity import transport_request_hash
 from ..contract.operation_outcomes import require_successful_operation_envelope
-from ..contract.worker_operation_contract import operation_is_read
+from ..contract.worker_operation_contract import (
+    RUN_UTILITY_ONLY_OPERATIONS,
+    operation_is_read,
+    run_utility_only_error,
+)
 from ..contract.mail_attachments import MAX_MAIL_ATTACHMENT_BYTES, validate_mail_attachment
 from ..contract.delivery_failures import resolve_delivery_failure_target
 from ..contract.plan_nodes import parse_plan_node_ref
@@ -10232,6 +10236,28 @@ class ProblemBoardRelaySupervisor:
                 log_stages(
                     request,
                     outcome=outcome,
+                    relay_started=relay_started,
+                    governed_action_seconds=governed_action_seconds,
+                    wait_context=wait_context,
+                )
+                continue
+            if str(request.get("action") or "") in RUN_UTILITY_ONLY_OPERATIONS:
+                # An answer with secret values never goes through this queue, whose answers are files.
+                try:
+                    await run_off_loop(
+                        queue.complete,
+                        request,
+                        executor=store_executor,
+                        error=run_utility_only_error(str(request.get("action") or "")),
+                    )
+                except DomainError as exc:
+                    if exc.code != COORDINATE_LEASE_LOST:
+                        raise
+                    continue
+                counts["refused"] += 1
+                log_stages(
+                    request,
+                    outcome="run_utility_only",
                     relay_started=relay_started,
                     governed_action_seconds=governed_action_seconds,
                     wait_context=wait_context,
