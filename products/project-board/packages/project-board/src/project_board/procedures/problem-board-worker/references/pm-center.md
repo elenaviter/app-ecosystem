@@ -53,6 +53,22 @@ Each prints a header naming the machine that served it, then one line per hit
 with its summary and its node. `--project-ref` names another project you
 attend; by default it is your folder's project.
 
+**The project's own commands** (W1250). A team adds a command by giving one of
+its utility records a `command` block (a dotted name with the team's prefix,
+one line, its inputs, who may run it, the contract `pb-extension/1`):
+
+```bash
+pb worker commands                                  # the project's commands, and any pb refused, with why
+pb do <name> [--item <key>] [-- <its arguments>]    # runs it: the utility's pinned code, its approved secrets
+```
+
+`pb do` runs it through `pb worker run-utility`, so the same approval holds: a
+project admin approves the code at its digest and the secret names it reads,
+and a changed script waits again. The command gets `PB_PROJECT_REF`,
+`PB_WORKER_NAME`, `PB_ITEM_KEY` (with `--item`) and `PB_OUTPUT_DIR`; a
+`result.json` it leaves there is shown after its output, masked the same way.
+With `--item`, one note on the item says it ran and how it ended.
+
 - **Search in the project's words.** The product-tree node names and the
   ontology's terms are its vocabulary: use them, one word at a time.
 - **Summaries first.** Open in full only the one or two entries whose summary

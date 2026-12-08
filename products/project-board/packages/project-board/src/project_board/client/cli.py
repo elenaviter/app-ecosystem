@@ -710,6 +710,26 @@ def build_parser() -> argparse.ArgumentParser:
     _host_config(command)
     command.add_argument("--worker", required=True)
 
+    # W1250: a team's own command, from the project's command list (pb worker commands), run through run-utility.
+    command = sub.add_parser(
+        "do",
+        help=(
+            "Run one of the project's own commands (pb worker commands lists them): its utility's pinned code, with the "
+            "project secrets a project admin approved for it, masked in its output. Example: "
+            "`pb do tasks.estimate --item W12 -- --since 2026-12-01`."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("name", help="The command's name, as pb worker commands shows it.")
+    command.add_argument("--item", default="", help="The plan item it is for: PB_ITEM_KEY, and one note on the item.")
+    command.add_argument("--clone", default="", help="The clone of the code's repository; default this folder.")
+    command.add_argument("--project-ref", default="", help="The project, when this agent attends several.")
+    command.add_argument("--wait-seconds", type=float, default=None,
+                         help="How long to wait for each of the serving machine's answers (default 30).")
+    command.add_argument("command_args", nargs=argparse.REMAINDER,
+                         help="After --: the command's own arguments; pb do's options may also follow the name.")
+
     worker = sub.add_parser(
         "worker", help="Operate the coding-agent session invoking this command."
     )
@@ -6993,6 +7013,128 @@ def _run_utility_command(args: Any) -> int:
         stdout=sys.stdout.buffer, stderr=sys.stderr.buffer)
 
 
+def _do_command(args: Any) -> int:
+    """W1250: run one of the project's own commands. The name is looked up in the project's command list, read through
+    the serving machine; who may run it is checked; then run-utility runs the utility's pinned code with its approved
+    secrets and pb do's own variables (PB_PROJECT_REF, PB_WORKER_NAME, PB_ITEM_KEY, PB_OUTPUT_DIR), and shows the
+    command's result.json, masked like its output. Every run is logged; with --item, one note on that item."""
+
+    import shutil
+    import tempfile
+
+    from . import team_commands as tc
+    from .run_utility import run_utility
+
+    log = logging.getLogger(__name__)
+    name = str(args.name or "")
+    started = time.monotonic()
+    try:
+        command_args = _do_split_options(args)
+        identity = _identity(args)
+        config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
+        channel = config.worker(identity)
+        if channel is None:
+            raise DomainError("work_worker_channel_missing",
+                              "This session has no worker channel on this host: run pb worker listen first.")
+        field = SharedFieldStore(config.field_root)
+        project_ref = _resolve_project_ref(args, config, field, identity, required=True)
+        listed = _team_commands(args, config, field, identity, project_ref)
+        command = tc.find(listed, name)
+        if list(command["who"]) != list(tc.DEFAULT_WHO):
+            context = _worker_project_context(config, field, project_ref, channel=channel, args=args)
+            allowed, why = tc.may_run(command["who"], identity.worker_name, context)
+            if not allowed:
+                raise DomainError("command_not_allowed", f"{name}: {why}.", status=403)
+        clone = Path(args.clone).expanduser() if args.clone else Path.cwd()
+        top = subprocess.run(["git", "-C", str(clone), "rev-parse", "--show-toplevel"], capture_output=True,
+                             text=True, check=False).stdout.strip() or str(clone)
+        program = tc.program(command["code"], top)
+    except DomainError as exc:
+        log.warning("pb do refused command=%s code=%s", name, exc.code)
+        print(f"pb do: {exc} ({exc.code})", file=sys.stderr)
+        return 1
+    project_channel = replace(channel, profile=channel.profile_for(project_ref))
+
+    def call(action: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        envelope = asyncio.run(_coordinate_direct(config=config, channel=project_channel, action=action,
+                                                  object_ref=project_ref, payload=dict(payload)))
+        result = envelope.get("object") if isinstance(envelope, Mapping) else None
+        return result if isinstance(result, Mapping) else {}
+
+    output = Path(tempfile.mkdtemp(prefix="pb-do-"))
+    output.chmod(0o700)
+    item = str(args.item or "").strip()
+    extra = {"PB_PROJECT_REF": project_ref, "PB_WORKER_NAME": identity.worker_name, "PB_OUTPUT_DIR": str(output),
+             "PB_COMMAND": name, "PB_EXTENSION_CONTRACT": tc.CONTRACT}
+    if item:
+        extra["PB_ITEM_KEY"] = item
+    log.info("pb do started worker_name=%s project=%s command=%s utility=%s code=%s item=%s",
+             identity.worker_name, project_ref, name, command["utility_id"], command["code"], item or "-")
+    try:
+        code = run_utility(
+            utility_id=command["utility_id"], code=command["code"], secrets=command["secrets"],
+            command=[*program, *command_args], call=call, clone=clone, cwd=Path.cwd(),
+            host_id=str(getattr(config, "host_id", "") or ""), environ=os.environ,
+            stdout=sys.stdout.buffer, stderr=sys.stderr.buffer, extra_env=extra,
+            result_path=output / "result.json", label="pb do")
+    finally:
+        shutil.rmtree(output, ignore_errors=True)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    outcome = {0: "done", 3: "waiting for approval"}.get(code, f"failed (exit {code})")
+    log.info("pb do finished worker_name=%s project=%s command=%s utility=%s exit=%s outcome=%s ms=%d",
+             identity.worker_name, project_ref, name, command["utility_id"], code, outcome, elapsed_ms)
+    if item:
+        _do_item_note(args, project_ref, item, f"ran `pb do {name}`: {outcome} ({elapsed_ms} ms), "
+                                               f"by {identity.worker_name}.")
+    return code
+
+
+def _do_split_options(args: Any) -> list[str]:
+    """pb do's own options written after the name (``pb do tasks.x --item W12 -- --since 1``), set on ``args``; the
+    command's arguments are what follows the ``--``. Anything else before it is refused, so a typo never reaches the
+    command as an argument."""
+
+    rest = list(args.command_args or [])
+    before, after = (rest[:rest.index("--")], rest[rest.index("--") + 1:]) if "--" in rest else (rest, [])
+    options = {"--item": "item", "--clone": "clone", "--project-ref": "project_ref", "--wait-seconds": "wait_seconds"}
+    i = 0
+    while i < len(before):
+        flag, _, inline = before[i].partition("=")
+        if flag not in options or (not inline and i + 1 >= len(before)):
+            raise DomainError("command_arguments_invalid",
+                              f"{before[i]!r} isn't one of pb do's options (--item, --clone, --project-ref, "
+                              "--wait-seconds); the command's own arguments go after --.", status=400)
+        value = inline or before[i + 1]
+        if flag == "--wait-seconds":
+            try:
+                value = float(value)
+            except ValueError:
+                raise DomainError("command_arguments_invalid",
+                                  f"--wait-seconds takes a number of seconds, not {value!r}.", status=400) from None
+        setattr(args, options[flag], value)
+        i += 1 if inline else 2
+    return after
+
+
+def _do_item_note(args: Any, project_ref: str, item: str, text: str) -> None:
+    """One note on the item a pb do run named; a note that can't be written is said, never a failed run."""
+
+    try:
+        found = _coordinate_invoke(args, action="project.plan.item", object_ref=project_ref,
+                                   payload={"item_key": item})
+        obj = found.get("object") if isinstance(found.get("object"), Mapping) else found
+        work_ref = str(obj.get("identity_ref") or obj.get("work_ref") or "")
+        revision = int(obj.get("revision") or 0)
+        if not work_ref or not revision:
+            raise DomainError("command_item_unknown", f"{item} wasn't found in the plan.")
+        _coordinate_invoke(args, action="plan.note.append", object_ref=project_ref,
+                           payload={"work_ref": work_ref, "text": text, "expected_revision": revision,
+                                    "idempotency_key": f"pb-do-{new_id('note')}"})
+    except DomainError as exc:
+        logging.getLogger(__name__).warning("pb do item note not written item=%s code=%s", item, exc.code)
+        print(f"pb do: the note on {item} wasn't written ({exc.code}).", file=sys.stderr)
+
+
 def _gh_command(args: Any) -> int:
     """gh with the owner's GitHub key for one command (W371); the token lives in its environment only."""
 
@@ -10993,6 +11135,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "worker" and getattr(args, "worker_command", "") == "run-utility":
         # The utility's own output (masked) and exit code are the command's.
         return _run_utility_command(args)
+    if args.command == "do":
+        # W1250: the command's own output (masked) and exit code are pb do's.
+        return _do_command(args)
     if args.command == "worker" and getattr(args, "worker_command", "") == "gh":
         # gh's own output and exit code are the command's.
         return _gh_command(args)

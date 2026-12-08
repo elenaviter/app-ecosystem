@@ -163,6 +163,80 @@ def command_list(records: Iterable[tuple[str, Mapping[str, Any]]], reserved: Ite
     return {"commands": commands, "refused": refused}
 
 
+INTERPRETER_BY_SUFFIX = {".sh": "bash", ".bash": "bash", ".zsh": "zsh", ".py": "python3", ".js": "node",
+                         ".mjs": "node"}
+_REPO_CODE = re.compile(r"repo:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(.+)")
+_MACHINE_CODE = re.compile(r"machine:[a-z0-9][a-z0-9-]*\.(.+)")
+
+
+def find(listed: Mapping[str, Any], name: str) -> dict[str, Any]:
+    """The command of that name, or the refusal pb do gives: its own refusal's code, or command_not_found."""
+
+    from ..contract.errors import DomainError
+
+    for command in listed.get("commands") or []:
+        if command["name"] == name:
+            return dict(command)
+    for refusal in listed.get("refused") or []:
+        if refusal.get("name") == name:
+            raise DomainError(str(refusal["code"]), f"{name} can't run: {refusal['reason']}", status=409,
+                              details={"utility_id": refusal.get("utility_id")})
+    known = ", ".join(c["name"] for c in listed.get("commands") or []) or "none yet"
+    raise DomainError("command_not_found", f"This project has no command {name!r}; its commands: {known}. "
+                                           "pb worker commands lists them.", status=404)
+
+
+def may_run(who: Iterable[str], worker_name: str, context: Mapping[str, Any]) -> tuple[bool, str]:
+    """Whether this agent may run a command with this ``who``, and the reason when not.
+
+    ``members`` is every agent attending the project; ``role:<role>`` the agent holding that role now (the
+    coordinator, the knowledge keeper, the Lab); an agent's stable name that agent. ``admins`` are the project's admins,
+    who are people: in the first version only agents run commands, so no agent matches it.
+    """
+
+    who = list(who) or list(DEFAULT_WHO)
+    roles = context.get("roles") if isinstance(context.get("roles"), Mapping) else {}
+    for entry in who:
+        if entry == "members" and context.get("attending", True):
+            return True, ""
+        if entry == worker_name:
+            return True, ""
+        if entry.startswith("role:"):
+            role = entry[len("role:"):]
+            if role == "coordinator" and worker_name in (context.get("coordinators") or []):
+                return True, ""
+            holder = (roles.get(role) or {}).get("holder") if isinstance(roles.get(role), Mapping) else None
+            if isinstance(holder, Mapping) and holder.get("worker_name") == worker_name:
+                return True, ""
+    return False, f"only {', '.join(who)} may run it" + (
+        " (admins are people; agents don't run their commands yet)" if "admins" in who else "")
+
+
+def code_path(code: str) -> str:
+    """The path a command's code reference names: in the repository for repo:, on the machine for machine:."""
+
+    found = _REPO_CODE.fullmatch(code) or _MACHINE_CODE.fullmatch(code)
+    return found.group(1).strip("/") if found else ""
+
+
+def program(code: str, top: str) -> list[str]:
+    """The program line run-utility pins: the code's file, after its interpreter when its suffix names one."""
+
+    from ..contract.errors import DomainError
+    from pathlib import Path
+
+    path = code_path(code)
+    if not path:
+        raise DomainError("command_code_invalid", "A command's code is repo:<owner>/<repository>/<path to a file> or "
+                                                  "machine:<machine id>.<path>.", status=409)
+    target = Path(path).expanduser() if code.startswith("machine:") else Path(top) / path
+    if target.is_dir():
+        raise DomainError("command_code_folder", "A command's code names one file, the one pb runs; this one is a "
+                                                 "folder.", status=409)
+    interpreter = INTERPRETER_BY_SUFFIX.get(target.suffix)
+    return [interpreter, str(target)] if interpreter else [str(target)]
+
+
 def render_brief(result: Mapping[str, Any]) -> str:
     """One line per command (name, inputs, what it does), then each refusal with its code."""
 
@@ -179,6 +253,6 @@ def render_brief(result: Mapping[str, Any]) -> str:
 
 
 __all__ = [
-    "COMPONENT", "CONTRACT", "browse_input", "browse_page", "command_list", "front_matter", "read_input",
-    "render_brief", "reserved_names", "structured",
+    "COMPONENT", "CONTRACT", "browse_input", "browse_page", "code_path", "command_list", "find", "front_matter",
+    "may_run", "program", "read_input", "render_brief", "reserved_names", "structured",
 ]
