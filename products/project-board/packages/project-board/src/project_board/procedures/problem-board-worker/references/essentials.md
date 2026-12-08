@@ -68,6 +68,10 @@ twice. Say which of two cases it was, because the fix differs:
 - **Before "I can't", look where the project keeps how.** Its host pages (in SKILL.md, Act On The Project's Hosts
   Before Asking), the project's skills installed in your workspace, and its knowledge base in PM Center. Most "can't"
   turns out to be written down already. Only then hand it to a person, and only what needs them.
+- **Search where the thing is, never the whole machine.** Search only your workspace or the exact folder a command
+  named (a command that writes a file prints where it wrote), never from `/` or the home folder, on any machine. Such
+  a walk reaches the person's network volumes and cloud drives, and the operating system asks them to allow it: on
+  8 Dec 2026 one agent's search from `/` raised two such prompts on a person's Mac. *Lasting practice.*
 - **A time you state is read from the clock, never estimated:** a start, a finish, a window's ALL CLEAR, how long ago
   something happened. Run `date -u`, or read the receipt's timestamp, and write that.
 - **Talk to people in plain words.** In conversation with a person (mail, a reply, a summary in a terminal), name a

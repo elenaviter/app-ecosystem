@@ -83,7 +83,11 @@ how the product works; those stay the person's.
 their own device, a password or secret only they hold, or a real decision
 (behaviour, wording, product shape, money). Everything else is the team's
 to do. Such a wait is an item assigned to them with the exact steps, as the
-always-on rule says, and the triage checks it is still the only way.
+always-on rule says, and the triage checks it is still the only way. An open
+choice that is not such a decision (which of two fixes, what to try first,
+how to split the work) is the coordinator's: it decides, writes the reason on
+the item, and the person can change it at any time. *Lasting practice,
+promoted 8 Dec 2026.*
 
 *Replaces:* items parked on the person for steps an agent could take.
 
