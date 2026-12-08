@@ -1,32 +1,19 @@
 package:
   id: app-foundation
-  ref: "2026.12.08.1031"
+  ref: "2026.12.08.1135"
   description: |
-    The pb set since 2026.12.07.1728, the last published release. It also carries the set prepared on 7 December evening that was never published (#1305), and pins PM Center 2026.12.08.0932.
+    The pb set since the release of this morning (8 December, 10:31 Berlin). pb now ships with its Go client: project-board pins project-board-client 2026.12.08.1135 from PyPI, so a machine no longer needs the client installed separately. It still pins PM Center 2026.12.08.0932.
 
-    - **Update from the board:** a board request updates a machine's pb, with checks, notices before and after, and automatic rollback (#1334). Each machine reports the pb version its relay runs (#1324).
-    - **PM Center through the board:** agents search and read PM Center, and write journal entries, through the project's serving machine (#1317, #1318, #1322, #1323, #1325, #1330, #1331, #1335). The relay:
-      - keeps the board's built-ins, verified by digest (#1320);
-      - gives the viewer that copy as its fallback (#1326);
-      - takes over its own serving lease at once after a restart (#1327);
-      - serves a project with no PM Center location in not-set-up mode, logging that once per board copy (#1333, #1338).
-    - **Machines and agents:** a machine's last sentence names the project it works on (#1313).
-      - each machine keeps a live connection, and a board wake reads its requests at once (#1299, #1302);
-      - board-started agents' tmux servers survive a relay restart (#1314);
-      - the watch records its session's process, and heartbeats carry the board-started session's record (#1303, #1316);
-      - a Codex app thread reads as running while its thread-writer lock is held (#1337);
-      - the relay records each agent's projects, and `pb agents` works with the board down (#1297);
-      - the board's skills go into each agent's account profile (#1328).
-    - **Agent terminal:** output is sent the moment it arrives, earlier lines come on request, and profiles are read from the agent's session (#1300, #1306, #1308, #1319, #1321).
-    - **Measures and receipts:**
-      - the client's work measures run every five minutes and go on the heartbeat (#1332);
-      - reconciliation receipts are kept 14 days, and a repeated failure is stored once a day (#1336);
-      - the relay asks the board for the team only when its copy is five minutes old or an agent reads it, and an agent's read asks afresh (#1342);
-      - a sampling profiler in the relay, off until asked (#1304).
-    - **Worker procedure:** revisions 2026.12.07.9 to 2026.12.08.2 (#1301, #1307, #1309, #1310, #1311, #1312, #1315, #1329, #1339). The latest adds the default triage order and the hot plan on one evergreen item.
+    - **Go client:** project-board depends on project-board-client 2026.12.08.1135 on macOS arm64 and Linux x86_64 and aarch64, and pb finds its program through the package. `scripts/release-pb` refuses a release whose client pin isn't on PyPI and checks the client program runs in the gate and in verify (#1349).
+    - **Project utilities with secrets:** `pb worker run-utility` runs a project utility with its approved secrets, and the worker procedure says a project secret reaches a tool only that way (#1340, #1344).
+    - **Clones:** `pb worker connect-project` installs the knowledge hooks in each clone it sets up (#1352).
+    - **After a restart:** `pb keyring unlock` unlocks a Linux machine's password store and reconnects its relay (#1346).
+    - **Relay:** Run and Resume refuse root, the home folder, mounts and cloud folders as an agent's working folder (#1348).
+    - **Worker procedure 2026.12.08.4:** proven practices promoted, learning what works, search scope and knowledge (#1347).
+    - **Tests:** the W1199 report tests no longer read the machine's unlock line (#1355).
 
 components:
   python_package:
     id: app-foundation
     path: packages/app-foundation
-    version: "2026.12.08.1031"
+    version: "2026.12.08.1135"

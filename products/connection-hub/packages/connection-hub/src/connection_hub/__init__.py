@@ -13,7 +13,7 @@ See the repository for status: https://github.com/elenaviter/app-ecosystem
 from importlib import import_module
 from typing import Any
 
-__version__ = "2026.12.08.1031"
+__version__ = "2026.12.08.1135"
 
 _EXPORTS: dict[str, str] = {}
 for name in (
