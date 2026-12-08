@@ -37,7 +37,13 @@ A change moves through the same steps every time, each one starting from what th
    a command line or written down. The project's files name its test users and where their passwords are kept. An
    interactive feature is also measured there against its response-time target
    ([foundations](foundations-and-procedure-gaps.md)).
-7. **Release** it for everyone, when it is wanted beyond our machines.
+7. **Release** it for everyone, when it is wanted beyond our machines. A board change goes live by its reload, and a
+   client change reaches our own machines by a field build, so a published release adds nothing for our own use. It
+   is cut when merged work has built up and has to reach people who install the published packages, a deployment that
+   runs the released package, or an update the board offers (it offers only published releases). When there is such
+   work, that is usually about once a day, never once per item. When a publish run fails partway, re-run only its
+   failed jobs: what was published stays, so the set completes without overwriting anything. *Lasting practice,
+   promoted 8 Dec 2026.*
 8. **Capture** what changed: the author hands it to the keeper, who updates the area's knowledge
    ([knowledge keeper](knowledge-keeper.md)).
 
