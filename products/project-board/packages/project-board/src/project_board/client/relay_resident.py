@@ -17,6 +17,7 @@ Logging carries codes, steps, ids and sizes only: never an input, an answer, a t
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import json
@@ -34,6 +35,7 @@ from typing import Any, Awaitable, Callable, Mapping
 
 from ..contract.errors import DomainError
 from ..contract.resident_view import RESIDENT_VIEW_INPUT_EVENT, RESIDENT_VIEW_INPUT_MAX_BYTES
+from . import knowledge_copy as knowledge_copies
 from . import machine_folders
 from . import machine_index
 from . import relay_core_view
@@ -816,6 +818,12 @@ class ResidentServer:
     _onboarding_tried: dict[str, float] = field(default_factory=dict)
     run_program: Callable[..., Any] = subprocess.run   # knowledge onboard; a test passes its own
     _place_rows: dict[str, dict[str, str] | None] = field(default_factory=dict)
+    # W1239: the knowledge copy built at the pinned commit, the board's last word on copies, and the part it wants next
+    # (None: nothing to send). A copy the board refused is not sent again until the next commit's copy.
+    _copy: knowledge_copies.KnowledgeCopy | None = None
+    _copy_board: Mapping[str, Any] | None = None
+    _copy_next: int | None = None
+    _copy_stopped: str = ""
 
     def __post_init__(self) -> None:
         if not _PROJECT_REF.fullmatch(self.project_ref):
@@ -846,6 +854,9 @@ class ResidentServer:
                     else self.superseded or self._kept_token())
             if kept:
                 payload["renew_token"] = kept
+            sent = self._copy_part()
+            if sent is not None:
+                payload["knowledge_copy"] = sent
             try:
                 answer = await self._answer_within(self.call(REGISTER_ACTION, payload), REGISTER_TIMEOUT_SECONDS)
                 lease = ResidentLease.from_answer(answer if isinstance(answer, Mapping) else {})
@@ -879,6 +890,8 @@ class ResidentServer:
             self.last_code = ""
             self.superseded = ""
             self._keep_token(lease.renew_token)
+            self._copy_answer(_operation_result(answer).get("knowledge_copy") if isinstance(answer, Mapping) else None,
+                              sent)
             (LOGGER.info if changed else LOGGER.debug)(
                 "Problem Board resident outcome=registered code=- step=register project=%s relay=%s revision=%d",
                 self.project_ref, self.relay_label, lease.card_revision)
@@ -1122,9 +1135,89 @@ class ResidentServer:
         self._warm_failed = ""
         self._warmed = key_warmed
         self._served, self._served_key = source, key
+        await self._build_copy(source)
         LOGGER.info("Problem Board resident outcome=warmed code=- step=warm project=%s relay=%s commit=%s build=%s "
                     "took_ms=%d", self.project_ref, self.relay_label, commit[:12], viewer_build() or "-",
                     int((time.monotonic() - started) * 1000))
+
+    # ---- W1239: the knowledge copy this serving machine sends the board -------------------------------------------
+
+    def _copy_sources(self, source: relay_core_view.CoreSource) -> dict[str, Path]:
+        """What the copy holds: the project's knowledge folder at the pinned commit (journals follow in a later
+        slice). Only a git Core has a commit to name the copy by."""
+
+        if source.builtin or not source.source_commit:
+            return {}
+        data = Path(source.project_root) / "data"
+        return {"": data} if data.is_dir() else {}
+
+    async def _build_copy(self, source: relay_core_view.CoreSource) -> None:
+        """Build the copy once per pinned commit, off the loop, and offer it on the next registration."""
+
+        sources = self._copy_sources(source)
+        commit = source.source_commit
+        if not sources or (self._copy is not None and self._copy.manifest.get("commit") == commit):
+            return
+        started = time.monotonic()
+        try:
+            built = await asyncio.to_thread(knowledge_copies.build, sources, commit=commit)
+        except Exception as exc:  # noqa: BLE001 - reads never depend on the copy; the next commit tries again
+            LOGGER.warning("Problem Board resident outcome=failed code=knowledge_copy_build_failed step=copy "
+                           "project=%s relay=%s commit=%s error=%s", self.project_ref, self.relay_label, commit[:12],
+                           type(exc).__name__)
+            return
+        self._copy, self._copy_next = built, None
+        LOGGER.info("Problem Board resident outcome=built code=- step=copy project=%s relay=%s commit=%s digest=%s "
+                    "bytes=%d files=%d took_ms=%d", self.project_ref, self.relay_label, commit[:12], built.digest[:12],
+                    len(built.archive), len(built.manifest.get("files") or ()), int((time.monotonic() - started) * 1000))
+        if self._copy_board is not None:
+            self._copy_answer(self._copy_board, None)
+
+    def _copy_part(self) -> dict[str, Any] | None:
+        """The part the next registration carries, sized as the board said, or None."""
+
+        copy, index, board = self._copy, self._copy_next, self._copy_board or {}
+        part_bytes = board.get("part_bytes")
+        if (copy is None or index is None or not isinstance(part_bytes, int) or isinstance(part_bytes, bool)
+                or not 1024 <= part_bytes <= 8 * 1024 * 1024):
+            return None
+        archive = copy.archive
+        count = max(1, -(-len(archive) // part_bytes))
+        if index >= count:
+            return None
+        return {"digest": copy.digest, "archive_sha256": hashlib.sha256(archive).hexdigest(), "size": len(archive),
+                "part_count": count, "part": index, "commit": str(copy.manifest.get("commit") or ""),
+                "data_b64": base64.b64encode(archive[index * part_bytes:(index + 1) * part_bytes]).decode("ascii")}
+
+    def _copy_answer(self, board: Any, sent: Mapping[str, Any] | None) -> None:
+        """Read the board's ``knowledge_copy`` field and decide the next part; a part due registers again at once."""
+
+        if not isinstance(board, Mapping):
+            self._copy_board, self._copy_next = None, None   # a board that keeps no copies: nothing is sent
+            return
+        self._copy_board = dict(board)
+        copy = self._copy
+        if copy is None:
+            return
+        held, refused = str(board.get("digest") or ""), str(board.get("refused") or "")
+        if held == copy.digest:
+            if sent is not None:
+                LOGGER.info("Problem Board resident outcome=published code=- step=copy project=%s relay=%s digest=%s "
+                            "parts=%s", self.project_ref, self.relay_label, copy.digest[:12], sent.get("part_count"))
+            self._copy_next = None
+            return
+        if refused:
+            if self._copy_stopped != copy.digest:
+                LOGGER.warning("Problem Board resident outcome=refused code=%s step=copy project=%s relay=%s digest=%s",
+                               refused[:64], self.project_ref, self.relay_label, copy.digest[:12])
+            self._copy_stopped, self._copy_next = copy.digest, None
+            return
+        if self._copy_stopped == copy.digest:
+            return
+        wanted = board.get("next_part") if board.get("receiving") == copy.digest else 0
+        self._copy_next = wanted if isinstance(wanted, int) and wanted >= 0 else 0
+        if self._copy_part() is not None:
+            self._woken.set()
 
     def _note_place(self, place: str, row: dict[str, str] | None) -> None:
         """One place's refusal now (None: not refused, or not kept on this machine), in a fixed order."""

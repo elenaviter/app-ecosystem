@@ -931,7 +931,12 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                          'payload': {   'host_id': "the card's keeper host id",
                                                         'renew_token': 'optional: the previous answer\'s token, to renew',
                                                         'places': 'optional: the places this machine refused, '
-                                                                  '[{place, code, fingerprint}]; codes only'}},
+                                                                  '[{place, code, fingerprint}]; codes only',
+                                                        'knowledge_copy': 'optional (W1239): one part of the '
+                                                                          "project's knowledge copy, {digest, "
+                                                                          'archive_sha256, size, part_count, part, '
+                                                                          'data_b64, commit}, as the last answer '
+                                                                          'asked'}},
     'journal.view.close': {   'description': 'Erase an expiring journal snapshot after the '
                                              'requesting user closes it.',
                               'object_ref': 'work:journal_view:<created-at>:<view-id>:<semantic-name>',
