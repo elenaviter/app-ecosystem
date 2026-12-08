@@ -3029,3 +3029,4 @@ def test_the_pages_follow_what_lands_and_what_breaks() -> None:
     assert "The pages follow what lands and what breaks" in text
     assert "before telling the person it is documented" in text
     assert "match the behaviour of what landed" in text
+    assert "tells the person it is not documented yet" in text
