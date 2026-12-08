@@ -315,6 +315,11 @@ def _render_result(result: Any, flags: list[str]) -> list[str]:
         if result.get("keeper_handoff"):
             extra.append(f"keeper hand-off: {result['keeper_handoff']}")
         return [head, *extra, ""] + str(result.get("text") or "").splitlines()
+    if schema == "problem-board.person-waits.v1":
+        # W1254: this agent's requests that wait on a person, one line each.
+        head = "waits · {} · {} · {} open".format(result.get("project_ref") or "-", result.get("worker_name") or "-",
+                                                 sum(1 for w in result.get("waits") or [] if w.get("state") == "open"))
+        return [head, ""] + str(result.get("text") or "").splitlines()
     if schema == "problem-board.team-commands.v1":
         # W1250: the project's own commands, one line each, then what was refused and why.
         head = "commands · {} · served by {} · {} utilities read · {} ms".format(

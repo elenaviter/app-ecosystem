@@ -281,6 +281,13 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:relay",),
     },
+    "project.person_waits.list": {
+        "description": (
+            "W1254: an agent reads its own requests that wait on a person in the project, and their answers "
+            "(pb worker waits). Never another agent's; names only, never a value."
+        ),
+        "grants": ("work:relay",),
+    },
     "project.worker.card_confirm": {
         "description": (
             "The agent's own Card confirms a further project's consent Card with "
@@ -943,6 +950,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.machine.settings.report",
         "project.utility.secrets.request",
         "project.utility.secrets.issue",
+        "project.person_waits.list",
         "project.knowledge.set",
         "project.settings.update",
         "project.files.edit",
