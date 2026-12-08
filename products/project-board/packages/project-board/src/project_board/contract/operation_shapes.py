@@ -54,6 +54,10 @@ PLAN_ITEM_CHANGE_FIELDS: dict[str, Any] = {
     "review_requirement": {"kind": "qualified | operator"},
     "cancelled_at": "timestamp",
     "cancelled_by": "principal",
+    # W1241 decision B (operator, 8 Dec 2026: "sometimes the work can fall into multiple paths"): the item's places
+    # on the project's product tree. The board checks the form only; the tree lives in git.
+    "product_tree": ("list of product-tree node ids, knowledge:ontology:product-tree/<tree path>; at most 8, no "
+                     "repeats, the first is the item's main node; an empty list clears them"),
 }
 # Identity, authored position and the assignee: each has its own operation.
 PLAN_ITEM_IMMUTABLE_FIELDS: tuple[str, ...] = ("item_id", "item_ref", "item_key", "ordinal", "assignee")
@@ -62,7 +66,8 @@ PLAN_ITEM_IMMUTABLE_FIELDS: tuple[str, ...] = ("item_id", "item_ref", "item_key"
 # initial status; later status changes use their owning lifecycle operation.
 PLAN_ITEM_CREATE_FIELDS: dict[str, Any] = {
     name: PLAN_ITEM_CHANGE_FIELDS[name]
-    for name in ("title", "description", "acceptance", "tags", "keywords", "depends_on", "attachment_refs")
+    for name in ("title", "description", "acceptance", "tags", "keywords", "depends_on", "attachment_refs",
+                 "product_tree")
 }
 PLAN_ITEM_CREATE_FIELDS["status"] = "string: initial lifecycle status (optional)"
 PLAN_ITEM_CREATE_FIELDS["item_key"] = (

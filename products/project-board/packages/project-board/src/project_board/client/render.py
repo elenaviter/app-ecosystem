@@ -3027,6 +3027,12 @@ def _render_plan_item(operation: str, item: Mapping[str, Any]) -> list[str]:
         lines.append(f"summary: {_preview(summary, maximum_bytes=_ITEM_PROSE_BYTES)}")
     if _present(description):
         lines.append(f"description preview: {_preview(description, maximum_bytes=_ITEM_PROSE_BYTES)}")
+    nodes = [str(node) for node in item.get("product_tree") or [] if str(node or "").strip()]
+    if nodes:
+        # W1241 decision B: the item's places on the product tree, the first its main node, by tree path
+        prefix = "knowledge:ontology:product-tree/"
+        lines.append("product tree: " + ", ".join(node[len(prefix):] if node.startswith(prefix) else node
+                                                   for node in nodes))
     if item.get("note_count"):
         lines.append(
             "notes: {} · read: pb coordinate plan.notes.list --object-ref <project-ref> "
