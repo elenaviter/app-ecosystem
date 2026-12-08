@@ -420,6 +420,9 @@ def test_authority_and_next_action_rules() -> None:
     assert "marks it overdue once the time has passed" in words
     assert "pb worker busy-until" in words
     assert "Connection Hub owns worker credentials" in words
+    # A project secret reaches a tool only through run-utility (the keeper's design review of 8 Dec 2026).
+    assert "A project secret reaches a tool only through `pb worker run-utility`" in words
+    assert "you never read, echo or write a value yourself" in words
     assert "A worker alias is display text" in words
     assert "Direct conversation, project attendance, and assignment are independent states" in words
     assert "Reassess after a wake or a returned command" in words
