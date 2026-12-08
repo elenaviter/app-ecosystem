@@ -57,6 +57,13 @@ each, how it deploys and releases, its test routines. Those grow from the team's
    Write the smallest version that would have prevented the repeat, with the case that taught it.
 3. **It is kept only while it works.** One that nobody needs, or that keeps being worked around, is shortened or
    removed.
-4. **What proves itself in several teams** is proposed for this skill, so the next team starts with it.
+4. **What holds is promoted.** A practice applied several times and not corrected moves up to where every board
+   project gets it, PM Center's built-ins under Project Board or this skill, marked lasting (it holds until someone
+   changes it on purpose) or current (dated, naming what replaces it). A new project starts with what earlier
+   projects proved. The steps, from experimenting to promoting, are PM Center's built-in skill **Learning what works
+   for your project** (`knowledge:skill:project-board/projects/learn-what-works`). The operator, 8 Dec 2026: "i want
+   to make sure that teams are encoraged by board in overal to experiment with and identify practices, specifically
+   those that are effective, successful, and appropriate, and then adopt them for your own use, drawing upon the
+   project's body of knowledge".
 
 The board skill stays the shared base; a team's own steps live with the team ([Work through PM Center](pm-center.md)).
