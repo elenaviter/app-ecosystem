@@ -9378,6 +9378,13 @@ class ProblemBoardRelaySupervisor:
 
         from . import machine_agents
 
+        # W1217: a tmux server inside this relay's own service cgroup dies with the relay; move it out once.
+        if not getattr(self, "_tmux_rescued", False):
+            try:
+                self._tmux_rescued = bool(machine_agents.Tmux().rescue_server())
+            except Exception:  # noqa: BLE001 - never stops the requests' handling
+                logger.warning("Problem Board machine agent tmux rescue failed", exc_info=True)
+                self._tmux_rescued = True
         # W1177 sign-in: a login still open after its 15 minutes is ended on every read, requests or not.
         try:
             machine_agents.AgentRunner(host).lapse_sign_ins()

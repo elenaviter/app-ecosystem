@@ -254,6 +254,29 @@ def is_program(args: str, program: str) -> bool:
     names = [os.path.basename(w) for w in (args or "").split()[:2]]
     return bool(program) and (names[:1] == [program] or (names[:1] in (["node"], ["bun"]) and names[1:2] == [program]))
 
+# W1217 (8 Dec 2026): on Linux the relay runs as a systemd user service, and a tmux server it starts lives in the
+# service's control group; KillMode=control-group then killed that server, and every board-started agent with it, at
+# each relay stop or restart (a pb update included). A tmux call that may start the server therefore runs in a
+# transient scope of its own, so the server outlives the relay; macOS (launchd) is unaffected.
+_SERVICE_CGROUP = re.compile(r"^0::(/.*\.service)$", re.M)
+_scope_fallback_logged = False
+
+
+def _own_service_cgroup(read: Callable[[str], str] | None = None) -> str:
+    """This process's systemd service cgroup (cgroup v2), or "" when it runs in none (a terminal, macOS, a test)."""
+
+    try:
+        text = (read or (lambda path: Path(path).read_text(encoding="utf-8")))("/proc/self/cgroup")
+    except OSError:
+        return ""
+    match = _SERVICE_CGROUP.search(text)
+    return match.group(1) if match else ""
+
+
+def _scope_unit(kind: str) -> str:
+    return f"pb-tmux-{kind}-{os.getpid()}-{time.monotonic_ns() % 10**9}"
+
+
 class Tmux:
     """The tmux calls the runner makes; each argv is fixed here, never taken from the board."""
 
@@ -262,6 +285,63 @@ class Tmux:
         # launchd or systemd relay has.
         self._run = run or (lambda argv: subprocess.run(list(argv), capture_output=True, text=True, timeout=15,
                                                          check=False, env=subprocess_env()))
+        self._cgroup = _own_service_cgroup
+        self._which = shutil.which
+
+    def _scoped(self, argv: Sequence[str], kind: str) -> list[str]:
+        """W1217: ``argv`` run in a transient systemd scope when this relay is a systemd service, so a tmux server it
+        starts lives outside the relay's control group; unchanged elsewhere."""
+
+        if not self._cgroup() or not self._which("systemd-run"):
+            return list(argv)
+        return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={_scope_unit(kind)}", "--",
+                *argv]
+
+    def _run_scoped(self, argv: Sequence[str], kind: str) -> "subprocess.CompletedProcess[str]":
+        """Run ``argv`` in its own scope; if systemd-run itself refuses (no user bus, say), run it as before, once
+        logged with a code, so a Run never fails for this."""
+
+        global _scope_fallback_logged
+        scoped = self._scoped(argv, kind)
+        result = self._run(scoped)
+        if scoped[:1] == ["systemd-run"] and result.returncode != 0 and "systemd-run" in (result.stderr or "")[:200]:
+            if not _scope_fallback_logged:
+                _scope_fallback_logged = True
+                logger.warning("Problem Board machine agent outcome=scope_unavailable code=work_agent_tmux_scope_failed "
+                               "step=%s", kind)
+            result = self._run(list(argv))
+        return result
+
+    def rescue_server(self, busctl: Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"] | None = None,
+                      read: Callable[[str], str] | None = None) -> str:
+        """W1217: move a tmux server already running inside this relay's service cgroup into a scope of its own.
+
+        A server started before this fix (or through the fallback) dies with the relay at its next stop; moving it
+        keeps every session in it. Returns the outcome: "", "moved", "not_ours" (elsewhere already), or a code.
+        """
+
+        own = self._cgroup()
+        if not own:
+            return ""
+        shown = self._run(["tmux", "display-message", "-p", "#{pid}"])
+        pid = (shown.stdout or "").strip()
+        if shown.returncode != 0 or not pid.isdigit():
+            return ""                                  # no server running
+        try:
+            text = (read or (lambda path: Path(path).read_text(encoding="utf-8")))(f"/proc/{int(pid)}/cgroup")
+        except OSError:
+            return "work_agent_tmux_server_unreadable"
+        match = _SERVICE_CGROUP.search(text)
+        if not match or match.group(1) != own:
+            return "not_ours"
+        call = busctl or self._run
+        moved = call(["busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                      "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+                      f"{_scope_unit('server')}.scope", "fail", "1", "PIDs", "au", "1", pid, "0"])
+        outcome = "moved" if moved.returncode == 0 else "work_agent_tmux_server_not_moved"
+        (logger.info if outcome == "moved" else logger.warning)(
+            "Problem Board machine agent outcome=tmux_server code=%s pid=%s", outcome, pid)
+        return outcome
 
     def available(self) -> bool:
         try:
@@ -277,8 +357,8 @@ class Tmux:
     def start(self, name: str, cwd: str, argv: Sequence[str], env: Mapping[str, str] | None = None) -> str:
         # -e sets a variable in the new session only (tmux 3.0+): the account folder, nothing from the request.
         extra = [word for key, value in (env or {}).items() for word in ("-e", f"{key}={value}")]
-        result = self._run(["tmux", "new-session", "-d", "-P", "-F", "#{session_id}", "-s", name, "-c", cwd,
-                            *extra, "--", *argv])
+        result = self._run_scoped(["tmux", "new-session", "-d", "-P", "-F", "#{session_id}", "-s", name, "-c", cwd,
+                                   *extra, "--", *argv], "session")
         session_id = (result.stdout or "").strip()
         if result.returncode != 0 or not _SESSION_ID.match(session_id):
             raise _refuse("work_agent_run_tmux_failed", "tmux could not start the session.")
@@ -289,7 +369,7 @@ class Tmux:
         session's id by its exact name."""
 
         assigned = [f"{key}={value}" for key, value in words.items()]
-        result = self._run(["env", *assigned, "/bin/sh", "-c", script])
+        result = self._run_scoped(["env", *assigned, "/bin/sh", "-c", script], "session")
         if result.returncode != 0:
             raise _refuse("work_agent_run_tmux_failed", "tmux could not start the session.")
         shown = self._run(["tmux", "display-message", "-p", "-t", f"={name}:", "#{session_id}"])
