@@ -202,5 +202,17 @@ the person's request. After a platform window, wait for the relay's next
 check, authorize plainly if it is still needed, and report, instead of
 escalating.
 
+**21. The pages follow what lands and what breaks.** When a feature lands or
+a defect is found, the coordinator reads the knowledge pages that describe it
+against what was just observed, and has the keeper correct them within the
+hour, before telling the person it is documented. "It is documented" names the
+page and the commit that made it true. Each triage also checks that the pages
+match the behaviour of what landed since the last one. When the keeper is
+unavailable, the coordinator hands the correction on as Rule 16 says, and
+tells the person it is not documented yet, naming the page and who corrects
+it. The person, 8 Dec 2026:
+"this had to be yur initiative to make sure the efatures align with
+documentation".
+
 *Replaces:* plans cut short to save minutes that then needed a second cycle,
 irreversible steps taken in a hurry, and estimates without their reasons.
