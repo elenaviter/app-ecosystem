@@ -33,7 +33,7 @@ it under its built-in branch beside its own nodes.
 Where the project's knowledge is in a git repository (most projects), your own
 clone of it is your copy: pull it, then search its data folder like code with
 your own tools (`grep`, file search, reading a file), the area's catalog first
-(`index/catalog.txt`, one line per entry). You also edit and write there, and
+(under `index/`, one line per entry). You also edit and write there, and
 send the change with git. The index is committed with the data, so a pull
 brings it current; you never rebuild it to read. The operator, 8 Dec 2026, to
 one copy per agent, its own clone: "wyes. agents have one copy each". The
@@ -75,7 +75,8 @@ Rule 7).
 - **Journal entries are yours.** At a milestone, write what was tried, what did
   not work and the decisions, in the feature's running entry ([journaling](journaling.md)): it is edited,
   not appended to each time. Where the journals are in git, write it with git like code in your clone: pull,
-  edit it at its node, commit it with the index, and push straight to the default branch, with no pull request
+  edit it at its node, commit it with the index, and open a pull request with only journal entries and materials,
+  which merges by itself once its checks pass
   ([journaling](journaling.md), "Write and index an entry"). Only where the project's knowledge lives on one machine
   with no upstream, write it through the serving machine:
 
