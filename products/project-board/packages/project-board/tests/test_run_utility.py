@@ -62,7 +62,9 @@ def test_the_utility_gets_the_values_in_its_environment_and_its_output_is_masked
 def test_the_child_environment_drops_pb_credentials_and_code_injection_variables():
     env = module.child_environment(
         {"PATH": "/bin", "HOME": "/h", "GH_TOKEN": "t", "BASH_ENV": "/x", "PYTHONPATH": "/y", "ZDOTDIR": "/z",
-         "DYLD_INSERT_LIBRARIES": "/l", "CONNECTION_HUB_STATE": "/s", "NODE_OPTIONS": "-r x"},
+         "DYLD_INSERT_LIBRARIES": "/l", "CONNECTION_HUB_STATE": "/s", "NODE_OPTIONS": "-r x",
+         # macOS xcrun shims (/usr/bin/python3) start the interpreter of the toolchain these name
+         "DEVELOPER_DIR": "/Users/someone/Toolchain.app", "TOOLCHAINS": "someone.toolchain"},
         {"API_TOKEN": VALUE})
     assert env == {"PATH": "/bin", "HOME": "/h", "API_TOKEN": VALUE}
 

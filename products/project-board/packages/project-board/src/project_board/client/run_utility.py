@@ -38,11 +38,13 @@ SYSTEM_BIN = ("/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin")
 # zsh reads no startup file; Python ignores PYTHON* variables, the user's site folder and bytecode caches (-B also
 # keeps it from writing a __pycache__ into the pinned folder, which would then read as a local change).
 INTERPRETER_FLAGS = {"zsh": ("-f",), "python": ("-E", "-s", "-B"), "python3": ("-E", "-s", "-B")}
-# pb's own credentials and the variables that make an interpreter run other code than the pinned file.
+# pb's own credentials and the variables that make an interpreter run other code than the pinned file. On macOS,
+# /usr/bin/python3 and the other developer tools there are xcrun shims: DEVELOPER_DIR and TOOLCHAINS choose which
+# toolchain's interpreter they start, so the caller could point them at an interpreter of their own.
 SCRUBBED = frozenset({
     "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "PB_TOKEN", "PB_BEARER",
     "BASH_ENV", "ENV", "ZDOTDIR", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PYTHONINSPECT", "NODE_OPTIONS",
-    "NODE_PATH", "PERL5OPT", "RUBYOPT", "LD_PRELOAD", "LD_LIBRARY_PATH",
+    "NODE_PATH", "PERL5OPT", "RUBYOPT", "LD_PRELOAD", "LD_LIBRARY_PATH", "DEVELOPER_DIR", "TOOLCHAINS",
 })
 SCRUBBED_PREFIXES = ("DYLD_", "CONNECTION_HUB_", "PB_CARD", "KDCUBE_")
 _REPO = re.compile(r"repo:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(.+)")
