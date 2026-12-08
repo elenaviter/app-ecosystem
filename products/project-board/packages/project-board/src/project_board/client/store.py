@@ -1011,6 +1011,9 @@ def _log_busy_mail_lock(path: Path) -> None:
             path, holder.get("holder") or "unknown", holder.get("pid") or "", held,
         )
 
+# W1233: how long an agent's request for a fresh team keeps forcing heartbeats (its reader waits 8 s).
+TEAM_REFRESH_PENDING_SECONDS = 30
+
 class SharedFieldStore:
     """Canonical project state shared directly by local workers.
 
@@ -10949,7 +10952,15 @@ class SharedFieldStore:
         path = self._project_dir(component(project_id, field="project_id")) / "team-refresh.json"
         record = read_json(path, required=False) or {}
         request_id = str(record.get("request_id") or "")
-        return request_id if request_id and request_id != str(record.get("answered_id") or "") else ""
+        if not request_id or request_id == str(record.get("answered_id") or ""):
+            return ""
+        # A request its reader has given up on (it waits TEAM_REFRESH_WAIT_SECONDS) no longer forces heartbeats, so a
+        # board that stays unreachable, or a reply without a team, can't make every poll a heartbeat for good.
+        try:
+            age = time.time_ns() - int(request_id.split("_")[1])
+        except (IndexError, ValueError):
+            return ""
+        return request_id if age <= TEAM_REFRESH_PENDING_SECONDS * 1_000_000_000 else ""
 
     def answer_team_refresh(self, project_id: str, request_id: str) -> None:
         """The relay synced a fresh team for this request (and any older one)."""
@@ -10959,7 +10970,7 @@ class SharedFieldStore:
             path = self._project_dir(clean_id) / "team-refresh.json"
             record = dict(read_json(path, required=False) or {})
             # The team synced after this request was written: it answers this one and anything older, whatever newer
-            # request arrived meanwhile (that one stays pending for the next heartbeat; claude-app-eg's review).
+            # request arrived meanwhile (that one stays pending for the next heartbeat).
             if request_id and request_id > str(record.get("answered_id") or ""):
                 record.update(answered_id=request_id, answered_at=utc_now())
                 atomic_write_json(path, record)

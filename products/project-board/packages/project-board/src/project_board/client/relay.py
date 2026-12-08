@@ -5845,7 +5845,7 @@ class ProblemBoardHostRelayAdapter:
         # every ~7 s against a 30 s interval). Any other change (state, presence, model, limit, wake) still goes now.
         session_forces = session_delta is not None and self._session_times(
             project_ref=project_ref, projected=session_delta) is None
-        # W1233 (claude-app-eg's review): an agent's read waiting for a fresh team makes this poll a heartbeat now
+        # W1233: an agent's read waiting for a fresh team makes this poll a heartbeat now
         team_refresh_id, team_wanted = self._team_wanted(project_ref)
         heartbeat_sent = force_heartbeat or session_forces or files_changed or info_pending or alias_pending or report_pending or bool(team_refresh_id) or (
             self._project_heartbeat_wait(

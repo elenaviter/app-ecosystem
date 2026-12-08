@@ -88,7 +88,7 @@ def test_an_agent_read_waits_for_the_relays_answer_then_reads_the_fresh_team(tmp
 
 
 def test_an_answer_covers_its_request_and_older_ones_while_a_newer_one_stays_pending(tmp_path):
-    """claude-app-eg's review: req2 written while the heartbeat for req1 was out must not lose req1's answer."""
+    """req2 written while the heartbeat for req1 was out must not lose req1's answer."""
     field = SharedFieldStore(tmp_path / "field")
     field._project_dir("p1").mkdir(parents=True, exist_ok=True)
     req1 = field.request_team_refresh("p1")
@@ -99,7 +99,7 @@ def test_an_answer_covers_its_request_and_older_ones_while_a_newer_one_stays_pen
 
 
 def test_a_waiting_agent_read_makes_this_poll_a_heartbeat_though_the_interval_has_not_passed(monkeypatch):
-    """claude-app-eg's review: without this, the woken poll sent nothing and the read timed out."""
+    """Without this, the woken poll sent nothing and the read timed out."""
     import pytest
     from test_w1177_heartbeat_only_running import _adapter
 
@@ -119,3 +119,16 @@ def test_a_waiting_agent_read_makes_this_poll_a_heartbeat_though_the_interval_ha
     adapter._heartbeat_teams = lambda: (_ for _ in ()).throw(RuntimeError("built"))
     with pytest.raises(RuntimeError, match="built"):           # a read waiting: the heartbeat is built now
         adapter._prepare_project_heartbeat(project_ref="work:project:p1", agent_sessions=[], force_heartbeat=False)
+
+
+
+def test_a_request_its_reader_gave_up_on_stops_forcing_heartbeats(tmp_path, monkeypatch):
+    from project_board.client import store as store_module
+
+    field = SharedFieldStore(tmp_path / "field")
+    field._project_dir("p1").mkdir(parents=True, exist_ok=True)
+    request = field.request_team_refresh("p1")
+    assert field.team_refresh_pending("p1") == request
+    later = int(request.split("_")[1]) + (store_module.TEAM_REFRESH_PENDING_SECONDS + 1) * 1_000_000_000
+    monkeypatch.setattr(store_module.time, "time_ns", lambda: later)
+    assert field.team_refresh_pending("p1") == ""
