@@ -72,21 +72,43 @@ def pick_root(roots: list[Mapping[str, Any]], value: Mapping[str, Any]) -> Mappi
     declared = [row for row in roots if isinstance(row, Mapping) and str(row.get("path") or "")]
     if not declared:
         raise _refuse("journal_write_no_journal", "This project declares no journal to write to.")
+    # The keeper, 8 Dec 2026: journals follow the product tree; a project whose journals node is declared keeps its
+    # older dated folders for history, and nothing new goes there, so a write is refused in them.
+    nodes = [row for row in declared if entry_folder(row)]
+
+    def writable(row: Mapping[str, Any]) -> Mapping[str, Any]:
+        if nodes and not entry_folder(row):
+            raise _refuse("journal_write_root_history",
+                          "That journal folder is kept for history; write in the project's journals node instead.",
+                          root=str(row.get("path") or ""))
+        return row
+
     if str(value.get("mode") or "") == "edit":
         rel = jw.safe_relative(str(value.get("path") or ""))
         repository = str(value.get("repository") or "")
-        for row in declared:
-            root = PurePosixPath(str(row["path"]))
-            if rel.is_relative_to(root) and (not repository or repository == str(row.get("repository") or "")):
-                return row
-        raise _refuse("journal_write_path_unknown", "That path is in none of the project's journals.")
+        holding = [row for row in declared if rel.is_relative_to(PurePosixPath(str(row["path"])))
+                   and (not repository or repository == str(row.get("repository") or ""))]
+        if not holding:
+            raise _refuse("journal_write_path_unknown", "That path is in none of the project's journals.")
+        # the deepest root holding the path (a node folder may sit inside an older root)
+        return writable(max(holding, key=lambda row: len(PurePosixPath(str(row["path"])).parts)))
     named = str(value.get("root") or "")
     if named:
         for row in declared:
             if str(row["path"]) == named:
-                return row
+                if entry_folder(row) and not covers(row, str(value.get("node") or "")):
+                    other = next((r for r in nodes if covers(r, str(value.get("node") or ""))), None)
+                    if other is not None:
+                        raise _refuse("journal_write_node_outside_home",
+                                      f"That journal doesn't hold this node; {other['path']} does.",
+                                      root=named, covering_root=str(other["path"]))
+                return writable(row)
         raise _refuse("journal_write_root_unknown", "The project declares no journal at that path.")
-    return declared[0]
+    # the journals node whose home holds the entry's node, the most specific first; else the first (compose refuses)
+    node = str(value.get("node") or "")
+    covering = sorted((r for r in nodes if covers(r, node)), key=lambda r: len(_home(PurePosixPath(str(r["path"])))),
+                      reverse=True)
+    return covering[0] if covering else (nodes[0] if nodes else declared[0])
 
 
 def entry_folder(root: Mapping[str, Any]) -> bool:
@@ -122,19 +144,63 @@ def compose(root: Mapping[str, Any], base: Path, value: Mapping[str, Any], *, pr
         written = jw.apply_edits(current, version=str(value.get("version") or ""),
                                  edits=list(value.get("edits") or []), now=now)
         return jw.Written(path=str(rel), data=written.data, version=written.version)
+    feature = str(value.get("feature") or value.get("topic") or "").strip()
+    if not feature:
+        raise _refuse("journal_write_feature_missing",
+                      "Name the feature whose running entry this starts (--feature, a short slug such as agent-terminal).")
     entry = jw.new_entry(title=str(value.get("title") or ""), node=str(value.get("node") or ""),
                          text=str(value.get("text") or ""), summary=str(value.get("summary") or ""),
-                         topic=str(value.get("topic") or ""), project_ref=project_ref, author=author, now=now)
+                         topic=feature, project_ref=project_ref, author=author, now=now,
+                         keywords=list(value.get("keywords") or []), see_also=list(value.get("see_also") or []))
+    if entry_folder(root) and not covers(root, str(value.get("node") or "")):
+        home = "/".join(_home(root_path)) or "whole"
+        raise _refuse("journal_write_node_outside_home",
+                      f"This journal holds the {home} part of the product tree; {'/'.join(_tree(str(value.get('node') or ''))) or 'that node'} "
+                      "isn't in it.", root=str(root_path), node=str(value.get("node") or ""))
     if entry_folder(root):
-        name = f"{now.strftime('%Y-%m-%d-%H-%M-%S')}-{PurePosixPath(entry.path).name}"
-        relative = root_path / name
+        # A journals node's folders are the product tree's nodes, never months: the folder of the node the entry names
+        # (the home itself unless the node is deeper), one running entry per feature per month, <feature>-<YYYY-MM>.md
+        # (the worker procedure's journaling page, on the operator's rulings of 1 Dec 2026; the keeper, 8 Dec).
+        relative = root_path / node_folder(root_path, str(value.get("node") or "")) / \
+            f"{jw.slug(feature, limit=60)}-{now.astimezone(timezone.utc).strftime('%Y-%m')}.md"
     else:
         relative = root_path / entry.path
-    candidate, counter = relative, 2
-    while _inside(base, candidate).exists():
-        candidate = relative.with_name(f"{relative.stem}-{counter}.md")
-        counter += 1
-    return jw.Written(path=str(candidate), data=entry.data, version=entry.version, entry_ref=entry.entry_ref)
+    if _inside(base, relative).exists():
+        # First look for this month's entry: when it exists, records are added to it, never a second file.
+        raise _refuse("journal_write_entry_exists",
+                      f"This month's entry for the feature exists: read it with journal-read {relative}, then add "
+                      f"your records with --path {relative} --version <from journal-read> --edits <file>.",
+                      path=str(relative))
+    return jw.Written(path=str(relative), data=entry.data, version=entry.version, entry_ref=entry.entry_ref)
+
+
+def _home(root_path: PurePosixPath) -> tuple[str, ...]:
+    parts = root_path.parts
+    return next((parts[i + 2:] for i in range(len(parts) - 1) if parts[i] == "data" and parts[i + 1] == "journals"), ())
+
+
+def _tree(node: str) -> tuple[str, ...]:
+    return PurePosixPath(str(node or "").split("product-tree/", 1)[-1]).parts if "product-tree/" in str(node) else ()
+
+
+def covers(root: Mapping[str, Any], node: str) -> bool:
+    """Whether a journals node's home holds ``node``: the node is the home's tree or below it."""
+
+    home, tree = _home(PurePosixPath(str(root.get("path") or ""))), _tree(node)
+    return bool(tree) and tuple(tree[:len(home)]) == tuple(home)
+
+
+def node_folder(root_path: PurePosixPath, node: str) -> PurePosixPath:
+    """The folder under a journals node's home for ``node``: the part of the node's tree path below the home's own
+    (``data/journals/project-board`` with node ``.../product-tree/project-board/agents`` is ``agents``), or the home
+    itself for the home's own node. A root at data/journals itself has no home below it, so the node's whole tree path
+    is its folder (Quickstart's declared root; claude-test's review of #1325). A node outside the home is refused by
+    :func:`compose`, never filed in the home (the keeper, 8 Dec 2026)."""
+
+    home, tree = _home(root_path), _tree(node)
+    if tuple(tree[:len(home)]) == tuple(home) and len(tree) > len(home):
+        return PurePosixPath(*tree[len(home):])
+    return PurePosixPath(".")
 
 
 def _project_of(base: Path, relative: str) -> Path | None:

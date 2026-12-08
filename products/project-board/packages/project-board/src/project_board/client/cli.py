@@ -1774,7 +1774,12 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--title", default="", help="journal-write, a new entry: its title.")
     command.add_argument("--file", default="", help="journal-write, a new entry: the Markdown file with its text.")
     command.add_argument("--summary", default="", help="journal-write, a new entry: one line on what it records.")
-    command.add_argument("--topic", default="", help="journal-write, a new entry: its folder (default: the node's).")
+    command.add_argument("--feature", default="", help="journal-write, a new entry: the feature whose running entry for the "
+                                                        "month it starts, a short slug (e.g. agent-terminal); one entry per "
+                                                        "feature a month, edited after that.")
+    command.add_argument("--keywords", default="", help="journal-write, a new entry: comma-separated keywords.")
+    command.add_argument("--see-also", action="append", default=[], help="journal-write, a new entry: a reference "
+                                                                        "(item, mail, repo:...); repeat for more.")
     command.add_argument("--root", default="", help="journal-write: the journal's path when the project has several.")
     command.add_argument("--path", default="", help="journal-write, an edit: the entry's path, from journal.")
     command.add_argument("--version", default="", help="journal-write, an edit: the version journal-read printed.")
@@ -3507,18 +3512,25 @@ def _journal_write_input(args: Any) -> dict[str, Any]:
                               status=400)
         return _journal_write_sized({"mode": "edit", "path": str(args.path), "version": str(args.version),
                                      "edits": edits})
-    if not str(args.title or "") or not str(args.node or "") or not str(args.file or ""):
+    if not str(args.title or "") or not str(args.node or "") or not str(args.file or "") \
+            or not str(getattr(args, "feature", "") or ""):
         raise DomainError("work_journal_entry_incomplete",
-                          "A new entry names --node (its product-tree node), --title and --file (its text).",
-                          status=400)
+                          "A new entry names --node (its product-tree node), --feature (whose running entry for the "
+                          "month it starts), --title and --file (its text).", status=400)
     try:
         text = Path(args.file).expanduser().read_text(encoding="utf-8")
     except OSError as exc:
         raise DomainError("work_journal_file_unreadable", "--file could not be read.", status=400) from exc
     value = {"mode": "new", "node": str(args.node), "title": str(args.title), "text": text}
-    for key in ("summary", "topic", "root"):
+    for key in ("summary", "feature", "root"):
         if str(getattr(args, key, "") or ""):
             value[key] = str(getattr(args, key))
+    words = [w.strip() for w in str(getattr(args, "keywords", "") or "").split(",") if w.strip()]
+    if words:
+        value["keywords"] = words
+    refs = [str(r).strip() for r in (getattr(args, "see_also", None) or []) if str(r).strip()]
+    if refs:
+        value["see_also"] = refs
     return _journal_write_sized(value)
 
 

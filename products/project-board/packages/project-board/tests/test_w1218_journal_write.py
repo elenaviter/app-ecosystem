@@ -12,7 +12,7 @@ import asyncio
 import json
 import subprocess
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
@@ -37,13 +37,18 @@ def _new(**kw):
 # --- the entry itself --------------------------------------------------------------------------------------------
 
 def test_a_new_entry_has_the_front_matter_the_journal_reader_takes():
-    entry = _new()
-    assert entry.path == "2026/12/idle/relay-idle-cost.md"
+    entry = _new(topic="relay/idle-cost", keywords=["relay", "idle"], see_also=["repo:app-ecosystem/x.md"])
+    assert entry.path == "2026/12/relay/idle-cost.md"     # <year>/<month>/<feature path>.md, the running entry
     head, body = entry.data.decode().split("\n---\n\n", 1)
     front = yaml.safe_load(head.removeprefix("---\n"))
     assert front["title"] == "Relay idle cost" and front["product_tree"] == [NODE]
     assert front["recorded_at"] == front["updated_at"] == "2026-12-08T02:30:00Z"
     assert front["project_ref"] == PROJECT and front["entry_ref"].startswith("work:journal:20261208T023000Z:")
+    assert front["entry_ref"].endswith(":relay-idle-cost")
+    assert (front["keywords"], front["see_also"]) == (["relay", "idle"], ["repo:app-ecosystem/x.md"])
+    assert list(front) == ["entry_ref", "project_ref", "title", "summary", "keywords", "see_also", "recorded_at",
+                           "updated_at", "product_tree"]     # the procedure's one template, and the node
+    assert _new().path == "2026/12/relay-idle-cost.md"       # no feature named: the title's
     assert body == "# Relay idle cost\n\nWhat we measured.\n"
     assert entry.version == jw.entry_version(entry.data)
 
@@ -80,10 +85,17 @@ def test_edits_apply_all_or_none_at_the_version_read():
 # --- which journal, and where in it ---------------------------------------------------------------------------------
 
 def test_the_root_is_the_one_holding_an_edit_or_named_or_else_the_first():
+    assert rjw.pick_root([ROOT], {"mode": "new"}) == ROOT          # a project with only a dated folder writes there
     roots = [ROOT, {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}]
-    assert rjw.pick_root(roots, {"mode": "new"}) == ROOT
+    assert rjw.pick_root(roots, {"mode": "new"}) == roots[1]       # the journals node, wherever it is declared
     assert rjw.pick_root(roots, {"mode": "new", "root": "projects/alpha/data/journals/relay"}) == roots[1]
     assert rjw.pick_root(roots, {"mode": "edit", "path": "projects/alpha/data/journals/relay/a.md"}) == roots[1]
+    # The older dated folder is history once a journals node is declared (the keeper, 8 Dec 2026).
+    for value in ({"mode": "edit", "path": "docs/journal/alpha/2026/12/a.md"},
+                  {"mode": "new", "root": "docs/journal/alpha"}):
+        with pytest.raises(DomainError) as history:
+            rjw.pick_root(roots, value)
+        assert history.value.code == "journal_write_root_history"
     for value, code in (({"mode": "edit", "path": "elsewhere/a.md"}, "journal_write_path_unknown"),
                         ({"mode": "edit", "path": "../a.md"}, "journal_write_path_invalid"),
                         ({"mode": "new", "root": "nope"}, "journal_write_root_unknown")):
@@ -95,16 +107,33 @@ def test_the_root_is_the_one_holding_an_edit_or_named_or_else_the_first():
     assert none.value.code == "journal_write_no_journal"
 
 
-def test_a_new_entry_goes_into_the_roots_layout_and_never_over_another(tmp_path):
-    value = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "t", "author": "a"}
+def test_a_new_entry_starts_the_features_running_entry_for_the_month_and_is_never_written_twice(tmp_path):
+    value = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "t", "author": "a",
+             "feature": "relay-cost"}
     dated = rjw.compose(ROOT, tmp_path, value, project_ref=PROJECT, now=NOW)
-    assert dated.path == "docs/journal/alpha/2026/12/idle/relay-idle-cost.md"
+    assert dated.path == "docs/journal/alpha/2026/12/relay-cost.md"
     (tmp_path / dated.path).parent.mkdir(parents=True)
     (tmp_path / dated.path).write_bytes(b"x")
-    assert rjw.compose(ROOT, tmp_path, value, project_ref=PROJECT, now=NOW).path.endswith("relay-idle-cost-2.md")
+    with pytest.raises(DomainError) as exists:
+        rjw.compose(ROOT, tmp_path, value, project_ref=PROJECT, now=NOW)
+    assert exists.value.code == "journal_write_entry_exists" and exists.value.details["path"] == dated.path
+    assert "journal-read" in str(exists.value) and "--edits" in str(exists.value)
+    # A journals node: the folders are the tree's nodes, one running entry per feature a month.
     node_root = {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}
     flat = rjw.compose(node_root, tmp_path, value, project_ref=PROJECT, now=NOW)
-    assert flat.path == "projects/alpha/data/journals/relay/2026-12-08-02-30-00-relay-idle-cost.md"
+    assert flat.path == "projects/alpha/data/journals/relay/idle/relay-cost-2026-12.md"
+    home_node = rjw.compose(node_root, tmp_path, {**value, "node": "knowledge:ontology:product-tree/relay"},
+                            project_ref=PROJECT, now=NOW)
+    assert home_node.path == "projects/alpha/data/journals/relay/relay-cost-2026-12.md"   # the home's own node
+    # a node outside the home is refused, never filed in the home (the keeper, 8 Dec 2026)
+    with pytest.raises(DomainError) as outside:
+        rjw.compose(node_root, tmp_path, {**value, "node": "knowledge:ontology:product-tree/voice"},
+                    project_ref=PROJECT, now=NOW)
+    assert outside.value.code == "journal_write_node_outside_home"
+    assert str(outside.value) == "This journal holds the relay part of the product tree; voice isn't in it."
+    with pytest.raises(DomainError) as unnamed:
+        rjw.compose(node_root, tmp_path, {**value, "feature": ""}, project_ref=PROJECT, now=NOW)
+    assert unnamed.value.code == "journal_write_feature_missing"
 
 
 # --- in a repository ------------------------------------------------------------------------------------------------
@@ -154,14 +183,14 @@ def _write(repository, value, **kw):
         now=lambda: NOW, **kw))
 
 
-NEW = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "What we measured.",
+NEW = {"mode": "new", "title": "Relay idle cost", "node": NODE, "text": "What we measured.", "feature": "relay-cost",
        "author": "agent-a@host", "author_worker": "claude-code-agent-a"}
 
 
 def test_a_new_entry_is_committed_on_the_default_branch_and_pushed(repository):
     landed = _write(repository, NEW)
     assert landed["outcome"] == "pushed" and repository.pushes == ["HEAD:refs/heads/main"]
-    path = "docs/journal/alpha/2026/12/idle/relay-idle-cost.md"
+    path = "docs/journal/alpha/2026/12/relay-cost.md"
     assert landed["path"] == path and landed["commit"] == _git(repository.clone, "rev-parse", "main")
     message = _git(repository.clone, "log", "-1", "--format=%B", "main")
     assert message.startswith("Journal: Relay idle cost")
@@ -201,7 +230,7 @@ def test_a_refused_push_goes_to_a_branch_with_a_pull_request(repository):
     landed = _write(repository, NEW, open_pull_request=open_pr)
     assert landed["outcome"] == "pr_opened" and landed["pr_url"] == "https://github.com/acme/apps/pull/7"
     head = repository.pushes[-1].removeprefix("HEAD:refs/heads/")
-    assert head.startswith("journal/20261208-relay-idle-cost-") and opened == [
+    assert head.startswith("journal/20261208-relay-cost-") and opened == [
         ("acme/apps", head, "main", "Journal: Relay idle cost")]
 
 
@@ -263,9 +292,10 @@ def test_the_command_builds_a_new_entry_or_an_edit_from_its_files(tmp_path):
     entry = tmp_path / "entry.md"
     entry.write_text("What we measured.")
     args = SimpleNamespace(path="", version="", edits="", title="Relay idle cost", node=NODE, file=str(entry),
-                           summary="Idle CPU.", topic="", root="")
+                           summary="Idle CPU.", feature="relay-cost", root="")
     assert cli._journal_write_input(args) == {"mode": "new", "node": NODE, "title": "Relay idle cost",
-                                              "text": "What we measured.", "summary": "Idle CPU."}
+                                              "text": "What we measured.", "summary": "Idle CPU.",
+                                              "feature": "relay-cost"}
     edits = tmp_path / "edits.json"
     edits.write_text(json.dumps([{"old": "a", "new": "b"}]))
     args = SimpleNamespace(path="docs/a.md", version="v1", edits=str(edits), title="", node="", file="")
@@ -283,7 +313,7 @@ def test_an_entry_too_large_for_one_write_is_refused_before_it_is_sent(tmp_path)
     entry = tmp_path / "entry.md"
     entry.write_text("x" * 210_000)
     args = SimpleNamespace(path="", version="", edits="", title="Big", node=NODE, file=str(entry), summary="",
-                           topic="", root="")
+                           feature="big", root="")
     with pytest.raises(DomainError) as refused:
         cli._journal_write_input(args)
     assert refused.value.code == "work_journal_entry_too_large"
@@ -333,9 +363,32 @@ def test_a_write_that_outlasts_its_wait_says_it_may_still_land(monkeypatch, tmp_
     entry = tmp_path / "entry.md"
     entry.write_text("t")
     args = SimpleNamespace(action="journal-write", terms=[], node=NODE, limit=20, wait_seconds=None, title="T",
-                           file=str(entry), summary="", topic="", root="", path="", version="", edits="")
+                           file=str(entry), summary="", feature="t", root="", path="", version="", edits="")
     with pytest.raises(DomainError) as unconfirmed:
         cli._knowledge_read(args, SimpleNamespace(field_root=tmp_path), SimpleNamespace(),
                             SimpleNamespace(worker_name="w"), PROJECT)
     assert unconfirmed.value.code == "knowledge_write_unconfirmed"
     assert "pb worker knowledge journal" in str(unconfirmed.value)
+
+
+
+def test_on_a_root_at_data_journals_itself_the_entry_lands_in_its_nodes_whole_tree_path(tmp_path):
+    """Quickstart declares projects/quickstart-works/data/journals: no home below it (claude-test's review)."""
+    root = {"path": "projects/quickstart-works/data/journals", "layout": "dated", "repository": "applications"}
+    value = {"mode": "new", "title": "Terminal", "text": "t", "feature": "agent-terminal",
+             "node": "knowledge:ontology:product-tree/project-board/agents"}
+    written = rjw.compose(root, tmp_path, value, project_ref=PROJECT, now=NOW)
+    assert written.path == "projects/quickstart-works/data/journals/project-board/agents/agent-terminal-2026-12.md"
+    assert str(rjw.node_folder(PurePosixPath("projects/quickstart-works/data/journals"),
+                               "knowledge:ontology:product-tree/project-board/agents")) == "project-board/agents"
+
+
+
+def test_a_new_entry_goes_to_the_journals_node_that_holds_its_node(tmp_path):
+    relay = {"path": "projects/alpha/data/journals/relay", "layout": "dated", "repository": "apps"}
+    voice = {"path": "projects/alpha/data/journals/voice", "layout": "dated", "repository": "apps"}
+    value = {"mode": "new", "node": "knowledge:ontology:product-tree/voice/transcription", "feature": "x"}
+    assert rjw.pick_root([relay, voice], value) == voice
+    with pytest.raises(DomainError) as other:
+        rjw.pick_root([relay, voice], {**value, "root": relay["path"]})
+    assert other.value.code == "journal_write_node_outside_home" and other.value.details["covering_root"] == voice["path"]
