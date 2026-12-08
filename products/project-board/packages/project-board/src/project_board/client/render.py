@@ -315,6 +315,15 @@ def _render_result(result: Any, flags: list[str]) -> list[str]:
         if result.get("keeper_handoff"):
             extra.append(f"keeper hand-off: {result['keeper_handoff']}")
         return [head, *extra, ""] + str(result.get("text") or "").splitlines()
+    if schema == "problem-board.team-commands.v1":
+        # W1250: the project's own commands, one line each, then what was refused and why.
+        head = "commands · {} · served by {} · {} utilities read · {} ms".format(
+            result.get("project_ref") or "-", result.get("served_by") or "-", result.get("utilities_read", 0),
+            result.get("elapsed_ms", "?"))
+        if result.get("source_commit"):
+            head += f" · commit {str(result['source_commit'])[:12]}"
+        more = ["(more utility records than one list reads; the rest are not shown)"] if result.get("more") else []
+        return [head, ""] + str(result.get("text") or "").splitlines() + more
     if schema == "problem-board.first-run-status.v1":
         return _render_first_run_status(result)
     if _is_procedure_verify(result) and not result.get("detail"):
