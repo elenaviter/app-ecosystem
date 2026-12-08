@@ -230,6 +230,10 @@ def test_the_answer_names_every_source_it_searched(monkeypatch, tmp_path):
     _calls, result = _run(monkeypatch, tmp_path, held=held)
     assert result["searched"] == ["project knowledge applications/projects/one @5a03abac4576",
                                   "built-ins: the board's copy on the serving machine (abababababab)"]
+    for origin, phrase in (("copies", "built-ins: the project's own copies"), ("none", "built-ins: none"),
+                           ("project", "built-ins: the origin the project's settings name"),
+                           ("later-kind", "built-ins: later-kind")):
+        assert cli._knowledge_sources({"builtins_origin": origin}) == [phrase]
     brief = render_envelope({"ok": True, "result": result}).splitlines()
     assert ("searched: project knowledge applications/projects/one @5a03abac4576 · built-ins: the board's copy on "
             "the serving machine (abababababab)") in brief

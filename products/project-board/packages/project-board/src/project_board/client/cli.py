@@ -3576,7 +3576,8 @@ def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_r
 def _knowledge_sources(meta: Mapping[str, Any]) -> list[str]:
     """W1264: every source the serving machine searched, each in one phrase: the project's knowledge at its pinned
     commit, and where the built-in branch came from (``builtins_origin``: the project's own setting, the board's copy
-    on that machine by digest, or the package). A serving machine that names no origin is said to, not guessed."""
+    on that machine by digest, the data's own copies, or none). A serving machine that names no origin is said to,
+    not guessed; an unknown value is printed as it came."""
 
     pins = meta.get("source_pins") if isinstance(meta.get("source_pins"), Mapping) else {}
     core = pins.get("core") if isinstance(pins.get("core"), Mapping) else {}
@@ -3588,6 +3589,12 @@ def _knowledge_sources(meta: Mapping[str, Any]) -> list[str]:
     kind, _, digest = origin.partition(":")
     if kind == "machine_copy":
         sources.append(f"built-ins: the board's copy on the serving machine ({digest[:12]})")
+    elif origin == "project":
+        sources.append("built-ins: the origin the project's settings name")
+    elif origin == "copies":
+        sources.append("built-ins: the project's own copies")
+    elif origin == "none":
+        sources.append("built-ins: none")
     elif origin:
         sources.append(f"built-ins: {origin}")
     else:
