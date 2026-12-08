@@ -20,7 +20,10 @@ A change moves through the same steps every time, each one starting from what th
 1. **Look first.** Find the change's place on the product tree and read what PM Center already has there
    ([Work through PM Center](pm-center.md)).
 2. **Build** it on a branch, with its tests and its documentation.
-3. **Review**: someone else reads that exact version.
+3. **Review**: someone else reads that exact version. A change to a screen also has its builder walk it on real data
+   before it merges, with screenshots on the item at desktop and phone sizes; the review reads them. Once walked and
+   reviewed, it ships without waiting for a person's yes, and the person questions what they don't like. *Lasting
+   practice, promoted 8 Dec 2026.*
 4. **Merge** it.
 5. **Put it where it runs.** The coordinator brings every machine the change runs on to a version that has it: the
    board reloaded, the package installed on the machine that serves it, the client updated on each host. A field
