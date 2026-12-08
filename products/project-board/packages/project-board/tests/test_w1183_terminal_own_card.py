@@ -27,12 +27,13 @@ class _Client:
         return {"ok": True}
 
 
-def _call(project_profiles, project_clients, own):
-    session = SimpleNamespace(project_clients=project_clients,
+def _call(project_profiles, project_clients, own, *, channel_profiles=None):
+    session = SimpleNamespace(project_clients=project_clients, project_profiles=project_profiles,
                               adapter=SimpleNamespace(config=SimpleNamespace(project_id="attendance"),
                                                       own_client=own, client=own))
     supervisor = SimpleNamespace(_sessions={"claude-code-keeper": session})
-    channel = SimpleNamespace(worker_name="claude-code-keeper", project_profiles=project_profiles)
+    channel = SimpleNamespace(worker_name="claude-code-keeper",
+                              project_profiles=project_profiles if channel_profiles is None else channel_profiles)
     return ProblemBoardRelaySupervisor._terminal_stream_call(supervisor, None, channel)
 
 
@@ -70,3 +71,13 @@ def test_the_base_card_down_or_no_session_refuses():
         supervisor, None, SimpleNamespace(worker_name="claude-code-keeper", project_profiles={}))
     with pytest.raises(DomainError):
         asyncio.run(gone(PROJECT, "screen", {}))
+
+
+
+def test_the_sessions_own_profiles_decide_not_a_channel_captured_before_a_reopen():
+    """The session's clients and profiles are one snapshot (claude-app-eg's review of #1306)."""
+    own = _Client("own")
+    # The channel still names a project Card the reopened session no longer has: the base Card serves.
+    call = _call({}, {}, own, channel_profiles={PROJECT: "project-profile"})
+    asyncio.run(call(PROJECT, "machine.agent.terminal.screen", {"terminal_id": "t1"}))
+    assert own.sent and own.sent[0][0] == PROJECT
