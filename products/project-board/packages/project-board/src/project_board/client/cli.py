@@ -7574,6 +7574,18 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 pid=os.getpid(),
                 runtime_session_id=identity.runtime_session_id,
             )
+            # W1217: a session the board started or resumed never ran pb worker listen, so the relay had no current
+            # process to sample and the board showed it "unknown" or "absent". The watch runs inside the session's
+            # own process tree: bind it here. A failure is logged and never stops the watch.
+            try:
+                bound = field.refresh_session_binding(identity.worker_name, capture_session_binding(
+                    identity.runtime_kind, identity.runtime_session_id))
+                if bound == "updated":
+                    logging.getLogger(__name__).info("pb worker watch step=bind outcome=updated worker=%s",
+                                                     identity.worker_name)
+            except Exception as exc:  # noqa: BLE001 - presence is informative; the watch is the wake
+                logging.getLogger(__name__).warning("pb worker watch step=bind code=watch_bind_failed error=%s",
+                                                    type(exc).__name__)
             for event in worker_watch_events(
                 field,
                 worker_name=identity.worker_name,
