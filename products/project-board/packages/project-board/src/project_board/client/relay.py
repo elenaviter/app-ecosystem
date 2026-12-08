@@ -228,6 +228,11 @@ _RECIPIENT_REFUSAL_CODES = frozenset({"work_worker_not_found"})
 _KIND_REFUSAL_CODES = frozenset({"work_mail_kind_invalid"})
 
 
+# W1249: a sender notice that can never be written (the sender has no mailbox in that project here). Its mail
+# settles refused at once instead of retrying the notice for ever.
+_PERMANENT_NOTICE_FAILURES = frozenset({"field_worker_not_linked"})
+
+
 def mail_delivery_failure_guidance(code: str, details: Any = None, *, outbox_id: str = "") -> str:
     """The recovery a delivery_failed notice names for one refusal code: one the tools can do."""
     field = str(details.get("field") or "") if isinstance(details, Mapping) else ""
@@ -5361,6 +5366,31 @@ class ProblemBoardHostRelayAdapter:
                             counts['outbox_retried'] += 1
                             continue
                     except DomainError as report_error:
+                        logger.warning(
+                            "Problem Board mail refused; the sender notice failed worker=%s outbox_id=%s "
+                            "project=%s code=%s notice_code=%s step=outbox.refusal_notice",
+                            str(row.get("worker_name") or self.config.worker_name),
+                            str(row.get("outbox_id") or ""), str(row.get("project_ref") or ""),
+                            exc.code, report_error.code,
+                        )
+                        if report_error.code in _PERMANENT_NOTICE_FAILURES:
+                            # W1249: the sender has no mailbox in that project on this host, so a notice there
+                            # can never be written, and retrying it looped the row in pending for weeks with the
+                            # board's code kept nowhere. The row settles refused with that code and the notice's,
+                            # where `pb worker deliveries --state refused` shows it and replay-delivery can resend it.
+                            # The operator, 8 Dec 2026: "it simply should stop on the firts attempt".
+                            await self._outbox_store(self.field.settle_outbox, finish=True)(
+                                str(row.get("outbox_id") or ""),
+                                relay_id=self.config.relay_id,
+                                outcome="refused",
+                                remote_disposition=exc.code,
+                                remote_result={
+                                    "error": exc.to_dict(),
+                                    "delivery_failure_notice": report_error.to_dict(),
+                                },
+                            )
+                            counts["outbox_refused"] += 1
+                            continue
                         # Do not turn a sender-notification failure into silent
                         # terminal loss. The original payload stays leased only
                         # until this bounded retry returns it to pending.
@@ -5388,6 +5418,13 @@ class ProblemBoardHostRelayAdapter:
                         "required_roles",
                     )
                     if details.get(key)
+                )
+                # W1249: every refusal is logged with its code, so a refused row is never known only from the outbox
+                logger.warning(
+                    "Problem Board outbox row refused worker=%s outbox_id=%s action=%s project=%s code=%s %s "
+                    "step=outbox.refused",
+                    str(row.get("worker_name") or self.config.worker_name), str(row.get("outbox_id") or ""),
+                    kind, str(row.get("project_ref") or ""), exc.code, named,
                 )
                 await self._outbox_store(self.field.settle_outbox, finish=True)(
                     str(row.get("outbox_id") or ""),
