@@ -118,6 +118,13 @@ def system_interpreter(name: str) -> str:
     for folder in folders:
         candidate = Path(folder) / given.name
         if folder in SYSTEM_BIN and candidate.is_file() and os.access(candidate, os.X_OK):
+            # A file the user could replace (Homebrew's folders are the user's own on a Mac) is not the system's:
+            # an agent could put its own interpreter there and read the values without touching the pinned code.
+            real = Path(os.path.realpath(candidate))
+            if os.access(real, os.W_OK) or os.access(real.parent, os.W_OK):
+                raise _refuse("run_utility_interpreter_writable",
+                              f"{candidate} can be changed by this user, so pb won't give it project secrets; use "
+                              "an interpreter only an administrator can change, such as one in /usr/bin.")
             return str(candidate)
     raise _refuse("run_utility_interpreter_not_found",
                   f"{given.name} isn't in the system folders ({', '.join(SYSTEM_BIN)}); pb runs only a system "

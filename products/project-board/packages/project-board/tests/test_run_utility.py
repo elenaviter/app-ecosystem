@@ -106,6 +106,25 @@ def test_the_interpreter_comes_from_the_system_folders_never_the_callers_path(tm
     assert refused.value.code == "run_utility_interpreter_not_found"
 
 
+def test_an_interpreter_the_user_can_change_is_refused(tmp_path, monkeypatch):
+    """The keeper's delta review: Homebrew's folders are the user's own, so an interpreter there could be swapped."""
+
+    writable = tmp_path / "bin"
+    writable.mkdir()
+    own = writable / "python3"
+    own.write_text("#!/bin/sh\necho own\n")
+    own.chmod(0o755)
+    monkeypatch.setattr(module, "SYSTEM_BIN", (str(writable), *module.SYSTEM_BIN))
+    folder = tmp_path / "tool"
+    folder.mkdir()
+    (folder / "run.py").write_text("print('hi')\n")
+    pinned = module.PinnedCode("git:" + "a" * 40, folder.resolve(), True)
+    for command in (["python3", "tool/run.py"], [str(own), "tool/run.py"]):
+        with pytest.raises(DomainError) as refused:
+            module.program_argv(command, pinned, cwd=tmp_path)
+        assert refused.value.code == "run_utility_interpreter_writable"
+
+
 def test_the_masker_hides_a_value_inside_a_larger_encoded_string():
     """The keeper's review, point 6: Basic auth's user:token encodes the value at another byte alignment."""
 
