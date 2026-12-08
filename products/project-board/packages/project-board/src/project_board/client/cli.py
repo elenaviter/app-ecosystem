@@ -3427,7 +3427,9 @@ def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_r
         # plain words.
         raise DomainError(exc.code, knowledge_reads.refusal(exc.code, str(exc)), status=exc.status,
                           details=dict(exc.details or {})) from exc
-    result = receipt.get("result") if isinstance(receipt.get("result"), Mapping) else receipt
+    # The relay call answers {operation, object}: the board's own answer is the object (live check, 8 Dec 02:44Z: the
+    # receipt was read one level too high, so every read said the board named no request).
+    result = next((receipt[key] for key in ("object", "result") if isinstance(receipt.get(key), Mapping)), receipt)
     request_id = str(result.get("request_id") or "")
     if not request_id:
         raise DomainError("knowledge_request_unanswered", "The board didn't name the read it passed on; try again.",
