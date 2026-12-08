@@ -68,6 +68,8 @@ FILE_MAX = limits.TERMINAL_FILE_MAX_BYTES
 FILES_PER_OPEN = limits.TERMINAL_FILES_PER_OPEN
 OPEN_TOTAL = limits.TERMINAL_FILES_MAX_BYTES_PER_OPEN
 FRAME_MAX = limits.TERMINAL_SCREEN_MAX_BYTES
+HISTORY_LINES = limits.TERMINAL_HISTORY_LINES
+HISTORY_CHUNK = limits.TERMINAL_HISTORY_CHUNK_LINES
 PARTS_MAX = 2048
 # Files whose parts are still arriving, per terminal (claude-e-main's review of #1241: parts are held in memory).
 FILES_IN_TRANSIT = 3
@@ -302,6 +304,28 @@ class TerminalTmux(Tmux):
         result = self._run(argv)
         return result.stdout if result.returncode == 0 else None
 
+    def history(self, session_id: str, before: int, count: int, *, colours: bool) -> tuple[str, int, int] | None:
+        """Up to ``count`` lines of the pane's history that end ``before`` lines above the top of its visible screen,
+        oldest first: (text, the pane's history size, lines given), or None when the pane is gone. Above the oldest
+        line it gives what there is, and nothing at all past it."""
+
+        result = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{history_size}"])
+        if result.returncode != 0:
+            return None
+        try:
+            size = int((result.stdout or "").strip())
+        except ValueError:
+            return None
+        if before >= size:
+            return "", size, 0
+        start = min(int(before) + int(count), size)
+        argv = ["tmux", "capture-pane", "-p", *(["-e"] if colours else []),
+                "-S", f"-{start}", "-E", f"-{int(before) + 1}", "-t", session_id]
+        captured = self._run(argv)
+        if captured.returncode != 0:
+            return None
+        return captured.stdout, size, start - int(before)
+
     def send_text(self, session_id: str, text: str) -> bool:
         return self._run(["tmux", "send-keys", "-t", session_id, "-l", text]).returncode == 0
 
@@ -341,6 +365,8 @@ class TerminalInput:
     rows: int = 0
     request_id: str = ""     # W1177 sign-in: an open for the person's own sign-in Run, through the machine's Card
     mode: str = ""           # W1183: "stream" when the page renders the program's output stream
+    before: int = 0          # scrolling back: the lines above the visible screen the asked lines end at
+    count: int = 0           # scrolling back: how many lines are asked for
 
 
 def pushed_project(event: Mapping[str, Any]) -> str:
@@ -398,6 +424,9 @@ def input_from(event: Mapping[str, Any]) -> TerminalInput:
     if op == "close":
         reason = str(body.get("reason") or "closed")
         return TerminalInput(**common, reason=reason if reason in CLOSE_REASONS else "closed")
+    if op == "history":
+        return TerminalInput(**common, before=_int(body.get("before"), 0, HISTORY_LINES, bad),
+                             count=_int(body.get("count"), 1, HISTORY_CHUNK, bad))
     if op == "resize":
         cols = _int(body.get("cols"), limits.TERMINAL_COLS_MIN, limits.TERMINAL_COLS_MAX, bad)
         rows = _int(body.get("rows"), limits.TERMINAL_ROWS_MIN, limits.TERMINAL_ROWS_MAX, bad)
@@ -727,6 +756,9 @@ class TerminalHost:
             return await self._file_part(terminal, item)
         if not await self._live(terminal):
             return terminal.terminal_id in self.terminals
+        if item.op == "history":
+            await self._history(terminal, item)
+            return True
         if item.op == "resize":
             if not await asyncio.to_thread(self.tmux.resize, terminal.session_id, item.cols, item.rows):
                 _log("failed", "work_agent_terminal_resize_failed", terminal=_short(terminal.terminal_id))
@@ -1118,6 +1150,37 @@ class TerminalHost:
             await self._end(terminal, "board", publish=False)
             return False
         return answer == ""
+
+    async def _history(self, terminal: Terminal, item: TerminalInput) -> None:
+        """Scrolling back: the asked lines of the agent's window history, to the opener's page only. Read while the
+        agent is live, like the screen; nothing is sent to the agent. With colours when they fit, else plain, else
+        fewer lines; one line that still doesn't fit is refused by code."""
+
+        count, colours, found = item.count, True, None
+        while True:
+            found = await asyncio.to_thread(self.tmux.history, terminal.session_id, item.before, count, colours=colours)
+            if found is None:
+                await self._end(terminal, "gone", code="work_agent_terminal_agent_not_running")
+                return
+            if len(found[0].encode("utf-8")) <= FRAME_MAX:
+                break
+            if colours:
+                colours = False
+            elif count > 1:
+                count //= 2
+            else:
+                _log("refused", "work_agent_terminal_screen_too_large", terminal=_short(terminal.terminal_id),
+                     step="history")
+                await self._send(terminal.worker_name, terminal.project_ref, {
+                    "terminal_id": terminal.terminal_id, "state": "history", "before": item.before, "count": 0,
+                    "history_size": found[1], "code": "work_agent_terminal_screen_too_large"})
+                return
+        text, size, given = found
+        _log("history", "", terminal=_short(terminal.terminal_id), before=item.before, lines=given, size=size,
+             colours=colours)
+        await self._send(terminal.worker_name, terminal.project_ref, {
+            "terminal_id": terminal.terminal_id, "state": "history", "text": text, "before": item.before,
+            "count": given, "history_size": size})
 
     async def _send(self, worker_name: str, project_ref: str, payload: Mapping[str, Any]) -> str:
         """Publish one screen payload with the agent's own Card: "" on success, else the refusal code."""

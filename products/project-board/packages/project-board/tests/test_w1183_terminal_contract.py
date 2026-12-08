@@ -69,8 +69,9 @@ def test_keys_come_from_the_fixed_list_and_the_caps_hold():
 
 def test_the_push_and_the_refusals_are_one_shared_list():
     assert terminal.TERMINAL_PUSH_KIND == "project.agent.terminal.input.v1"
-    assert terminal.TERMINAL_PUSH_ACTIONS == ("open", "keys", "paste", "file", "close", "resize")
-    assert terminal.TERMINAL_SCREEN_STATES == ("frame", "paused", "ended", "refused")
+    assert terminal.TERMINAL_PUSH_ACTIONS == ("open", "keys", "paste", "file", "close", "resize", "history")
+    assert terminal.TERMINAL_SCREEN_STATES == ("frame", "paused", "ended", "refused", "history")
+    assert (terminal.TERMINAL_HISTORY_LINES, terminal.TERMINAL_HISTORY_CHUNK_LINES) == (10_000, 500)
     assert terminal.TERMINAL_SCREEN_EVENT == "machine.agent.terminal.screen"
     assert len(set(terminal.TERMINAL_REFUSALS)) == len(terminal.TERMINAL_REFUSALS)
     assert all(code.startswith("work_agent_terminal_") for code in terminal.TERMINAL_REFUSALS)
