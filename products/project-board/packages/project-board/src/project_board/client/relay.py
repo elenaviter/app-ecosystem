@@ -1254,6 +1254,9 @@ class RelayConfig:
 # 51 s each, about 3200 s in total) of Python file work inside the relay
 # process. A search or view still refreshes the index itself before it answers.
 JOURNAL_FRESHNESS_INTERVAL_SECONDS = 60.0
+# W1233 (the coordinator, 8 Dec 2026: "(ii-b), N = 5 min"): how long a relay keeps the team it holds before it asks the
+# board for it again; every agent read of the team asks afresh regardless.
+TEAM_REFRESH_SECONDS = 300.0
 _journal_checks_started: dict[str, tuple[float, str]] = {}
 _journal_checks_lock = threading.Lock()
 # The last completed check per journal workspace and binding key, so a channel
@@ -5842,7 +5845,9 @@ class ProblemBoardHostRelayAdapter:
         # every ~7 s against a 30 s interval). Any other change (state, presence, model, limit, wake) still goes now.
         session_forces = session_delta is not None and self._session_times(
             project_ref=project_ref, projected=session_delta) is None
-        heartbeat_sent = force_heartbeat or session_forces or files_changed or info_pending or alias_pending or report_pending or (
+        # W1233: an agent's read waiting for a fresh team makes this poll a heartbeat now
+        team_refresh_id, team_wanted = self._team_wanted(project_ref)
+        heartbeat_sent = force_heartbeat or session_forces or files_changed or info_pending or alias_pending or report_pending or bool(team_refresh_id) or (
             self._project_heartbeat_wait(
                 project_ref=project_ref,
                 sessions=agent_sessions,
@@ -5868,6 +5873,9 @@ class ProblemBoardHostRelayAdapter:
                 "project_ref": project_ref,
                 **reply_request.payload(),
             }
+            # W1233: the team only when this relay's is older than TEAM_REFRESH_SECONDS, or an agent asked afresh.
+            if not team_wanted and "reply_protocol" in heartbeat_payload:
+                heartbeat_payload["team_wanted"] = False
             # W827 S2b: when to send is decided above and unchanged (W875);
             # only the form shrinks, and only for a Board whose last reply for
             # this project accepted it. Otherwise the full forms as before.
@@ -5923,9 +5931,35 @@ class ProblemBoardHostRelayAdapter:
             "heartbeat_payload": heartbeat_payload,
             "team_request": team_request,
             "reply_request": reply_request,
+            "team_wanted": heartbeat_payload.get("team_wanted", True) if heartbeat_sent else True,
+            "team_refresh_id": team_refresh_id if heartbeat_sent else "",
             "session_form": session_form,
             "store_reads_form": store_reads_form,
         }
+
+    def _team_synced_at_map(self) -> dict[str, float]:
+        # Narrow tests/one-shot adapters may be built without __init__.
+        synced = getattr(self, "_team_synced_at", None)
+        if synced is None:
+            synced = self._team_synced_at = {}
+        return synced
+
+    def _team_wanted(self, project_ref: str) -> tuple[str, bool]:
+        """W1233: (an agent's pending request for a fresh team, whether this heartbeat asks for the team).
+
+        The coordinator, 8 Dec 2026: "(ii-b), N = 5 min, on the condition that the relay asks fresh on every agent
+        read of the team". The team is asked for when this relay holds none, holds one older than
+        TEAM_REFRESH_SECONDS, or an agent's read is waiting for a fresh one."""
+
+        # a narrow adapter or field (tests) has none: no request
+        reader = getattr(getattr(self, "field", None), "team_refresh_pending", None)
+        try:
+            pending = str(reader(self.config.project_id) or "") if callable(reader) else ""
+        except (DomainError, OSError):
+            pending = ""
+        synced = self._team_synced_at_map().get(project_ref)
+        stale = synced is None or self._monotonic() - synced >= TEAM_REFRESH_SECONDS
+        return pending, bool(pending) or stale
 
     def _heartbeat_replies(self) -> ReplySnapshots:
         owner = getattr(self, "_reply_snapshots", None)
@@ -6008,6 +6042,11 @@ class ProblemBoardHostRelayAdapter:
                 team = heartbeat_result.get("team")
                 if isinstance(team, list):
                     self.field.sync_project_team(self.config.project_id, team)
+                    self._team_synced_at_map()[project_ref] = self._monotonic()   # W1233
+                    if prepared.get("team_refresh_id"):
+                        self.field.answer_team_refresh(self.config.project_id, str(prepared["team_refresh_id"]))
+                elif prepared.get("team_wanted") is False:
+                    pass   # W1233: asked without the team; the one this relay holds stays
                 else:
                     self._heartbeat_replies().forget(project_ref)
             else:

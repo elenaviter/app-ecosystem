@@ -8048,7 +8048,10 @@ def _worker_command(args: Any) -> dict[str, Any]:
         parsed_project = parse_ref(str(args.project_ref))
         if parsed_project.kind != "project":
             raise DomainError("field_project_ref_invalid", "Expected a work:project reference.")
-        team = (field.read_project_team(parsed_project.object_id)
+        from .team_refresh import fresh_project_team
+
+        # W1233: an agent's read of a teammate asks the relay for the team afresh
+        team = (fresh_project_team(field, parsed_project.object_id)[0]
                 if field._project_path(parsed_project.object_id).exists() else [])
         return diagnose_member(team, str(args.member), project_ref=str(args.project_ref),
                                local_workers=[worker.worker_name for worker in config.workers],
@@ -8995,7 +8998,10 @@ def _worker_project_context(
     if parsed.kind != "project":
         raise DomainError("field_project_ref_invalid", "Expected a work:project reference.")
     on_host = field._project_path(parsed.object_id).exists()
-    team = field.read_project_team(parsed.object_id) if on_host else []
+    # W1233: an agent's read of the team asks the relay for it afresh (bounded wait; else the team the relay holds)
+    from .team_refresh import fresh_project_team
+
+    team, team_fresh = fresh_project_team(field, parsed.object_id) if on_host else ([], False)
     coordinator = field.read_project_coordinator(parsed.object_id) if on_host else {}
     roles = field.read_project_roles(parsed.object_id) if on_host else {}
     repositories = (
@@ -9171,6 +9177,8 @@ def _worker_project_context(
         # address knowledge-keeper mail to the role, never to the holder.
         "roles": roles,
         "team": team,
+        # W1233: whether this machine's relay answered with a fresh team for this read (else the one it held)
+        "team_fresh": team_fresh,
         # This worker's own owner and provider account (W304 finding 47).
         "self": _own_board_record(field, channel),
         # The repositories to set the workspace up from (W304 finding 39).
