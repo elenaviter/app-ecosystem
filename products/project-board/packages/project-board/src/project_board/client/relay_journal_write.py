@@ -134,15 +134,14 @@ def compose(root: Mapping[str, Any], base: Path, value: Mapping[str, Any], *, pr
         written = jw.apply_edits(current, version=str(value.get("version") or ""),
                                  edits=list(value.get("edits") or []), now=now)
         return jw.Written(path=str(rel), data=written.data, version=written.version)
-    entry = jw.new_entry(title=str(value.get("title") or ""), node=str(value.get("node") or ""),
-                         text=str(value.get("text") or ""), summary=str(value.get("summary") or ""),
-                         topic=str(value.get("feature") or value.get("topic") or ""), project_ref=project_ref,
-                         author=author, now=now,
-                         keywords=list(value.get("keywords") or []), see_also=list(value.get("see_also") or []))
     feature = str(value.get("feature") or value.get("topic") or "").strip()
     if not feature:
         raise _refuse("journal_write_feature_missing",
                       "Name the feature whose running entry this starts (--feature, a short slug such as agent-terminal).")
+    entry = jw.new_entry(title=str(value.get("title") or ""), node=str(value.get("node") or ""),
+                         text=str(value.get("text") or ""), summary=str(value.get("summary") or ""),
+                         topic=feature, project_ref=project_ref, author=author, now=now,
+                         keywords=list(value.get("keywords") or []), see_also=list(value.get("see_also") or []))
     if entry_folder(root):
         # A journals node's folders are the product tree's nodes, never months: the folder of the node the entry names
         # (the home itself unless the node is deeper), one running entry per feature per month, <feature>-<YYYY-MM>.md
@@ -168,7 +167,9 @@ def node_folder(root_path: PurePosixPath, node: str) -> PurePosixPath:
     parts = root_path.parts
     home = next((parts[i + 2:] for i in range(len(parts) - 1) if parts[i] == "data" and parts[i + 1] == "journals"), ())
     tree = PurePosixPath(str(node or "").split("product-tree/", 1)[-1]).parts if "product-tree/" in str(node) else ()
-    if home and tuple(tree[:len(home)]) == tuple(home) and len(tree) > len(home):
+    # A root at data/journals itself has no home below it: the node's whole tree path is its folder (Quickstart's
+    # declared root; claude-test's review of #1325).
+    if tuple(tree[:len(home)]) == tuple(home) and len(tree) > len(home):
         return PurePosixPath(*tree[len(home):])
     return PurePosixPath(".")
 

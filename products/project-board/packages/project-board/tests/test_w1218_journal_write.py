@@ -12,7 +12,7 @@ import asyncio
 import json
 import subprocess
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
@@ -363,3 +363,15 @@ def test_a_write_that_outlasts_its_wait_says_it_may_still_land(monkeypatch, tmp_
                             SimpleNamespace(worker_name="w"), PROJECT)
     assert unconfirmed.value.code == "knowledge_write_unconfirmed"
     assert "pb worker knowledge journal" in str(unconfirmed.value)
+
+
+
+def test_on_a_root_at_data_journals_itself_the_entry_lands_in_its_nodes_whole_tree_path(tmp_path):
+    """Quickstart declares projects/quickstart-works/data/journals: no home below it (claude-test's review)."""
+    root = {"path": "projects/quickstart-works/data/journals", "layout": "dated", "repository": "applications"}
+    value = {"mode": "new", "title": "Terminal", "text": "t", "feature": "agent-terminal",
+             "node": "knowledge:ontology:product-tree/project-board/agents"}
+    written = rjw.compose(root, tmp_path, value, project_ref=PROJECT, now=NOW)
+    assert written.path == "projects/quickstart-works/data/journals/project-board/agents/agent-terminal-2026-12.md"
+    assert str(rjw.node_folder(PurePosixPath("projects/quickstart-works/data/journals"),
+                               "knowledge:ontology:product-tree/project-board/agents")) == "project-board/agents"
