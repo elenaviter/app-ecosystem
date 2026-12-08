@@ -2156,3 +2156,28 @@ def test_a_refused_folder_is_tried_again_only_after_ten_minutes(tmp_path, packag
     asyncio.run(server._onboard("x", values))
     assert calls == ["x", "x"]
     assert server._onboarding_report == {"state": "refused", "code": "onboarding_folder_not_empty"}
+
+
+def test_a_superseded_process_waits_with_its_own_token_and_never_registers_afresh(tmp_path, caplog):
+    """W1228 (claude-test's review of kdcube/applications #1998): a newer process of this Card took the lease over.
+    This one keeps presenting its own token, so it can't take the lease back (no flap), and doesn't touch the kept
+    file, which is the newer process's now."""
+    board = Board([_answer(token="t1")])
+    server = _server(tmp_path, board)
+    asyncio.run(server.register())
+    lease_file = tmp_path / "state" / PROJECT_REF.split(":", 2)[2] / rr.LEASE_FILE
+    lease_file.write_text('{"renew_token": "newer"}')          # the newer process renewed and kept its token
+    superseded = DomainError(rr.SUPERSEDED_CODE, "A newer process serves.", status=409)
+    board.answers = [superseded, superseded]
+    with caplog.at_level(logging.INFO, logger=rr.LOGGER.name):
+        for _ in range(2):
+            with pytest.raises(DomainError):
+                asyncio.run(server.register())
+    tokens = [payload.get("renew_token") for action, payload in board.calls if action == rr.REGISTER_ACTION]
+    assert tokens[1:] == ["t1", "t1"]                           # its own token both times, never a fresh one
+    assert server.lease is None and server.superseded == "t1"
+    assert "newer" in lease_file.read_text()                     # neither read nor cleared
+    assert caplog.text.count("outcome=superseded") == 1          # said once per stand-by period
+    board.answers = [_answer(token="t3")]                        # the newer one is gone: its lease lapsed
+    asyncio.run(server.register())
+    assert server.superseded == "" and "t3" in lease_file.read_text()

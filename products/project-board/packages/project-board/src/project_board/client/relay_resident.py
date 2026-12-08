@@ -79,6 +79,11 @@ NOT_CHOSEN_BACKOFF_SECONDS = 300.0
 # every 5 minutes; the board wakes it at once (``stand_in``) when the chosen machine is off. The stand-in is handed
 # back the same way: its next renew is refused with this code, never by a release (which disconnects the Card).
 STANDBY_CODE = "work_core_view_serving_standby"
+# W1228: a newer process of this same resident Card took the lease over (the board's answer to a stale token). This
+# process keeps its own token and waits; registering afresh would take the lease back and flap at every renewal
+# (claude-test's review of kdcube/applications #1998). It retries at the normal interval, so it takes over within the
+# lease's 90 s once the newer process is gone.
+SUPERSEDED_CODE = "work_core_view_resident_superseded"
 STANDBY_SECONDS = 300.0
 CLONE_MAX_BYTES = 2 * 1024 ** 3
 FETCH_MIN_INTERVAL_SECONDS = 60.0
@@ -782,6 +787,7 @@ class ResidentServer:
     mismatches: int = 0
     last_waiting: str = ""   # the "not the serving machine" code the mismatch count is for
     standby: bool = False
+    superseded: str = ""     # W1228: the token this process presents while a newer process of its Card serves
     _register_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _reads: set[asyncio.Task[Any]] = field(default_factory=set)
     _slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_READS))
@@ -836,13 +842,24 @@ class ResidentServer:
             report = self._onboarding_report
             if report is not None:
                 payload["onboarding"] = dict(report)
-            kept = self.lease.renew_token if self.lease is not None else self._kept_token()
+            kept = (self.lease.renew_token if self.lease is not None
+                    else self.superseded or self._kept_token())
             if kept:
                 payload["renew_token"] = kept
             try:
                 answer = await self._answer_within(self.call(REGISTER_ACTION, payload), REGISTER_TIMEOUT_SECONDS)
                 lease = ResidentLease.from_answer(answer if isinstance(answer, Mapping) else {})
             except DomainError as exc:
+                if exc.code == SUPERSEDED_CODE:
+                    # A newer process of this Card serves: this one stops serving and waits with its own token; the
+                    # kept file is the newer process's now, so it is neither read nor cleared (W1228).
+                    if not self.superseded:
+                        LOGGER.info("Problem Board resident outcome=superseded code=%s step=register project=%s "
+                                    "relay=%s", SUPERSEDED_CODE, self.project_ref, self.relay_label)
+                    self.lease = None
+                    self.superseded = kept
+                    self.last_code = exc.code
+                    raise
                 if exc.code in {"work_core_view_resident_conflict", "work_core_view_serving_host_mismatch", STANDBY_CODE,
                                 "work_core_view_no_serving_host", "work_core_view_resident_card_required",
                                 "work_core_view_resident_operation_missing", "work_core_view_serving_host_invalid"}:
@@ -860,6 +877,7 @@ class ResidentServer:
             moved = self.lease is None or self.lease.knowledge.get("location") != lease.knowledge.get("location")
             self.lease = lease
             self.last_code = ""
+            self.superseded = ""
             self._keep_token(lease.renew_token)
             (LOGGER.info if changed else LOGGER.debug)(
                 "Problem Board resident outcome=registered code=- step=register project=%s relay=%s revision=%d",
@@ -957,7 +975,8 @@ class ResidentServer:
                     1 if waiting else 0)
                 self.last_waiting = exc.code if waiting else ""
                 delay = RETRY_SECONDS
-                if exc.code != STANDBY_CODE:
+                waiting_on_self = exc.code in (STANDBY_CODE, SUPERSEDED_CODE)   # W1228: no failure, no back-off
+                if not waiting_on_self:
                     self._failing = exc.code
                 if exc.code != STANDBY_CODE:
                     self.standby = False   # a stand-by period ends with any other answer; the next one logs again
