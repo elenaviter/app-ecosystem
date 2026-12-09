@@ -1117,12 +1117,49 @@ named; an operation served outside the Hub catalog never is. KDCube's picker
 marks these rows "Needs approval" and, after a Save that turned one on, opens
 the Agent Card consent for it.
 
-A permitted user-owned resource family also contributes a discovery container
-such as **My MCP connectors** and the owner's matching exact connector
-resources. On this hosted Agent Card the container is not itself submitted
-as Card authority; a connected app or client card, whose caller enters through
-the route, keeps the route as its own authority row. Connected
-accounts and connector credentials remain owned by the user's Agent Card. Only
+#### Two classes of authority
+
+A hosted Agent Card holds two classes of authority, each with its own bound.
+**Application capability** (named services, tools, models, skills, the
+application's MCP servers) is bounded by the application's descriptor Control.
+**User-owned resources** (the user's custom MCP connectors,
+`urn:connection-hub:remote-mcp:<id>`, and connected provider accounts) are
+granted only by the user's own Card. They are bounded by the descriptor's
+resource-family ceiling (`delegated_resource_families`, selected as
+`resource_families` in the capability policy) and its on/off, and in a project
+by the project Control's External MCP switch. A Control never contributes one:
+every "within the Control" check, the Save's
+`agent_capability_selection_outside_control` among them, compares a connector
+with its family, never with the Control's grant list, and composition ignores
+a connector the Control lists and a descriptor Control's `account_scope`. Two
+rules follow, stated here once:
+
+- **The discovery container is never Card authority.** A permitted family
+  contributes a container such as **My MCP connectors** (a selection route)
+  and the owner's matching exact connector resources. The exact connectors are
+  the authority. The editor does not submit the container on a hosted Agent
+  Card or on a descriptor Control, and the Hub drops a container row from a
+  hosted Agent Card Save before validation, as defence in depth, instead of
+  refusing it or admitting it into the Control. A connected app or client
+  Card, whose caller enters through the route, keeps the route as its own
+  authority row.
+- **An application's descriptor Control takes no connected accounts.** Each
+  user binds accounts on their own Agent Card. The descriptor Control's
+  editor offers no account binding, and a descriptor Control Save that would
+  leave a non-empty `account_scope` is refused
+  `agent_descriptor_control_account_scope_not_allowed` (400). In that editor
+  a declared family's container is shown read-only; its only editable part is
+  the family's on/off under **Resource families** in the administrator preset
+  (what that switch changes is said next).
+
+Turning a family off gates the user's connectors without deleting them, and
+turning it back on returns the same connectors. The gate is the family's
+presence in the Control's ceiling and in the Agent Card's own selection
+(and a conversation's slice). The administrator preset's **Resource
+families** choice writes the Control's defaults, which seed new selections; it
+does not narrow a selection an existing Agent Card already holds.
+
+Connector credentials remain owned by the user's Agent Card. Only
 a platform administrator may read or mutate the descriptor Control Card;
 direct access by an ordinary user is denied without returning its authority
 payload.

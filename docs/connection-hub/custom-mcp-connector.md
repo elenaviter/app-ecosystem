@@ -243,6 +243,11 @@ Hub refuses never reaches the server.
 Each layer can only remove. Nothing in a lower layer widens what a higher
 one allowed.
 
+A connector is a user-owned resource: the application's descriptor Control
+bounds application capability, never a connector, and the "My MCP connectors"
+container is never Card authority
+([Two classes of authority](package/delegated-cards.md#two-classes-of-authority)).
+
 ### 3.3 The fields of one family
 
 Each entry of `delegated_resource_families` is one family. An agent may list

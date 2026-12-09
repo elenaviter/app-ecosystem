@@ -222,6 +222,36 @@ def validate_descriptor_agent_control(
     return ceiling
 
 
+def is_hosted_descriptor_agent_card(record: Any) -> bool:
+    """A hosted Agent Card: an agent's own Card bound to its application's descriptor Control."""
+
+    binding = getattr(record, "control_card", None)
+    return (
+        getattr(record, "source", "") == "agent"
+        and getattr(record, "card_kind", "") == CARD_KIND_AGENT
+        and binding is not None
+        and getattr(binding, "issuer_kind", "") == AGENT_DESCRIPTOR_ISSUER_KIND
+    )
+
+
+def without_selection_routes(selection: Any, is_route: Any) -> Any:
+    """A hosted Agent Card's selection without its discovery containers.
+
+    A selection route (a catalog row with ``resource_selection``, such as the
+    **My MCP connectors** container) only lists the owner's exact resources
+    for the editor. A hosted agent never calls through it, so on its Card the
+    route is not authority: the exact connector resources are, bounded by the
+    descriptor's resource families. A Save that still carries the route has it
+    dropped here, before validation, instead of being refused as outside the
+    Control or admitted into it (delegated-cards.md, "Two classes of
+    authority"). A value that is not a mapping is returned unchanged.
+    """
+
+    if not isinstance(selection, Mapping):
+        return selection
+    return {key: value for key, value in selection.items() if not is_route(str(key))}
+
+
 def validate_descriptor_agent_additions(
     original: CardAuthority, candidate: CardAuthority, control: CardAuthority,
 ) -> None:
@@ -229,7 +259,10 @@ def validate_descriptor_agent_additions(
 
     Existing choices hidden by a withdrawn ceiling may remain as preferences;
     they are not a way to add authority that the Control does not grant.
-    Resource-family bounds use the same composition as admission.
+    Resource-family bounds use the same composition as admission: a user-owned
+    resource (an exact custom MCP or A2A connector) is compared with the
+    descriptor's family ceiling and its on/off, never with the Control's grant
+    list, which never contributes one.
     """
     try:
         effective = effective_card_authority(candidate, control)
