@@ -38,6 +38,7 @@ from . import machine_folders
 from . import machine_index
 from . import relay_core_view
 from . import relay_journal_write
+from . import relay_project_files
 from .host_config import is_inside
 from .io import atomic_write_json, exclusive_lock, read_json, utc_now
 
@@ -368,6 +369,7 @@ def parse_input(event: Any) -> ResidentInput | None:
     # W1218 part 2: an agent's journal write carries its entry, so it may be larger; every read keeps 16 KB.
     tool = str(payload.get("tool") or "")[:64]
     limit = relay_journal_write.WRITE_INPUT_MAX_BYTES if tool == relay_journal_write.JOURNAL_WRITE_TOOL \
+        else relay_project_files.WRITE_INPUT_MAX_BYTES if tool == relay_project_files.FILE_WRITE_TOOL \
         else RESIDENT_VIEW_INPUT_MAX_BYTES
     if size > limit:
         raise relay_core_view.CoreViewError("core_view_input_too_large", "The pushed input is larger than this "
@@ -1214,6 +1216,11 @@ class ResidentServer:
             # W1218 part 2: an agent's journal write (the board admits it only from an agent attending the project).
             self._spawn(self.journal_write(parsed))
             return True
+        if parsed.tool in relay_project_files.FILE_TOOLS:
+            # The project's files, viewed and edited in the Project dialog (the board admits them only from a person
+            # who may view or edit them, and names the person itself).
+            self._spawn(self.project_file(parsed))
+            return True
         self._spawn(self.serve(parsed))
         return True
 
@@ -1418,6 +1425,72 @@ class ResidentServer:
                            self.relay_label, type(exc).__name__)
             return await self._fail(read, "journal_write_failed", "The entry could not be written.", step, started,
                                     commit)
+        relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,
+                                    request=read.request_id, commit=commit,
+                                    elapsed_ms=int((time.monotonic() - started) * 1000))
+        return True, ""
+
+    async def project_file(self, read: ResidentInput) -> tuple[bool, str]:
+        """View or edit one of the project's files in this machine's own clone of its repository."""
+
+        started = time.monotonic()
+        step, commit = "lease", ""
+        try:
+            if self.lease is None or (read.card_revision is not None
+                                      and read.card_revision != self.lease.card_revision):
+                await self.register()
+            step = "location"
+            alias = relay_project_files.clean_alias(read.input.get("alias"))
+            path = relay_project_files.clean_path(read.input.get("path"))
+            source = self._settled(await self.source())
+            clone = dict(source.repositories or {}).get(alias)
+            repository = self._repository_for(alias)
+            if not clone or not repository:
+                raise relay_core_view.CoreViewError("project_file_repository_unreadable",
+                                                    "This machine has no copy of that file's repository.",
+                                                    step="location")
+            if read.tool == relay_project_files.FILE_READ_TOOL:
+                step = "read"
+                result = await relay_project_files.read_file(
+                    clone=Path(clone), repository=repository, path=path, state_root=self.state_root,
+                    project_id=self.project_id, token=self.token_for(repository))
+            else:
+                step = "write"
+                program, package_root = "", ""
+                with contextlib.suppress(Exception):
+                    from .push_index_check import knowledge_program
+
+                    program = knowledge_program()
+                    package_root = str(relay_core_view.package_paths().get("package_root") or "")
+                result = await relay_project_files.write_file(
+                    clone=Path(clone), repository=repository, path=path,
+                    base_version=str(read.input.get("version") or ""), content=str(read.input.get("content") or ""),
+                    policy=str(read.input.get("file_edits") or ""), requested_by=str(read.input.get("author") or ""),
+                    state_root=self.state_root, project_id=self.project_id, project_ref=self.project_ref,
+                    request_id=read.request_id, token=self.token_for(repository), program=program,
+                    package_root=package_root)
+            commit = str(result.get("commit") or "")
+            step = "publish"
+            answer = {"structuredContent": result,
+                      "content": [{"type": "text", "text": str(result.get("outcome") or "read")}]}
+            await self._governed(relay_core_view.PUBLISH_ACTION,
+                                 {"request_id": read.request_id, "answer": answer, "source_commit": commit},
+                                 "publish")
+        except relay_core_view.CoreViewError as exc:
+            return await self._fail(read, exc.code, exc.reason, exc.step, started, commit)
+        except DomainError as exc:
+            if step == "publish":
+                return False, exc.code
+            code = exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "") else "project_file_failed"
+            return await self._fail(read, code, str(exc) or "The file could not be read here.", step, started, commit)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - every request ends with a code
+            LOGGER.warning("Problem Board resident outcome=failed code=project_file_failed step=%s project=%s "
+                           "request=%s relay=%s error=%s", step, self.project_ref, read.request_id,
+                           self.relay_label, type(exc).__name__)
+            return await self._fail(read, "project_file_failed", "The file could not be read or saved here; try "
+                                    "again.", step, started, commit)
         relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,
                                     request=read.request_id, commit=commit,
                                     elapsed_ms=int((time.monotonic() - started) * 1000))
