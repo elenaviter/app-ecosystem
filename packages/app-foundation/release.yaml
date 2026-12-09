@@ -1,19 +1,13 @@
 package:
   id: app-foundation
-  ref: "2026.12.08.1135"
+  ref: "2026.12.09.0425"
   description: |
-    The pb set since the release of this morning (8 December, 10:31 Berlin). pb now ships with its Go client: project-board pins project-board-client 2026.12.08.1135 from PyPI, so a machine no longer needs the client installed separately. It still pins PM Center 2026.12.08.0932.
+    Connection Hub: server-side Cognito password sign-in, its challenges and reset (#1378), for the board's own sign-in page; and everything merged since the last set.
 
-    - **Go client:** project-board depends on project-board-client 2026.12.08.1135 on macOS arm64 and Linux x86_64 and aarch64, and pb finds its program through the package. `scripts/release-pb` refuses a release whose client pin isn't on PyPI and checks the client program runs in the gate and in verify (#1349).
-    - **Project utilities with secrets:** `pb worker run-utility` runs a project utility with its approved secrets, and the worker procedure says a project secret reaches a tool only that way (#1340, #1344).
-    - **Clones:** `pb worker connect-project` installs the knowledge hooks in each clone it sets up (#1352).
-    - **After a restart:** `pb keyring unlock` unlocks a Linux machine's password store and reconnects its relay (#1346).
-    - **Relay:** Run and Resume refuse root, the home folder, mounts and cloud folders as an agent's working folder (#1348).
-    - **Worker procedure 2026.12.08.4:** proven practices promoted, learning what works, search scope and knowledge (#1347).
-    - **Tests:** the W1199 report tests no longer read the machine's unlock line (#1355).
+    Project mail files belong to the project (project.mail.files and the mail-attachment commands) (#1380).
 
 components:
   python_package:
     id: app-foundation
     path: packages/app-foundation
-    version: "2026.12.08.1135"
+    version: "2026.12.09.0425"
