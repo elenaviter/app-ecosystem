@@ -421,10 +421,7 @@ key, even when this machine's SSH would reach the repository.
   a history that does not fast-forward. Nothing is forced; tell the
   coordinator.
 
-If this agent will coordinate the project, its machine needs one opt-in, once
-per machine, by the operator: `pb host configure --add-control-kind project.file.edit`
-(add-a-worker-host step 3). Without it the card refuses file edits and names
-the command. The operator also presses **Fit to role** on this agent's row in
+If this agent will coordinate the project, the operator presses **Fit to role** on this agent's row in
 **Team > Agents**, and checks that its receipts say applied: it gives its Card the coordinator shape (the coordinator
 profile).
 

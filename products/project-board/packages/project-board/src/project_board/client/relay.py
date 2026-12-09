@@ -133,8 +133,6 @@ from .relay_failures import (
 from .local_state_maintenance import run_local_state_maintenance
 from .relay_channel_status import ChannelStatusBook, write_channel_status
 from .project_connect import github_repository, local_path
-from .project_file_source import ProjectFileSource
-from .project_file_edit import FILE_EDIT_KIND, apply_file_edit
 from .read_roots import READ_ROOTS_STATE
 from .local_store import last_read_summaries
 from .outbox_drain import RelayOutboxDrainServer
@@ -154,9 +152,6 @@ _PROGRAM_GONE: dict[str, bool] = {}
 
 
 CONFIG_SCHEMA = "problem-board.host-relay-config.v1"
-# W370: the card's view of one listed project file, read from this agent's clone.
-FILE_VIEW_KIND = "project.file.read"
-FILE_VIEW_MAX_BYTES = 256 * 1024
 DEFAULT_CONTROL_KINDS = (
     "assign",
     # W1068: one PM Center console read (relay_core_view).
@@ -165,7 +160,6 @@ DEFAULT_CONTROL_KINDS = (
     "journal.read",
     "materialize",
     "ping",
-    "project.file.read",
     "project.report",
     "replan",
     "reply",
@@ -2381,12 +2375,10 @@ class ProblemBoardHostRelayAdapter:
         # receiver policy gates new authority arriving at the host, not the
         # operator's answer to the worker's own question, so it is never
         # refused for its kind.
-        # W370: a project-file view is a read-only view of a file the board
-        # lists, like a journal view, so a host that allows journal views
+        # W1068: a PM Center console read is read-only, like a journal view, so a host that allows journal views
         # allows it without editing its stored policy.
-        # W1068: a PM Center console read is read-only too, and is allowed the same way.
         allowed = kind in self.config.allowed_control_kinds or (
-            kind in {FILE_VIEW_KIND, relay_core_view.CORE_VIEW_KIND}
+            kind == relay_core_view.CORE_VIEW_KIND
             and "journal.read" in self.config.allowed_control_kinds
         )
         if kind != "reply" and not allowed:
@@ -3379,20 +3371,6 @@ class ProblemBoardHostRelayAdapter:
                     payload=settle,
                 )
                 continue
-            if kind == FILE_EDIT_KIND:
-                edit_ref, summary = await self._serve_file_edit(item)
-                await self._settle_leased_control(
-                    command_ref,
-                    action="control.acknowledge",
-                    kind=kind,
-                    payload={
-                        "lease_id": lease_id,
-                        "lease_owner": self.config.relay_id,
-                        "result_summary": summary,
-                        "result_ref": edit_ref,
-                    },
-                )
-                continue
             if kind == relay_core_view.CORE_VIEW_KIND:
                 answered, summary, code = await self._serve_core_view(item)
                 settle_core: dict[str, Any] = {
@@ -3413,11 +3391,9 @@ class ProblemBoardHostRelayAdapter:
                 if not answered:
                     counts["controls_refused"] += 1
                 continue
-            if kind in {"journal.catalog", "journal.read", FILE_VIEW_KIND}:
+            if kind in {"journal.catalog", "journal.read"}:
                 try:
-                    view_ref = await (
-                        self._serve_file_view(item) if kind == FILE_VIEW_KIND else self._serve_journal_view(item)
-                    )
+                    view_ref = await self._serve_journal_view(item)
                 except DomainError as exc:
                     payload = dict(item.get("payload") or {})
                     view_ref = str(payload.get("view_ref") or "")
@@ -4212,238 +4188,6 @@ class ProblemBoardHostRelayAdapter:
         if before.get("journal_home_commit") != stamp.get("journal_home_commit"):
             raise DomainError("journal_source_changed", "The local journal checkout changed during this view; retry.", status=409)
         return action_payload
-
-    async def _serve_file_edit(self, control: Mapping[str, Any]) -> tuple[str, str]:
-        """Apply a project-file edit made on the card, in this coordinator's clone (W370).
-
-        The board sends it only to the project's coordinator, for a person
-        allowed to edit, with the branch and the repository's file_edits
-        policy already resolved. The result always goes back to the edit; a
-        request that cannot be applied is a ``refused`` result, never a silent
-        drop.
-        """
-
-        payload = dict(control.get("payload") or {})
-        edit_ref = str(payload.get("edit_ref") or "")
-        requested = payload.get("requested_by") if isinstance(payload.get("requested_by"), Mapping) else {}
-
-        async def publish(result: Mapping[str, Any]) -> tuple[str, str]:
-            outcome = str(result.get("outcome") or "refused")
-            reason = str(result.get("reason") or "")
-            # The board's result shape (claude-app, 2026-09-27): the compare link
-            # rides in pr_url for a pushed branch.
-            body = {
-                "edit_ref": edit_ref,
-                "outcome": outcome,
-                "commit": str(result.get("commit") or ""),
-                "pr_url": str(result.get("pr_url") or result.get("compare_url") or ""),
-                "reason": reason,
-                "reason_code": str(result.get("reason_code") or ""),
-            }
-            if edit_ref:
-                try:
-                    await self.client.action(object_ref=edit_ref, action="project.file.edit.result", payload=body)
-                except DomainError as exc:
-                    if outcome != "refused":
-                        # Something was written and the board will not say so:
-                        # the coordinator hears it on its next receive.
-                        self.field.add_file_edit_notice(
-                            self.config.worker_name,
-                            self.config.project_id,
-                            {
-                                "edit_id": hashlib.sha256(edit_ref.encode("utf-8")).hexdigest()[:12],
-                                "edit_ref": edit_ref,
-                                "path": f"{payload.get('alias') or ''}:{payload.get('path') or ''}",
-                                "requested_by": str(requested.get("label") or requested.get("subject") or "a person"),
-                                **body,
-                                "not_accepted": exc.code,
-                            },
-                        )
-                    return edit_ref, f"File edit {outcome}; the result was not accepted: {exc.code}"
-            return edit_ref, f"File edit {outcome}" + (f": {reason}" if reason else "")
-
-        def refused(code: str, reason: str) -> dict[str, str]:
-            return {"outcome": "refused", "reason_code": code, "reason": reason}
-
-        if content_hash(payload) != str(control.get("payload_hash") or ""):
-            return await publish(refused("field_control_hash_invalid", "the edit request does not match its hash"))
-        if str(control.get("project_ref") or "") != f"work:project:{self.config.project_id}":
-            return await publish(refused("project_mismatch", "the edit targets another project"))
-        alias = str(payload.get("alias") or "")
-        path = str(payload.get("path") or "")
-        content = payload.get("content")
-        if not isinstance(content, str):
-            return await publish(refused("edit_invalid", "the edit carries no content"))
-        if hashlib.sha256(content.encode("utf-8")).hexdigest() != str(payload.get("content_sha256") or ""):
-            return await publish(refused("edit_invalid", "the content does not match its sha256"))
-        listed = self.field.read_project_files(self.config.project_id)
-        if not any(
-            str(row.get("alias") or "") == alias and str(row.get("path") or "") == path
-            for row in listed.get("files") or []
-        ):
-            return await publish(refused("file_not_listed", "this file is not on the project's list"))
-        repositories = self.field.read_project_repositories(self.config.project_id)
-        url = next(
-            (str(row.get("url") or "") for row in repositories.get("repositories") or [] if row.get("alias") == alias),
-            "",
-        )
-        # W371: the coordinator's owner's GitHub key, when Connection Hub gives
-        # it for this repository. W1098: without it a GitHub repository's edit
-        # is refused (needs_github_grant); nothing goes through a deploy key or
-        # the machine's gh.
-        github_token = None
-        key_code = ""
-        issuer = getattr(self.client, "github_key", None)
-        repository = github_repository(url)
-        if issuer is not None and repository:
-            try:
-                github_token = await issuer(f"work:project:{self.config.project_id}", repository)
-            except Exception as exc:  # noqa: BLE001 - a refused key refuses the edit, with its code
-                key_code = str(getattr(exc, "code", "") or type(exc).__name__)
-                logger.info(
-                    "[relay.file_edit] owner's GitHub key refused step=file_edit project=%s repository=%s code=%s",
-                    f"work:project:{self.config.project_id}",
-                    repository,
-                    key_code,
-                )
-        result = await asyncio.to_thread(
-            apply_file_edit,
-            workspace=self.config.workspace,
-            alias=alias,
-            path=path,
-            url=url,
-            branch=str(payload.get("branch") or ""),
-            base_commit=str(payload.get("base_commit") or ""),
-            content=content,
-            author_name=self.config.worker_alias,
-            author_email=str(repositories.get("commit_identity_email") or ""),
-            requested_by=str(requested.get("label") or requested.get("subject") or "a person"),
-            edit_id=hashlib.sha256(edit_ref.encode("utf-8")).hexdigest()[:12],
-            policy=str(payload.get("file_edits") or ""),
-            github_token=github_token,
-            project_ref=f"work:project:{self.config.project_id}",
-            key_code=key_code,
-        )
-        return await publish(result)
-
-    def _project_file_source(self) -> ProjectFileSource:
-        """W794: this machine's per-project copies of the listed files, beside the host's field, outside agent workspaces."""
-
-        source = getattr(self, "_file_source", None)
-        if source is None:
-            source = self._file_source = ProjectFileSource(Path(self.field.root).parent / "project-files")
-        return source
-
-    async def _serve_file_view(self, control: Mapping[str, Any]) -> str:
-        """Publish one listed project file from this agent's clone, stamped with its commit (W370).
-
-        Only a path the project's files list names is read, from the clean
-        clone at ``<workspace>/<alias>``; the board stores nothing and the
-        view expires like a journal view.
-        """
-
-        payload = dict(control.get("payload") or {})
-        if content_hash(payload) != str(control.get("payload_hash") or ""):
-            raise DomainError(
-                "field_control_hash_invalid",
-                "The file-view control payload does not match its declared hash.",
-                status=409,
-            )
-        project_ref = str(control.get("project_ref") or "")
-        if project_ref != f"work:project:{self.config.project_id}":
-            raise DomainError(
-                "work_journal_view_project_mismatch",
-                "The file-view request targets another configured project.",
-                status=409,
-            )
-        view_ref = str(payload.get("view_ref") or "")
-        if parse_ref(view_ref).kind != "journal_view" or str(payload.get("mode") or "") != "file":
-            raise DomainError(
-                "work_journal_view_ref_invalid",
-                "Expected a Project Board journal-view reference in file mode.",
-            )
-        alias = str(payload.get("alias") or "")
-        path = str(payload.get("path") or "")
-        repository_ref = f"repo:{alias}/{path}"
-        if str(payload.get("repository_ref") or "") != repository_ref:
-            raise DomainError("file_not_listed", "The file-view names a path that does not match its reference.")
-        listed = self.field.read_project_files(self.config.project_id)
-        if not any(
-            str(row.get("alias") or "") == alias and str(row.get("path") or "") == path
-            for row in listed.get("files") or []
-        ):
-            raise DomainError("file_not_listed", "This host's project files list does not name that file.")
-        # W794 (operator, 2026-10-13: "we need the machine with coordinator and its credential"; "last one" =
-        # "A"): served from this machine's own per-project copy, never an agent's clone, at the default
-        # branch's newest commit, with the coordinator Card's GitHub key held by this relay process.
-        repositories = self.field.read_project_repositories(self.config.project_id)
-        url = next(
-            (str(row.get("url") or "") for row in repositories.get("repositories") or [] if row.get("alias") == alias),
-            "",
-        )
-        repository = github_repository(url)
-        issuer = getattr(self.client, "github_key", None)
-        # W848 (operator, 2026-10-14: "B: the client reads local repositories directly << of course this! this is
-        # special type of project. where we do not have any github"): a repository at a path on this machine is
-        # read in place, at its default branch's newest commit, with no GitHub key.
-        local = "" if repository else local_path(url)
-        if local:
-            # Confined to this host's own repository map for the alias, never a path the board alone names: the
-            # board's URL may say which mapped root, but cannot open any other repository on this machine.
-            mapped = {Path(root).expanduser().resolve() for name, root in self.config.source_repositories if name == alias}
-            mapped |= {Path(root).expanduser().resolve() for name, root, _ in self.config.source_read_roots if name == alias}
-            if Path(local).expanduser().resolve() not in mapped:
-                raise DomainError(
-                    "repository_not_mapped",
-                    f"{alias} is not a repository this machine's repository map names at that address.",
-                )
-            content, source_commit = await self._project_file_source().read_local(
-                repository_path=local, path=path, max_bytes=FILE_VIEW_MAX_BYTES,
-            )
-            return await self._publish_file_view(view_ref, repository_ref, path, content, source_commit)
-        if not repository:
-            raise DomainError("repository_not_on_github", f"{alias} is not a GitHub repository this machine can read.")
-        if issuer is None:
-            raise DomainError("github_key_unavailable", "This relay has no GitHub key path for the coordinator's Card.")
-
-        async def token(name: str) -> str:
-            try:
-                issued = await issuer(project_ref, name)
-            except Exception as exc:  # noqa: BLE001 - the refusal is named on the view, never the token
-                raise DomainError(
-                    "github_key_refused",
-                    f"Connection Hub gave the coordinator no GitHub key for {name}: "
-                    f"{getattr(exc, 'code', '') or type(exc).__name__}.",
-                ) from exc
-            return str(getattr(issued, "token", "") or "")
-
-        content, source_commit = await self._project_file_source().read(
-            project_id=self.config.project_id, alias=alias, repository=repository, path=path, token=token,
-        )
-        return await self._publish_file_view(view_ref, repository_ref, path, content, source_commit)
-
-    async def _publish_file_view(
-        self, view_ref: str, repository_ref: str, path: str, content: str, source_commit: str,
-    ) -> str:
-        if len(content.encode("utf-8")) > FILE_VIEW_MAX_BYTES:
-            raise DomainError(
-                "file_too_large",
-                f"{path} is {len(content.encode('utf-8'))} bytes; a file view carries at most {FILE_VIEW_MAX_BYTES}.",
-            )
-        await self.client.action(
-            object_ref=view_ref,
-            action="journal.view.publish",
-            payload={
-                "entries": [],
-                "title": path,
-                "content": content,
-                "content_hash": hashlib.sha256(content.encode("utf-8")).hexdigest(),
-                "repository_journal_ref": repository_ref,
-                "next_cursor": "",
-                "source_commit": source_commit,
-            },
-        )
-        return view_ref
 
     async def _serve_session_resume_view(self, control: Mapping[str, Any]) -> str:
         payload = dict(control.get("payload") or {})

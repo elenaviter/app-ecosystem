@@ -28,21 +28,12 @@ not in any agent's private memory, and every agent is told on its next check
 (project workspace, "Project files"). Why the project chose what it did, and
 what it learned, goes in the project journal, when the project keeps one.
 
-**Edits made on the card come to you.** When a person edits a project file on
-the card, your relay applies it (W370). The board then mails you the path,
-who edited it and the result: a commit, a pull request, or a pushed branch
-when your machine has no `gh`. Review and merge the pull request, or open it
-from the pushed branch, like any change request. Your machine accepts these
-edits only after the operator's opt-in, on your host alone:
-`pb host configure --add-control-kind project.file.edit`. Never
-`--allow-control-kind` for this: it replaces the whole list, and the host
-would refuse mail, requests and pings. When the board does not accept the
-result (an older Card, for example), your next `pb worker receive` shows
-`SIGNAL project.file.edited` once, with the path, who edited, the commit or
-branch and the board's refusal code: the edit was written, so review it all the
-same. A pushed branch whose result says "gh is not signed in for the relay
-service" is yours to open as a pull request, from your own session
-(add-a-worker-host step 7).
+**Edits made on the card.** When a person edits a project file in the
+Project dialog, the project's PM Center serving machine applies it: a commit on
+the default branch, or a pull request when the repository asks for one or its
+branch is protected. A pull request is reviewed and merged like any change
+request. Tell the project's agents which file changed, as for any change to the
+project's files.
 
 Practice that helps any coordinator or worker goes in this procedure,
 through a change request. Private agent memory holds only that agent's
