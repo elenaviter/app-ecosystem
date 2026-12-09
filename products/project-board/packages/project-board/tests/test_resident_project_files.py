@@ -309,3 +309,30 @@ def test_the_first_catalog_is_written_from_no_file_and_an_unknown_base_counts_as
         {"slot": "direction", "path": "d.md", "description": "", "read_when": ""}]
     unknown = _save(repository, [{"slot": "direction", "path": "d.md"}], "f" * 40)
     assert unknown["outcome"] == "changed"
+
+
+# ── W1318: a file the board admits only by its place in the data folder ("listed": "catalog") opens or saves only
+# when the catalog lists it; the wiki, skills, ontology, changelog and journals there stay the keeper's. ──
+
+def _require(repository, path):
+    return asyncio.run(files.require_listed(clone=repository.clone, repository="acme/apps", core_path=CORE, path=path,
+                                            state_root=repository.state_root, project_id="alpha-abc", token=None))
+
+
+def test_a_data_file_opens_by_its_place_only_when_the_catalog_lists_it(repository):
+    _catalog(repository)
+    (repository.clone / DATA / "wiki").mkdir(parents=True, exist_ok=True)
+    (repository.clone / DATA / "wiki" / "page.md").write_text("# The keeper's\n")
+    _git(repository.clone, "add", ".")
+    _git(repository.clone, "commit", "--quiet", "-m", "wiki")
+    assert _require(repository, f"{DATA}/procedures/project/project-facts.md") is None
+    for path in (f"{DATA}/wiki/page.md", CATALOG, f"{CORE}/README.md"):
+        with pytest.raises(DomainError) as refused:
+            _require(repository, path)
+        assert refused.value.code == "project_file_not_listed"
+
+
+def test_with_no_catalog_no_data_file_opens_by_its_place(repository):
+    with pytest.raises(DomainError) as refused:
+        _require(repository, f"{DATA}/procedures/project/project-facts.md")
+    assert refused.value.code == "project_file_not_listed"
