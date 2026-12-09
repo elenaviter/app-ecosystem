@@ -912,16 +912,6 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                             'bounded failure.',
                              'object_ref': 'work:journal_view:<created-at>:<view-id>:<semantic-name>',
                              'payload': {'error_code': 'string', 'error_summary': 'string'}},
-    'project.file.edit.result': {   'description': 'Report how a project-file edit made on the '
-                                                   "board landed in the coordinator's clone "
-                                                   '(W370); accepted once.',
-                                    'object_ref': 'work:file_edit:<requested-at>:<edit-id>:<semantic-name>',
-                                    'payload': {   'edit_ref': 'the same ref',
-                                                   'outcome': 'committed|pr_opened|branch_pushed|unchanged|refused',
-                                                   'commit': '40-hex commit',
-                                                   'pr_url': 'https pull request or compare link',
-                                                   'reason': 'string',
-                                                   'reason_code': 'string'}},
     'project.core.view.request': {   'description': 'W1068: ask an online relay that holds this '
                                                     "project's Project Core for one console read; the "
                                                     'answer goes to the asking page session only.',
