@@ -88,6 +88,11 @@ STREAM_FRONT_SECONDS = 0.25  # W1183: the newest a foreground answer may be befo
 STREAM_PAUSED_SECONDS = 0.5  # while paused (a password prompt in front): how often it looks whether the agent is back
 STREAM_IDLE_SECONDS = 2.0    # nothing to draw: how often it looks whether the pane is still there
 _OUTPUT_READY = object()     # put on a terminal's queue when its stream has something to send
+# The longest one message to the board (an output chunk, a screen, a history answer) may hold the terminal. One
+# terminal's inputs and sends share one lane, so a message the board never answers (one in flight while the board
+# reloads) held its history asks and keys for the Data Bus's whole 60 s (9 Dec, two reloads). Past this, the message
+# counts as lost: the stream backs off and sends a full screen, and the page asks for history again.
+SEND_SECONDS = 10.0
 PART_SECONDS = 60.0
 GAP_SECONDS = 1.0
 EARLY_MAX = 64
@@ -1126,8 +1131,13 @@ class TerminalHost:
             if route is None:
                 raise DomainError("work_agent_terminal_stream_no_socket", "No live connection for this agent.",
                                   status=503)
-            await route(terminal.project_ref, SCREEN_ACTION, {"terminal_id": terminal.terminal_id,
-                                                              "stream": terminal.stream_id, **payload})
+            await asyncio.wait_for(route(terminal.project_ref, SCREEN_ACTION, {
+                "terminal_id": terminal.terminal_id, "stream": terminal.stream_id, **payload}), SEND_SECONDS)
+        except asyncio.TimeoutError:
+            _log("failed", "work_agent_terminal_send_timeout", terminal=_short(terminal.terminal_id), step="stream",
+                 seconds=SEND_SECONDS)
+            self._stream_backoff(terminal)
+            return False
         except DomainError as exc:
             if exc.code in {"work_agent_terminal_not_found", "work_agent_terminal_wrong_sender"}:
                 _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="stream")
@@ -1209,7 +1219,11 @@ class TerminalHost:
             _log("refused", "work_agent_terminal_no_route", agent=worker_name)
             return "work_agent_terminal_no_route"
         try:
-            await publish(project_ref, SCREEN_ACTION, dict(payload))
+            await asyncio.wait_for(publish(project_ref, SCREEN_ACTION, dict(payload)), SEND_SECONDS)
+        except asyncio.TimeoutError:
+            _log("failed", "work_agent_terminal_send_timeout", terminal=_short(str(payload.get("terminal_id") or "")),
+                 step="screen", seconds=SEND_SECONDS)
+            return "work_agent_terminal_send_timeout"
         except DomainError as exc:
             _log("refused", exc.code, terminal=_short(str(payload.get("terminal_id") or "")), step="screen")
             return exc.code
