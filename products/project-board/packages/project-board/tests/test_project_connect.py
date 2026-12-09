@@ -777,3 +777,22 @@ def test_a_helper_the_person_set_is_never_replaced(tmp_path):
 
     assert "helper_repointed" not in row
     assert _config_values(clone, "credential.https://github.com.helper") == ["store"]
+
+
+def test_a_helper_the_person_added_beside_a_stale_pb_helper_is_kept(tmp_path):
+    """Review of #1377: the repoint replaced every github.com helper line; only pb's own line may change."""
+
+    remote = _remote(tmp_path / "remotes", "applications")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    Connector(_machine(tmp_path), workspace).connect({"alias": "applications", "url": str(remote)})
+    clone = workspace / "applications"
+    for step in clone_config(helper_command("claude-code", "an-ended-session")):
+        _REAL_RUN(["git", *step], clone, 60, None)
+    _REAL_RUN(["git", "config", "--add", "credential.https://github.com.helper", "store --file=/tmp/mine"], clone, 60,
+              None)
+
+    row = Connector(_machine(tmp_path), workspace, helper=HELPER).connect({"alias": "applications", "url": str(remote)})
+
+    assert row["helper_repointed"] is True
+    assert _config_values(clone, "credential.https://github.com.helper") == ["", HELPER, "store --file=/tmp/mine"]

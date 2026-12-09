@@ -67,7 +67,7 @@ from .github_key import GITHUB_HOST, SSH_SCHEMES, _github_host, clone_config
 from .workspace_report import comparable_url
 
 # The start of the helper line pb writes in a clone (github_key.helper_command); any other helper is the person's.
-PB_HELPER_PREFIX = "!pb worker git-credential "
+PB_HELPER_PREFIX = "!pb worker git-credential "  # plain characters only: also a git value pattern
 
 CONNECT_STATES = ("reachable", "needs_github_grant", "unreachable", "left_unchanged")
 # W1098 (the operator, 2 Dec 2026 ~23:07Z, on the deploy-key fallback: "ohh yes remove that backdoor"): a GitHub
@@ -274,10 +274,11 @@ class Connector:
             return False
         values = found.stdout.splitlines()
         ours = [value for value in values if value.startswith(PB_HELPER_PREFIX)]
-        if not ours or (ours == [self.helper] and values == ["", self.helper]):
+        if not ours or ours == [self.helper]:
             return False
-        for step in clone_config(self.helper)[:3]:
-            self._git(step, folder)
+        # Only pb's own lines are replaced (a value pattern): the empty reset line and any helper the person added
+        # beside pb's stay as they are.
+        self._git(["config", "--local", "--replace-all", key, self.helper, "^" + PB_HELPER_PREFIX], folder)
         LOGGER.info("connect-project step=connect_project code=helper_repointed alias=%s project=%s",
                     folder.name, self.project_ref or "-")
         return True
