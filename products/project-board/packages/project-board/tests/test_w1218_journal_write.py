@@ -373,13 +373,13 @@ def test_a_write_that_outlasts_its_wait_says_it_may_still_land(monkeypatch, tmp_
 
 
 def test_on_a_root_at_data_journals_itself_the_entry_lands_in_its_nodes_whole_tree_path(tmp_path):
-    """Quickstart declares projects/quickstart-works/data/journals: no home below it (claude-test's review)."""
-    root = {"path": "projects/quickstart-works/data/journals", "layout": "dated", "repository": "applications"}
+    """A project may declare projects/<project>/data/journals itself: no home below it (a review's finding)."""
+    root = {"path": "projects/example-project/data/journals", "layout": "dated", "repository": "apps"}
     value = {"mode": "new", "title": "Terminal", "text": "t", "feature": "agent-terminal",
              "node": "knowledge:ontology:product-tree/project-board/agents"}
     written = rjw.compose(root, tmp_path, value, project_ref=PROJECT, now=NOW)
-    assert written.path == "projects/quickstart-works/data/journals/project-board/agents/agent-terminal-2026-12.md"
-    assert str(rjw.node_folder(PurePosixPath("projects/quickstart-works/data/journals"),
+    assert written.path == "projects/example-project/data/journals/project-board/agents/agent-terminal-2026-12.md"
+    assert str(rjw.node_folder(PurePosixPath("projects/example-project/data/journals"),
                                "knowledge:ontology:product-tree/project-board/agents")) == "project-board/agents"
 
 
