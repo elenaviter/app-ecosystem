@@ -140,7 +140,8 @@ async def slice_selection_from_capabilities(service: Any, card: Any, selected_ca
     """The conversation picker's capability selection (KDCube's format) as guarded slice categories.
 
     The same conversion the Agent Card picker uses (``selected_standard_maps``):
-    the live shared Control's authority bounds the visible choices; resource
+    the Control's ceiling bounds the visible choices (a held choice the live Control excludes
+    stays; the Control applies at each call); resource
     families come from the selection itself.
     """
     from connection_hub.delegated_credentials.agent_capability_policy import (

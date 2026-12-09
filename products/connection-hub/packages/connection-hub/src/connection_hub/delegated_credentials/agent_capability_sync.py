@@ -1675,6 +1675,10 @@ async def sync_agent_capability_control(
         )
         if current_selection.resource != agent_resource:
             raise AgentCapabilityPolicyError("agent_capability_resource_mismatch")
+        from .descriptor_agent_selection import effective_capability_authority
+
+        offered = effective_capability_authority(authority=authority, control=record_from_card(control_authority),
+                                                 config=catalog_config)
         # Only an explicit selection save is checked against the Control. A
         # passive sync re-sends the descriptor's default selection and keeps the
         # Card's own; refusing it whenever the descriptor allows more than an
@@ -1684,14 +1688,16 @@ async def sync_agent_capability_control(
                 and replace_selection):
             stored_selection = (AgentCapabilityPolicy.from_property(raw_current_selection)
                                 if raw_current_selection is not None else AgentCapabilityPolicy.empty(agent_resource))
-            if any(requested_selection.subtract(stored_selection).subtract(authority).capabilities.values()):
+            if any(requested_selection.subtract(stored_selection).subtract(offered).capabilities.values()):
                 raise DescriptorAgentCardRefused("agent_capability_selection_outside_control")
         if replace_selection:
             if requested_selection is None:
                 raise AgentCapabilityPolicyError("agent_capability_selection_missing")
+            # The visible choices are the ones the live Control offers. A held choice an
+            # administrator removed is hidden, so it stays and works again once restored.
             selected = replace_visible_selection(
                 current=current_selection,
-                authority=authority,
+                authority=offered,
                 requested=requested_selection,
             )
         else:
@@ -1960,7 +1966,7 @@ async def sync_agent_capability_control(
             passive_sync = existing_resident is not None and not replace_selection
             grants, operations, named = selected_standard_maps(resident=existing_resident if passive_sync else resident,
                 control=record_from_card(control_authority), authority=authority, selected=selected, config=catalog_config,
-                allow_additions=not passive_sync)
+                allow_additions=not passive_sync, held=existing_resident)
             # The agent's Card aligned in its transaction: its own account binding backs provider claims.
             aligned = await resolve_agent_card_standard_authority(service, active=active,
                 owner_subject=grantor_subject, resource_grants=grants, resource_operations=operations,
@@ -2087,17 +2093,24 @@ async def sync_agent_capability_control(
             "status": 409,
         }
 
+    # What the picker and the platform may offer is the ceiling as the live Control
+    # allows it: a choice an administrator removed reads as not permitted, and the
+    # platform's refusal names the administrator. The stored ceiling is unchanged.
+    from .descriptor_agent_selection import effective_capability_authority
+
+    offered = effective_capability_authority(authority=authority, control=record_from_card(control_authority),
+                                             config=catalog_config)
     return {
         "ok": True,
         "resource": agent_resource,
         "card": resident.to_public_dict(),
         "control_card": record_from_card(control_authority).to_public_dict(),
-        "authority": authority.to_property(),
+        "authority": offered.to_property(),
         "selection": selected.to_property(),
         "projection": projection.to_property(),
         "states": capability_states(
             catalog=catalog,
-            authority=authority,
+            authority=offered,
             selection=selected,
         ),
         "control_changed": control_changed,
@@ -2281,11 +2294,18 @@ async def update_agent_capability_selection(
                 if raw_current is not None
                 else AgentCapabilityPolicy.empty(authority.resource)
             )
-            if transactional and any(requested.subtract(current).subtract(authority).capabilities.values()):
+            from .descriptor_agent_selection import effective_capability_authority
+
+            # The visible choices are the ones the live Control offers; a held choice an
+            # administrator removed stays hidden on the Card (see the sync above).
+            offered_config = await service._catalog_config(await service._active_catalog(),
+                                                           owner_subject=grantor_subject)
+            offered = effective_capability_authority(authority=authority, control=control, config=offered_config)
+            if transactional and any(requested.subtract(current).subtract(offered).capabilities.values()):
                 raise DescriptorAgentCardRefused("agent_capability_selection_outside_control")
             selected = replace_visible_selection(
                 current=current,
-                authority=authority,
+                authority=offered,
                 requested=requested,
             )
     except DescriptorAgentCardRefused as exc:
@@ -2503,7 +2523,10 @@ def _intersect_maps(left: Mapping[str, Any], right: Mapping[str, Any]) -> dict[s
 
 def default_standard_of_selection(*, resident: Any, control: Any, authority: Any, selected: Any,
                                   config: Any, resolved: tuple[Any, Any, Any] | None = None) -> dict[str, Any]:
-    """The Card defaults' standard form: the selection mapped through the live Control.
+    """The Card defaults' standard form: the selection mapped within the Control's ceiling.
+
+    A held choice the live Control excludes stays (the Control narrows every call, the
+    seed of a new conversation included), so it works again once the Control is restored.
 
     The same conversion as the conversation picker's (``selected_standard_maps``).
     ``resolved`` is the authority this write resolved (after the delegable
