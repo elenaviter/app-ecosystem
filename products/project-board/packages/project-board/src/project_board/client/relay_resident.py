@@ -1442,7 +1442,9 @@ class ResidentServer:
             step = "location"
             core_path = ""
             catalog = read.tool in (relay_project_files.FILES_LIST_TOOL, relay_project_files.FILES_WRITE_TOOL)
-            if catalog:
+            # W1318: a file the board admitted only by its place in the data folder must be on the catalog
+            by_catalog = not catalog and str(read.input.get("listed") or "") == "catalog"
+            if catalog or by_catalog:
                 # W1318: the list is the data place's own catalog (project-files.yaml), read and written where the
                 # card's knowledge lives, never at a path the request names
                 knowledge = dict(self.lease.knowledge) if self.lease else {}
@@ -1454,6 +1456,11 @@ class ResidentServer:
                 core_path = relay_project_files.clean_path(knowledge.get("path") or ".") \
                     if str(knowledge.get("path") or ".") not in ("", ".") else ""
                 path = ""
+                if by_catalog:
+                    if relay_project_files.clean_alias(read.input.get("alias")) != alias:
+                        raise relay_project_files._refuse("project_file_not_listed",
+                                                          "Only a file on the project's list can be opened here.")
+                    path = relay_project_files.clean_path(read.input.get("path"))
             else:
                 alias = relay_project_files.clean_alias(read.input.get("alias"))
                 path = relay_project_files.clean_path(read.input.get("path"))
@@ -1464,6 +1471,11 @@ class ResidentServer:
                 raise relay_core_view.CoreViewError("project_file_repository_unreadable",
                                                     "This machine has no copy of that file's repository.",
                                                     step="location")
+            if by_catalog:
+                step = "listed"
+                await relay_project_files.require_listed(
+                    clone=Path(clone), repository=repository, core_path=core_path, path=path,
+                    state_root=self.state_root, project_id=self.project_id, token=self.token_for(repository))
             if read.tool == relay_project_files.FILES_LIST_TOOL:
                 step = "read"
                 result = await relay_project_files.list_files(

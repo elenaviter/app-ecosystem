@@ -367,6 +367,19 @@ async def list_files(*, clone: Path, repository: str, core_path: str, state_root
     return await _listed(clone, commit, data_root(core_path))
 
 
+async def require_listed(*, clone: Path, repository: str, core_path: str, path: str, state_root: Path, project_id: str,
+                         token: Callable[[], Awaitable[str]] | None) -> None:
+    """W1318: a file the board admitted only because it is in the data folder (``listed: catalog``) is opened or edited
+    only when ``project-files.yaml`` lists it, at the default branch's newest commit. The data folder also holds the
+    wiki, skills, ontology, changelog and journals, which are the keeper's to edit; this check holds against a direct
+    operation call too, not only the dialog."""
+
+    listed = await list_files(clone=clone, repository=repository, core_path=core_path, state_root=state_root,
+                              project_id=project_id, token=token)
+    if path not in {str(row.get("repo_path") or "") for row in listed.get("files") or []}:
+        raise _refuse("project_file_not_listed", "Only a file on the project's list can be opened here.", path=path)
+
+
 async def write_catalog(*, clone: Path, repository: str, core_path: str, files: Any, base_commit: Any, policy: str,
                         requested_by: str, state_root: Path, project_id: str, project_ref: str, request_id: str,
                         token: Callable[[], Awaitable[str]] | None, program: str = "", package_root: str = "",
@@ -408,5 +421,5 @@ async def write_catalog(*, clone: Path, repository: str, core_path: str, files: 
 
 __all__ = ["FILE_EDIT_POLICIES", "FILE_READ_MAX_BYTES", "FILE_READ_TOOL", "FILE_TOOLS", "FILE_WRITE_MAX_BYTES",
            "FILE_WRITE_TOOL", "WRITE_INPUT_MAX_BYTES", "clean_alias", "clean_path", "read_file", "write_file",
-           "CATALOG_FILE", "FILES_LIST_TOOL", "FILES_WRITE_TOOL", "PROJECT_FILE_SLOTS", "clean_catalog", "clean_entry",
+           "CATALOG_FILE", "FILES_LIST_TOOL", "FILES_WRITE_TOOL", "require_listed", "PROJECT_FILE_SLOTS", "clean_catalog", "clean_entry",
            "data_root", "list_files", "parse_catalog", "render_catalog", "write_catalog"]
