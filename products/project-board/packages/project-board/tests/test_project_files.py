@@ -146,7 +146,8 @@ def test_an_empty_slot_is_empty_and_never_falls_back_to_the_journal(tmp_path, mo
     only_further = [{"purpose": "", "alias": "applications", "path": "docs/release-notes.md", "description": ""}]
     identity, *_ = _setup(tmp_path, monkeypatch, files=only_further, edit_allowed=False)
     context = _cli(identity, "context", "--project-ref", PROJECT_REF)
-    for key in ("project_direction_ref", "project_instructions_ref", "project_facts_ref", "project_environment_ref"):
+    for key in ("project_direction_ref", "project_instructions_ref", "project_facts_ref", "project_environment_ref",
+                "project_architecture_ref"):
         assert context[key] == ""
     assert context["project_files_editable"] is False
 

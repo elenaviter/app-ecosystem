@@ -41,8 +41,9 @@ LEGACY_LINK = Path(".problem-board") / "project-instructions.md"
 CLAUDE_RUNTIMES = frozenset({"claude-code"})
 # The project's direction file (the goal and how the product must feel, in the words of the people who steer it) is
 # imported first, before the instructions: the coordinator's product change of 4 Dec 2026, which added the purpose.
+# The product's architecture is the fifth, imported last (operator, 9 Dec 2026: "add it actually to core files").
 PURPOSES = (("direction", "Direction"), ("instructions", "Instructions"), ("facts", "Facts"),
-            ("environment", "Environment"))
+            ("environment", "Environment"), ("architecture", "Architecture"))
 _KNOWN_PURPOSES = frozenset(purpose for purpose, _label in PURPOSES)
 
 

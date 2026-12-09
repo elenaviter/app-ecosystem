@@ -255,6 +255,11 @@ there, and the list of further files with their one-line descriptions:
 - `project_environment_ref`, `local_project_environment`,
   `project_environment_state`: **Environment**, machines, runtimes, how to
   test and deploy.
+- `project_architecture_ref`, `local_project_architecture`,
+  `project_architecture_state`: **Architecture**, the project's product: its
+  parts, how they talk, where their settings live, and which deploy each change
+  needs. A project may leave it empty; when it is set, the managed AGENTS.md
+  block imports it last, and a change that touches a part reads it first.
 - `project_files`: the further files, each with `ref`, `description`,
   `local_path` and `state`.
 

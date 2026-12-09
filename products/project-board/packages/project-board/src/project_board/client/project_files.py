@@ -12,7 +12,7 @@ turns the list into this agent's local paths, each with its state:
 - ``not_cloned``: this agent has no clone of that repository yet.
 
 The purpose files become ``project_direction_ref``, ``project_instructions_ref``,
-``project_facts_ref`` and ``project_environment_ref``, the names the skill already reads, so the
+``project_facts_ref``, ``project_environment_ref`` and ``project_architecture_ref``, the names the skill reads, so the
 card, not the journal home, decides them once the board sends the list.
 """
 
@@ -28,6 +28,8 @@ PURPOSE_FIELDS = {
     "instructions": ("project_instructions_ref", "local_project_instructions", "project_instructions_state"),
     "facts": ("project_facts_ref", "local_project_facts", "project_facts_state"),
     "environment": ("project_environment_ref", "local_project_environment", "project_environment_state"),
+    # The product's architecture, the fifth (operator, 9 Dec 2026): a slot a project may leave empty.
+    "architecture": ("project_architecture_ref", "local_project_architecture", "project_architecture_state"),
 }
 
 
