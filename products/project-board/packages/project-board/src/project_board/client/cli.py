@@ -1869,6 +1869,17 @@ def build_parser() -> argparse.ArgumentParser:
                          help="How long to wait for each of the serving machine's answers (default 30).")
 
     command = worker_commands.add_parser(
+        "waits",
+        help=(
+            "List your own requests that wait on a person in the project: a utility's secrets approval, "
+            "each with its state, reminders and answer. An answer also comes to you as a message; nothing waits here."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", default="")
+
+    command = worker_commands.add_parser(
         "workspace-migrate",
         help=(
             "Move this agent's first project into its own folder, <alias>/<project>/ "
@@ -3701,6 +3712,38 @@ def _team_commands(args: Any, config: Any, field: Any, identity: Any, project_re
         **listed,
         "text": tc.render_brief(listed),
     }
+
+
+def _person_waits(args: Any, field: Any, identity: Any, project_ref: str) -> dict[str, Any]:
+    """W1254: this agent's requests that wait on a person in the project, read from the board (newest first)."""
+
+    project_ref = project_ref or _attended_project_ref(field, identity.worker_name)
+    receipt = _coordinate_invoke(args, action="project.person_waits.list", object_ref=project_ref, payload={})
+    result = next((receipt[key] for key in ("object", "result") if isinstance(receipt.get(key), Mapping)), receipt)
+    waits = [dict(w) for w in result.get("waits") or [] if isinstance(w, Mapping)]
+    logging.getLogger(__name__).info("pb waits listed worker_name=%s project=%s waits=%d open=%d", identity.worker_name,
+                                     project_ref, len(waits), sum(1 for w in waits if w.get("state") == "open"))
+    return {"schema": "problem-board.person-waits.v1", "project_ref": project_ref,
+            "worker_name": str(result.get("worker_name") or identity.worker_name), "waits": waits,
+            "text": _person_waits_text(waits)}
+
+
+def _person_waits_text(waits: list[dict[str, Any]]) -> str:
+    """One line per wait: its state, what it asks for, when, and the answer or the reminders so far."""
+
+    lines = []
+    for wait in waits:
+        subject = dict(wait.get("subject") or {})
+        what = str(subject.get("utility_id") or wait.get("kind") or "").rsplit("/", 1)[-1]
+        names = ", ".join(str(n) for n in subject.get("secrets") or [])
+        line = f"{wait.get('state', '?'):<10} {what}" + (f" ({names})" if names else "") + f"  asked {wait.get('created_at', '')}"
+        answer = dict(wait.get("answer") or {})
+        if answer:
+            line += f"  {answer.get('choice')} by {answer.get('by') or '-'} at {answer.get('at') or '-'}"
+        elif wait.get("state") == "open" and wait.get("reminders"):
+            line += f"  reminded {wait['reminders']}x, last {wait.get('reminded_at') or '-'}"
+        lines.append(line)
+    return "\n".join(lines) if lines else "No requests of yours wait on a person in this project."
 
 
 def _journal_write_input(args: Any) -> dict[str, Any]:
@@ -8554,6 +8597,8 @@ def _worker_command(args: Any) -> dict[str, Any]:
         return _knowledge_read(args, config, field, identity, project_ref)
     if args.worker_command == "commands":
         return _team_commands(args, config, field, identity, project_ref)
+    if args.worker_command == "waits":
+        return _person_waits(args, field, identity, project_ref)
     if args.worker_command == "return-confirm":
         from .return_reconciliation import ReturnReconciliation
         coordinator = _fresh_return_coordinator(args, field)
@@ -9220,7 +9265,7 @@ def _attended_project_ref(field: SharedFieldStore, worker_name: str) -> str:
 
 # W1098: the worker commands that act for one project and take it from the folder when none is named. The GitHub
 # key session (push, gh, the git credential helper) resolves the same way.
-FOLDER_PROJECT_COMMANDS = frozenset({"send", "journal-search", "knowledge", "commands"})   # W1098 audit gap 3: the journal of the folder's project
+FOLDER_PROJECT_COMMANDS = frozenset({"send", "journal-search", "knowledge", "commands", "waits"})   # W1098 audit gap 3: the journal of the folder's project
 
 
 def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd: str | Path | None = None) -> str:
