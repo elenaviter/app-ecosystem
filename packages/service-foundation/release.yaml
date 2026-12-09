@@ -2,7 +2,7 @@ package:
   id: service-foundation
   ref: "2026.12.09.0425"
   description: |
-    Connection Hub: server-side Cognito password sign-in, its challenges and reset (#1378), for the board's own sign-in page (W1280); and everything merged since the last set.
+    Connection Hub: server-side Cognito password sign-in, its challenges and reset (#1378), for the board's own sign-in page; and everything merged since the last set.
 
     Project mail files belong to the project (project.mail.files and the mail-attachment commands) (#1380).
 
