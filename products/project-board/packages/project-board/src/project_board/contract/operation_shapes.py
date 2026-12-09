@@ -287,6 +287,16 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
             'request_hash': 'transport_request_hash of the original action, object_ref and payload',
         },
     },
+    'project.mail.files': {
+        'description': "W1282: a project mail's files belong to the project: list one mail's files by its "
+                       'message ref, live or archived, whoever it was sent to; with file_ref, one signed link '
+                       'to that file, bound to the caller. Every read is recorded.',
+        'object_ref': 'work:project:<project_id>',
+        'payload': {
+            'message_ref': "the mail's work:mail ref, as its sender and recipient know it",
+            'file_ref': 'optional: one file_ref the listing named, for its signed link',
+        },
+    },
     'work.attachment.link': {
         'description': 'W485: one signed download link for one file attached to one work item, '
                        'bound to the caller; reads never carry links.',
@@ -1334,6 +1344,7 @@ PROBLEM_BOARD_OPERATION_REQUIRED: dict[str, tuple[str, ...]] = {
     "project.utility.secrets.request": ("utility_id", "code", "digest", "secrets"),
     "project.utility.secrets.issue": ("utility_id", "digest"),
     "work.attachment.link": ("file_ref",),
+    "project.mail.files": ("message_ref",),
     "assignment.assign": ("idempotency_key",),
     "assignment.return": ("idempotency_key",),
     "plan.item.create": ("item", "idempotency_key"),

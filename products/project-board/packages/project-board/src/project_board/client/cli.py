@@ -1394,6 +1394,27 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--file-ref", required=True)
     command.add_argument("--output", required=True)
 
+    # W1282: a project mail's files belong to the project, readable by any member whoever the mail went to.
+    command = worker_commands.add_parser(
+        "mail-attachment-list",
+        help="List the files of one project mail by its message ref, whoever it was sent to: name and file ref, never a link.",
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--message-ref", required=True)
+
+    command = worker_commands.add_parser(
+        "mail-attachment-read",
+        help="Download one file of a project mail by its message ref, whoever it was sent to.",
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--message-ref", required=True)
+    command.add_argument("--file-ref", required=True)
+    command.add_argument("--output", required=True)
+
     command = worker_commands.add_parser(
         "renew",
         help="Extend one active mail lease held by this exact worker session.",
@@ -5999,6 +6020,91 @@ def _worker_item_attachment_read(args: Any) -> dict[str, Any]:
     }
 
 
+def _project_mail_files(args: Any, *, file_ref: str = "") -> dict[str, Any]:
+    """W1282: the board's project.mail.files answer for one mail of the project."""
+
+    payload: dict[str, Any] = {"message_ref": args.message_ref}
+    if file_ref:
+        payload["file_ref"] = file_ref
+    answer = _reference_mapping_request(
+        args, action="project.mail.files", object_ref=args.project_ref, payload=payload,
+    )
+    found = answer.get("object") if isinstance(answer.get("object"), Mapping) else {}
+    if found.get("message_ref") != args.message_ref:
+        raise DomainError("work_mail_files_answer_invalid", "The board answered for another mail.", status=502)
+    return dict(found)
+
+
+def _worker_mail_attachment_list(args: Any) -> dict[str, Any]:
+    """W1282: a project mail's files by name and file ref, whoever it was sent to; never a link.
+
+    The operator, 9 Dec 2026: "all must belong to project". A file sent with a mail was readable only through the
+    recipient's lease; any member now lists it by the mail's message ref, and each entry is what
+    `mail-attachment-read --file-ref` takes.
+    """
+
+    found = _project_mail_files(args)
+    files = [entry for entry in found.get("files") or [] if isinstance(entry, Mapping) and entry.get("file_ref")]
+    return {
+        "project_ref": args.project_ref,
+        "message_ref": args.message_ref,
+        "sender": str(found.get("sender") or ""),
+        "recipient": str(found.get("recipient") or ""),
+        "subject": str(found.get("subject") or ""),
+        "work_ref": str(found.get("work_ref") or ""),
+        "sent_at": str(found.get("sent_at") or ""),
+        "archived": bool(found.get("archived")),
+        "attachments": [
+            {"filename": str(entry.get("filename") or ""), "file_ref": str(entry["file_ref"]),
+             "size": int(entry.get("size") or 0), "state": str(entry.get("state") or "")}
+            for entry in files
+        ],
+    }
+
+
+def _worker_mail_attachment_read(args: Any) -> dict[str, Any]:
+    """W1282: download one file of a project mail; the board's one link is used once here and never printed."""
+
+    from .relay import _http_download
+
+    destination = Path(args.output).expanduser().absolute()
+    if destination.exists():
+        raise DomainError(
+            "work_attachment_output_exists",
+            "The output path already exists; choose a new path.",
+            status=409,
+        )
+    found = _project_mail_files(args, file_ref=args.file_ref)
+    issued = found.get("file") if isinstance(found.get("file"), Mapping) else {}
+    download_url = str(issued.get("download_url") or "") if issued.get("file_ref") == args.file_ref else ""
+    if not download_url:
+        raise DomainError(
+            "work_mail_file_unavailable",
+            "This mail file has no available governed download link.",
+            status=409,
+        )
+    data = asyncio.run(_http_download(download_url))
+    content_hash = hashlib.sha256(data).hexdigest()
+    expected = str(issued.get("sha256") or "")
+    if expected and content_hash != expected:
+        raise DomainError(
+            "work_attachment_integrity_mismatch",
+            "The downloaded bytes do not match the file the mail recorded.",
+            status=409,
+        )
+    with destination.open("xb") as handle:
+        handle.write(data)
+    return {
+        "project_ref": args.project_ref,
+        "message_ref": args.message_ref,
+        "file_ref": args.file_ref,
+        "filename": str(issued.get("filename") or ""),
+        "local_path": str(destination),
+        "content_hash": content_hash,
+        "content_bytes": len(data),
+    }
+
+
 def _upload_reference_mapping(
     args: Any,
     *,
@@ -8540,6 +8646,10 @@ def _worker_command(args: Any) -> dict[str, Any]:
         return _worker_item_attachment_list(args)
     if args.worker_command == "item-attachment-read":
         return _worker_item_attachment_read(args)
+    if args.worker_command == "mail-attachment-list":
+        return _worker_mail_attachment_list(args)
+    if args.worker_command == "mail-attachment-read":
+        return _worker_mail_attachment_read(args)
     if args.worker_command == "renew":
         return field.renew_mail_lease(
             _leased_message_project(field, identity, args, project_id),

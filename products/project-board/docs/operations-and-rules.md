@@ -115,6 +115,7 @@ Which actor should hold each operation is in [Operations By Actor](operations-by
 | `project.plan.index` | plan | `work:observe` | Membership (`project_membership`) |  |
 | `project.plan.item` | plan | `work:observe` | Membership (`project_membership`) |  |
 | `work.attachment.link` | plan | `work:observe` | Membership (`project_membership`) | W485: one signed link to one file on one item, bound to the caller; reads never carry links. |
+| `project.mail.files` | plan | `work:observe` | Membership (`project_membership`) | W1282: a project mail's files belong to the project: any member lists them by the mail's message ref, live or archived, whoever it was sent to; with a file ref, one signed link bound to the caller. Every read is recorded in the project's History. |
 | `project.performance` | plan | `work:observe` | Membership (`project_membership`) |  |
 | `project.plan.history` | plan | `work:observe` | Membership (`project_membership`) |  |
 | `project.plan.resolve` | plan | `work:observe` | Membership (`project_membership`) |  |

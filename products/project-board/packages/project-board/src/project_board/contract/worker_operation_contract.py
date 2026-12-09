@@ -350,6 +350,13 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:observe",),
     },
+    "project.mail.files": {
+        "description": (
+            "W1282: list one project mail's files by its message ref, live or archived, whoever it was "
+            "sent to; with file_ref, one signed download link to that file, bound to the caller."
+        ),
+        "grants": ("work:observe",),
+    },
     "work.attachment.link": {
         "description": (
             "W485: issue one signed download link for one file attached to one "
@@ -951,6 +958,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.plan.item",
         "operation.receipt.get",
         "work.attachment.link",
+        "project.mail.files",
         "project.plan.history",
         "project.performance",
         "project.plan.resolve",
