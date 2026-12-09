@@ -146,8 +146,10 @@ platform's own cookie.
   password policy message is passed on as detail. `state` is where the page may
   try again; empty when the sign-in must start over (a challenge session that
   expired).
-- **Reset:** the flow's `request_password_reset(email)` answers the same for an
-  unknown email; `confirm_password_reset(email, code, new_password)`. The flow's
+- **Reset:** the flow's `request_password_reset(email)` returns nothing, the same
+  for an unknown email, a sent code, and a refusal only a real account can get
+  (its rate limit, a failed delivery); refusals are logged. A host answers one
+  "sent" for all of them; `confirm_password_reset(email, code, new_password)`. The flow's
   `identity_providers` lists the social providers a page may offer as buttons.
 - A client with a secret sends `SECRET_HASH` on every call. The pool's client
   must allow `USER_PASSWORD_AUTH`. The calls use Cognito's public user-pool API

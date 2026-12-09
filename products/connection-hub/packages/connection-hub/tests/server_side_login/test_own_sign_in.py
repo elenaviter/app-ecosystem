@@ -312,12 +312,15 @@ async def test_a_reset_reads_the_same_for_an_unknown_email_and_confirms_with_the
         verifier=FakeVerifier(),
         idp=FakeIdp({
             "ForgotPassword": [CognitoError("UserNotFoundException", "no such user"),
-                               {"CodeDeliveryDetails": {"DeliveryMedium": "EMAIL", "Destination": "p***@e***"}}],
+                               {"CodeDeliveryDetails": {"DeliveryMedium": "EMAIL", "Destination": "p***@e***"}},
+                               CognitoError("LimitExceededException", "Attempt limit exceeded"),
+                               CognitoError("CodeDeliveryFailureException", "could not send")],
             "ConfirmForgotPassword": [{}, CognitoError("ExpiredCodeException", "expired")],
         }),
     )
-    assert await auth.request_reset("nobody@example.test") == {}
-    assert await auth.request_reset("person@example.test") == {"medium": "email", "destination": "p***@e***"}
+    # Unknown, sent, the account's own rate limit, a failed delivery: all the same nothing.
+    answers = [await auth.request_reset(email) for email in ("nobody@example.test",) + ("person@example.test",) * 3]
+    assert answers == [None, None, None, None]
     await auth.confirm_reset("person@example.test", "123 456", "a new long password")
     with pytest.raises(UpstreamRejected) as expired:
         await auth.confirm_reset("person@example.test", "123456", "a new long password")
@@ -390,7 +393,7 @@ def test_the_totp_address_names_the_issuer_and_the_account():
 async def test_the_flow_offers_the_reset_and_names_its_providers():
     flow, idp, *_ = _flow({"ForgotPassword": [CognitoError("UserNotFoundException", "")], "ConfirmForgotPassword": [CognitoError("CodeMismatchException", "")]},
                           upstream=_oidc(identity_providers=("Google",)))
-    assert await flow.request_password_reset("nobody@example.test") == {}
+    assert await flow.request_password_reset("nobody@example.test") is None
     with pytest.raises(PasswordRejected) as wrong:
         await flow.confirm_password_reset("person@example.test", "111111", "a new long password")
     assert wrong.value.reason == "code_rejected"

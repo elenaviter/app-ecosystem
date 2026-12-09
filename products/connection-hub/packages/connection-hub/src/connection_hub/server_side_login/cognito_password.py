@@ -274,26 +274,19 @@ class CognitoPasswordAuth:
         })
         return await self._outcome(answer, username)
 
-    async def request_reset(self, username: str) -> Mapping[str, Any]:
-        """Ask Cognito to send a reset code. Answers the same for an unknown
-        email (the pool's existence-error protection does too); the returned
-        mapping is only where the code went, when Cognito says."""
+    async def request_reset(self, username: str) -> None:
+        """Ask Cognito to send a reset code. Answers the same, nothing, whether
+        or not the account exists and whether or not Cognito sent the code: a
+        refusal only a real account can get (its rate limit, a failed delivery,
+        an invited account's state) would otherwise tell. Refusals are logged."""
         username = str(username or "").strip()
         if not username:
             raise UpstreamRejected("email_missing", "an email is needed")
         try:
-            answer = await self._idp.call("ForgotPassword", self._with_top_secret({"ClientId": self._config.client_id, "Username": username}, username))
+            await self._idp.call("ForgotPassword", self._with_top_secret({"ClientId": self._config.client_id, "Username": username}, username))
         except CognitoError as exc:
-            if exc.kind in {"UserNotFoundException", "NotAuthorizedException", "InvalidParameterException"}:
-                # The same answer as a sent code; logged, because a wrong client
-                # secret or an invited account's state reads the same way here.
-                logger.warning("password reset not sent: %s: %s", exc.kind, exc.message)
-                return {}
-            raise rejected(exc) from exc
-        details = answer.get("CodeDeliveryDetails") if isinstance(answer, Mapping) else None
-        if isinstance(details, Mapping):
-            return {"medium": str(details.get("DeliveryMedium") or "").lower(), "destination": str(details.get("Destination") or "")}
-        return {}
+            # A wrong client secret reads the same way here, hence the log.
+            logger.warning("password reset not sent: %s: %s", exc.kind, exc.message)
 
     async def confirm_reset(self, username: str, code: str, new_password: str) -> None:
         username = str(username or "").strip()

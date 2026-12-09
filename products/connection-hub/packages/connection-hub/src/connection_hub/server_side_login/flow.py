@@ -367,10 +367,10 @@ class BrowserSessionFlow:
             raise LoginAttemptRejected("challenge_missing", "there is no step to answer; start again")
         return await self._password_outcome(attempt, lambda: auth.answer(challenge, answers), metadata)
 
-    async def request_password_reset(self, username: str) -> Mapping[str, Any]:
+    async def request_password_reset(self, username: str) -> None:
         """Send a reset code; answers the same whether or not the account exists."""
         try:
-            return await self._password_auth().request_reset(username)
+            await self._password_auth().request_reset(username)
         except UpstreamRejected as exc:
             raise PasswordRejected(exc.reason, exc.detail) from exc
 
