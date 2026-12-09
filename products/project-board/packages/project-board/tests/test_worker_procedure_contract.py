@@ -2901,13 +2901,20 @@ def test_the_team_keeps_the_work_moving_and_asks_a_person_only_when_needed() -> 
                  "**15. Name where the time goes before changing a plan to save it.**",
                  "**16. Never take an irreversible step to save time.**", "**17. Every estimate carries its breakdown.**",
                  "**18. Each triage checks for shortcuts.**", "**19. A found root cause is fixed and folded in the same day.**",
-                 "**20. Agents never run destructive Card options unless the person asks.**"):
+                 "**20. Agents never run destructive Card options unless the person asks.**",
+                 "**23. After every merge, the coordinator organizes every deploy it needs.**",
+                 "**24. The coordinator owns the whole product map.**"):
         assert rule in module, rule
-    # The default order and the hot plan (operator, 8 Dec 2026): close what can be closed, then the most recently
-    # opened item unless the person or the steering reprioritized; the hot plan is one evergreen item.
+    # The default order and the cockpit (operator, 8 and 9 Dec 2026): close what can be closed, then the most recently
+    # opened item unless the person or the steering reprioritized; the cockpit is one evergreen item, the vector that
+    # drives the project and the hand-off always already written, with every routed task a row at once.
     assert "First close what can be closed" in module
     assert "otherwise the most recently opened item" in module
-    assert "**The hot plan lives on one evergreen item.**" in module
+    assert "**The coordinator's cockpit: one evergreen item.**" in module
+    assert "the next coordinator starts from its latest table, with no other hand-off" in module
+    assert "The coordinator adds a row the moment it routes a task, with its work item" in module
+    assert "knowledge:wiki:project-board/people-and-roles/coordinator/the-coordinators-cockpit" in module
+    assert "**Route by headroom, across all agents.**" in module
     assert "knowledge:wiki:agents-and-machines/connect-an-agent-on-a-machine" in module
     assert "**Plan each move by what it carries.**" in module
     assert "include it in the same move rather than paying for another integration cycle" in module
@@ -3092,8 +3099,8 @@ def test_the_coordinator_sweep_is_one_ready_habit() -> None:
     use the habit: its seven steps, how to schedule it, and that a team adapts it."""
     module = _words(_read("references/coordinator/keep-the-work-moving.md"))
     assert "### The coordinator's sweep" in module
-    for step in ("Receive and settle.", "Read the hot plan item.", "Walk each row.", "Close what can close.",
-                 "Give free agents the next item.", "Write a new hot plan note when anything moved,",
+    for step in ("Receive and settle.", "Read the cockpit.", "Walk each row.", "Close what can close.",
+                 "Give free agents the next item.", "Write a new cockpit note when anything moved,",
                  "Tell the person only what landed or needs them,"):
         assert step in module, step
     assert "chase the owner after 40 minutes of silence, and reassign the row" in module
