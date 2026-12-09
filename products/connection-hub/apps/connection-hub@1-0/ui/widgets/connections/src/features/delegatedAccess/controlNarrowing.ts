@@ -32,6 +32,28 @@ export function controlNarrowingSource(outside?: DelegatedOutsideControl): strin
     : "This agent's descriptor";
 }
 
+/** The notice in words a new user understands: who switched these choices off,
+ *  what that means for the agent, and what (if anything) to do. "Control" and
+ *  "descriptor" are internal terms; the user knows the app and its administrator. */
+export function controlNarrowingWording(outside: DelegatedOutsideControl | undefined, count: number): {
+  title: string;
+  body: string;
+} {
+  const one = count === 1;
+  const these = one ? 'This choice' : 'These choices';
+  const cause = outside?.by === 'administrator'
+    ? 'An administrator switched off'
+    : "The app no longer offers";
+  return {
+    title: outside?.by === 'administrator'
+      ? `Switched off by an administrator (${one ? '1 choice' : `${count} choices`})`
+      : `No longer offered by this app (${one ? '1 choice' : `${count} choices`})`,
+    body: `${cause} ${one ? 'this choice' : 'these choices'} for this agent, so the agent can't use ${one ? 'it' : 'them'} now. `
+      + `${these} stay${one ? 's' : ''} on your Card and work${one ? 's' : ''} again if ${one ? "it's" : "they're"} offered again. `
+      + "You don't need to do anything. To drop one for good, press Remove from card, then Save.",
+  };
+}
+
 /** The removal list a Save sends for the outside-Control named-service rows the owner removed. */
 export function removedOutsideControl(rows: ControlNarrowingRow[], removed: ReadonlySet<string>): Record<string, Record<string, string[]>> {
   const out: Record<string, Record<string, string[]>> = {};

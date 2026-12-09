@@ -2096,10 +2096,10 @@ async def sync_agent_capability_control(
     # What the picker and the platform may offer is the ceiling as the live Control
     # allows it: a choice an administrator removed reads as not permitted, and the
     # platform's refusal names the administrator. The stored ceiling is unchanged.
-    from .descriptor_agent_selection import effective_capability_authority
+    from .descriptor_agent_selection import card_uncovered_capabilities, effective_capability_authority
 
-    offered = effective_capability_authority(authority=authority, control=record_from_card(control_authority),
-                                             config=catalog_config)
+    control_record = record_from_card(control_authority)
+    offered = effective_capability_authority(authority=authority, control=control_record, config=catalog_config)
     return {
         "ok": True,
         "resource": agent_resource,
@@ -2113,6 +2113,10 @@ async def sync_agent_capability_control(
             authority=offered,
             selection=selected,
         ),
+        # Permitted capabilities the Agent Card's own grants do not cover yet: turning
+        # one on asks the user to approve it on the Agent Card.
+        "card_uncovered": card_uncovered_capabilities(
+            offered=offered, resident=resident, control=control_record, config=catalog_config),
         "control_changed": control_changed,
         "card_changed": resident_changed,
         "pruned": (

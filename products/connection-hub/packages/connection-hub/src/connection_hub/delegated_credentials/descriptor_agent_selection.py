@@ -119,6 +119,84 @@ def effective_capability_authority(*, authority: Any, control: Any, config: Any)
     return AgentCapabilityPolicy(resource=authority.resource, capabilities=narrowed)
 
 
+def card_uncovered_capabilities(*, offered: Any, resident: Any, control: Any,
+                                config: Any) -> dict[str, dict[str, str]]:
+    """Control-range capabilities the Agent Card's own grants do not cover yet, each with its resource.
+
+    The picker's ``allowed_unselected`` says only that the Card's selection leaves a
+    capability out; the Card may still hold its grant (a defaults save never removes
+    grants). Turning on a capability named here asks the user to approve it on the
+    Agent Card first, so the picker says so before the user selects it. Only what the
+    Card's standard part governs is named: named-service operations the Hub catalog
+    offers, and resource and MCP tool operations of a resource the Hub governs.
+    Each names the resource whose Agent Card grant would cover it, so the picker
+    can open that consent: ``{category: {capability: resource}}``.
+    """
+    from .agent_capability_policy import AGENT_CAPABILITY_METADATA_PROPERTY
+    from .agent_capability_sync import _operation_matches
+    from .named_service_policy import configured_named_service_operations
+
+    def covered(held: set[str], operation: str) -> bool:
+        return any(_operation_matches(operation, kept) for kept in held)
+
+    uncovered: dict[str, dict[str, str]] = {}
+    held_named = resident.named_service_operations
+    held_named = held_named.operations if getattr(held_named, "is_exact", False) else None
+    values = offered.capabilities.get("named_service_operations", ())
+    if values and held_named is not None:
+        offered_ops: dict[str, set[str]] = {}
+        held: dict[str, set[str]] = {}
+        serving: dict[str, str] = {}
+        for configured in config.resources:
+            if not isinstance(configured.named_services, Mapping):
+                continue
+            for namespace, operations in configured_named_service_operations(configured.named_services).items():
+                offered_ops.setdefault(namespace, set()).update(operations)
+                held.setdefault(namespace, set()).update(held_named.get(configured.resource, {}).get(namespace, ()))
+                serving.setdefault(namespace, configured.resource)
+        missing: dict[str, str] = {}
+        for value in values:
+            namespace, separator, operation = value.partition("/")
+            namespace, operation = unquote(namespace), unquote(operation)
+            if not separator or namespace not in offered_ops:
+                continue
+            if not any(_operation_matches(operation, served) or _operation_matches(served, operation)
+                       for served in offered_ops[namespace]):
+                continue  # served outside the Hub catalog: no Card grant governs it
+            if not covered(held.get(namespace, set()), operation):
+                missing[value] = serving[namespace]
+        if missing:
+            uncovered["named_service_operations"] = dict(sorted(missing.items()))
+
+    def resource_missing(category: str, resource_of: Any) -> None:
+        missing: dict[str, str] = {}
+        for value in offered.capabilities.get(category, ()):
+            parent, separator, operation = value.partition("/")
+            if not separator:
+                continue
+            resource = resource_of(unquote(parent))
+            if not resource or config.card_selector_config(resource) is None:
+                continue
+            if unquote(operation) not in set(resident.resource_operations.get(resource, ())):
+                missing[value] = resource
+        if missing:
+            uncovered[category] = dict(sorted(missing.items()))
+
+    resource_missing("resource_operations", lambda resource: resource)
+    metadata = dict(control.properties or {}).get(AGENT_CAPABILITY_METADATA_PROPERTY) or {}
+    entries = metadata.get("entries") if isinstance(metadata, Mapping) else None
+    servers = entries.get("mcp_servers") if isinstance(entries, Mapping) else None
+    servers = servers if isinstance(servers, Mapping) else {}
+
+    def server_resource(server: str) -> str:
+        entry = servers.get(server)
+        entry = entry if isinstance(entry, Mapping) else {}
+        return "" if entry.get("delegated") is False else str(entry.get("resource") or "")
+
+    resource_missing("mcp_tools", server_resource)
+    return uncovered
+
+
 def selected_standard_maps(*, resident: Any, control: Any, authority: Any, selected: Any,
                            config: Any, allow_additions: bool = True,
                            held: Any = None) -> tuple[dict[str, list[str]], dict[str, list[str]], Any]:
