@@ -5,7 +5,10 @@ machine: once the operator has added it to a project, it sets up every
 repository on the project card in ``<workspace>/<alias>``, one state each:
 
 - ``reachable``: this machine reaches it, and it is cloned, or fetched and
-  fast-forwarded, as project-workspace.md step 2 says;
+  fast-forwarded, as project-workspace.md step 2 says. An existing clone is
+  never switched to another branch (W1274): one on a work branch, or detached,
+  is only fetched (``action: fetched``, ``left_on`` naming where it stays);
+  only a clone already on the default branch is fast-forwarded;
 - ``needs_github_grant``: a GitHub repository this project's GitHub key does
   not serve yet (W1098: no deploy key, SSH route or machine credential stands
   in for it). Nothing is cloned; the reason names the grant to give and the
@@ -15,6 +18,10 @@ repository on the project card in ``<workspace>/<alias>``, one state each:
   on this machine reads "local to another machine"), with the reason;
 - ``left_unchanged``: reachable, but the folder holds another repository,
   uncommitted work or a history that does not fast-forward. Nothing is forced.
+
+An existing clone whose GitHub helper is one pb wrote for another session is
+pointed at this session first, whatever the rest of the run does with it
+(``helper_repointed`` on its row); a helper the person set is never touched.
 
 A reachable repository that keeps a PM Center knowledge index also gets PM
 Center's git hooks (``knowledge_hooks`` on its row): the index merge driver, the
@@ -58,6 +65,9 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .github_key import GITHUB_HOST, SSH_SCHEMES, _github_host, clone_config
 from .workspace_report import comparable_url
+
+# The start of the helper line pb writes in a clone (github_key.helper_command); any other helper is the person's.
+PB_HELPER_PREFIX = "!pb worker git-credential "
 
 CONNECT_STATES = ("reachable", "needs_github_grant", "unreachable", "left_unchanged")
 # W1098 (the operator, 2 Dec 2026 ~23:07Z, on the deploy-key fallback: "ohh yes remove that backdoor"): a GitHub
@@ -248,6 +258,30 @@ class Connector:
         ):
             self._git(step, folder)
 
+    def _repoint_helper(self, folder: Path) -> bool:
+        """W1274: a clone whose GitHub helper names another session of pb names this one; True when it changed.
+
+        Only a helper pb wrote (``!pb worker git-credential ...``) is replaced, and only the helper lines: a clone set
+        up by hand keeps its own. It runs before any other step, so a clone the rest of the run leaves alone (a key
+        not ready yet, an origin that differs) still stops asking an ended session.
+        """
+
+        if not self.helper:
+            return False
+        key = "credential.https://github.com.helper"
+        found = self._git(["config", "--local", "--get-all", key], folder)
+        if found.returncode != 0:
+            return False
+        values = found.stdout.splitlines()
+        ours = [value for value in values if value.startswith(PB_HELPER_PREFIX)]
+        if not ours or (ours == [self.helper] and values == ["", self.helper]):
+            return False
+        for step in clone_config(self.helper)[:3]:
+            self._git(step, folder)
+        LOGGER.info("connect-project step=connect_project code=helper_repointed alias=%s project=%s",
+                    folder.name, self.project_ref or "-")
+        return True
+
     def _key_flags(self) -> list[str]:
         return [
             "-c", "credential.https://github.com.helper=",
@@ -382,6 +416,10 @@ class Connector:
         exists = (folder / ".git").exists()
         if folder.exists() and not exists:
             return row("left_unchanged", f"{folder} exists and is not a git checkout.")
+        if exists:
+            repointed = self._repoint_helper(folder)
+            if repointed:
+                row = _with(row, helper_repointed=True)
         key = self.key_state(repo)
         if key:
             row = _with(row, github_key=key)
@@ -503,7 +541,24 @@ class Connector:
                 branch = head[len("origin/"):] if head.startswith("origin/") else head
             if not branch:
                 return row("left_unchanged", "the remote names no default branch.", action=action)
-            for step in (["checkout", "--quiet", branch], ["merge", "--ff-only", "--quiet", f"origin/{branch}"]):
+            if exists:
+                # W1274: an existing clone is the agent's own working copy. It is never switched to another branch
+                # (8 Dec 2026: every clone was checked out to a local main 795 commits behind, and the project files
+                # went missing). Fetched above; fast-forwarded only when it is already on the branch.
+                current = self._git(["branch", "--show-current"], folder).stdout.strip()
+                if current != branch:
+                    _log_left_on_branch(folder, current, branch)
+                    return row(
+                        "reachable",
+                        "",
+                        action="fetched",
+                        branch=current,
+                        left_on=current or "detached",
+                    )
+                steps = [["merge", "--ff-only", "--quiet", f"origin/{branch}"]]
+            else:
+                steps = [["checkout", "--quiet", branch], ["merge", "--ff-only", "--quiet", f"origin/{branch}"]]
+            for step in steps:
                 if self._git(step, folder).returncode != 0:
                     return row(
                         "left_unchanged",
@@ -601,6 +656,13 @@ def _hook_env() -> dict[str, str]:
 
     keep = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR") if key in os.environ}
     return {**keep, "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _log_left_on_branch(folder: Path, current: str, branch: str) -> None:
+    LOGGER.info(
+        "connect-project step=connect_project code=left_on_branch alias=%s on=%s default=%s",
+        folder.name, current or "detached", branch,
+    )
 
 
 def _log_hooks(outcome: str, code: str, folder: Path, **fields: Any) -> None:
