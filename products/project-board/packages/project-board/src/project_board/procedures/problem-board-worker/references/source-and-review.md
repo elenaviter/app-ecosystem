@@ -57,6 +57,12 @@ revised one rehearsal round at a time. What every worker does, from it:
   states the exact head, the files the change request lists and the files you
   read, and suite inputs (interpreter, dependencies, overlays, variables), so
   the counts can be compared at all.
+- **What a hand-off or review request runs lives in the repository.** A script or tool
+  you will run again, or that another agent will run, goes into the project's
+  utilities with its record before a hand-off, a review request or a report names
+  it. A reviewer who is handed a script that exists only in a scratch folder, a
+  build stage or a workspace returns the request, naming what is missing. Why: a
+  scratch copy is gone with its agent, and nobody else can run or review it.
 - **A contract its consumer checks at import is reviewed and merged with that
   consumer.** When a change adds, removes or renames an operation in App
   Ecosystem's operation contract or catalog (`worker_operation_contract.py`,
