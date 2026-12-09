@@ -9991,7 +9991,8 @@ def _with_links_meta(links: Any, orphans: list[str], meta: Mapping[str, Any]) ->
 
 def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, location: str,
                         core_context: Callable[[], Any] | None,
-                        builtins_root: Path | None = None) -> tuple[list[str], bool, Any]:
+                        builtins_root: Path | None = None,
+                        seen: dict[str, Any] | None = None) -> tuple[list[str], bool, Any]:
     """W1190: the skills section, whether pb's links stand, and the view they refer to (None when they don't), for a
     project whose card lists its files. The caller publishes that view once the block refers to it (W1190 C: the
     relay's "behind" check compares with the current view).
@@ -10001,9 +10002,13 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
     ``git:`` Core is read at its default branch's newest commit, as the Core branch reads it, and only skills the
     keeper verified there are linked. Any failure is one coded line, and pb's links go with it; the card's files are
     written as before. The caller holds the workspace lock.
+
+    W1305: ``seen`` receives the view that was read (``view``), or why none was (``code``, ``reason``), so the card's
+    files are read from the same view and commit.
     """
 
     from .core_skills import SkillLinks, ensure_skill_links, render_skills
+    seen = {} if seen is None else seen
     from .relay_core_view import CoreViewError, protect_context
 
     log = logging.getLogger(__name__)
@@ -10022,6 +10027,7 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
         except OSError as exc:
             code, reason = "core_view_snapshot_failed", f"this machine could not write the Core's context view ({type(exc).__name__})."
         else:
+            seen["view"] = view
             if not view.data_root.is_dir():
                 return [], False, None
             skills, orphans, meta = _view_skills(view, workspace, runtime_kind=runtime_kind,
@@ -10042,7 +10048,51 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
                           f"`{view.branch}`).", ""]
             return lines, True, view
     log.warning("pb worker context step=skills code=%s project=%s location=%s", code, project_id, location)
+    seen.update(code=code, reason=reason)
     return (["", "## Project skills", "", f"Not read: {reason} ({code})"], False, None)
+
+
+def _card_rows(workspace: str, listed: Iterable[Mapping[str, Any]], *, location: str,
+               seen: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """W1305: the card's files for the block. One in the data place's repository is read from the board's copy.
+
+    The operator, 9 Dec 2026 11:49:51Z: "instrutions is something that the team must get them in a central way. each
+    machine has that central palce. its the PM center folder per proejct managed by board and always up to date."
+    The Card's paths stay as they are; only where they are read from changes: ``<alias>:<path>`` of the data place's
+    repository is read at the view's commit (the skills' commit), and its body, without the front matter, is what
+    the block imports (W1318). A stale or missing clone changes nothing. A file the view cannot give is one line with
+    its code (W1302), never a silent drop, and never read from the clone instead. A file in another repository is
+    still read from this workspace's clone, as before.
+    """
+
+    from .project_files import listed_file
+    from .relay_core_view import view_file_body
+
+    log = logging.getLogger(__name__)
+    data_alias = location[4:].split("/", 1)[0] if location.startswith("git:") else ""
+    view = seen.get("view")
+    rows: list[dict[str, Any]] = []
+    for row in listed:
+        base: dict[str, Any] = dict(listed_file(workspace, row))
+        if not data_alias or base["alias"] != data_alias:
+            rows.append(base)
+            continue
+        if view is None:
+            code = str(seen.get("code") or "core_view_context_unresolved")
+            reason = str(seen.get("reason") or "This pb cannot resolve the data place's commit here.")
+            base.update(state="unread", code=code, reason=f"the board's copy was not read: {reason}")
+        else:
+            target, code = view_file_body(view, Path(workspace) / data_alias, base["path"])
+            if target is None:
+                base.update(state="unread", code=code,
+                            reason=f"it is not in the board's copy at `{view.commit[:12]}`")
+            else:
+                base.update(state="present", import_path=os.path.relpath(target, workspace),
+                            source_commit=view.commit)
+        if base.get("code"):
+            log.warning("pb worker context step=project_file code=%s path=%s", base["code"], base["path"])
+        rows.append(base)
+    return rows
 
 
 def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: str, files: Mapping[str, Any],
@@ -10279,10 +10329,15 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                 return {"state": "superseded", "written": [], "code": "core_context_superseded"}
             # The card's files; the skills still come from the project's data place (W1190). With no Core read, pb's
             # links to Core skills go (W1082 B3).
-            rows = [listed_file(workspace, row) for row in listed]
+            # W1305: the Card's files in the data place's repository are read from the board's copy (the same view
+            # and commit as the skills), never from this agent's clone; others still come from the clone.
+            seen: dict[str, Any] = {}
             skill_lines, skills_linked, skills_view = _card_branch_skills(
                 workspace, runtime_kind=runtime_kind, project_id=project_id, location=location,
-                core_context=core_context, builtins_root=builtins_root)
+                core_context=core_context, builtins_root=builtins_root, seen=seen)
+            rows = _card_rows(workspace, listed, location=location, seen=seen)
+            if skills_view is None and seen.get("view") is not None and any(row.get("import_path") for row in rows):
+                skills_view = seen["view"]
             if not skills_linked:
                 remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
                 # W1219 step 3: no project skills were read here, so the board's skills go into the account profile
