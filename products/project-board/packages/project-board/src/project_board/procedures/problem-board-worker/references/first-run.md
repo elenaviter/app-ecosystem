@@ -405,6 +405,9 @@ backdoor"): no deploy key, SSH route or other credential stands in for the
 key, even when this machine's SSH would reach the repository.
 
 - `reachable`: cloned over HTTPS with the key, or fetched and fast-forwarded.
+  A clone on another branch than the default one, or detached, is only fetched
+  and stays where it is (`action: fetched`, `left_on`); the command never
+  switches your branch.
 - `needs_github_grant`: a GitHub repository this project's key does not serve
   yet. Nothing is cloned. Its `reason` is the grant step, with the key's own
   answer: tell the person that one step, in one line (the dialog then shows

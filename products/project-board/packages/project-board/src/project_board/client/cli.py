@@ -1503,8 +1503,8 @@ def build_parser() -> argparse.ArgumentParser:
         "connect-project",
         help=(
             "Set up this machine for the project you attend: for each "
-            "repository on the project card, clone or fast-forward what this machine "
-            "reaches, make this machine's deploy key for a GitHub repository it does not "
+            "repository on the project card, clone what this machine reaches, or fetch it and "
+            "fast-forward a clone on its default branch (a clone on another branch is never switched), make this machine's deploy key for a GitHub repository it does not "
             "reach yet and print the grant the person adds on GitHub, then set the "
             "commit identity and report the workspace. Run it again once the keys are added."
         ),
@@ -7540,7 +7540,8 @@ def _connect_project_command(args: Any, config: Any, field: Any, identity: Any) 
         "next": next_text,
         "rule": (
             "Run it again after the person adds the keys: a repository this machine reaches is cloned, "
-            "or fetched and fast-forwarded, and is never forced. Revoking keys is add-a-worker-host step 7."
+            "or fetched and, when it is on its default branch, fast-forwarded. A clone is never switched to "
+            "another branch and never forced. Revoking keys is add-a-worker-host step 7."
         ),
     }
 

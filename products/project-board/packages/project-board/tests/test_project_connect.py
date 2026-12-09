@@ -361,7 +361,7 @@ def test_readme_and_first_run_carry_the_panels_words_for_part_2_and_both_start_l
 
 # --- W371: the owner's GitHub key comes first; the deploy key when it is refused ---
 
-from project_board.client.github_key import GitHubKeyRefused, GitHubToken, helper_command  # noqa: E402
+from project_board.client.github_key import GitHubKeyRefused, GitHubToken, clone_config, helper_command  # noqa: E402
 
 HELPER = helper_command("claude-code", "session-1")
 OWNER_EMAIL = "owner@example.test"
@@ -575,14 +575,14 @@ def test_an_update_cut_off_leaves_no_lock_of_its_own_and_keeps_anothers(tmp_path
     assert Connector(_machine(tmp_path), workspace).connect(listed)["action"] == "cloned"
     lock = workspace / "applications" / ".git" / "index.lock"
 
-    cut = Connector(_machine(tmp_path), workspace, timeout=2.0, run=_slow("checkout")).connect(listed)
+    cut = Connector(_machine(tmp_path), workspace, timeout=2.0, run=_slow("merge")).connect(listed)
     assert cut["state"] == "unreachable" and "nothing was left locked" in cut["reason"]
     assert not lock.exists()
     assert (workspace / "applications" / ".git").is_dir(), "an existing clone is never removed"
 
     # A lock that was there before this run belongs to someone else: kept.
     lock.write_text("", encoding="utf-8")
-    Connector(_machine(tmp_path), workspace, timeout=2.0, run=_slow("checkout", lock=False)).connect(listed)
+    Connector(_machine(tmp_path), workspace, timeout=2.0, run=_slow("merge", lock=False)).connect(listed)
     assert lock.exists()
 
 
@@ -662,3 +662,137 @@ def test_the_github_alias_host_names_a_repository_only_in_ssh_forms(url, expecte
 
     assert github_repository(url) == expected
     assert repository_name(url) == expected
+
+
+def _commit(seed: Path, remote: Path, name: str) -> None:
+    (seed / name).write_text(name, encoding="utf-8")
+    _git("add", name, cwd=seed)
+    _git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", name, cwd=seed)
+    _git("push", "-q", str(remote), "main", cwd=seed)
+
+
+def _head(clone: Path) -> str:
+    return _REAL_RUN(["git", "branch", "--show-current"], clone, 60, None).stdout.strip()
+
+
+def test_a_clone_on_a_work_branch_is_fetched_and_never_switched_to_its_stale_main(tmp_path, caplog):
+    """W1274, the 8 Dec 2026 case: connect-project checked every clone out to its local main, 795 commits behind
+    origin, so the project files went missing. Now an existing clone stays on its branch, with its files."""
+
+    remote = _remote(tmp_path / "remotes", "applications")
+    seed = tmp_path / "remotes" / "applications-seed"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    listed = {"alias": "applications", "url": str(remote)}
+    connector = Connector(_machine(tmp_path), workspace)
+    assert connector.connect(listed)["action"] == "cloned"
+    clone = workspace / "applications"
+    # The agent works on its own branch, committed, with a file local main doesn't have; origin moves far ahead.
+    _git("checkout", "-q", "-b", "work/w1271-launch-page", cwd=clone)
+    (clone / "PAGE.md").write_text("mine", encoding="utf-8")
+    _git("add", "PAGE.md", cwd=clone)
+    _git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "page", cwd=clone)
+    for index in range(12):
+        _commit(seed, remote, f"upstream-{index}.md")
+    before = _REAL_RUN(["git", "rev-parse", "HEAD", "main"], clone, 60, None).stdout.split()
+
+    with caplog.at_level("INFO", logger=project_connect.LOGGER.name):
+        row = connector.connect(listed)
+
+    assert row["state"] == "reachable" and row["action"] == "fetched", row
+    assert row["left_on"] == "work/w1271-launch-page" and row["branch"] == "work/w1271-launch-page"
+    assert _head(clone) == "work/w1271-launch-page"
+    # Nothing in the checkout moved: the branch, local main and the working tree are as the agent left them.
+    assert _REAL_RUN(["git", "rev-parse", "HEAD", "main"], clone, 60, None).stdout.split() == before
+    assert _REAL_RUN(["git", "status", "--porcelain"], clone, 60, None).stdout == ""
+    assert (clone / "PAGE.md").is_file()
+    # Fetched: origin/main is the remote's newest.
+    newest = _REAL_RUN(["git", "rev-parse", "main"], seed, 60, None).stdout.strip()
+    assert _REAL_RUN(["git", "rev-parse", "origin/main"], clone, 60, None).stdout.strip() == newest
+    assert not any(r.args and "checkout" in str(r.args) for r in caplog.records)
+    assert any("code=left_on_branch" in r.getMessage() for r in caplog.records)
+
+    # Back on main by the agent's own choice, the next run fast-forwards it, as before.
+    _git("checkout", "-q", "main", cwd=clone)
+    again = connector.connect(listed)
+    assert again["state"] == "reachable" and again["action"] == "updated" and again["branch"] == "main"
+    assert _REAL_RUN(["git", "rev-parse", "HEAD"], clone, 60, None).stdout.strip() == newest
+
+
+def test_a_detached_clone_is_fetched_and_left_detached(tmp_path):
+    remote = _remote(tmp_path / "remotes", "applications")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    connector = Connector(_machine(tmp_path), workspace)
+    listed = {"alias": "applications", "url": str(remote)}
+    connector.connect(listed)
+    clone = workspace / "applications"
+    _git("checkout", "-q", "--detach", cwd=clone)
+
+    row = connector.connect(listed)
+
+    assert row["state"] == "reachable" and row["action"] == "fetched" and row["left_on"] == "detached"
+    assert _head(clone) == ""
+
+
+def test_a_helper_naming_an_ended_session_is_repointed_even_when_the_key_is_not_ready(tmp_path):
+    """W1274: the clone's helper named an old session, and connect-project, run for exactly that, left it."""
+
+    github = KeyedGitHub({"example-org/cloud": _remote(tmp_path / "remotes", "cloud")})
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    clone = workspace / "cloud-deployment"
+    _REAL_RUN(["git", "clone", "--quiet", str(github.repositories["example-org/cloud"]), str(clone)], workspace, 60,
+              None)
+    _REAL_RUN(["git", "remote", "set-url", "origin", "https://github.com/example-org/cloud.git"], clone, 60, None)
+    old = helper_command("claude-code", "an-ended-session")
+    for step in clone_config(old):
+        _REAL_RUN(["git", *step], clone, 60, None)
+    listed = {"alias": "cloud-deployment", "url": "https://github.com/example-org/cloud.git"}
+
+    # The key isn't ready for this repository: the clone is otherwise left as it is, but its helper is this session's.
+    row = Connector(
+        _machine(tmp_path), workspace, run=github, github_key=_key(github, []), helper=HELPER, alias_name=ALIAS
+    ).connect(listed)
+
+    assert row["state"] == "needs_github_grant" and row["helper_repointed"] is True
+    assert _config_values(clone, "credential.https://github.com.helper") == ["", HELPER]
+
+    # Already this session's: nothing is rewritten.
+    again = Connector(
+        _machine(tmp_path), workspace, run=github, github_key=_key(github, []), helper=HELPER, alias_name=ALIAS
+    ).connect(listed)
+    assert "helper_repointed" not in again
+
+
+def test_a_helper_the_person_set_is_never_replaced(tmp_path):
+    remote = _remote(tmp_path / "remotes", "applications")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    Connector(_machine(tmp_path), workspace).connect({"alias": "applications", "url": str(remote)})
+    clone = workspace / "applications"
+    _REAL_RUN(["git", "config", "credential.https://github.com.helper", "store"], clone, 60, None)
+
+    row = Connector(_machine(tmp_path), workspace, helper=HELPER).connect({"alias": "applications", "url": str(remote)})
+
+    assert "helper_repointed" not in row
+    assert _config_values(clone, "credential.https://github.com.helper") == ["store"]
+
+
+def test_a_helper_the_person_added_beside_a_stale_pb_helper_is_kept(tmp_path):
+    """Review of #1377: the repoint replaced every github.com helper line; only pb's own line may change."""
+
+    remote = _remote(tmp_path / "remotes", "applications")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    Connector(_machine(tmp_path), workspace).connect({"alias": "applications", "url": str(remote)})
+    clone = workspace / "applications"
+    for step in clone_config(helper_command("claude-code", "an-ended-session")):
+        _REAL_RUN(["git", *step], clone, 60, None)
+    _REAL_RUN(["git", "config", "--add", "credential.https://github.com.helper", "store --file=/tmp/mine"], clone, 60,
+              None)
+
+    row = Connector(_machine(tmp_path), workspace, helper=HELPER).connect({"alias": "applications", "url": str(remote)})
+
+    assert row["helper_repointed"] is True
+    assert _config_values(clone, "credential.https://github.com.helper") == ["", HELPER, "store --file=/tmp/mine"]
