@@ -1105,6 +1105,18 @@ needs no publication. A held choice the picker shows as not permitted is
 hidden, not removed: a Save that omits it keeps it, and a Save cannot select it
 anew (`agent_capability_selection_outside_control`).
 
+**What the Card does not hold yet.** `states` say only whether the selection
+includes a permitted capability (`allowed_selected`, `allowed_unselected`). The
+Agent Card may hold a grant its selection leaves out, since a defaults Save
+never removes grants. So the answer also carries `card_uncovered`,
+`{category: {capability: resource}}`: each permitted named-service operation,
+resource operation or MCP tool operation that the Agent Card's own grants do not
+cover, with the resource whose Card grant would cover it
+(`card_uncovered_capabilities`). Only what the Card's standard part governs is
+named; an operation served outside the Hub catalog never is. KDCube's picker
+marks these rows "Needs approval" and, after a Save that turned one on, opens
+the Agent Card consent for it.
+
 A permitted user-owned resource family also contributes a discovery container
 such as **My MCP connectors** and the owner's matching exact connector
 resources. On this hosted Agent Card the container is not itself submitted
