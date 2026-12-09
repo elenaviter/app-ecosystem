@@ -1039,7 +1039,7 @@ tools, and actions remain in the standard Card resource sections rather than
 appearing again as empty KDCube metadata groups.
 
 A linked hosted Agent Card stores the exact standard resources represented by
-its own positive selection, bounded by the current Control Card. Every
+its own positive selection, bounded by the Control's ceiling. Every
 synchronization reconciles those two views as one change: capability metadata
 and the `resource_grants`, `resource_operations`, and
 `named_service_operations` materialized under the current live Control Card
@@ -1087,8 +1087,23 @@ Service actions.
 An MCP server with individually declared tool capabilities stores the selected
 tools. A server exposed only as one capability selects the operations declared
 for that server; it does not become an empty resource merely because no child
-tool rows exist in the capability policy. In both forms, the live Control Card
-is intersected before the Agent Card is written.
+tool rows exist in the capability policy. In both forms, a write adds nothing
+the live Control Card excludes. An operation the Agent Card already holds stays
+when an administrator removes it from the Control: the Control applies at every
+governed call, so the operation is refused while it is removed and works again,
+in every conversation, once the Control is restored, with no new Save.
+
+**What the picker offers.** The synchronization answer's `authority` and
+`states` are the descriptor ceiling as the live Control allows it: an operation
+an administrator removed from the Control's standard part reads
+`not_allowed`, and KDCube's refusal names the administrator, not the user. Only
+what the standard part can express is narrowed this way. An operation the Hub
+catalog does not offer for any resource (served outside it, such as
+`object.host_file`) stays as the descriptor allows it. The stored ceiling
+(`kdcube.agent_capability_authority`) is not rewritten, so restoring the Control
+needs no publication. A held choice the picker shows as not permitted is
+hidden, not removed: a Save that omits it keeps it, and a Save cannot select it
+anew (`agent_capability_selection_outside_control`).
 
 A permitted user-owned resource family also contributes a discovery container
 such as **My MCP connectors** and the owner's matching exact connector
@@ -1173,8 +1188,12 @@ retryable. The store needs no hard links.
   that names no conversation gets the Agent Card's defaults within the
   Control. The audit records the conversation, the turn and
   `conversation_verified: registry`.
-- **Seeding.** A slice is created once, from the Agent Card's defaults within
-  the current Control, never from a selection the runtime supplies. Before
+- **Seeding.** A slice is created once, from the Agent Card's defaults, never
+  from a selection the runtime supplies. The defaults follow the owner's
+  selection and keep a held choice the live Control excludes; the Control
+  narrows the slice at each call, so a conversation seeded while an
+  administrator had removed an operation gets it back once the Control is
+  restored. Before
   seeding, Connection Hub checks KDCube's conversation registry once: the
   conversation must belong to the Card's grantor in this application. A new
   Agent Card generation (revoke and create again) seeds again. A conversation
@@ -1188,7 +1207,8 @@ retryable. The store needs no hard links.
   the Card defaults. A request without an epoch uses the slice as it is.
 - **Picker** (`agent_capability.conversation`, local only). The conversation picker
   replaces the slice's selection, from the next call; KDCube's capability
-  selection is converted within the live Control. A picker write before the
+  selection is converted within the Control's ceiling, keeping what the Card
+  holds, and the live Control applies at each call. A picker write before the
   first turn seeds the slice first. While a Card transaction on the agent is
   undecided the write waits, bounded, and then answers
   `agent_authority_updating` to retry.

@@ -41,9 +41,91 @@ async def validate_new_standard_authority(service: Any, user: Any, *, original: 
         raise DescriptorAgentCardRefused("agent_capability_grants_not_delegable", status=403)
 
 
+def effective_capability_authority(*, authority: Any, control: Any, config: Any) -> Any:
+    """The capability ceiling as the live Control allows it: the descriptor ceiling minus what an administrator removed.
+
+    The stored ceiling (``kdcube.agent_capability_authority``) keeps the descriptor's choices; an administrator
+    narrows the Control's standard part (its named-service and resource operations). This is what the picker and
+    the platform may offer now, so a removed choice reads as not permitted. A narrowing applies only to what the
+    standard part can express: an operation the Hub catalog does not offer for any resource (served outside it,
+    such as ``object.host_file``) stays as the descriptor allows it. The stored ceiling is never rewritten here.
+    """
+    from .agent_capability_policy import AGENT_CAPABILITY_METADATA_PROPERTY, AgentCapabilityPolicy
+    from .agent_capability_sync import _operation_matches
+    from .named_service_policy import configured_named_service_operations
+
+    def member(parent: str, child: str) -> str:
+        return f"{quote(parent, safe='-._~@')}/{quote(child, safe='-._~@')}"
+
+    def allows(allowed: set[str], operation: str) -> bool:
+        # A parent or pattern in the ceiling stays while the Control keeps any operation under it.
+        return any(_operation_matches(operation, kept) or _operation_matches(kept, operation) for kept in allowed)
+
+    capabilities = {category: set(values) for category, values in authority.capabilities.items()}
+    named = control.named_service_operations
+    if "named_service_operations" in capabilities and getattr(named, "is_exact", False):
+        offered: dict[str, set[str]] = {}
+        allowed: dict[str, set[str]] = {}
+        for configured in config.resources:
+            if not isinstance(configured.named_services, Mapping):
+                continue
+            for namespace, operations in configured_named_service_operations(configured.named_services).items():
+                offered.setdefault(namespace, set()).update(operations)
+                allowed.setdefault(namespace, set()).update(
+                    named.operations.get(configured.resource, {}).get(namespace, ()))
+        removed = set()
+        for value in capabilities["named_service_operations"]:
+            namespace, separator, operation = value.partition("/")
+            namespace, operation = unquote(namespace), unquote(operation)
+            if not separator or namespace not in offered:
+                continue
+            if not any(_operation_matches(operation, served) or _operation_matches(served, operation)
+                       for served in offered[namespace]):
+                continue  # served outside the Hub catalog: the standard part cannot narrow it
+            if not allows(allowed.get(namespace, set()), operation):
+                removed.add(value)
+        capabilities["named_service_operations"] -= removed
+
+    def narrow_operations(category: str, resource_of: Any) -> None:
+        if category not in capabilities:
+            return
+        removed = set()
+        for value in capabilities[category]:
+            parent, separator, operation = value.partition("/")
+            if not separator:
+                continue
+            resource = resource_of(unquote(parent))
+            if not resource or config.card_selector_config(resource) is None:
+                continue
+            if unquote(operation) not in set(control.resource_operations.get(resource, ())):
+                removed.add(value)
+        capabilities[category] -= removed
+
+    narrow_operations("resource_operations", lambda resource: resource)
+    metadata = dict(control.properties or {}).get(AGENT_CAPABILITY_METADATA_PROPERTY) or {}
+    entries = metadata.get("entries") if isinstance(metadata, Mapping) else None
+    servers = entries.get("mcp_servers") if isinstance(entries, Mapping) else None
+    servers = servers if isinstance(servers, Mapping) else {}
+
+    def server_resource(server: str) -> str:
+        entry = servers.get(server)
+        entry = entry if isinstance(entry, Mapping) else {}
+        return "" if entry.get("delegated") is False else str(entry.get("resource") or "")
+
+    narrow_operations("mcp_tools", server_resource)
+    narrowed = {category: tuple(sorted(values)) for category, values in capabilities.items()}
+    if narrowed == dict(authority.capabilities):
+        return authority
+    return AgentCapabilityPolicy(resource=authority.resource, capabilities=narrowed)
+
+
 def selected_standard_maps(*, resident: Any, control: Any, authority: Any, selected: Any,
-                           config: Any, allow_additions: bool = True) -> tuple[dict[str, list[str]], dict[str, list[str]], Any]:
+                           config: Any, allow_additions: bool = True,
+                           held: Any = None) -> tuple[dict[str, list[str]], dict[str, list[str]], Any]:
     """Preserve hidden choices and unrelated resources; replace the visible standard choices.
+
+    ``held`` is the Card as stored, when ``resident`` is a candidate built for this write: an
+    operation it holds stays even while the live Control excludes it (the Control applies at use).
 
     The Control and provider-owned catalog are the only authority inputs.
     These maps still pass the ordinary owner's delegability checks and the
@@ -62,6 +144,9 @@ def selected_standard_maps(*, resident: Any, control: Any, authority: Any, selec
     named = {resource: {namespace: set(values) for namespace, values in rows.items()}
              for resource, rows in raw.operations.items()} if raw.is_exact else {}
     ceiling_named = control.named_service_operations
+    held_card = held if held is not None else resident
+    held_named = held_card.named_service_operations
+    held_named = held_named.operations if getattr(held_named, "is_exact", False) else {}
     for configured in config.resources:
         resource = configured.resource
         if not isinstance(configured.named_services, Mapping):
@@ -89,6 +174,11 @@ def selected_standard_maps(*, resident: Any, control: Any, authority: Any, selec
             visible = {operation for operation in offered_ops if any(_operation_matches(want, operation) for want in visible)}
             allowed = (offered_ops if ceiling_named.is_all else
                        set(ceiling_named.operations.get(resource, {}).get(namespace, ())))
+            # The live Control applies at use, not here: an operation this Card already holds
+            # stays when an administrator removes it, so it works again once the Control is
+            # restored (and seeds new conversations from the owner's choice). Nothing the
+            # Card does not hold is ever added outside the Control.
+            allowed |= set(held_named.get(resource, {}).get(namespace, ()))
             wanted = children(selected, "named_service_operations", namespace)
             # Beside a listed action the parent is only the action call.
             matches = selection_matches(wanted)
@@ -160,9 +250,10 @@ def selected_standard_maps(*, resident: Any, control: Any, authority: Any, selec
         configured = config.card_selector_config(resource)
         if configured is None:
             raise DescriptorAgentCardRefused("agent_capability_standard_resource_unavailable")
-        allowed = set(control.resource_operations.get(resource, ()))
-        chosen &= visible & allowed
         before = operations.get(resource, set())
+        # As for named-service operations above: a held operation outside the live Control stays.
+        allowed = set(control.resource_operations.get(resource, ())) | set(held_card.resource_operations.get(resource, ()))
+        chosen &= visible & allowed
         operations[resource] = (before - visible) | chosen
         removed = {grant for tool in configured.tools or () if tool.name in visible for grant in tool.grants or ()}
         needed = {grant for tool in configured.tools or () if tool.name in operations[resource] for grant in tool.grants or ()}
