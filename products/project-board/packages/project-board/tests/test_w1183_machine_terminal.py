@@ -273,6 +273,19 @@ def test_an_agent_not_started_from_the_board_or_not_running_is_refused(tmp_path)
     run(go2())
 
 
+def test_an_agent_the_board_stopped_is_refused_as_not_running(tmp_path):
+    world = World(tmp_path, row={"stopped_at": "2026-12-09T15:30:00Z"})
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183"))
+        await settle()
+        assert world.published == [{"terminal_id": TID, "state": "refused",
+                                    "code": "work_agent_terminal_agent_not_running"}]
+        assert world.host.terminals == {}
+
+    run(go())
+
+
 def test_the_session_ending_ends_the_terminal(tmp_path):
     world = World(tmp_path)
 
