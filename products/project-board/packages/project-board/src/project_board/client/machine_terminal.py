@@ -675,6 +675,8 @@ class TerminalHost:
         name = str(known.get("name") or "")
         program = str(known.get("program") or PROGRAMS.get(channel.runtime_kind, ""))
         if not _SESSION_ID.match(session_id):
+            if known.get("stopped_at"):
+                raise _refuse("work_agent_terminal_agent_not_running", "That agent was stopped on this machine.")
             raise _refuse("work_agent_terminal_agent_unknown", "That agent wasn't started from the board here.")
         if not self.tmux.has_session(session_id) or self.tmux.name_of(session_id) != name \
                 or not self.tmux.runs(session_id, program):

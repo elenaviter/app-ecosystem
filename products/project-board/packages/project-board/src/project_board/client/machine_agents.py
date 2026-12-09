@@ -529,7 +529,8 @@ class Tmux:
 
 
 class Record:
-    """The sessions this relay started, by agent: {worker_name: {session_id, name, program, started_at}}."""
+    """The sessions this relay started, by agent: {worker_name: {session_id, name, program, started_at}}; an agent the
+    board stopped keeps only {stopped_at, folder}."""
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -981,7 +982,10 @@ class AgentRunner:
             self.tmux.kill(session_id)
             if self.tmux.has_session(session_id):
                 raise _refuse("work_agent_stop_timed_out", "The agent didn't stop.")
-        self.record.put(key, None)
+        # A stopped agent keeps a mark with no session: its terminal then says it isn't running, not that the board never
+        # started it. Every reader needs a recorded session id to act, so the mark starts, stops and reports nothing.
+        self.record.put(key, {"stopped_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                              **({"folder": known["folder"]} if known.get("folder") else {})})
         _log("stopped", "", request=request.request_id, agent=channel.worker_name, session=session_id)
         return {"state": "stopped", "worker_name": channel.worker_name}
 

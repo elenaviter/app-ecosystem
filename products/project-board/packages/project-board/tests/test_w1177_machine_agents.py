@@ -212,6 +212,23 @@ def test_stop_ends_the_recorded_session_by_id_with_the_runtimes_exit(tmp_path):
     assert not any(call[1] == "kill-session" for call in tmux.calls)
 
 
+def test_a_stopped_agent_keeps_only_a_mark_that_starts_stops_and_reports_nothing(tmp_path):
+    host, channel, program = _host(tmp_path)
+    tmux = FakeTmux()
+    runner = _runner(host, tmux, program)
+    runner.handle({"request_id": "r1", "action": "resume", "worker_name": channel.worker_name})
+    runner.handle({"request_id": "r2", "action": "stop", "worker_name": channel.worker_name})
+    path = host.field_root / "machine-agents.json"
+    row = machine_agents.Record(path).read()[channel.worker_name]
+    assert set(row) <= {"stopped_at", "folder"} and row["stopped_at"].endswith("Z")
+    assert machine_agents.board_start(path, channel.worker_name, tmux=tmux) == {}
+    assert runner.handle({"request_id": "r3", "action": "stop", "worker_name": channel.worker_name})["code"] == \
+        "work_agent_not_running"
+    report = runner.handle({"request_id": "r4", "action": "resume", "worker_name": channel.worker_name})
+    assert report["state"] == "running"
+    assert machine_agents.Record(path).read()[channel.worker_name].get("session_id")
+
+
 def test_stop_never_touches_a_session_found_by_name_or_one_running_something_else(tmp_path):
     host, channel, program = _host(tmp_path)
     tmux = FakeTmux()
