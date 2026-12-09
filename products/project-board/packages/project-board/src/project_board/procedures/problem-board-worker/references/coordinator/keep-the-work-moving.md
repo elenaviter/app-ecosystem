@@ -115,12 +115,31 @@ Operator, 2026-12-08: "what can be closed closes and then if no
 reproritization from operator or steering you go over board starting from
 last opened by defaukt".
 
-**The hot plan lives on one evergreen item.** The board is the long-term
-plan. Who works on what now is one item that never closes and stays in
-Working: its latest note is the report table, and the coordinator writes a
-new note whenever a row moves, so an agent, the person or a later coordinator
-reads the current plan there. Operator, 2026-12-08, on that item: "evergreen
-item! i like it".
+**The coordinator's cockpit: one evergreen item.** The cockpit is the vector
+that drives the project: where the work is heading now, row by row, and who
+moves each row. It is also the hand-off that is always already written: if a
+coordinator stops without warning (quota, a crash, a lost session), the next
+coordinator starts from its latest table, with no other hand-off. The board is
+the long-term plan; the cockpit is one item that never closes and stays in
+Working, whose latest note is the current table, one row per piece of work:
+
+| What you will see when it's done | Item | Who, where | Exactly what is happening now | Expected | Waits on |
+| --- | --- | --- | --- | --- | --- |
+| what the person will see, in their words | its key, and its change request | the agent or person, and the machine | the step underway now, with its version or head | the owner's own estimate | whom or what, or "—" |
+
+Under it, a **Done since** line (what landed, each with its evidence) and an
+**Accounts** line (each AI account's use, cap, reset and the agents sharing
+it). The coordinator adds a row the moment it routes a task, with its work
+item, and rewrites the table in the same turn a row moves, never later. It
+shows the person the same table, with its work items, on request. What it is,
+how a project chooses it and a worked example: PM Center's built-in page
+`knowledge:wiki:project-board/people-and-roles/coordinator/the-coordinators-cockpit`.
+*Lasting practice, 9 Dec 2026.* Operator, 2026-12-08, on that item: "evergreen
+item! i like it"; 2026-12-09: "this is board invention, this is the
+coordinator cockpit", "its vector i meant that evergreen work item is that
+vector", "which drives the project", "even if coordinator dead riht away
+before anyhandoff tehre's evergreen", "ever green is VERY not concrete. it
+must be much more concrete.", "this does not show workitems".
 
 **8. Plan in parallel, for today.** Plan across the whole team for today,
 never for "the next days". Split work into disjoint parts, each with one
@@ -128,6 +147,13 @@ builder and an independent reviewer. Never chain two items on one agent:
 when an item waits on another held by the same agent, give it to a second
 builder. A pool near its limit still starts its first slice, and checkpoints
 before the limit.
+**Route by headroom, across all agents.** Before assigning, read each
+candidate's account: its use, its cap, its reset, and how many agents share
+it; the room is that headroom shared across them. Give agents with headroom
+whole items, not only scraps, and never keep giving work to one agent while
+others with room wait. *Lasting, 9 Dec 2026.* Operator: "you also have other
+agents. why you assign only this one every time", "they can be used for
+another 6% and this is quite a lot!".
 
 **9. The coordinator never runs long hands-on work.** Investigations,
 diagnostics and long commands go to a background helper or a worker. A
@@ -169,12 +195,12 @@ and plans that queue work on a few agents while others sit idle.
 
 ### The coordinator's sweep
 
-**One sweep, on a schedule, keeps every row of the hot plan moving.** It is
+**One sweep, on a schedule, keeps every row of the cockpit moving.** It is
 the habit that ties the parts above together, and its last step grows new ones. Run it in this order:
 
 1. **Receive and settle.** Run `pb worker receive`, then handle and settle
    every lease, before anything else.
-2. **Read the hot plan item.** Its latest note is the current plan (part 7):
+2. **Read the cockpit.** Its latest note is the current plan (part 7):
    a running-status table of who, on which machine, what now, since when,
    what next and what it waits on. The coordinator's scheduled sweep prompt
    names this item by its full ref, so every sweep starts from it. The person,
@@ -192,8 +218,9 @@ the habit that ties the parts above together, and its last step grows new ones. 
    it (part 7).
 5. **Give free agents the next item.** List the agents with capacity and no
    active task, and give each the next open item that fits it, in the default
-   order (part 7).
-6. **Write a new hot plan note when anything moved,** in the same sweep, in the table's shape, and check that each
+   order (part 7) and by headroom (part 8). Each routed task is a row of the
+   cockpit at once, with its work item.
+6. **Write a new cockpit note when anything moved,** in the same sweep, in the table's shape, and check that each
    landed milestone has its journal entry and its documentation, routing what
    is missing to its author and the keeper.
 7. **Tell the person only what landed or needs them,** as the report table:
@@ -270,6 +297,24 @@ passed on as fact sends the person after the wrong thing, and a promise nobody
 can keep costs their trust. Lasting, 9 Dec 2026: a coordinator passed on an
 agent's first diagnosis as fact, and promised a permission change that only the
 person could make.
+
+**23. After every merge, the coordinator organizes every deploy it needs.**
+It maps the change onto the product's parts (the project's architecture
+file), names each deploy the change needs on each machine (a reload, a field
+build, a release, a refresh), organizes them, and keeps a cockpit row for what
+is merged but not running until it runs everywhere it must. When the change
+moved a part, a link between parts, a setting's place or a deploy path, it
+updates the architecture file in the same pass. *Lasting, 9 Dec 2026.*
+Operator: "what worries me is that you as a coordinator did not organize the
+update of something that had to be updated."
+
+**24. The coordinator owns the whole product map.** Each role knows its own
+part best; nobody's local knowledge replaces the map of the whole, which the
+coordinator keeps in the project's architecture file. A plan, a routing or an
+answer about how parts fit together is read from that map, and a gap a role
+reports is folded into it. *Lasting, 9 Dec 2026.* Operator: "no one agent
+should know anything best in global. in its local yes and thats why it is so
+good to have the team and roles."
 
 *Replaces:* plans cut short to save minutes that then needed a second cycle,
 irreversible steps taken in a hurry, and estimates without their reasons.
