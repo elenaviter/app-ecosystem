@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-import { controlNarrowingRows, controlNarrowingSource } from '../src/features/delegatedAccess/controlNarrowing.ts'
+import { controlNarrowingRows, controlNarrowingSource, controlNarrowingWording } from '../src/features/delegatedAccess/controlNarrowing.ts'
 
 const NAMED = 'https://hub/mcp/named-services'
 
@@ -25,6 +25,19 @@ test('the notice says who narrowed the Control', () => {
   assert.match(controlNarrowingSource({ by: 'administrator' }), /administrator/)
   assert.match(controlNarrowingSource({ by: 'descriptor' }), /descriptor/)
   assert.deepEqual(controlNarrowingRows(undefined), [])
+})
+
+test('the notice says in plain words who switched the choices off and what to do', () => {
+  const admin = controlNarrowingWording({ by: 'administrator' }, 27)
+  assert.equal(admin.title, 'Switched off by an administrator (27 choices)')
+  assert.match(admin.body, /^An administrator switched off these choices for this agent, so the agent can't use them now\./)
+  assert.match(admin.body, /You don't need to do anything\. To drop one for good, press Remove from card, then Save\./)
+  const app = controlNarrowingWording({ by: 'descriptor' }, 1)
+  assert.equal(app.title, 'No longer offered by this app (1 choice)')
+  assert.match(app.body, /^The app no longer offers this choice for this agent, so the agent can't use it now\. This choice stays on your Card and works again if it's offered again\./)
+  for (const text of [admin.title, admin.body, app.title, app.body]) {
+    assert.doesNotMatch(text, /Control|descriptor|Caller Card/, 'no internal terms')
+  }
 })
 
 test('the editor and the listing render the notice beside the catalog drift, from server data only', () => {

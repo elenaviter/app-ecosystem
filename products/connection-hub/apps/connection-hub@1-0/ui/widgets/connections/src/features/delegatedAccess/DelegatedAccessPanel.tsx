@@ -1,5 +1,5 @@
 import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { controlNarrowingRows, controlNarrowingSource, outsideRowKey, outsideRowRemovable, removedOutsideControl, outsideOperationKey, outsideRowOfKey } from './controlNarrowing';
+import { controlNarrowingRows, controlNarrowingWording, outsideRowKey, outsideRowRemovable, removedOutsideControl, outsideOperationKey, outsideRowOfKey } from './controlNarrowing';
 import { bridgeToAdd, bridgeToRemove } from './bridgeTools';
 import { CONNECTORS_OWNER_ONLY_NOTE, connectorsOwnerOnly, isConnectorResource } from './connectorOwnership';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
@@ -1201,7 +1201,7 @@ function ControlNarrowingNotice({
 }) {
   const rows = controlNarrowingRows(outside);
   if (!rows.length && !refusal) return null;
-  const narrowedBy = controlNarrowingSource(outside);
+  const wording = controlNarrowingWording(outside, rows.length);
   return (
     <div className="notice control-narrowing-notice" style={{ marginTop: 10, marginBottom: 10 }}>
       {refusal ? (
@@ -1216,11 +1216,8 @@ function ControlNarrowingNotice({
       ) : null}
       {rows.length ? (
         <div>
-          <strong>Not in this agent's Control</strong>
-          <div>
-            {narrowedBy} no longer allows these choices. They stay on this Card, grant
-            nothing, and apply again once the Control allows them.
-          </div>
+          <strong>{wording.title}</strong>
+          <div>{wording.body}</div>
           <details>
             <summary>{rows.length === 1 ? '1 choice' : `${rows.length} choices`}</summary>
             <ul className="catalog-drift-list">
@@ -6106,11 +6103,12 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           {!showingEffective && controlCappedTools.length ? (
             <div className="notice warning control-cap-warning" role="status">
               <strong>
-                {controlCappedTools.length} selected Caller Card tool{controlCappedTools.length === 1 ? ' is' : 's are'} inactive
+                {controlCappedTools.length === 1 ? '1 tool you selected is' : `${controlCappedTools.length} tools you selected are`} switched off for this agent
               </strong>
               <span>
-                {' '}Save keeps {controlCappedTools.length === 1 ? 'this selection' : 'these selections'} on the Caller Card.
-                {' '}{controlLabel} must also allow {controlCappedTools.length === 1 ? 'it' : 'them'} before {controlCappedTools.length === 1 ? 'it becomes' : 'they become'} effective.
+                {' '}{controlLabel} sets what this agent may use, and it doesn't allow {controlCappedTools.length === 1 ? 'this tool' : 'these tools'} now, so the agent can't use {controlCappedTools.length === 1 ? 'it' : 'them'}.
+                {' '}Save keeps your selection, and {controlCappedTools.length === 1 ? 'it works' : 'they work'} again once {controlLabel} allows {controlCappedTools.length === 1 ? 'it' : 'them'}.
+                {' '}You don't need to do anything; unselect {controlCappedTools.length === 1 ? 'it' : 'them'} if you no longer want {controlCappedTools.length === 1 ? 'it' : 'them'}.
               </span>
               <CountFold
                 entries={controlCappedTools.map(({ resource, operation }) => (
