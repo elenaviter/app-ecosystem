@@ -311,9 +311,8 @@ def test_the_first_catalog_is_written_from_no_file_and_an_unknown_base_counts_as
     assert unknown["outcome"] == "changed"
 
 
-# ── W1318, claude-dev@spark1's finding on kdcube/applications #2261: a file the board admits only by its place in the
-# data folder ("listed": "catalog") opens or saves only when the catalog lists it; the wiki, skills, ontology,
-# changelog and journals there stay the keeper's. ──
+# ── W1318: a file the board admits only by its place in the data folder ("listed": "catalog") opens or saves only
+# when the catalog lists it; the wiki, skills, ontology, changelog and journals there stay the keeper's. ──
 
 def _require(repository, path):
     return asyncio.run(files.require_listed(clone=repository.clone, repository="acme/apps", core_path=CORE, path=path,
