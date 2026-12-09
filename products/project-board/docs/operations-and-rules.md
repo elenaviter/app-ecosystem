@@ -54,7 +54,7 @@ Which actor should hold each operation is in [Operations By Actor](operations-by
 | `shared_write_agents_only` | Shared workspace writes are made by agents, each as itself. |
 | `coordinator_publishes_reports` | A project report is published, or failed, by the project's coordinator. |
 | `attachment_upload_people_only` | Attachments are staged by a signed-in person. |
-| `project_file_edits_people_only` | A listed project-file edit on the board is requested by a signed-in person on the project; the coordinator writes the file through its own relay. The person still needs the applicable role AND current effective Card hierarchy for each requested operation. |
+| `project_file_edits_people_only` | A listed project file is viewed or edited only from a signed-in person's page, through the project's PM Center serving machine (`project.core.view.request`); an agent's console read or write of a project file is refused with this code. An edit needs `project.files.edit`. |
 
 ## Operations a Card holds
 
@@ -195,7 +195,6 @@ Which actor should hold each operation is in [Operations By Actor](operations-by
 | `project.core.view.fail` | reports | `work:relay` | An agent's channel; not a person's |  |
 | `project.core.serving.register` | reports | `work:relay` | An agent's channel; not a person's | A machine's resident Card only, from the card's keeper host; the first live lease wins. |
 | `journal.view.fail` | reports | `work:relay`, `work:journal:view` | An agent's channel; not a person's |  |
-| `project.file.edit.result` | reports | `work:relay`, `work:journal:view` | An agent's channel; not a person's | Accepted once, from the coordinator the edit was addressed to. |
 | `note.view.publish` | reports | `work:relay` | An agent's channel; not a person's |  |
 | `note.view.fail` | reports | `work:relay` | An agent's channel; not a person's |  |
 | `project.report.publish` | reports | `work:relay` | Identity rule `coordinator_publishes_reports` |  |
@@ -221,8 +220,6 @@ canonical Card permission rather than a second permission named after the page c
 | `project.people.card` | Membership (`project_membership`) | An admin reads another person's Card projection; other members read only their own. |
 | `project.people.card.reset` | Membership (`project_membership`) | A person resets only their own My Card's Project Board service to what their Control allows: preview shows the exact result, and confirm commits only that shown result in one PB/Hub transaction (work_card_transaction_card_reset_display_changed when it moved). |
 | `project.people.control.backfill` | Membership (`project_membership`) | Fit to role adds the missing server-defined operations and required grants of the committed role, removing nothing. Own self_preview/self_confirm is authorized by current project membership, targets only the session person, and fences role version, membership incarnation, catalog and Control revision through the existing role save; confirmation carries only the shown digest and request id. Fitting another person remains a project-admin Card-edit operation requiring cards.manage. Own My alignment is a separate exact preview and confirmation. |
-| `project.file.edit.request` | Role AND current effective Card hierarchy | A signed-in person needs project.files.edit and control.enqueue; edits only a file listed on this project. |
-| `project.file.edit.get` | Membership (`project_membership`) | The requesting person's own edit result. |
 | `project.lab.run.request` | Role AND current effective Card hierarchy | W1161: a signed-in project owner or admin with control.enqueue asks the project's Lab holder (on the machine that serves PM Center, else the only one) to run one experiment; the board queues one board mail and runs nothing (work_lab_not_declared, work_lab_holder_unavailable, work_lab_holder_ambiguous, work_lab_run_source_invalid). |
 | `project.role.holders.update` | Role AND current effective Card hierarchy | A project owner or admin with project.role.manage adds or removes one Lab holder under the role revision (work_role_holder_revision_conflict). The host is derived from the attending, active agent: work_role_holder_host_required refuses an absent/invalid logical host; work_role_host_occupied refuses a retained assignment on that host; work_role_holder_already_member requires explicit removal before reassignment. Worker/attendance rows are locked and rechecked at the member write (work_role_holder_host_changed, work_role_holder_not_attending, work_role_holder_not_active); revision, event and membership roll back together. Undeclare ends all assignments. Lab owns no Board operations or group mail address. An unconfirmed result is work_role_change_outcome_unknown: read the role before retrying. [Role contract](concepts.md#optional-project-roles). |
 | `work.attachment.add` | Role AND current effective Card hierarchy | plan.item.update through the current effective Card hierarchy, before promoting the staged upload; revision-fenced. |
