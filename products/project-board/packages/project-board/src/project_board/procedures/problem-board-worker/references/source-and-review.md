@@ -69,6 +69,17 @@ revised one rehearsal round at a time. What every worker does, from it:
   `operation_dispatch.py` checks at import that every declared operation has
   a handler, so its fixtures failed once App Ecosystem main moved ahead, and
   the merge was reverted (acdbb4f2) until W805's handler lands (W820).
+- **Data a package validates is reviewed with that package's own suite.** When
+  a change moves, renames or edits data that a package checks (a project's PM
+  Center data, descriptors, a knowledge tree), the author runs that package's
+  whole suite at the head, not only its command-line check, and the reviewer
+  reruns it on the change merged into current `main`. A data-only change
+  request is not exempt. Why: on 2026-12-09 an Applications change request
+  moved one project's journals onto its product tree. Its review ran PM
+  Center's `index-update --check-only` (exit 0), but not `go test ./...` in
+  `src/project-mgmt@1-0`, whose tests walk every project's data. `main` went
+  red for every project on 340 links that left the project root, and a second
+  test in the same package still pinned the old journal root.
 - **A `completed` report submits the source for review** at an exact head and
   change request, and its could-not-verify names what is still to come (merge,
   activation). Approval, merge, activation and whole-item acceptance are
