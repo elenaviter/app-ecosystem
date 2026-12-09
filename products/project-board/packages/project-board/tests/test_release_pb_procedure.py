@@ -69,7 +69,8 @@ def test_prepare_sets_the_new_version_everywhere_and_leaves_no_old_one(tmp_path:
 
     changed = release_pb.apply_version(root, current, new, "What changed.\n\n- one\n- two")
 
-    assert release_pb.version_files(root, current) == []
+    # Only a client or pm-center pin that shares the old version may still name it (they move when they publish).
+    assert release_pb.still_names(root, current) == []
     names = {str(path.relative_to(root)) for path in changed}
     for package in release_pb.SET:
         assert f"{package.path}/pyproject.toml" in names
@@ -130,6 +131,42 @@ def test_the_sweep_refuses_to_move_the_cli_version(tmp_path: Path) -> None:
                          encoding="utf-8")
     with pytest.raises(release_pb.ReleaseError, match="a CLI release sets it"):
         release_pb.apply_version(root, current, "2099.01.02.0304", "What changed.")
+
+
+def test_the_client_and_pm_center_pins_keep_their_own_version_when_the_set_shares_it(tmp_path: Path) -> None:
+    """The set's old version equal to the published client's (2026.12.08.1135 was both): the sweep moved the pin to an
+    unpublished client and pip found none. The client and pm-center pins move only when those packages publish."""
+
+    root = _copy_of_the_set(tmp_path)
+    current = release_pb.read_version(root)
+    pyproject = root / "products/project-board/packages/project-board/pyproject.toml"
+    text = pyproject.read_text(encoding="utf-8")
+    text = re.sub(r"(project-board-client==)\d{4}\.\d{2}\.\d{2}\.\d{4}", rf"\g<1>{current}", text)
+    text = re.sub(r"(pm-center==)\d{4}\.\d{2}\.\d{2}\.\d{4}", rf"\g<1>{current}", text)
+    pyproject.write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "pins share the set version")
+    assert release_pb.client_pin(root) == current and release_pb.pm_center_pin(root) == current
+    new = "2099.01.02.0304"
+
+    release_pb.apply_version(root, current, new, "What changed.")
+
+    assert release_pb.client_pin(root) == current, "the client pin moved with the set"
+    assert release_pb.pm_center_pin(root) == current, "the pm-center pin moved with the set"
+    after = pyproject.read_text(encoding="utf-8")
+    assert f'version = "{new}"' in after and f"connection-hub[client]>={new}" in after
+    assert release_pb.still_names(root, current) == []
+
+
+def test_the_sweep_keeps_only_an_exact_client_or_pm_center_pin() -> None:
+    old, new = "2026.12.08.1135", "2099.01.02.0304"
+    text = (f'version = "{old}"\n"project-board-client=={old}; x"\n"pm-center=={old}; y"\n'
+            f'"other-project-board-client=={old}; z"\nproject-board-client {old} in prose\n')
+    swept = release_pb.sweep_text(text, old, new)
+    assert f'version = "{new}"' in swept
+    assert f'"project-board-client=={old}; x"' in swept and f'"pm-center=={old}; y"' in swept
+    assert f'"other-project-board-client=={new}; z"' in swept, "only the exact package name is kept"
+    assert f"project-board-client {new} in prose" in swept
 
 
 def test_the_release_opening_says_the_cli_is_not_released() -> None:
