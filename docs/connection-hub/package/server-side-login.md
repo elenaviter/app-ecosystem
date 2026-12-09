@@ -97,12 +97,63 @@ cookie while the server decides. Nothing in the browser renews anything.
   again before the browser redirect and never copied into the token exchange.
   With no extras, authorization behavior is unchanged. A host selects this
   policy explicitly; it is not a default or a silent-renewal policy.
+  `identity_providers` lists the issuer's federated providers a sign-in may go
+  straight to, by the exact name the issuer knows (Cognito: `Google`, or an
+  OIDC provider's name such as `LinkedIn`). `begin_login(next,
+  identity_provider="Google")` stores the name on the attempt and the redirect
+  carries `identity_provider=Google`, so the issuer sends the browser straight
+  to that provider and its own page never shows; a fixed `prompt` is dropped
+  for that redirect. A name not on the list is refused (`identity_provider_unknown`)
+  before anything is stored, and `identity_provider` may not be fixed in the
+  extras. Empty list: no direct provider sign-in.
 - `google_identity.GoogleIdentityUpstream`: the Google Identity Services
   credential posted to the host's login page, verified against Google's
   issuers and the web client id, bound to the attempt by nonce. This is the
   port of the platform's reference Google login with its three hardening
   gaps closed by construction (one-time bound attempt, nonce, destination
   guard).
+
+## A website's own sign-in page
+
+`cognito_password.CognitoPasswordAuth` lets a website show its own sign-in
+form instead of the Cognito page, with the same session at the end. Everything
+happens on the server; the browser posts to the host and receives only the
+platform's own cookie.
+
+| Flow method | What the page posts | What it gets back |
+|---|---|---|
+| `begin_password(next)` | nothing | the attempt cookie and a `state` |
+| `password_sign_in(state, email, password)` | email, password | the session, or a `PasswordStep` |
+| `password_answer(state, answers)` | `new_password`, `code` or `mfa_type` | the session, or the next `PasswordStep` |
+
+- **One attempt, many steps.** Each step takes the one-time attempt and, when a
+  challenge follows, stores the same sign-in under a fresh `state` with the
+  same browser binding, destination and expiry. A replayed `state` finds
+  nothing; another browser's cookie is refused before the password is sent.
+- **Challenges** (`PasswordStep.challenge`): `NEW_PASSWORD_REQUIRED` (an invited
+  person's first sign-in), `SOFTWARE_TOKEN_MFA`, `SMS_MFA`, `EMAIL_OTP`,
+  `SELECT_MFA_TYPE`, and `MFA_SETUP`, where the server asks Cognito for an
+  authenticator secret (`public.totp_secret`, `public.totp_uri` for a QR code)
+  and verifies the first code. Any other challenge is refused
+  (`challenge_unsupported`). Cognito's challenge `Session` stays in the
+  attempt's metadata on the server and never leaves it; it is dropped before
+  the session's metadata is written.
+- **The identity** comes only from the ID token, verified with the redirect
+  lane's verifier (issuer, audience, `token_use: id`), as `cognito:<sub>`: a
+  person is the same platform user whichever way they sign in.
+- **Reasons, not details.** Errors are `PasswordRejected(reason, state=...)`. A
+  wrong password and an unknown email are both `credentials_rejected`; only a
+  password policy message is passed on as detail. `state` is where the page may
+  try again; empty when the sign-in must start over (a challenge session that
+  expired).
+- **Reset:** the flow's `request_password_reset(email)` returns nothing, the same
+  for an unknown email, a sent code, and a refusal only a real account can get
+  (its rate limit, a failed delivery); refusals are logged. A host answers one
+  "sent" for all of them; `confirm_password_reset(email, code, new_password)`. The flow's
+  `identity_providers` lists the social providers a page may offer as buttons.
+- A client with a secret sends `SECRET_HASH` on every call. The pool's client
+  must allow `USER_PASSWORD_AUTH`. The calls use Cognito's public user-pool API
+  and need no AWS credentials.
 
 ## The token
 
@@ -118,5 +169,8 @@ The host's router translates the flow into HTTP: a login route that calls
 callback route that calls `complete_login` with the query parameters and the
 attempt cookie and answers a redirect with the session cookie set and the
 attempt cookie cleared, a logout route, and the request validation in the
-gateway with the sliding touch. The KDCube platform mounts them under
+gateway with the sliding touch. A host offering its own sign-in page also mounts
+the password steps above as POST routes bound to the attempt cookie, checks the
+request's Origin, and throttles them per address and per account: the flow
+itself keeps no counters. The KDCube platform mounts them under
 `/api/platform/session/*`; see the platform's session README.
