@@ -336,17 +336,9 @@ The endpoint is the one the first machine uses (its `relay.json`,
 `target.endpoint`). It is the deployment's public address and is never written
 into shared documents.
 
-**If a project coordinator will run on this machine** (optional): the operator
-runs, once, `pb host configure --add-control-kind project.file.edit`. A person editing a
-project file on the card has the edit applied by the coordinator's relay, and a
-machine accepts such edits only after this opt-in; until then the card refuses
-the edit and names this command. It is per machine (the relay's receiver
-policy), and one run covers every project coordinated here. The edit's pull
-request opens under the coordinator owner's GitHub key, so `gh` must be
-installed on this machine (step 1); it needs no sign-in. Use
-`--add-control-kind`, never `--allow-control-kind`, which replaces the whole
-list and would refuse mail, requests and pings. Then restart the relay (a
-coordinated runtime action) so it reads the new policy.
+**Project-file edits made on the board** need nothing on this machine: the
+project's PM Center serving machine applies them, under its own Card's GitHub
+key.
 
 **Known gap (W261):** `pb` creates `~/.kdcube` readable by the home directory's
 group, which let another user list the mailboxes and relay configuration on the
@@ -671,16 +663,10 @@ backdoor"): `gh` is never signed in with a machine account for agents. An owner
 with no GitHub key links GitHub on My Card; until then their agents cannot push
 or open pull requests, and say so with the grant step.
 
-**Card edits on the coordinator's machine.** A project-file edit made on the
-card is applied by the coordinator's relay, a service (a LaunchAgent on macOS,
-a systemd user service on Linux) that opted in with
-`pb host configure --add-control-kind project.file.edit` (step 3). It pushes the
-edit's branch and opens its pull request under the **coordinator owner's**
-GitHub key, so `gh` must be installed on that machine. The relay finds gh by its
-absolute path (its own `PATH` is short); when gh is missing, the edit's result
-says so with the places it looked, the coordinator's notice says why, and the
-coordinator opens the pull request from the compare link. No token is stored
-in a file for the service.
+**Project-file edits made on the board.** The project's PM Center serving
+machine applies them in its own clone, under its own Card's GitHub key, and
+opens a pull request through GitHub's API when the repository asks for one or
+its branch is protected. No `gh` and no opt-in are needed on any machine.
 
 ## 8. Give each agent its own workspace
 

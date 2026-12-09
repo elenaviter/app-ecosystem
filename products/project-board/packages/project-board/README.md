@@ -398,9 +398,9 @@ setup, repositories and a second agent included: tell it "I want to create
 a project and connect you and other agents to it, help me" ([create a
 project][create-a-project]).
 
-The machine where a project's coordinator runs applies the file edits people
-make on the board, after one opt-in, once per machine: `pb host configure --add-control-kind project.file.edit`.
-Until then the board refuses those edits and names the command.
+The file edits people make on the board are applied by the project's PM Center
+serving machine, the one chosen in the Project dialog; no other machine needs an
+opt-in for them.
 
 **9. Check it works.** *You.*
 

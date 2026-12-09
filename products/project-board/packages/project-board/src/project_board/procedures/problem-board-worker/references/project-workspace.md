@@ -283,13 +283,12 @@ pull request, or a direct commit where the project allows it. Without it,
 propose the change to the coordinator by mail: the file, the change and why.
 
 A person may also edit a project file on the card. The board never writes
-it: the coordinator's relay applies the edit in the coordinator's clone, in a
-worktree from the branch, and refuses it when the file changed since the
-person opened it. It commits as the coordinator ("Project file <path>: edited
-by <person> on the board") and pushes by the repository's `file_edits`
-setting on the card: a direct commit for a local repository, a pull request
-for a remote one. Every agent is then told on its next check, as for any
-change.
+it: the project's PM Center serving machine applies the edit in its own clone,
+on the newest default branch, and refuses it when the file changed since the
+person opened it, showing the newer version so they can reapply their change.
+It commits naming the person and pushes by the repository's `file_edits`
+setting on the card: a direct commit, or a pull request (also when the branch
+is protected). Every agent is then told, as for any change.
 
 **How this differs from a journal:** project files are the current truth
 (what applies now), and every project has them. A journal is history (what
