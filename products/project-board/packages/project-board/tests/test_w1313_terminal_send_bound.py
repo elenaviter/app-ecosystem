@@ -1,6 +1,6 @@
 """W1313: a message the board never answers holds a terminal for at most SEND_SECONDS, never the Data Bus's 60 s.
 
-9 Dec 2026, dev-main: during each board reload one stream message got no outcome, and the terminal's history asks
+9 Dec 2026: during each board reload one stream message got no outcome, and the terminal's history asks
 and keys waited behind it for 60 s. The operator: "now it says every time it cannot read. while i wrote this i get
 back couple of times and scroleld noramlly"."""
 
