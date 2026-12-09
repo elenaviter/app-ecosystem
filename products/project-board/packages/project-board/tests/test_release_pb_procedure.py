@@ -134,7 +134,7 @@ def test_the_sweep_refuses_to_move_the_cli_version(tmp_path: Path) -> None:
 
 
 def test_the_client_and_pm_center_pins_keep_their_own_version_when_the_set_shares_it(tmp_path: Path) -> None:
-    """The set's old version equal to the published client's (2026.12.08.1135 was both): the sweep moved the pin to an
+    """The set's old version equal to the published client's (2026.12.09.0425 was both): the sweep moved the pin to an
     unpublished client and pip found none. The client and pm-center pins move only when those packages publish."""
 
     root = _copy_of_the_set(tmp_path)
@@ -159,7 +159,7 @@ def test_the_client_and_pm_center_pins_keep_their_own_version_when_the_set_share
 
 
 def test_the_sweep_keeps_only_an_exact_client_or_pm_center_pin() -> None:
-    old, new = "2026.12.08.1135", "2099.01.02.0304"
+    old, new = "2026.12.09.0425", "2099.01.02.0304"
     text = (f'version = "{old}"\n"project-board-client=={old}; x"\n"pm-center=={old}; y"\n'
             f'"other-project-board-client=={old}; z"\nproject-board-client {old} in prose\n')
     swept = release_pb.sweep_text(text, old, new)
