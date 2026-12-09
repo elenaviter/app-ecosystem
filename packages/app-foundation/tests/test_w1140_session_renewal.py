@@ -262,3 +262,83 @@ async def test_a_credential_with_no_lapse_time_plans_no_renewal() -> None:
         client = await _client(url, tokens, with_time=False)
         assert client._renewal_task is None
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_token_endpoint_keeps_the_socket_until_the_newer_credential_is_in_hand(caplog) -> None:
+    # A renewal used to drop the socket and then mint, so a Hub slower than the relay's reconnect grace left the
+    # channel without a socket. Now the drop comes only after the mint.
+    async with _gateway() as (url, gateway):
+        tokens = _TokenEndpoint(gateway)
+        connected_while_minting: list[bool] = []
+        holder: dict[str, FederatedDataBusClient] = {}
+        asked: list[HandshakeAttempt] = []
+
+        async def slow_source(attempt: HandshakeAttempt) -> DelegatedCardCredential:
+            asked.append(attempt)
+            if attempt.renewal:
+                connected_while_minting.append(holder["client"].connected)
+                await asyncio.sleep(0.4)
+                connected_while_minting.append(holder["client"].connected)
+                bearer, expiry = tokens.mint()
+            else:
+                bearer, expiry = tokens.current
+            return _card(bearer, expiry)
+
+        bearer, expiry = tokens.current
+        client = FederatedDataBusClient(
+            platform_url=url, credential=_card(bearer, expiry), credential_source=slow_source,
+            ingress_timeout_seconds=1.0, outcome_timeout_seconds=2.0, namespace_admission_timeout_seconds=2.0,
+            session_renewal_margin_seconds=0.8,
+        )
+        holder["client"] = client
+        client._reconnect_delay_seconds = 0.01
+        client._session_renewal_min_seconds = 0.2
+        with caplog.at_level(logging.INFO, logger="app_foundation.data_bus.client"):
+            await client.connect()
+            sent, refusals = await _keep_publishing(client, LIFETIME * 2.5)
+            await client.close()
+
+    assert refusals == []
+    assert connected_while_minting and all(connected_while_minting)
+    assert len(gateway.admitted_bearers) >= 2
+    # One mint per renewal: the renewal's handshake presents the minted credential and asks the source nothing more.
+    assert len(asked) == len(gateway.admitted_bearers) - 1
+    assert "credential=renewed" in caplog.text
+    assert caplog.text.count("event=session_renewed") >= 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_mint_keeps_the_socket_and_is_asked_again(caplog) -> None:
+    async with _gateway() as (url, gateway):
+        tokens = _TokenEndpoint(gateway)
+        failures = {"left": 1}
+        asked: list[HandshakeAttempt] = []
+
+        async def flaky_source(attempt: HandshakeAttempt) -> DelegatedCardCredential:
+            asked.append(attempt)
+            if attempt.renewal and failures["left"]:
+                failures["left"] -= 1
+                raise ConnectionError("token endpoint unreachable")
+            bearer, expiry = tokens.mint() if attempt.renewal else tokens.current
+            return _card(bearer, expiry)
+
+        bearer, expiry = tokens.current
+        client = FederatedDataBusClient(
+            platform_url=url, credential=_card(bearer, expiry), credential_source=flaky_source,
+            ingress_timeout_seconds=1.0, outcome_timeout_seconds=2.0, namespace_admission_timeout_seconds=2.0,
+            session_renewal_margin_seconds=0.8,
+        )
+        client._reconnect_delay_seconds = 0.01
+        client._session_renewal_min_seconds = 0.2
+        with caplog.at_level(logging.INFO, logger="app_foundation.data_bus.client"):
+            await client.connect()
+            _, refusals = await _keep_publishing(client, LIFETIME * 1.5)
+            await client.close()
+
+    assert refusals == []
+    assert "event=session_renewal_credential_unavailable" in caplog.text
+    assert "event=session_renewal_retry" in caplog.text
+    # The failed ask dropped nothing: the first socket stayed until the retry's newer bearer.
+    assert gateway.admitted_bearers[:2] == ["bearer-1", "bearer-2"]
+    assert "token endpoint unreachable" not in caplog.text
