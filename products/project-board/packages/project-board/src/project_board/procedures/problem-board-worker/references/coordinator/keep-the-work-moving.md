@@ -174,7 +174,11 @@ the habit that ties the parts above together, and its last step grows new ones. 
 
 1. **Receive and settle.** Run `pb worker receive`, then handle and settle
    every lease, before anything else.
-2. **Read the hot plan item.** Its latest note is the current plan (part 7).
+2. **Read the hot plan item.** Its latest note is the current plan (part 7):
+   a running-status table of who, on which machine, what now, since when,
+   what next and what it waits on. The coordinator's scheduled sweep prompt
+   names this item by its full ref, so every sweep starts from it. The person,
+   2026-12-09: "i.e. pb must add there ever green item. to coord".
 3. **Walk each row.** For each row, look at its pull requests and at the
    owner's last mail:
    - merge on an exact-head GO from an independent reviewer, and for a screen
@@ -189,7 +193,7 @@ the habit that ties the parts above together, and its last step grows new ones. 
 5. **Give free agents the next item.** List the agents with capacity and no
    active task, and give each the next open item that fits it, in the default
    order (part 7).
-6. **Write a new hot plan note when anything moved,** and check that each
+6. **Write a new hot plan note when anything moved,** in the same sweep, in the table's shape, and check that each
    landed milestone has its journal entry and its documentation, routing what
    is missing to its author and the keeper.
 7. **Tell the person only what landed or needs them,** as the report table:
