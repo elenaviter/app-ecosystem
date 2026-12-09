@@ -463,7 +463,25 @@ def test_the_read_list_is_exactly_the_boards():
         "run_view", "artifact_read", "viewer_artifact_chunk",
         # Journals in PM Center (5 Dec 2026), as the board's list names them (applications #1612).
         "journal_search", "journal_read",
+        # The changelog in PM Center (W1309), as the board's list names them.
+        "changelog_days", "changelog_day", "changelog_picture",
     })
+
+
+def test_a_changelog_read_reaches_the_viewer_with_its_arguments_unchanged(tmp_path, package, core_clone):
+    """W1309: New Features asks for one day by product and uri; the viewer gets exactly that."""
+    asked = {"product": "project-board", "uri": "changelog:project-board/2026/12/09"}
+    board = _run(tmp_path, core_clone.workspace, _control("changelog_day", asked))
+    [publish] = board.named("project.core.view.publish")
+    assert publish["payload"]["answer"]["structuredContent"]["arguments"] == asked
+
+
+def test_a_changelog_write_or_unknown_tool_is_still_refused():
+    """Only the three changelog reads were added: anything else named like them is refused before any run."""
+    for tool in ("changelog_write", "changelog_publish", "changelog_days_all"):
+        with pytest.raises(cv.CoreViewError) as refused:
+            cv.parse_request({"request_id": "cv_0123456789abcdef", "tool": tool})
+        assert refused.value.code == "core_view_tool_refused"
 
 
 def test_a_journal_read_reaches_the_viewer_with_its_arguments_unchanged(tmp_path, package, core_clone):
