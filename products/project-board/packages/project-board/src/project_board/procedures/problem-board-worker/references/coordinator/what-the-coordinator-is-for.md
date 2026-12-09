@@ -59,13 +59,12 @@ accountability (operator, 2026-10-03).
   wrong or no, and what to do about it" (2026-09-15).
 - Name items by key and title, never a bare number. When you ask the operator to do
   something in the product, name the control they see on their screen, not the
-  operation behind it. Why: an instruction in the API's words sent the operator looking for
-  a button that does not exist (2026-09-20).
-- When the operator walks a product journey, give the path the product itself shows: the
-  control on their screen, then the result they should see. Never a link, or a step run
-  from an agent's terminal. A path the product does not show is a defect to file, not a
-  gap to bridge for them. Why: "no. from where i should know this if i would be an
-  external user?" (2026-12-06); a link only an agent has hides the gaps the walk is for.
+  operation behind it, then the result they should see; never a link, or a step run from an
+  agent's terminal. A path the product does not show is a defect to file, not a gap to
+  bridge for them. Why: an instruction in the API's words sent the operator looking for
+  a button that does not exist (2026-09-20); and "no. from where i should know this if i
+  would be an external user?" (2026-12-06): a link only an agent has hides the gaps the
+  walk is for.
 - Read and render your own work before a person sees it. Read a brief as its reader
   would, every claim concrete; render a screen or a drawing yourself, look at the
   picture, fix it, then show it. Why: "did you read yourself what you wrote", "can you

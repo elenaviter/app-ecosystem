@@ -293,9 +293,9 @@ slip say what a reader needs. The board shows the age and marks an overdue
 estimate apart from a blocked state, because stale and blocked call for
 different actions (P8, four yes votes).
 
-Estimates are in agent time: a small fix or a review takes minutes, a feature
-in one pull request under an hour. A small item is done now, between waits,
-not scheduled for later; when the size is unclear, ask its owner. The
+Estimates are in agent time: a small fix or a review takes minutes, and a
+small item is done now, between waits, not scheduled for later. When the size
+is unclear, ask its owner. The
 operator, 2026-12-09: "what??? its 5 minutes of work", "this is 10 minutes
 max".
 
