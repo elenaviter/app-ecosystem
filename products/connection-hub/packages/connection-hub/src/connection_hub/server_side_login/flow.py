@@ -367,6 +367,25 @@ class BrowserSessionFlow:
             raise LoginAttemptRejected("challenge_missing", "there is no step to answer; start again")
         return await self._password_outcome(attempt, lambda: auth.answer(challenge, answers), metadata)
 
+    async def request_password_reset(self, username: str) -> Mapping[str, Any]:
+        """Send a reset code; answers the same whether or not the account exists."""
+        try:
+            return await self._password_auth().request_reset(username)
+        except UpstreamRejected as exc:
+            raise PasswordRejected(exc.reason, exc.detail) from exc
+
+    async def confirm_password_reset(self, username: str, code: str, new_password: str) -> None:
+        try:
+            await self._password_auth().confirm_reset(username, code, new_password)
+        except UpstreamRejected as exc:
+            raise PasswordRejected(exc.reason, exc.detail) from exc
+
+    @property
+    def identity_providers(self) -> tuple[str, ...]:
+        """The social providers a sign-in may go straight to (the upstream's list)."""
+        config = getattr(self._upstream, "config", None)
+        return tuple(getattr(config, "identity_providers", ()) or ())
+
     async def validate_request(self, token: str | None, *, now: int | None = None) -> SessionState | None:
         """The live session for a cookie token, extended when due. ``None``
         for no token, a bad token, or a session that is gone."""

@@ -358,3 +358,13 @@ def test_the_provider_cannot_be_fixed_in_the_extra_parameters():
 def test_the_totp_address_names_the_issuer_and_the_account():
     assert totp_uri("ABC", account="p@example.test", issuer="AI PB") == "otpauth://totp/AI%20PB%3Ap%40example.test?secret=ABC&issuer=AI+PB"
     assert totp_uri("ABC", account="p@example.test") == "otpauth://totp/p%40example.test?secret=ABC"
+
+
+async def test_the_flow_offers_the_reset_and_names_its_providers():
+    flow, idp, *_ = _flow({"ForgotPassword": [CognitoError("UserNotFoundException", "")], "ConfirmForgotPassword": [CognitoError("CodeMismatchException", "")]},
+                          upstream=_oidc(identity_providers=("Google",)))
+    assert await flow.request_password_reset("nobody@example.test") == {}
+    with pytest.raises(PasswordRejected) as wrong:
+        await flow.confirm_password_reset("person@example.test", "111111", "a new long password")
+    assert wrong.value.reason == "code_rejected"
+    assert flow.identity_providers == ("Google",)
