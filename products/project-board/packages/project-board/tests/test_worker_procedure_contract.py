@@ -3007,7 +3007,7 @@ def test_journal_entries_go_by_branch_and_pull_request() -> None:
     root = source_package_path()
     skill = _words((root / "SKILL.md").read_text(encoding="utf-8"))
     assert "Write your journal entries yourself, in your own clone, on a branch, with a pull request." in skill
-    assert "Only the knowledge keeper writes knowledge content (wiki, skills, ontology, changelog) straight to the default branch, where the project's rule allows it." in skill
+    assert "Only the knowledge keeper writes knowledge content (wiki, skills, ontology, changelog) straight to the default branch, where the project's rule allows it: one line in the project's direction or facts says so" in skill
     assert "`journals/<tree path>/<feature>-<YYYY-MM>.md` at its node), in your own clone, on a branch, with a pull request" in skill
     references = root / "references"
     signals = (references / "signals.md").read_text(encoding="utf-8")
