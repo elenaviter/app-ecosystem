@@ -258,9 +258,14 @@ def data_root(core_path: str) -> PurePosixPath:
     return base / "data" if str(base) != "." else PurePosixPath("data")
 
 
+# Every character YAML (and str.splitlines) treats as a line break: render_catalog writes values unescaped, so one of
+# these inside a value would read back as a different value.
+_LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+
+
 def _line(value: Any, field: str) -> str:
     text = str(value or "").strip()
-    if "\n" in text or "\r" in text:
+    if any(char in _LINE_BREAKS for char in text):
         raise _refuse("project_files_line_multiline", f"The {field.replace('_', ' ')} is one line.", field=field)
     if len(text) > CATALOG_LINE_MAX:
         raise _refuse("project_files_line_too_long", f"The {field.replace('_', ' ')} is one short line.", field=field)
