@@ -85,7 +85,9 @@ SNAPSHOT_KEEP_SECONDS = 600
 # skill or page a running session loaded from it stays readable.
 CONTEXT_KEEP_SECONDS = 24 * 3600
 # Only what the agents' context reads, relative to the Core folder; each is archived only when present at the commit.
-CONTEXT_PATHS = (PurePosixPath("data/project.yaml"), PurePosixPath("data/wiki/project"), PurePosixPath("data/skills"))
+# W1318: project-files.yaml, the project's file list, is read from the same copy on every machine.
+CONTEXT_PATHS = (PurePosixPath("data/project.yaml"), PurePosixPath("data/wiki/project"), PurePosixPath("data/skills"),
+                 PurePosixPath("data/project-files.yaml"))
 # W1190: the package's built-in skills, read where the data place binds its built-ins (``project.yaml`` ``builtins:
 # {repository, path}``), never from the public wheel (the operator, 6 Dec 2026, kdcube/applications #1700: "i really
 # do not want to make this open source"). Read only when that repository is the one this view is read from, at the

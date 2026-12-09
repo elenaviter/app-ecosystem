@@ -25,12 +25,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Awaitable, Callable, Mapping
+
+import yaml
 
 from ..contract.errors import DomainError
 from . import relay_core_view
@@ -44,13 +47,16 @@ FILE_WRITE_TOOL = "project_file_write"
 # project's own files is what the files' marks say, read from PM Center's project-files catalogs at the data place's
 # newest commit, and a change in the Project dialog writes the mark (front matter only) and nothing else.
 FILES_LIST_TOOL = "project_files_list"
-FILE_MARK_TOOL = "project_file_mark"
-FILE_TOOLS = frozenset({FILE_READ_TOOL, FILE_WRITE_TOOL, FILES_LIST_TOOL, FILE_MARK_TOOL})
+FILES_WRITE_TOOL = "project_files_write"
+FILE_TOOLS = frozenset({FILE_READ_TOOL, FILE_WRITE_TOOL, FILES_LIST_TOOL, FILES_WRITE_TOOL})
 # The slots a mark names, in the dialog's order (PM Center's ProjectFileSlots, knowledge/backend/project_files.go).
 PROJECT_FILE_SLOTS = ("direction", "instructions", "facts", "environment", "architecture", "additional")
 # One catalog per product-tree node (index/<node>/catalog-project-files.txt, kdcube/applications #2235).
-CATALOG_FILE = "catalog-project-files.txt"
-CATALOG_KIND = "project-file:"
+CATALOG_FILE = "project-files.yaml"
+CATALOG_LINE_MAX = 200
+CATALOG_MAX_FILES = 64
+CATALOG_HEADER = ("# The project's own files: given to every agent and listed in the Project dialog. Written by the team or "
+                  "the dialog.")
 # What a view carries, as the board's answer cap allows (1 MiB, with room for the envelope).
 FILE_READ_MAX_BYTES = 512 * 1024
 # What one edit carries (the editor's own cap, as before).
@@ -240,143 +246,162 @@ async def _pull_request(work: Path, effective: str, path: str, *, repository: st
     return {"outcome": "pr_opened", "version": version, "commit": commit, "branch": head, "pr_url": url}
 
 
-# ── W1318: the list from the files' marks, and the mark written from the dialog ──
+# ── W1318: the project's file list, one authored catalog in the data place ──
+# The operator, 9 Dec 2026 about 19:00Z: "use instead the catalog"; about 19:05Z: "and its updated in the serving
+# machine". The list is ``<data place>/project-files.yaml``, written by the team or the dialog; the files' marks stay in
+# them but build nothing. Agents read it from their machine's own copy; the dialog through the serving machine.
 
-def parse_catalog(text: str, core_path: str) -> list[dict[str, str]]:
-    """The project files one catalog names: ``id | project-file:<slot> | node | date | title | read_when | file``, the
-    file relative to the data place, given back relative to its repository. A line that isn't one is skipped."""
+def data_root(core_path: str) -> PurePosixPath:
+    """The data place's root in its repository: ``<knowledge path>/data``."""
 
-    rows: list[dict[str, str]] = []
     base = PurePosixPath(core_path or ".")
-    for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        parts = [part.strip() for part in line.split(" | ")]
-        if len(parts) != 7 or not parts[1].startswith(CATALOG_KIND):
-            continue
-        ident, kind, node, changed, title, read_when, file = parts
-        slot = kind[len(CATALOG_KIND):]
-        if slot not in PROJECT_FILE_SLOTS or not file:
-            continue
-        rows.append({"id": ident, "slot": slot, "node": node, "changed": changed, "title": title,
-                     "read_when": read_when, "path": str(base / file) if str(base) != "." else file})
-    return rows
+    return base / "data" if str(base) != "." else PurePosixPath("data")
 
 
-def ordered(rows: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Core files in the dialog's slot order, then the additional ones by title; one row per file."""
+def _line(value: Any, field: str) -> str:
+    text = str(value or "").strip()
+    if "\n" in text or "\r" in text:
+        raise _refuse("project_files_line_multiline", f"The {field.replace('_', ' ')} is one line.", field=field)
+    if len(text) > CATALOG_LINE_MAX:
+        raise _refuse("project_files_line_too_long", f"The {field.replace('_', ' ')} is one short line.", field=field)
+    return text
 
-    seen: set[str] = set()
-    unique = [row for row in rows if not (row["path"] in seen or seen.add(row["path"]))]
-    return sorted(unique, key=lambda row: (PROJECT_FILE_SLOTS.index(row["slot"]), row["title"].lower(), row["path"]))
+
+def clean_entry(raw: Any) -> dict[str, str]:
+    """One catalog entry: a known slot, a path inside the data place, one-line description and read_when (read_when
+    needed for an additional file). The same rules as PM Center's index check, so a refused list never reaches a
+    commit."""
+
+    if not isinstance(raw, Mapping):
+        raise _refuse("project_files_invalid", "Each of the project's files is one entry.")
+    slot = str(raw.get("slot") or "").strip()
+    if slot not in PROJECT_FILE_SLOTS:
+        raise _refuse("project_file_unknown", "That isn't a kind of project file.", slot=slot[:40])
+    path = clean_path(raw.get("path"))
+    entry = {"slot": slot, "path": path, "description": _line(raw.get("description"), "description"),
+             "read_when": _line(raw.get("read_when"), "read_when")}
+    if slot == "additional" and not entry["read_when"]:
+        raise _refuse("project_file_read_when_missing", "Say when an agent should read this file.", path=path)
+    return entry
+
+
+def clean_catalog(entries: Any) -> list[dict[str, str]]:
+    """The whole list, checked and in the dialog's order: the five core slots in their order, then the additional
+    files in the order given. A core slot or a path named twice is refused."""
+
+    if not isinstance(entries, list):
+        raise _refuse("project_files_invalid", "The project's files are one list.")
+    if len(entries) > CATALOG_MAX_FILES:
+        raise _refuse("project_files_too_many", "That is more project files than the list holds.", count=len(entries))
+    cleaned = [clean_entry(raw) for raw in entries]
+    slots: set[str] = set()
+    paths: set[str] = set()
+    for entry in cleaned:
+        if entry["path"] in paths:
+            raise _refuse("project_files_path_twice", "A file is named twice in the list.", path=entry["path"])
+        paths.add(entry["path"])
+        if entry["slot"] != "additional":
+            if entry["slot"] in slots:
+                raise _refuse("project_files_slot_twice", "Each of the five project files is named once.",
+                              slot=entry["slot"])
+            slots.add(entry["slot"])
+    return sorted(cleaned, key=lambda entry: PROJECT_FILE_SLOTS.index(entry["slot"]))   # stable: additional keep order
+
+
+def parse_catalog(text: str) -> list[dict[str, str]]:
+    """``project-files.yaml``'s list (``files:``), checked; a file that isn't one is refused with its code."""
+
+    try:
+        data = yaml.safe_load(text) if text.strip() else {}
+    except yaml.YAMLError:
+        raise _refuse("project_files_invalid", "The project's file list can't be read.") from None
+    if data is None:
+        data = {}
+    if not isinstance(data, Mapping):
+        raise _refuse("project_files_invalid", "The project's file list can't be read.")
+    return clean_catalog(data.get("files") or [])
+
+
+def render_catalog(entries: list[dict[str, str]]) -> str:
+    """The file as the dialog writes it: the header line, then one entry per file (each value a quoted string)."""
+
+    lines = [CATALOG_HEADER, "files:"]
+    for entry in entries:
+        lines.append(f"- slot: {entry['slot']}")
+        lines.append(f"  path: {json.dumps(entry['path'], ensure_ascii=False)}")
+        for key in ("description", "read_when"):
+            if entry.get(key):
+                lines.append(f"  {key}: {json.dumps(entry[key], ensure_ascii=False)}")
+    return "\n".join(lines) + "\n"
+
+
+async def _listed(clone: Path, commit: str, root: PurePosixPath) -> dict[str, Any]:
+    path = str(root / CATALOG_FILE)
+    version, data = await _blob(clone, commit, path)
+    if data is None:
+        return {"files": [], "version": "", "catalog": path, "state": "absent", "commit": commit}
+    files = []
+    for entry in parse_catalog(_text(data)):
+        repo_path = str(root / entry["path"])
+        present, _ = await _blob(clone, commit, repo_path)
+        row = {**entry, "repo_path": repo_path, "state": "present" if present else "missing"}
+        if not present:
+            row["code"] = "project_file_missing"   # shown with its code, never dropped (9 Dec direction)
+        files.append(row)
+    return {"files": files, "version": version, "catalog": path, "state": "present", "commit": commit}
 
 
 async def list_files(*, clone: Path, repository: str, core_path: str, state_root: Path, project_id: str,
                      token: Callable[[], Awaitable[str]] | None) -> dict[str, Any]:
-    """The project's own files, from every project-files catalog in the data place's index at the default branch's
-    newest commit (fetched at most once per window, as console reads are). Never a folder scan: the catalogs are the
-    index (the operator, 9 Dec 2026: "we also can perfectly have to avoid the scan the hierarchial index")."""
+    """The project's own files from ``project-files.yaml`` at the default branch's newest commit (fetched at most once
+    per window, as console reads are), each with whether it is in the repository at that commit."""
 
     commit, _branch = await relay_core_view._fetch_newest_for_reads(
         clone=clone, core_path="", state_root=state_root, project_id=project_id, token=token,
         expected_repository=repository)
-    base = PurePosixPath(core_path or ".")
-    index = str(base / "index") if str(base) != "." else "index"
-    listed = (await relay_core_view._git(["ls-tree", "-r", "--name-only", commit, "--", index], cwd=clone)).decode()
-    rows: list[dict[str, str]] = []
-    for name in sorted(line for line in listed.splitlines() if PurePosixPath(line).name == CATALOG_FILE):
-        _version, data = await _blob(clone, commit, name)
-        if data is not None:
-            rows += parse_catalog(_text(data), str(base))
-    return {"files": ordered(rows), "commit": commit}
+    return await _listed(clone, commit, data_root(core_path))
 
 
-_FRONT = re.compile(r"\A---[ \t]*\r?\n(.*?)(\r?\n)---[ \t]*(\r?\n|\Z)", re.S)
-_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:")
+async def write_catalog(*, clone: Path, repository: str, core_path: str, files: Any, base_commit: Any, policy: str,
+                        requested_by: str, state_root: Path, project_id: str, project_ref: str, request_id: str,
+                        token: Callable[[], Awaitable[str]] | None, program: str = "", package_root: str = "",
+                        open_pull_request: Callable[..., str] = jwrite._open_pull_request) -> dict[str, Any]:
+    """The dialog's edit: the whole new list, written as ``project-files.yaml`` through :func:`write_file` (a fresh
+    worktree, as the person, the index in the same commit, pushed per the repository's policy). ``base_commit`` is the
+    commit the dialog's list was read at: when the list changed since, nothing is written and the answer is
+    ``changed`` with the current list, never an overwrite (the coordinator's ruling, 9 Dec)."""
 
-
-def clean_mark(slot: Any, read_when: Any) -> tuple[str, str]:
-    """A mark as the board sends it: a known slot, or "" to take the mark away; ``read_when`` one line, needed for an
-    additional file (the same rules as PM Center's index checks, so a refused mark never reaches a commit)."""
-
-    slot = str(slot or "").strip()
-    text = str(read_when or "").strip()
-    if slot and slot not in PROJECT_FILE_SLOTS:
-        raise _refuse("project_file_unknown", "That isn't a kind of project file.")
-    if "\n" in text or "\r" in text:
-        raise _refuse("project_file_read_when_multiline", "When to read it is one line.")
-    if slot == "additional" and not text:
-        raise _refuse("project_file_read_when_missing", "Say when an agent should read this file.")
-    if len(text) > 300:
-        raise _refuse("project_file_read_when_too_long", "When to read it is one short line.")
-    return slot, text
-
-
-def _quoted(text: str) -> str:
-    return "'" + text.replace("'", "''") + "'"
-
-
-def with_mark(content: str, slot: str, read_when: str) -> str:
-    """``content`` with its front matter's ``project_file`` and ``read_when`` set to the mark, or both taken away when
-    ``slot`` is "". Nothing else in the file changes. Only a PM Center item (front matter with an ``id``) can carry a
-    mark (PM Center's index checks); anything else is refused, never given a front matter of its own."""
-
-    match = _FRONT.match(content)
-    if not match or not any((_KEY.match(line) or [None, None])[1] == "id" for line in match.group(1).splitlines()):
-        raise _refuse("project_file_not_indexed", "Only a page of the project's knowledge, with its own id, can be one "
-                      "of the project's files.")
-    newline = match.group(2)
-    kept: list[str] = []
-    dropping = False
-    for line in match.group(1).splitlines():
-        key = _KEY.match(line)
-        if key:
-            dropping = key.group(1) in ("project_file", "read_when")
-        elif not (line[:1] in (" ", "\t", "-") or not line.strip()):
-            dropping = False
-        if not dropping:
-            kept.append(line)
-    if slot:
-        kept.append(f"project_file: {slot}")
-        if read_when:
-            kept.append(f"read_when: {_quoted(read_when)}")
-    return "---" + newline + newline.join(kept) + newline + "---" + match.group(3) + content[match.end():]
-
-
-async def mark_file(*, clone: Path, repository: str, path: str, slot: Any, read_when: Any, policy: str,
-                    requested_by: str, state_root: Path, project_id: str, project_ref: str, request_id: str,
-                    token: Callable[[], Awaitable[str]] | None, program: str = "", package_root: str = "",
-                    open_pull_request: Callable[..., str] = jwrite._open_pull_request) -> dict[str, Any]:
-    """Write one file's mark: the newest file, its front matter changed, through :func:`write_file` (the same fresh
-    worktree, index in the same commit, push per the repository's policy). A file that moved under it is read again
-    once; a mark that changes nothing answers ``unchanged``."""
-
-    slot, text = clean_mark(slot, read_when)
-    action = f"marked as {'an additional' if slot == 'additional' else 'the ' + slot} project file" if slot \
-        else "taken off the project's files"
-    # The newest file, never the reads' throttled commit: the write checks against the newest default branch.
+    entries = clean_catalog(files)
+    base = str(base_commit or "").strip()
+    if not _VERSION.fullmatch(base):
+        raise _refuse("project_files_base_invalid", "The list's version isn't one this machine knows.")
     commit, _branch = await relay_core_view._fetch_newest(
         clone=clone, core_path="", state_root=state_root, project_id=project_id, token=token,
         expected_repository=repository)
-    version, data = await _blob(clone, commit, path)
-    if data is None:
-        raise _refuse("project_file_missing", "That file isn't in the project's repository yet.")
-    current = {"version": version, "content": _text(data)}
-    result: dict[str, Any] = {}
-    for _attempt in range(2):
-        result = await write_file(
-            clone=clone, repository=repository, path=path, base_version=str(current["version"]),
-            content=with_mark(str(current["content"]), slot, text), policy=policy, requested_by=requested_by,
-            state_root=state_root, project_id=project_id, project_ref=project_ref, request_id=request_id,
-            token=token, program=program, package_root=package_root, action=action,
-            open_pull_request=open_pull_request)
-        if result.get("outcome") != "changed":
-            break
-        current = result   # moved under it: the write's answer carries the newer file, marked once more
-    return {**result, "slot": slot, "read_when": text, "path": path}
+    root = data_root(core_path)
+    path = str(root / CATALOG_FILE)
+    now_version, now_data = await _blob(clone, commit, path)
+    try:
+        base_version = (await _blob(clone, base, path))[0] if base else ""
+    except Exception:  # noqa: BLE001 - a commit this clone doesn't have: treated as moved
+        base_version = None
+    if base_version != now_version:
+        LOGGER.info("Problem Board file list outcome=changed code=project_files_changed project=%s request=%s",
+                    project_ref, request_id)
+        return {**await _listed(clone, commit, root), "outcome": "changed", "code": "project_files_changed"}
+    content = render_catalog(entries)
+    result = await write_file(
+        clone=clone, repository=repository, path=path, base_version=now_version, content=content, policy=policy,
+        requested_by=requested_by, state_root=state_root, project_id=project_id, project_ref=project_ref,
+        request_id=request_id, token=token, program=program, package_root=package_root,
+        action="list edited", open_pull_request=open_pull_request)
+    if result.get("outcome") == "changed":   # moved between the check and the write
+        return {**await _listed(clone, str(result.get("commit") or commit), root), "outcome": "changed",
+                "code": "project_files_changed"}
+    return {**result, "files": entries, "catalog": path}
 
 
 __all__ = ["FILE_EDIT_POLICIES", "FILE_READ_MAX_BYTES", "FILE_READ_TOOL", "FILE_TOOLS", "FILE_WRITE_MAX_BYTES",
            "FILE_WRITE_TOOL", "WRITE_INPUT_MAX_BYTES", "clean_alias", "clean_path", "read_file", "write_file",
-           "CATALOG_FILE", "FILE_MARK_TOOL", "FILES_LIST_TOOL", "PROJECT_FILE_SLOTS", "clean_mark", "list_files",
-           "mark_file", "ordered", "parse_catalog", "with_mark"]
+           "CATALOG_FILE", "FILES_LIST_TOOL", "FILES_WRITE_TOOL", "PROJECT_FILE_SLOTS", "clean_catalog", "clean_entry",
+           "data_root", "list_files", "parse_catalog", "render_catalog", "write_catalog"]

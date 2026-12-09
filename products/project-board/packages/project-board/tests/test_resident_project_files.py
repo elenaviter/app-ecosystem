@@ -179,93 +179,130 @@ def test_the_machine_takes_an_edit_up_to_its_own_cap_and_a_view_at_16_kb():
     assert getattr(large.value, "code", "") == "core_view_input_too_large"
 
 
-# ── W1318 (the operator, 9 Dec 2026: "this must work 2-way"): the list from the files' marks, and the mark written ──
+# ── W1318 (the operator, 9 Dec 2026: "use instead the catalog"; "and its updated in the serving machine"): the list is
+# one authored project-files.yaml in the data place; the dialog writes it whole, against the commit it read. ──
 
-DATA = "projects/alpha/data"
-MARKED = f"{DATA}/procedures/project-board/project/project-facts.md"
-FACTS = ("---\nid: knowledge:procedure:project-board/project/project-facts\ntitle: Project facts\naudience:\n- public\n"
-         "project_file: facts\nread_when: 'old\n  words'\nkeywords:\n- hosts\n---\n# Facts\n\nBody.\n")
-CATALOG_HEAD = "# id | kind | node | date | title | summary | file\n"
+CORE = "projects/alpha"
+DATA = f"{CORE}/data"
+CATALOG = f"{DATA}/project-files.yaml"
+LISTED = """# The project's own files.
+files:
+- slot: additional
+  path: procedures/project/hosts/hosts.yaml
+  description: The project's machines
+  read_when: If you act on a machine.
+- slot: facts
+  path: procedures/project/project-facts.md
+  description: Facts in force now
+- slot: direction
+  path: procedures/project/project-direction.md
+- slot: additional
+  path: procedures/project/gone.md
+  read_when: If it existed.
+"""
 
 
-def _catalogs(repository):
+def _catalog(repository, text=LISTED):
     clone = repository.clone
-    for node, lines in {
-        "project-board/project": [
-            "knowledge:procedure:project-board/project/project-facts | project-file:facts | project-board/project | "
-            "2026-12-09 | Project facts |  | procedures/project-board/project/project-facts.md",
-            "knowledge:procedure:project-board/project/project-direction | project-file:direction | "
-            "project-board/project | 2026-12-09 | Project direction |  | procedures/project-board/project/project-direction.md"],
-        "project-board/project/hosts": [
-            "knowledge:procedure:project-board/project/hosts/hosts | project-file:additional | project-board/project/hosts"
-            " | 2026-12-09 | Machines | If you act on a machine. | procedures/project-board/project/hosts/hosts.yaml",
-            "not a line"],
-    }.items():
-        folder = clone / DATA / "index" / node
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "catalog-project-files.txt").write_text(CATALOG_HEAD + "\n".join(lines) + "\n")
-        (folder / "catalog-procedures.txt").write_text(CATALOG_HEAD)
-    target = clone / MARKED
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(FACTS)
+    for name in ("hosts/hosts.yaml", "project-facts.md", "project-direction.md"):
+        target = clone / DATA / "procedures" / "project" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x: 1\n" if name.endswith(".yaml") else "# Page\n")
+    (clone / CATALOG).write_text(text)
     _git(clone, "add", ".")
-    _git(clone, "commit", "--quiet", "-m", "catalogs")
+    _git(clone, "commit", "--quiet", "-m", "catalog")
+    return _git(clone, "rev-parse", "main")
 
 
-def test_the_list_is_the_project_files_catalogs_core_slots_first_then_additional(repository):
-    _catalogs(repository)
-    listed = asyncio.run(files.list_files(clone=repository.clone, repository="acme/apps", core_path=DATA,
-                                          state_root=repository.state_root, project_id="alpha-abc", token=None))
-    assert listed["commit"] == _git(repository.clone, "rev-parse", "main")
-    assert [(row["slot"], row["path"]) for row in listed["files"]] == [
-        ("direction", f"{DATA}/procedures/project-board/project/project-direction.md"),
-        ("facts", MARKED),
-        ("additional", f"{DATA}/procedures/project-board/project/hosts/hosts.yaml"),
+def _list(repository):
+    return asyncio.run(files.list_files(clone=repository.clone, repository="acme/apps", core_path=CORE,
+                                        state_root=repository.state_root, project_id="alpha-abc", token=None))
+
+
+def _save(repository, entries, base):
+    return asyncio.run(files.write_catalog(
+        clone=repository.clone, repository="acme/apps", core_path=CORE, files=entries, base_commit=base,
+        policy="direct", requested_by="Test Admin", state_root=repository.state_root, project_id="alpha-abc",
+        project_ref=PROJECT, request_id=REQUEST, token=None))
+
+
+def test_the_list_is_the_catalog_core_slots_first_then_additional_in_its_order_a_missing_file_kept_with_its_code(
+        repository):
+    commit = _catalog(repository)
+    listed = _list(repository)
+    assert listed["commit"] == commit and listed["state"] == "present" and listed["catalog"] == CATALOG
+    assert [(row["slot"], row["repo_path"], row["state"]) for row in listed["files"]] == [
+        ("direction", f"{DATA}/procedures/project/project-direction.md", "present"),
+        ("facts", f"{DATA}/procedures/project/project-facts.md", "present"),
+        ("additional", f"{DATA}/procedures/project/hosts/hosts.yaml", "present"),   # a data file, by name
+        ("additional", f"{DATA}/procedures/project/gone.md", "missing"),
     ]
-    assert listed["files"][2]["read_when"] == "If you act on a machine." and listed["files"][2]["title"] == "Machines"
+    assert listed["files"][3]["code"] == "project_file_missing"
+    assert listed["files"][2]["read_when"] == "If you act on a machine."
 
 
-def test_an_index_with_no_marked_file_lists_nothing():
-    assert files.parse_catalog(CATALOG_HEAD, DATA) == []
-    assert files.parse_catalog("a | project-file:unknown | n | d | t | s | f.md\n", DATA) == []
+def test_a_data_place_with_no_catalog_lists_nothing_and_says_so(repository):
+    listed = _list(repository)
+    assert listed["files"] == [] and listed["state"] == "absent" and listed["version"] == ""
 
 
-def test_a_mark_changes_only_the_two_fields_and_keeps_every_other_line():
-    changed = files.with_mark(FACTS, "additional", "If you act on a machine, it's here.")
-    assert changed == ("---\nid: knowledge:procedure:project-board/project/project-facts\ntitle: Project facts\n"
-                       "audience:\n- public\nkeywords:\n- hosts\nproject_file: additional\n"
-                       "read_when: 'If you act on a machine, it''s here.'\n---\n# Facts\n\nBody.\n")
-    removed = files.with_mark(FACTS, "", "")
-    assert "project_file" not in removed and "read_when" not in removed and "- hosts\n---\n# Facts" in removed
-    assert files.with_mark(removed, "facts", "") == removed.replace("- hosts\n---", "- hosts\nproject_file: facts\n---")
+@pytest.mark.parametrize("entries, code", [
+    ([{"slot": "readme", "path": "a.md"}], "project_file_unknown"),
+    ([{"slot": "additional", "path": "a.md"}], "project_file_read_when_missing"),
+    ([{"slot": "facts", "path": "a.md", "description": "two\nlines"}], "project_files_line_multiline"),
+    ([{"slot": "facts", "path": "a.md", "description": "x" * 201}], "project_files_line_too_long"),
+    ([{"slot": "facts", "path": "a.md"}, {"slot": "facts", "path": "b.md"}], "project_files_slot_twice"),
+    ([{"slot": "facts", "path": "a.md"}, {"slot": "additional", "path": "a.md", "read_when": "r"}],
+     "project_files_path_twice"),
+    ([{"slot": "facts", "path": "../outside.md"}], "project_file_path_invalid"),
+    ({"slot": "facts"}, "project_files_invalid"),
+])
+def test_a_list_that_breaks_the_rules_is_refused_by_code(entries, code):
+    with pytest.raises(DomainError) as refused:
+        files.clean_catalog(entries)
+    assert refused.value.code == code
 
 
-def test_only_a_knowledge_page_with_an_id_can_be_marked_and_a_mark_follows_the_index_rules():
-    for content in ("# No front matter\n", "---\ntitle: No id\n---\nBody\n"):
+def test_a_catalog_that_is_not_one_is_refused_never_read_as_empty():
+    for text in ("files: [unclosed", "- just a list\n"):
         with pytest.raises(DomainError) as refused:
-            files.with_mark(content, "facts", "")
-        assert refused.value.code == "project_file_not_indexed"
-    for slot, read_when, code in (("readme", "", "project_file_unknown"), ("additional", "", "project_file_read_when_missing"),
-                                  ("additional", "two\nlines", "project_file_read_when_multiline")):
-        with pytest.raises(DomainError) as refused:
-            files.clean_mark(slot, read_when)
-        assert refused.value.code == code
+            files.parse_catalog(text)
+        assert refused.value.code == "project_files_invalid"
 
 
-def test_a_mark_from_the_dialog_is_one_commit_naming_the_person_and_what_changed(repository):
-    _catalogs(repository)
-    done = asyncio.run(files.mark_file(
-        clone=repository.clone, repository="acme/apps", path=MARKED, slot="additional", read_when="When facts matter.",
-        policy="direct", requested_by="Test Admin", state_root=repository.state_root, project_id="alpha-abc",
-        project_ref=PROJECT, request_id=REQUEST, token=None))
-    assert done["outcome"] == "committed" and done["slot"] == "additional" and repository.pushes == ["HEAD:refs/heads/main"]
-    shown = _git(repository.clone, "show", f"main:{MARKED}")
-    assert "project_file: additional\nread_when: 'When facts matter.'\n---\n# Facts" in shown and "old" not in shown
+def test_what_the_dialog_writes_reads_back_the_same():
+    entries = files.clean_catalog([{"slot": "additional", "path": "x/y.yaml", "read_when": "When \"quoted\": yes"},
+                                   {"slot": "instructions", "path": "i.md", "description": "Ünïcode line"}])
+    assert files.parse_catalog(files.render_catalog(entries)) == entries
+    assert files.render_catalog(entries).startswith("# The project's own files")
+
+
+def test_the_dialogs_edit_is_one_commit_of_the_catalog_naming_the_person(repository):
+    base = _catalog(repository)
+    entries = [{"slot": "facts", "path": "procedures/project/project-facts.md", "description": "Facts"},
+               {"slot": "additional", "path": "procedures/project/hosts/hosts.yaml", "read_when": "Machines."}]
+    done = _save(repository, entries, base)
+    assert done["outcome"] == "committed" and repository.pushes == ["HEAD:refs/heads/main"]
+    assert [row["slot"] for row in _list(repository)["files"]] == ["facts", "additional"]
+    assert _git(repository.clone, "show", "--name-only", "--format=", "main") == CATALOG
     message = _git(repository.clone, "log", "-1", "--format=%B", "main")
-    assert message.startswith("Project file project-facts.md: marked as an additional project file on the board")
-    assert "by Test Admin" in message
-    again = asyncio.run(files.mark_file(
-        clone=repository.clone, repository="acme/apps", path=MARKED, slot="additional", read_when="When facts matter.",
-        policy="direct", requested_by="Test Admin", state_root=repository.state_root, project_id="alpha-abc",
-        project_ref=PROJECT, request_id=REQUEST, token=None))
+    assert message.startswith("Project file project-files.yaml: list edited on the board") and "by Test Admin" in message
+    again = _save(repository, entries, _git(repository.clone, "rev-parse", "main"))
     assert again["outcome"] == "unchanged" and repository.pushes == ["HEAD:refs/heads/main"]
+
+
+def test_an_edit_read_before_the_list_changed_is_answered_with_the_current_list_never_written(repository):
+    base = _catalog(repository)
+    _catalog(repository, LISTED.replace("Facts in force now", "Changed by someone else"))
+    answer = _save(repository, [{"slot": "facts", "path": "procedures/project/project-facts.md"}], base)
+    assert answer["outcome"] == "changed" and answer["code"] == "project_files_changed"
+    assert answer["files"][1]["description"] == "Changed by someone else" and repository.pushes == []
+
+
+def test_the_first_catalog_is_written_from_no_file_and_an_unknown_base_counts_as_changed(repository):
+    base = _git(repository.clone, "rev-parse", "main")
+    done = _save(repository, [{"slot": "direction", "path": "d.md"}], base)
+    assert done["outcome"] == "committed" and done["files"] == [
+        {"slot": "direction", "path": "d.md", "description": "", "read_when": ""}]
+    unknown = _save(repository, [{"slot": "direction", "path": "d.md"}], "f" * 40)
+    assert unknown["outcome"] == "changed"

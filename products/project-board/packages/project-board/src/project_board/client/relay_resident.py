@@ -1441,8 +1441,10 @@ class ResidentServer:
                 await self.register()
             step = "location"
             core_path = ""
-            if read.tool == relay_project_files.FILES_LIST_TOOL:
-                # W1318: the list is the data place's own catalogs, so it is read where the card's knowledge lives
+            catalog = read.tool in (relay_project_files.FILES_LIST_TOOL, relay_project_files.FILES_WRITE_TOOL)
+            if catalog:
+                # W1318: the list is the data place's own catalog (project-files.yaml), read and written where the
+                # card's knowledge lives, never at a path the request names
                 knowledge = dict(self.lease.knowledge) if self.lease else {}
                 if str(knowledge.get("kind") or "") != "git":
                     raise relay_core_view.CoreViewError(
@@ -1480,10 +1482,10 @@ class ResidentServer:
 
                     program = knowledge_program()
                     package_root = str(relay_core_view.package_paths().get("package_root") or "")
-                if read.tool == relay_project_files.FILE_MARK_TOOL:
-                    result = await relay_project_files.mark_file(
-                        clone=Path(clone), repository=repository, path=path, slot=read.input.get("slot"),
-                        read_when=read.input.get("read_when"), policy=str(read.input.get("file_edits") or ""),
+                if read.tool == relay_project_files.FILES_WRITE_TOOL:
+                    result = await relay_project_files.write_catalog(
+                        clone=Path(clone), repository=repository, core_path=core_path, files=read.input.get("files"),
+                        base_commit=read.input.get("base_commit"), policy=str(read.input.get("file_edits") or ""),
                         requested_by=str(read.input.get("author") or ""), state_root=self.state_root,
                         project_id=self.project_id, project_ref=self.project_ref, request_id=read.request_id,
                         token=self.token_for(repository), program=program, package_root=package_root)

@@ -10052,6 +10052,33 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
     return (["", "## Project skills", "", f"Not read: {reason} ({code})"], False, None)
 
 
+def _catalog_rows(view: Any, location: str) -> list[dict[str, Any]] | None:
+    """W1318: the project's files from ``project-files.yaml`` in the board's copy on this machine (W1305), never the
+    serving machine (the operator, 9 Dec 2026: "however on "machines" tehre's always the local pm center"). None when
+    the copy has no catalog: the card's list stays until the dialog writes the catalog. A catalog that can't be read is
+    one line with its code, never the card's list instead."""
+
+    if view is None or not location.startswith("git:"):
+        return None
+    from .relay_project_files import CATALOG_FILE, parse_catalog
+
+    alias, _, core = location[4:].partition("/")
+    path = Path(view.data_root) / CATALOG_FILE
+    if not path.is_file():
+        return None
+    root = PurePosixPath(core or ".") / "data" if core else PurePosixPath("data")
+    try:
+        entries = parse_catalog(path.read_text(encoding="utf-8"))
+    except (DomainError, OSError, UnicodeDecodeError) as exc:
+        code = str(getattr(exc, "code", "") or "project_files_unreadable")
+        logging.getLogger(__name__).warning("pb worker context step=project_files code=%s location=%s", code, location)
+        return [{"purpose": "additional", "alias": alias, "path": str(root / CATALOG_FILE), "state": "unread",
+                 "code": code, "description": "The project's file list"}]
+    return [{"purpose": entry["slot"], "alias": alias, "path": str(root / entry["path"]),
+             "description": entry["read_when"] if entry["slot"] == "additional" else entry["description"]}
+            for entry in entries]
+
+
 def _card_rows(workspace: str, listed: Iterable[Mapping[str, Any]], *, location: str,
                seen: Mapping[str, Any]) -> list[dict[str, Any]]:
     """W1305: the card's files for the block. One in the data place's repository is read from the board's copy.
@@ -10074,6 +10101,11 @@ def _card_rows(workspace: str, listed: Iterable[Mapping[str, Any]], *, location:
     rows: list[dict[str, Any]] = []
     for row in listed:
         base: dict[str, Any] = dict(listed_file(workspace, row))
+        if row.get("state") == "unread":   # W1318: the catalog itself couldn't be read; shown with its code
+            base.update(state="unread", code=str(row.get("code") or ""),
+                        reason="the project's file list in the board's copy can't be read")
+            rows.append(base)
+            continue
         if not data_alias or base["alias"] != data_alias:
             rows.append(base)
             continue
@@ -10335,7 +10367,8 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
             skill_lines, skills_linked, skills_view = _card_branch_skills(
                 workspace, runtime_kind=runtime_kind, project_id=project_id, location=location,
                 core_context=core_context, builtins_root=builtins_root, seen=seen)
-            rows = _card_rows(workspace, listed, location=location, seen=seen)
+            catalog = _catalog_rows(seen.get("view"), location)
+            rows = _card_rows(workspace, listed if catalog is None else catalog, location=location, seen=seen)
             if skills_view is None and seen.get("view") is not None and any(row.get("import_path") for row in rows):
                 skills_view = seen["view"]
             if not skills_linked:
