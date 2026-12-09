@@ -6,8 +6,8 @@ from project_board.contract.worker_operation_contract import (
 )
 
 MACHINE_CARD = ("machine.register", "machine.attachments.list", "machine.attach.request")
-PERSON_WRITES = ("machine.join.create", "machine.attach.confirm", "machine.remove", "machine.person.approve",
-                 "project.resource.attach", "project.resource.detach")
+PERSON_WRITES = ("machine.join.create", "machine.attach.confirm", "machine.remove", "project.resource.attach",
+                 "project.resource.detach")
 
 
 def test_a_machine_is_its_own_object_kind():
@@ -21,9 +21,7 @@ def test_a_machine_is_its_own_object_kind():
                                                                      "machine.agent.terminal.open",
                                                                      "machine.agent.terminal.close",
                                                                      "machine.agent.terminal.keys",
-                                                                     "machine.agent.terminal.file",
-                                                                     # W1177: the owner lets another person use it
-                                                                     "machine.person.approve"}
+                                                                     "machine.agent.terminal.file"}
     assert {"project.resource.attach", "project.resource.detach", "project.resources.list"} <= set(
         PROBLEM_BOARD_OPERATIONS_BY_KIND["work.project"])
 
