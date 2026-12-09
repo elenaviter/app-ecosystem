@@ -1440,8 +1440,23 @@ class ResidentServer:
                                       and read.card_revision != self.lease.card_revision):
                 await self.register()
             step = "location"
-            alias = relay_project_files.clean_alias(read.input.get("alias"))
-            path = relay_project_files.clean_path(read.input.get("path"))
+            core_path = ""
+            catalog = read.tool in (relay_project_files.FILES_LIST_TOOL, relay_project_files.FILES_WRITE_TOOL)
+            if catalog:
+                # W1318: the list is the data place's own catalog (project-files.yaml), read and written where the
+                # card's knowledge lives, never at a path the request names
+                knowledge = dict(self.lease.knowledge) if self.lease else {}
+                if str(knowledge.get("kind") or "") != "git":
+                    raise relay_core_view.CoreViewError(
+                        "project_files_place_not_git", "This project's knowledge isn't in a repository, so its "
+                        "files are listed from the project's card for now.", step="location")
+                alias = relay_project_files.clean_alias(knowledge.get("alias"))
+                core_path = relay_project_files.clean_path(knowledge.get("path") or ".") \
+                    if str(knowledge.get("path") or ".") not in ("", ".") else ""
+                path = ""
+            else:
+                alias = relay_project_files.clean_alias(read.input.get("alias"))
+                path = relay_project_files.clean_path(read.input.get("path"))
             source = self._settled(await self.source())
             clone = dict(source.repositories or {}).get(alias)
             repository = self._repository_for(alias)
@@ -1449,7 +1464,12 @@ class ResidentServer:
                 raise relay_core_view.CoreViewError("project_file_repository_unreadable",
                                                     "This machine has no copy of that file's repository.",
                                                     step="location")
-            if read.tool == relay_project_files.FILE_READ_TOOL:
+            if read.tool == relay_project_files.FILES_LIST_TOOL:
+                step = "read"
+                result = await relay_project_files.list_files(
+                    clone=Path(clone), repository=repository, core_path=core_path, state_root=self.state_root,
+                    project_id=self.project_id, token=self.token_for(repository))
+            elif read.tool == relay_project_files.FILE_READ_TOOL:
                 step = "read"
                 result = await relay_project_files.read_file(
                     clone=Path(clone), repository=repository, path=path, state_root=self.state_root,
@@ -1462,13 +1482,21 @@ class ResidentServer:
 
                     program = knowledge_program()
                     package_root = str(relay_core_view.package_paths().get("package_root") or "")
-                result = await relay_project_files.write_file(
-                    clone=Path(clone), repository=repository, path=path,
-                    base_version=str(read.input.get("version") or ""), content=str(read.input.get("content") or ""),
-                    policy=str(read.input.get("file_edits") or ""), requested_by=str(read.input.get("author") or ""),
-                    state_root=self.state_root, project_id=self.project_id, project_ref=self.project_ref,
-                    request_id=read.request_id, token=self.token_for(repository), program=program,
-                    package_root=package_root)
+                if read.tool == relay_project_files.FILES_WRITE_TOOL:
+                    result = await relay_project_files.write_catalog(
+                        clone=Path(clone), repository=repository, core_path=core_path, files=read.input.get("files"),
+                        base_commit=read.input.get("base_commit"), policy=str(read.input.get("file_edits") or ""),
+                        requested_by=str(read.input.get("author") or ""), state_root=self.state_root,
+                        project_id=self.project_id, project_ref=self.project_ref, request_id=read.request_id,
+                        token=self.token_for(repository), program=program, package_root=package_root)
+                else:
+                    result = await relay_project_files.write_file(
+                        clone=Path(clone), repository=repository, path=path,
+                        base_version=str(read.input.get("version") or ""),
+                        content=str(read.input.get("content") or ""), policy=str(read.input.get("file_edits") or ""),
+                        requested_by=str(read.input.get("author") or ""), state_root=self.state_root,
+                        project_id=self.project_id, project_ref=self.project_ref, request_id=read.request_id,
+                        token=self.token_for(repository), program=program, package_root=package_root)
             commit = str(result.get("commit") or "")
             step = "publish"
             answer = {"structuredContent": result,

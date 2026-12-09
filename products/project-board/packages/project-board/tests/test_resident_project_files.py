@@ -177,3 +177,132 @@ def test_the_machine_takes_an_edit_up_to_its_own_cap_and_a_view_at_16_kb():
     with pytest.raises(Exception) as large:
         parse_input(event(files.FILE_READ_TOOL, 20_000))
     assert getattr(large.value, "code", "") == "core_view_input_too_large"
+
+
+# ── W1318 (the operator, 9 Dec 2026: "use instead the catalog"; "and its updated in the serving machine"): the list is
+# one authored project-files.yaml in the data place; the dialog writes it whole, against the commit it read. ──
+
+CORE = "projects/alpha"
+DATA = f"{CORE}/data"
+CATALOG = f"{DATA}/project-files.yaml"
+LISTED = """# The project's own files.
+files:
+- slot: additional
+  path: procedures/project/hosts/hosts.yaml
+  description: The project's machines
+  read_when: If you act on a machine.
+- slot: facts
+  path: procedures/project/project-facts.md
+  description: Facts in force now
+- slot: direction
+  path: procedures/project/project-direction.md
+- slot: additional
+  path: procedures/project/gone.md
+  read_when: If it existed.
+"""
+
+
+def _catalog(repository, text=LISTED):
+    clone = repository.clone
+    for name in ("hosts/hosts.yaml", "project-facts.md", "project-direction.md"):
+        target = clone / DATA / "procedures" / "project" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x: 1\n" if name.endswith(".yaml") else "# Page\n")
+    (clone / CATALOG).write_text(text)
+    _git(clone, "add", ".")
+    _git(clone, "commit", "--quiet", "-m", "catalog")
+    return _git(clone, "rev-parse", "main")
+
+
+def _list(repository):
+    return asyncio.run(files.list_files(clone=repository.clone, repository="acme/apps", core_path=CORE,
+                                        state_root=repository.state_root, project_id="alpha-abc", token=None))
+
+
+def _save(repository, entries, base):
+    return asyncio.run(files.write_catalog(
+        clone=repository.clone, repository="acme/apps", core_path=CORE, files=entries, base_commit=base,
+        policy="direct", requested_by="Test Admin", state_root=repository.state_root, project_id="alpha-abc",
+        project_ref=PROJECT, request_id=REQUEST, token=None))
+
+
+def test_the_list_is_the_catalog_core_slots_first_then_additional_in_its_order_a_missing_file_kept_with_its_code(
+        repository):
+    commit = _catalog(repository)
+    listed = _list(repository)
+    assert listed["commit"] == commit and listed["state"] == "present" and listed["catalog"] == CATALOG
+    assert [(row["slot"], row["repo_path"], row["state"]) for row in listed["files"]] == [
+        ("direction", f"{DATA}/procedures/project/project-direction.md", "present"),
+        ("facts", f"{DATA}/procedures/project/project-facts.md", "present"),
+        ("additional", f"{DATA}/procedures/project/hosts/hosts.yaml", "present"),   # a data file, by name
+        ("additional", f"{DATA}/procedures/project/gone.md", "missing"),
+    ]
+    assert listed["files"][3]["code"] == "project_file_missing"
+    assert listed["files"][2]["read_when"] == "If you act on a machine."
+
+
+def test_a_data_place_with_no_catalog_lists_nothing_and_says_so(repository):
+    listed = _list(repository)
+    assert listed["files"] == [] and listed["state"] == "absent" and listed["version"] == ""
+
+
+@pytest.mark.parametrize("entries, code", [
+    ([{"slot": "readme", "path": "a.md"}], "project_file_unknown"),
+    ([{"slot": "additional", "path": "a.md"}], "project_file_read_when_missing"),
+    ([{"slot": "facts", "path": "a.md", "description": "two\nlines"}], "project_files_line_multiline"),
+    ([{"slot": "facts", "path": "a.md", "description": "x" * 201}], "project_files_line_too_long"),
+    ([{"slot": "facts", "path": "a.md"}, {"slot": "facts", "path": "b.md"}], "project_files_slot_twice"),
+    ([{"slot": "facts", "path": "a.md"}, {"slot": "additional", "path": "a.md", "read_when": "r"}],
+     "project_files_path_twice"),
+    ([{"slot": "facts", "path": "../outside.md"}], "project_file_path_invalid"),
+    ({"slot": "facts"}, "project_files_invalid"),
+])
+def test_a_list_that_breaks_the_rules_is_refused_by_code(entries, code):
+    with pytest.raises(DomainError) as refused:
+        files.clean_catalog(entries)
+    assert refused.value.code == code
+
+
+def test_a_catalog_that_is_not_one_is_refused_never_read_as_empty():
+    for text in ("files: [unclosed", "- just a list\n"):
+        with pytest.raises(DomainError) as refused:
+            files.parse_catalog(text)
+        assert refused.value.code == "project_files_invalid"
+
+
+def test_what_the_dialog_writes_reads_back_the_same():
+    entries = files.clean_catalog([{"slot": "additional", "path": "x/y.yaml", "read_when": "When \"quoted\": yes"},
+                                   {"slot": "instructions", "path": "i.md", "description": "Ünïcode line"}])
+    assert files.parse_catalog(files.render_catalog(entries)) == entries
+    assert files.render_catalog(entries).startswith("# The project's own files")
+
+
+def test_the_dialogs_edit_is_one_commit_of_the_catalog_naming_the_person(repository):
+    base = _catalog(repository)
+    entries = [{"slot": "facts", "path": "procedures/project/project-facts.md", "description": "Facts"},
+               {"slot": "additional", "path": "procedures/project/hosts/hosts.yaml", "read_when": "Machines."}]
+    done = _save(repository, entries, base)
+    assert done["outcome"] == "committed" and repository.pushes == ["HEAD:refs/heads/main"]
+    assert [row["slot"] for row in _list(repository)["files"]] == ["facts", "additional"]
+    assert _git(repository.clone, "show", "--name-only", "--format=", "main") == CATALOG
+    message = _git(repository.clone, "log", "-1", "--format=%B", "main")
+    assert message.startswith("Project file project-files.yaml: list edited on the board") and "by Test Admin" in message
+    again = _save(repository, entries, _git(repository.clone, "rev-parse", "main"))
+    assert again["outcome"] == "unchanged" and repository.pushes == ["HEAD:refs/heads/main"]
+
+
+def test_an_edit_read_before_the_list_changed_is_answered_with_the_current_list_never_written(repository):
+    base = _catalog(repository)
+    _catalog(repository, LISTED.replace("Facts in force now", "Changed by someone else"))
+    answer = _save(repository, [{"slot": "facts", "path": "procedures/project/project-facts.md"}], base)
+    assert answer["outcome"] == "changed" and answer["code"] == "project_files_changed"
+    assert answer["files"][1]["description"] == "Changed by someone else" and repository.pushes == []
+
+
+def test_the_first_catalog_is_written_from_no_file_and_an_unknown_base_counts_as_changed(repository):
+    base = _git(repository.clone, "rev-parse", "main")
+    done = _save(repository, [{"slot": "direction", "path": "d.md"}], base)
+    assert done["outcome"] == "committed" and done["files"] == [
+        {"slot": "direction", "path": "d.md", "description": "", "read_when": ""}]
+    unknown = _save(repository, [{"slot": "direction", "path": "d.md"}], "f" * 40)
+    assert unknown["outcome"] == "changed"

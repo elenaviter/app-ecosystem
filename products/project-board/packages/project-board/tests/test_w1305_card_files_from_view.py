@@ -149,3 +149,35 @@ def test_the_view_the_block_refers_to_is_made_current_so_it_is_never_pruned(worl
     project_state = world.workspace / ".pb" / "context" / "demo"
     assert (project_state / "current").read_text(encoding="utf-8").strip() == key
     assert not (project_state / key / ".replaced").exists()
+
+
+# W1318 (the operator, 9 Dec 2026: "use instead the catalog"; "however on "machines" tehre's always the local pm
+# center"): with project-files.yaml in the board's copy, the list is the catalog, read on this machine.
+
+CATALOG_PATH = "projects/demo/data/project-files.yaml"
+CATALOG = """files:
+- slot: additional
+  path: procedures/project/hosts/hosts.yaml
+  read_when: If you act on a machine.
+- slot: facts
+  path: procedures/project/project-facts.md
+  description: Facts in force now
+"""
+
+
+def test_the_catalog_in_the_boards_copy_is_the_list_and_the_cards_list_is_not_read(world):
+    _commit(world.seed, {FACTS_PATH: FACTS, HOSTS_PATH: HOSTS, CATALOG_PATH: CATALOG}, "catalog")
+    _block(world, _card(_row("projects/demo/data/procedures/project/old.md", "instructions")))
+    text = _agents(world)
+    assert f"## Facts: `apps/{FACTS_PATH}`" in text and "old.md" not in text
+    assert "If you act on a machine." in text and HOSTS_PATH in text
+    assert text.index(FACTS_PATH) < text.index(HOSTS_PATH)                 # core slots first
+    assert len(_imports(text)) == 1                                         # facts imported; hosts listed as further
+
+
+def test_a_catalog_that_cannot_be_read_is_one_coded_line_never_the_cards_list(world):
+    _commit(world.seed, {FACTS_PATH: FACTS, CATALOG_PATH: "files: [unclosed"}, "broken catalog")
+    _block(world, _card(_row(FACTS_PATH, "facts")))
+    text = _agents(world)
+    assert "(project_files_invalid)" in text and f"## Facts: `apps/{FACTS_PATH}`" not in text
+    assert not _imports(text)
