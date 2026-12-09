@@ -518,6 +518,9 @@ agent reads them first, before any work, the direction first of all:
   done there.
 - **Facts:** the decisions and rulings in force now.
 - **Environment:** machines, runtimes, how to test and deploy.
+- **Architecture:** the project's product: its parts, how they talk, where
+  their settings live, and which deploy each change needs. A project may leave
+  it empty.
 
 It reads a further file when that file's description fits the task at hand.
 The descriptions are a table of contents, not a reading list.
@@ -525,7 +528,7 @@ The descriptions are a table of contents, not a reading list.
 **The workspace's own instruction file.** `pb worker context` also writes one
 managed block into the agent's workspace (`<root>/<alias>`, the folder named
 after the agent's alias) from the same list: the Direction, Instructions,
-Facts and Environment files (Direction first) and the further files with their descriptions, each only
+Facts, Environment and Architecture files (Direction first) and the further files with their descriptions, each only
 when it is present in this agent's clones. The block goes into `AGENTS.md`:
 the purpose files as `@` imports for a Claude Code agent, as paths to read for
 Codex. A Claude Code workspace also gets a `CLAUDE.md` whose block imports

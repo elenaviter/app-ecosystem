@@ -44,12 +44,18 @@ proposal before anything changes:
   (where the project's journal lives), or `artifact`;
 - its **project files**, only those the person wants now (any can be added
   later, and a project may start with none): the project's shared, current
-  knowledge that every agent reads first. There are three purpose files, each
-  a repository alias and a path, **Instructions** (default `instructions.md`:
-  what the project is, its rules and conventions, how work is done there),
-  **Facts** (default `facts.md`: the decisions and rulings in force now) and
-  **Environment** (default `environment.md`: machines, runtimes, how to test
-  and deploy), and any further files, each with a one-line description;
+  knowledge that every agent reads first. There are five core files, each
+  a repository alias and a path, read in this order: **Direction** (default
+  `direction.md`: where the project is going and how its product must feel, in
+  the words of the people who steer it), **Instructions** (default
+  `instructions.md`: what the project is, its rules and conventions, how work
+  is done there), **Facts** (default `facts.md`: the decisions and rulings in
+  force now), **Environment** (default `environment.md`: machines, runtimes,
+  how to test and deploy) and **Architecture** (default `architecture.md`: the
+  project's product, its parts, how they talk, where their settings live and
+  which deploy each change needs; a project may leave it empty until it has a
+  product to describe), and any further files, each with a one-line
+  description;
 - a **journal**, only if the project keeps one (it is optional: history, not
   the current truth): the repository that holds it (role `journal`) and the
   **Path** inside it, for example `projects/<project-name>`. The board makes

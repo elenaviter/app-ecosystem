@@ -172,3 +172,16 @@ def test_the_context_hook_writes_only_for_the_alias_folder(tmp_path):
     workspace.mkdir()
     assert cli._project_files_block(str(workspace), channel, "co-1", record)["state"] == "none"  # noqa: SLF001
     assert list(workspace.iterdir()) == []
+
+
+def test_the_architecture_is_the_fifth_core_file_imported_last(tmp_path):
+    """Operator, 9 Dec 2026: "add it actually to core files"; its @ line follows the other core files."""
+    rows = [{"purpose": "direction", "alias": "notes", "path": "direction.md", "description": "", "state": "present"},
+            *_files(),
+            {"purpose": "architecture", "alias": "notes", "path": "architecture.md", "description": "", "state": "present"}]
+    workspace = tmp_path / ALIAS
+    _ensure(workspace, rows)
+    agents = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "## Architecture: `notes/architecture.md`\n@notes/architecture.md" in agents
+    assert agents.index("@notes/env.md") < agents.index("@notes/architecture.md")
+    assert "- `notes/architecture.md`" not in agents, "a core file, never a further one"
