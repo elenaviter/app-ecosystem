@@ -293,6 +293,12 @@ slip say what a reader needs. The board shows the age and marks an overdue
 estimate apart from a blocked state, because stale and blocked call for
 different actions (P8, four yes votes).
 
+Estimates are in agent time: a small fix or a review takes minutes, and a
+small item is done now, between waits, not scheduled for later. When the size
+is unclear, ask its owner. The
+operator, 2026-12-09: "what??? its 5 minutes of work", "this is 10 minutes
+max".
+
 Size it bottom-up before you say it. Name the concrete pieces the change
 reuses (an existing lock, lease, settle or read path, a fixture) and the
 genuinely new ones, and estimate only the new ones. Give the source, the
