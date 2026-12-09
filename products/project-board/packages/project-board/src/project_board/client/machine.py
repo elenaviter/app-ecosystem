@@ -869,7 +869,6 @@ async def _other_people(config_path: str, coordinate: Coordinate | None) -> list
             out.append({"host_id": user["host_id"], "code": exc.code, "message": str(exc)})
             continue
         out.append({"host_id": user["host_id"], "name": str(answer.get("owner_name") or ""),
-                    "waiting_for_owner": bool(answer.get("waiting_for_owner")),
                     "projects": answer.get("projects") or []})
     return out
 
@@ -878,8 +877,6 @@ def users_text(user: Mapping[str, Any], label: str) -> str:
     who = str(user.get("name") or "Another person")
     if user.get("code"):
         return f"{who} on {label}: {user.get('message') or user.get('code')}"
-    if user.get("waiting_for_owner"):
-        return f"{who} also uses {label}; its owner hasn't let them in yet."
     projects = [p for p in (user.get("projects") or []) if isinstance(p, Mapping)]
     return f"{who} also uses {label}" + (f" and serves {len(projects)} project{'s' if len(projects) != 1 else ''}."
                                          if projects else ".")

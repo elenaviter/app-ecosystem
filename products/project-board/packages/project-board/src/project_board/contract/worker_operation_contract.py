@@ -162,11 +162,7 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "grants": ("work:observe",),
     },
     "machine.remove": {
-        "description": "W1174: the owner removes a machine: the board refuses its Card at once, asks Connection Hub to revoke it, and detaches it from every project. W1177: the machine's owner also takes another person off it this way.",
-        "grants": ("work:coordinate",),
-    },
-    "machine.person.approve": {
-        "description": "W1177: the machine's owner lets another person who asked use it; until then nothing reaches that person's machine Card.",
+        "description": "W1174: an account removes its own registration of a machine: the board refuses its Card at once, asks Connection Hub to revoke it, and detaches it from every project. W1301: other accounts' registrations on the same machine stay.",
         "grants": ("work:coordinate",),
     },
     # W1177: Run, Resume and Stop a person's agent on one of their machines. The person asks (work:coordinate, their
@@ -1041,7 +1037,6 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "machine.attach.confirm",
         "machine.list",
         "machine.remove",
-        "machine.person.approve",
         "machine.agent.request",
         "machine.agent.report",
         "machine.agent.terminal.open",
@@ -1145,7 +1140,7 @@ def authorization_operations(operation: str, payload: Mapping[str, Any]) -> tupl
 # who can (never "Fit to role"): the person's own board session, or the machine's own Card (machine profile).
 PERSON_ONLY_OPERATIONS = frozenset({
     "machine.join.create", "machine.join.get", "machine.attach.confirm", "machine.list", "machine.remove",
-    "machine.person.approve", "project.resources.list", "project.resource.attach", "project.resource.detach",
+    "project.resources.list", "project.resource.attach", "project.resource.detach",
     "machine.agent.request", "machine.agent.terminal.open", "machine.agent.terminal.close",
     "machine.agent.terminal.keys", "machine.agent.terminal.file",
 })

@@ -35,7 +35,7 @@ def _machine_with(fake, *, cards, stands=None, registered=None, withdrawn=None, 
         if refuse is not None:
             raise refuse
         registered.append((config, join_id, slot_host))
-        return {"machine": {"waiting_for_owner": bool(slot_host)}}
+        return {"machine": {"host_id": slot_host or "mint-box"}}
 
     async def withdraw(config, slot):
         withdrawn.append((config, slot))
@@ -79,8 +79,10 @@ def test_another_persons_line_gets_their_own_card_and_row_and_never_the_first_pe
                                        registered=registered, withdrawn=withdrawn))
     assert _authorize.seen["machine_slot"] == "mint-box-2" and _authorize.seen["kind"] == "machine"
     assert registered == [("/cfg/old/relay.json", JOIN, "mint-box-2")] and withdrawn == []
-    assert said[-1].startswith("You're on this machine's board record now. Nothing runs for you here until the machine's owner")
-    assert result["waiting_for_owner"] is True
+    # W1301: it works at once; the shared login is told and holds nothing
+    assert said[-2] == "Approved. This machine is on the board; choose its projects in the Resources pool."
+    assert said[-1] == connect.SHARED_LOGIN and "waiting_for_owner" not in result
+    assert not any("owner" in line for line in said)
 
 
 def test_a_removed_first_card_is_approved_again_as_before():
@@ -143,7 +145,7 @@ def test_another_persons_register_names_the_machine_uses_their_card_and_writes_n
 
     async def coordinate(cfg, card, action, object_ref, payload):
         calls.append((card, action, dict(payload)))
-        return {"ok": True, "result": {"machine": {"host_id": payload["host_id"], "waiting_for_owner": True}}}
+        return {"ok": True, "result": {"machine": {"host_id": payload["host_id"]}}}
 
     asyncio.run(machine.register(config, join_id=JOIN, coordinate=coordinate, slot_host="mint-box-2"))
     assert calls == [("second", "machine.register", {"host_id": "mint-box-2", "host_label": "Mint Box",
@@ -177,8 +179,6 @@ def test_the_relay_reads_every_persons_card_and_hands_each_answer_with_its_own_c
 
 
 def test_pb_machines_lists_the_other_people_by_the_name_the_board_gives():
-    assert machine.users_text({"name": "Ana", "waiting_for_owner": True}, "Mint Box") == \
-        "Ana also uses Mint Box; its owner hasn't let them in yet."
     assert machine.users_text({"name": "Ana", "projects": [{"project_ref": "work:project:a"}]}, "Mint Box") == \
         "Ana also uses Mint Box and serves 1 project."
     assert machine.users_text({"name": "", "projects": []}, "Mint Box") == "Another person also uses Mint Box."
