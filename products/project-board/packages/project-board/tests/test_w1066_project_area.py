@@ -126,7 +126,11 @@ def test_while_the_card_lists_files_they_make_the_block_even_with_a_package(tmp_
     state = _project_files_block(str(workspace), CLAUDE, "demo", _files(
         [{"alias": "apps", "path": "proj/facts.md", "purpose": "facts"}]), knowledge=_knowledge())
     text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
-    assert "source" not in state and "from the project card" in text and "@apps/proj/facts.md" in text
+    assert "source" not in state and "from the project card" in text
+    # W1305: a Card file in the data place's repository is read only from the board's copy, never the clone; with no
+    # copy here, it is one line with its code, not dropped and not imported from the clone.
+    assert "## Facts: `apps/proj/facts.md`" in text and "(core_view_context_unresolved)" in text
+    assert "@apps/proj/facts.md" not in text
     assert "knowledge package" not in text
 
 

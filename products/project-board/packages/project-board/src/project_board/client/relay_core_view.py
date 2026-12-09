@@ -47,6 +47,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import tarfile
 import tempfile
 import time
@@ -909,6 +910,55 @@ def _build_view(archive: bytes | None, project_state: Path, commit: str, target:
                 raise
     finally:
         shutil.rmtree(building, ignore_errors=True)
+
+
+# W1305: the Card's files in the view, each as its body only (W1318), under the view's own folder.
+VIEW_FILES = ".project-files"
+_FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+_FILE_PATH = re.compile(r"^[A-Za-z0-9@._+-]+(?:/[A-Za-z0-9@._+-]+)*$")
+
+
+def file_body(text: str) -> str:
+    """A project file's text without its front matter (W1318): what an agent reads, not what a program reads."""
+
+    match = _FRONT_MATTER.match(text)
+    return text[match.end():].lstrip("\r\n") if match else text
+
+
+def view_file_body(view: CoreContext, clone: Path, path: str) -> tuple[Path | None, str]:
+    """W1305: the body of ``path`` of the view's repository at the view's commit, kept in the view; (None, code).
+
+    Read from the clone's objects at that commit (the view's own fetch put them there), never from its working
+    tree, and written once into the view, which is pinned to that commit: a later read reuses it, and the view's
+    prune removes it with the view. The caller holds the workspace lock.
+    """
+
+    if not _FILE_PATH.fullmatch(path) or ".." in PurePosixPath(path).parts:
+        return None, "project_file_path_invalid"
+    target = view.view_root / VIEW_FILES / Path(*PurePosixPath(path).parts)
+    if target.is_file():
+        return target, ""
+    try:
+        shown = subprocess.run(["git", "-C", str(clone), "show", f"{view.commit}:{path}"], capture_output=True,
+                               timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None, "project_file_read_failed"
+    if shown.returncode != 0:
+        return None, "project_file_not_at_commit"
+    try:
+        text = shown.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "project_file_not_text"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(file_body(text))
+        os.replace(temporary, target)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    return target, ""
 
 
 # W1190 C: how often a relay looks for a newer commit of an agent's data place, and the file it notes it in.
