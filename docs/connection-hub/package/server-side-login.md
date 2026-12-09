@@ -131,7 +131,10 @@ platform's own cookie.
   same browser binding, destination and expiry. A replayed `state` finds
   nothing; another browser's cookie is refused before the password is sent.
 - **Challenges** (`PasswordStep.challenge`): `NEW_PASSWORD_REQUIRED` (an invited
-  person's first sign-in), `SOFTWARE_TOKEN_MFA`, `SMS_MFA`, `EMAIL_OTP`,
+  person's first sign-in; when the pool requires profile details then,
+  `public.required_attributes` names them, an answer without them is refused as
+  `attributes_required` naming the missing ones, and `answers.attributes` gives
+  them), `SOFTWARE_TOKEN_MFA`, `SMS_MFA`, `EMAIL_OTP`,
   `SELECT_MFA_TYPE`, and `MFA_SETUP`, where the server asks Cognito for an
   authenticator secret (`public.totp_secret`, `public.totp_uri` for a QR code)
   and verifies the first code. Any other challenge is refused
