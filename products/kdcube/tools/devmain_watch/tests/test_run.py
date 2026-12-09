@@ -144,6 +144,27 @@ class RunTest(unittest.TestCase):
         self.assertTrue(run.window_lock_stale("p W1 2026-12-04T10:00:00Z 2026-12-04T10:30:00Z", 1_796_400_000.0))
         self.assertFalse(run.window_lock_stale("malformed line", 1_796_400_000.0))
 
+    def test_a_malformed_lock_warns_and_expires_four_hours_after_it_was_written(self):
+        now = 1_796_400_000.0
+        for line in ("", "window 3 START", "p W1 2026-12-04T10:00:00Z not-a-date"):
+            with self.subTest(line=line):
+                self.assertEqual(run.window_lock_warnings(line, now, now - 60), {"window_lock_malformed"})
+                self.assertEqual(run.window_lock_warnings(line, now, now - (4 * 3600 + 31 * 60)),
+                                 {"window_lock_malformed", "window_lock_stale"})
+                self.assertEqual(run.window_lock_warnings(line, now, None), {"window_lock_malformed"})
+        self.assertEqual(run.window_lock_warnings("p W1 2026-12-04T10:00:00Z 2026-12-04T10:30:00Z", 1796381100.0, None), set())
+
+    def test_a_malformed_lock_alerts_once_and_still_never_acts(self):
+        self.home.mkdir(exist_ok=True)
+        (self.home / "WINDOW").write_text("\n")
+        d, r = self.pass_with(DOWN, primed=True)
+        self.assertEqual((d.verdict, d.action), ("window", None))
+        self.assertIn("window_lock_malformed", d.warnings)
+        self.assertTrue(any(c[0] == "osascript" and "WINDOW lock's line" in " ".join(c) for c in r.calls))
+        self.assertFalse(any(c[0] == "kdcube" for c in r.calls))
+        _, r2 = self.pass_with(replace(DOWN, observed_at=DOWN.observed_at + 60))
+        self.assertFalse(any(c[0] == "osascript" for c in r2.calls))   # alerted once, not every pass
+
     def test_a_corrupt_state_file_starts_fresh(self):
         self.home.mkdir(exist_ok=True)
         (self.home / "state.json").write_text("{not json")
