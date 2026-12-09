@@ -134,8 +134,35 @@ async def test_a_client_with_a_secret_sends_its_secret_hash():
     flow, idp, *_ = _flow({"InitiateAuth": [TOKENS]}, secret="s3cret")
     step, binding = await _start(flow)
     await flow.password_sign_in(step.state, "person@example.test", "pw", attempt_binding=binding)
-    expected = CognitoPasswordConfig(region="eu-west-1", user_pool_id=POOL, client_id="cid", client_secret="s3cret").secret_hash("person@example.test")
-    assert idp.calls[0][1]["AuthParameters"]["SECRET_HASH"] == expected
+    # Base64(HMAC-SHA256(client secret, user name + client id)), computed apart (openssl).
+    assert idp.calls[0][1]["AuthParameters"]["SECRET_HASH"] == "umyynAoidsi6yenDH5J4fHr1OMle7Eo6jEhTzUZvorw="
+
+
+async def test_a_client_with_a_secret_hashes_the_challenge_with_cognitos_user_name_and_the_reset_at_the_top_level():
+    flow, idp, *_ = _flow({
+        "InitiateAuth": [{"ChallengeName": "NEW_PASSWORD_REQUIRED", "Session": "s1", "ChallengeParameters": {"USER_ID_FOR_SRP": "uuid-1"}}],
+        "RespondToAuthChallenge": [TOKENS],
+        "ForgotPassword": [{}],
+        "ConfirmForgotPassword": [{}],
+    }, secret="s3cret")
+    config = CognitoPasswordConfig(region="eu-west-1", user_pool_id=POOL, client_id="cid", client_secret="s3cret")
+    step, binding = await _start(flow)
+    step = await flow.password_sign_in(step.state, "person@example.test", "pw", attempt_binding=binding)
+    await flow.password_answer(step.state, {"new_password": "a new long password"}, attempt_binding=binding)
+    responses = idp.calls[1][1]["ChallengeResponses"]
+    assert responses["USERNAME"] == "uuid-1" and responses["SECRET_HASH"] == config.secret_hash("uuid-1")
+    await flow.request_password_reset("person@example.test")
+    await flow.confirm_password_reset("person@example.test", "123456", "a new long password")
+    for operation, payload in idp.calls[2:]:
+        assert payload["SecretHash"] == "umyynAoidsi6yenDH5J4fHr1OMle7Eo6jEhTzUZvorw=", operation
+        assert "SECRET_HASH" not in payload
+
+
+async def test_a_client_without_a_secret_sends_no_hash_anywhere():
+    flow, idp, *_ = _flow({"ForgotPassword": [{}], "ConfirmForgotPassword": [{}]})
+    await flow.request_password_reset("person@example.test")
+    await flow.confirm_password_reset("person@example.test", "123456", "a new long password")
+    assert all("SecretHash" not in payload and "SECRET_HASH" not in payload for _op, payload in idp.calls)
 
 
 async def test_another_browser_cannot_use_the_attempt():

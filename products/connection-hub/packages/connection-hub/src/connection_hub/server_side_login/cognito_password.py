@@ -40,6 +40,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping, Protocol, runtime_checkable
 
@@ -74,6 +75,8 @@ _ERROR_REASONS = {
 }
 
 CognitoCall = Callable[[str, Mapping[str, Any]], Awaitable[Mapping[str, Any]]]
+
+logger = logging.getLogger(__name__)
 
 
 class CognitoError(Exception):
@@ -211,6 +214,12 @@ class CognitoPasswordAuth:
         except CognitoError as exc:
             raise rejected(exc) from exc
 
+    def _with_top_secret(self, params: dict[str, Any], username: str) -> dict[str, Any]:
+        """ForgotPassword and ConfirmForgotPassword take the hash as a top-level SecretHash."""
+        if self._config.client_secret:
+            params["SecretHash"] = self._config.secret_hash(username)
+        return params
+
     def _with_secret(self, params: dict[str, Any], username: str) -> dict[str, Any]:
         if self._config.client_secret and username:
             params["SECRET_HASH"] = self._config.secret_hash(username)
@@ -273,9 +282,12 @@ class CognitoPasswordAuth:
         if not username:
             raise UpstreamRejected("email_missing", "an email is needed")
         try:
-            answer = await self._idp.call("ForgotPassword", self._with_secret({"ClientId": self._config.client_id, "Username": username}, username))
+            answer = await self._idp.call("ForgotPassword", self._with_top_secret({"ClientId": self._config.client_id, "Username": username}, username))
         except CognitoError as exc:
             if exc.kind in {"UserNotFoundException", "NotAuthorizedException", "InvalidParameterException"}:
+                # The same answer as a sent code; logged, because a wrong client
+                # secret or an invited account's state reads the same way here.
+                logger.warning("password reset not sent: %s: %s", exc.kind, exc.message)
                 return {}
             raise rejected(exc) from exc
         details = answer.get("CodeDeliveryDetails") if isinstance(answer, Mapping) else None
@@ -287,7 +299,7 @@ class CognitoPasswordAuth:
         username = str(username or "").strip()
         if not username or not new_password:
             raise UpstreamRejected("request_invalid", "an email, a code and a new password are needed")
-        await self._call("ConfirmForgotPassword", self._with_secret({
+        await self._call("ConfirmForgotPassword", self._with_top_secret({
             "ClientId": self._config.client_id,
             "Username": username,
             "ConfirmationCode": _code({"code": code}),
@@ -305,6 +317,9 @@ class CognitoPasswordAuth:
         if name not in SUPPORTED_CHALLENGES:
             raise UpstreamRejected("challenge_unsupported", name)
         params = answer.get("ChallengeParameters") if isinstance(answer.get("ChallengeParameters"), Mapping) else {}
+        typed = username
+        # Cognito's own user name (USER_ID_FOR_SRP) answers the challenge and keys
+        # the secret hash; the person sees the email they typed.
         username = str(params.get("USER_ID_FOR_SRP") or username)
         public: dict[str, Any] = {}
         if name == "SELECT_MFA_TYPE":
@@ -318,7 +333,7 @@ class CognitoPasswordAuth:
                 raise UpstreamRejected("sign_in_failed", "Cognito gave no authenticator secret")
             session = str(associated.get("Session") or session)
             public["totp_secret"] = secret
-            public["totp_uri"] = totp_uri(secret, account=username, issuer=self._config.totp_issuer)
+            public["totp_uri"] = totp_uri(secret, account=typed, issuer=self._config.totp_issuer)
         return PasswordOutcome(challenge=PasswordChallenge(name=name, session=session, username=username, public=public))
 
     async def _identity(self, id_token: str) -> VerifiedIdentity:
