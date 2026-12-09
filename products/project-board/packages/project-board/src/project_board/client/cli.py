@@ -716,7 +716,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Run one of the project's own commands (pb worker commands lists them): its utility's pinned code, with the "
             "project secrets a project admin approved for it, masked in its output. Example: "
-            "`pb do tasks.estimate --item W12 -- --since 2026-12-01`."
+            "`pb do tasks.estimate --item <key> -- --since 2026-12-01`."
         ),
     )
     _host_config(command)
@@ -1858,7 +1858,7 @@ def build_parser() -> argparse.ArgumentParser:
     command = worker_commands.add_parser(
         "commands",
         help=(
-            "List the project's own commands (W1250): its utility records with a command block, read through the "
+            "List the project's own commands: its utility records with a command block, read through the "
             "serving machine. Each runs as `pb do <name>`; a name pb can't run as listed is shown refused, with why."
         ),
     )
