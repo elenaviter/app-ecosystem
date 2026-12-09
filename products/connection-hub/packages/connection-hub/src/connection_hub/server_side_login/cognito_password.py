@@ -40,6 +40,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping, Protocol, runtime_checkable
@@ -251,6 +252,14 @@ class CognitoPasswordAuth:
             if not new_password:
                 raise UpstreamRejected("new_password_missing", "a new password is needed")
             responses["NEW_PASSWORD"] = new_password
+            required = tuple(challenge.public.get("required_attributes") or ())
+            given = answers.get("attributes") if isinstance(answers.get("attributes"), Mapping) else {}
+            missing = [attr for attr in required if not str(given.get(attr) or "").strip()]
+            if missing:
+                # The pool asks for these at first sign-in; say which, so a page can ask.
+                raise UpstreamRejected("attributes_required", ", ".join(missing))
+            for attr in required:
+                responses[f"userAttributes.{attr}"] = str(given[attr]).strip()
         elif name in {"SOFTWARE_TOKEN_MFA", "SMS_MFA", "EMAIL_OTP"}:
             code = _code(answers)
             responses[{"SOFTWARE_TOKEN_MFA": "SOFTWARE_TOKEN_MFA_CODE", "SMS_MFA": "SMS_MFA_CODE", "EMAIL_OTP": "EMAIL_OTP_CODE"}[name]] = code
@@ -315,7 +324,11 @@ class CognitoPasswordAuth:
         # the secret hash; the person sees the email they typed.
         username = str(params.get("USER_ID_FOR_SRP") or username)
         public: dict[str, Any] = {}
-        if name == "SELECT_MFA_TYPE":
+        if name == "NEW_PASSWORD_REQUIRED":
+            required = _required_attributes(params.get("requiredAttributes"))
+            if required:
+                public["required_attributes"] = required
+        elif name == "SELECT_MFA_TYPE":
             public["mfa_types"] = _mfa_types(params.get("MFAS_CAN_CHOOSE"))
         elif name in {"SMS_MFA", "EMAIL_OTP"}:
             public["destination"] = str(params.get("CODE_DELIVERY_DESTINATION") or "")
@@ -351,6 +364,20 @@ def _code(answers: Mapping[str, Any]) -> str:
     if not code or len(code) > 16 or not code.isalnum():
         raise UpstreamRejected("code_missing", "a code is needed")
     return code
+
+
+def _required_attributes(value: Any) -> list[str]:
+    """NEW_PASSWORD_REQUIRED's requiredAttributes: a JSON list of
+    ``userAttributes.<name>``, given back as the bare names."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value or "[]")
+        except ValueError:
+            return []
+    if not isinstance(value, (list, tuple)):
+        return []
+    names = [str(item).removeprefix("userAttributes.").strip() for item in value]
+    return [name for name in names if name]
 
 
 def _mfa_types(value: Any) -> list[str]:
