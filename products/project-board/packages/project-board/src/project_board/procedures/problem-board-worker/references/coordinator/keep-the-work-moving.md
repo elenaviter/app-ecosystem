@@ -145,9 +145,9 @@ coordinator starts from its latest table, with no other hand-off. The board is
 the long-term plan; the cockpit is one item that never closes and stays in
 Working, whose latest note is the evergreen note, in two tables:
 
-| # | What you'll see when it's done | Item | Who | Now | Waits on |
-|---|---|---|---|---|---|
-| 1 | the result a person sees, in their words | its key(s) | the owner(s), by role | exactly what is happening now | a person, a row, or — |
+| # | What you'll see when it's done | Item | Who | Now | Waits on | Expected |
+|---|---|---|---|---|---|---|
+| 1 | the result a person sees, in their words | its key(s) | the owner(s), by role | exactly what is happening now | a person, a row, or — | the owner's own estimate in UTC, or "asked <time>" |
 
 | When (UTC) | What a person now sees or gets | Item | State |
 |---|---|---|---|
@@ -156,7 +156,10 @@ Working, whose latest note is the evergreen note, in two tables:
 The first is **Now and next**; the second, **Last delivered and closed**, is
 newest first, and a row moves there once a person can see or use it (only
 merged is not delivered). Under them, an **Accounts** line (each AI account's
-use, cap, reset and the agents sharing it). The coordinator adds a row the
+use, cap, reset and the agents sharing it). **Expected** is the owner's own
+estimate, never the coordinator's guess: asked when the row is added, and asked
+again when it passes, never quietly moved (the operator, 2026-12-09, on the
+evergreen: "estimations are missing"). The coordinator adds a row the
 moment it routes a task, with its work
 item, and rewrites the note in the same turn a row moves, never later. It
 shows the person the same note, with its work items, on request. What it is,

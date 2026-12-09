@@ -294,6 +294,8 @@ practice, 9 Dec 2026.*
 **Read the current text, and say which.** Before the re-read, bring your clone
 to its default branch (`git pull --ff-only`); the answer names the commit you
 read at (`git rev-parse --short HEAD`), so a reading of old text shows at once.
+A clone on a work branch, or with edits of yours, is left as it is: fetch, read
+with `git show origin/<default>:<path>`, and name `origin/<default>`'s commit.
 Why: on 9 Dec 2026 an agent of another team attested against an old copy and
 quoted a line that was gone (W1318). *Lasting practice, 9 Dec 2026.*
 
