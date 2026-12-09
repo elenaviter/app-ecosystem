@@ -11,16 +11,16 @@ their reasons (the ruling itself is in force in Facts). Where the work stands
 (heads, approvals, merges, installs, a runtime window's receipts) lives on the
 work item, not in the journal ([journaling](../journaling.md)). Whoever learns a
 project-wide lesson writes a journal entry and points to it from the relevant
-item note or mail thread. The coordinator checks that the entry exists and
+item's note, never only from mail, because mail is disposable (the operator,
+9 Dec 2026: "remove "mail thread". mail thead is disposable."). The coordinator checks that the entry exists and
 carries the lesson rather than a checkpoint, and a successor coordinator
 begins by searching the journal.
 
 Attending agents find this record by searching the journal in their own clone
 (grep its journals catalogs; `pb worker knowledge journal` only where the
-knowledge lives on one machine with no upstream). A work-item
-note or mail thread can carry the immediate conversation; its journal link
-makes the resulting knowledge available to the whole team and to later
-sessions.
+knowledge lives on one machine with no upstream). Mail can carry the immediate
+conversation; the journal link goes on the work item's note, which makes the
+resulting knowledge available to the whole team and to later sessions.
 
 **Where knowledge goes.** When the person makes a ruling, the coordinator
 writes it into Facts, the project's facts file: rulings live in project files,

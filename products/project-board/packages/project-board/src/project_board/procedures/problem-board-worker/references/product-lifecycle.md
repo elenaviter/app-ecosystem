@@ -18,8 +18,10 @@ run phases on it", "and i am afaraid of very hard rules. this is something clear
 A change moves through the same steps every time, each one starting from what the one before it produced:
 
 1. **Look first.** Find the change's place on the product tree and read what PM Center already has there
-   ([Work through PM Center](pm-center.md)).
-2. **Build** it on a branch, with its tests and its documentation.
+   ([Work through PM Center](pm-center.md)). The item names those nodes in its "Product tree:" line; add one that is
+   missing ([Rule 14](collaboration/rule-14-search-before-you-file-an-item.md)).
+2. **Build** it on a branch, with its tests and its documentation. A refusal, gate or limit on what a person may do
+   names its source ([A refusal on a person names its source](source-and-review.md#a-refusal-on-a-person-names-its-source)).
 3. **Review**: someone else reads that exact version. A change to a screen also has its builder walk it on real data
    before it merges, with screenshots on the item at desktop and phone sizes; the review reads them. Once walked and
    reviewed, it ships without waiting for a person's yes, and the person questions what they don't like. A change of

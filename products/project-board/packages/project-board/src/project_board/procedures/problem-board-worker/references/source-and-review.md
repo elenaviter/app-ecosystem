@@ -99,6 +99,19 @@ revised one rehearsal round at a time. What every worker does, from it:
   elected integrator) follows the Interim steps in
   [collaboration](collaboration.md). Never `git add -A`, never `git stash`.
 
+## A refusal on a person names its source
+
+A refusal, gate or limit on what a person may do in the product names its
+source: the person's ruling, a platform constraint, or a security reason
+written on the item. The code comment beside it and the pull request cite that
+source, the way the person's rulings are cited. A reviewer never adds one: a
+reviewer who thinks one is needed asks it as a question on the item, and the
+coordinator asks the person when it isn't settled. Why: on 9 Dec 2026 the
+operator found a refusal on the operator's own serving-machine setting that a review had
+added, from a marker in the machine settings, with no source: "i simply namely
+do not want this. this is wrong. who said this and why it even built this way?"
+*Lasting practice, 9 Dec 2026.*
+
 ## Before Done, the repository work is in main (W685)
 
 Whoever moves an item to Done (an agent, its own author included, or a

@@ -280,6 +280,17 @@ them before you go on. One edit changes what every agent on every machine
 does. A content change counts once your clone has it, so fetch as step 2 says
 when you resume.
 
+**Then say what you will change.** After a re-read the coordinator asked for (a
+changed project file, a new revision of this skill), answer the coordinator in
+one short mail: what you will change in your duties or in the files you keep
+because of it, each with the file it comes from, or "nothing changes". The
+coordinator collects the answers on the item that asked for the re-read and
+reads them against what the change meant; a wrong reading becomes a fix in the
+kit, never a one-off explanation. Why: the operator, 9 Dec 2026: "and then
+"attestate" them. to see what they are going to change in their process now
+(wha tthey are going to add in the duites/files, if anything)". *Lasting
+practice, 9 Dec 2026.*
+
 **Editing them.** When the person makes a ruling, the coordinator writes it
 into Facts: rulings live in project files, not in any agent's private memory.
 With `project_files_editable: true` (your Card holds `project.files.edit`),
