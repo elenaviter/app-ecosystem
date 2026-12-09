@@ -22,7 +22,7 @@ def _view(holder: str, revision: int) -> dict:
 def test_the_holder_is_kept_bounded_and_an_older_revision_never_replaces_a_newer_one(tmp_path):
     store = SharedFieldStore(tmp_path / "field")
     store.initialize(field_id="holder")
-    store.create_project(project_id=PROJECT, title="Quickstart works", goal="Onboard agents.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Quickstart works", owner="operator")
     assert store.read_project_coordinator(PROJECT) == {}
 
     store.sync_project_coordinator(PROJECT, _view("codex-main", 3))
@@ -45,7 +45,7 @@ def test_an_equal_revision_still_replaces_what_the_board_changes_without_a_bump(
 
     store = SharedFieldStore(tmp_path / "field")
     store.initialize(field_id="holder")
-    store.create_project(project_id=PROJECT, title="Quickstart works", goal="Onboard agents.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Quickstart works", owner="operator")
     store.sync_project_coordinator(PROJECT, _view("codex-main", 5))
     assert store.read_project_coordinator(PROJECT)["home_available"] is True
 

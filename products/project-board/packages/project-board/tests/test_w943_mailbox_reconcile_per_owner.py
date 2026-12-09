@@ -35,7 +35,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     for name in (A1, A2, B1, GONE):
         store.register_worker(worker_name=name, runtime_kind="claude-code", capabilities=[], authority_label=f"authority:{name}")
         store.record_worker_board_record(name, {"owner": {"user_id": OWNERS[name], "source": "card"}})
-    store.create_project(project_id=PROJECT, title="Mail", goal="Reconcile once.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Mail", owner="operator")
     for name in (A1, A2, B1, GONE):
         store.sync_worker_attendances(name, [PROJECT_REF])
     return store

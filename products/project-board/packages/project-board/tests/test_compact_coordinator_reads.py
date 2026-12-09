@@ -432,7 +432,6 @@ def test_compact_worker_and_team_rows_show_relay_reported_runtime_identity(
     store.create_project(
         project_id="compact-runtime-evidence",
         title="Compact runtime evidence",
-        goal="Keep relay reports visible.",
         owner="operator",
     )
     store.sync_project_team(
@@ -483,7 +482,6 @@ def test_team_runtime_identity_reaches_context_from_real_heartbeat_evidence(
     field.create_project(
         project_id=project_id,
         title="Compact coordinator evidence",
-        goal="Keep current team runtime evidence visible.",
         owner="operator",
     )
     field.sync_worker_attendances(identity.worker_name, [PROJECT_REF])

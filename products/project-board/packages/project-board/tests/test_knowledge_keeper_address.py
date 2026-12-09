@@ -31,7 +31,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store.register_worker(worker_name=WORKER, runtime_kind="codex", capabilities=[], authority_label="authority:codex-api")
     # A local worker that happens to hold the role today: still routed to the board.
     store.register_worker(worker_name="claude-code-keeper", runtime_kind="claude-code", capabilities=[], authority_label="authority:keeper")
-    store.create_project(project_id=PROJECT, title="Keeper", goal="Address the role.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Keeper", owner="operator")
     return store
 
 

@@ -39,7 +39,7 @@ and a work item's stable identity are different identifiers; see
 
 | Record | Relationships and retained fields | Current state or history? |
 | --- | --- | --- |
-| Project | Owner principal, title/status, goal/facts, repository and project-file lists with revisions, plan generation/token/count and timestamps. One project has many people, attending workers and items. | Current configuration and revision fences, not a full configuration-change replay. |
+| Project | Owner principal, title/status, facts, repository and project-file lists with revisions, plan generation/token/count and timestamps. One project has many people, attending workers and items. | Current configuration and revision fences, not a full configuration-change replay. |
 | Person membership | Project + principal, role, label and recorded user identity. Invitations record intended role, inviter, redemption/withdrawal and Card synchronization state; removed membership is archived. | Current access is separate from the people-change log, which records actor, subject, action, role, details and time. |
 | Worker | Stable ID/name/ref, alias, runtime/session identity, owner/grantor and authority reference, capabilities, pool/availability, logical host/relay, current project, provider-account evidence and lifecycle timestamps. | Current worker snapshot; explicit lifecycle and account-change events preserve separate facts. Retirement retains identity attribution. |
 | Project attendance | Project + worker, role, attendance time, published project/workspace information. | Current relationship. Unlink removes attendance, not the worker or its work history; link/unlink events retain the change. |

@@ -2251,7 +2251,6 @@ def build_parser() -> argparse.ArgumentParser:
     _field(command)
     command.add_argument("--project-id")
     command.add_argument("--title", required=True)
-    command.add_argument("--goal", required=True)
     command.add_argument("--owner", required=True)
 
     command = sub.add_parser("project-list", help="List local projects.")
@@ -9573,7 +9572,7 @@ def _worker_project_context(
         )
         if exc.code == "journal_project_unbound" and on_host and not declares_journal:
             # W370: a project that keeps no journal (none declared, none bound)
-            # is not an error: its card's goal and facts are its record.
+            # is not an error: its card's facts are its record.
             journal_state = {"journal_state": "none"}
         else:
             journal_state = {
@@ -9586,7 +9585,7 @@ def _worker_project_context(
                     else {}
                 ),
             }
-    # W370: the card's goal and facts, the same for every agent; absent while
+    # W370: the card's facts, the same for every agent; absent while
     # the board has sent none (it predates them), so unknown reads as unknown.
     card = field.read_project_card(parsed.object_id) if on_host else {"known": False}
     # W370, operator 2026-09-27: the project's files live in its repositories
@@ -9650,12 +9649,12 @@ def _worker_project_context(
         builtins_root=_board_builtins_root(config),
     ) if on_host else {})
     if files.get("known"):
-        card_fields: dict[str, Any] = {"project_card": "known", "project_goal": files["goal"]}
+        # The project goal is gone (the operator, 9 Dec 2026: "remove it at all").
+        card_fields: dict[str, Any] = {"project_card": "known"}
     else:
         card_fields = (
             {
                 "project_card": "known",
-                "project_goal": card["goal"],
                 "project_facts": card["facts"],
                 "project_facts_revision": card["facts_revision"],
             }

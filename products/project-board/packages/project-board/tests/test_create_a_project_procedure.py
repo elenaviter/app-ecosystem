@@ -69,7 +69,7 @@ def test_creating_the_project_follows_the_board_as_it_is() -> None:
     text = (PROCEDURES / "create-a-project.md").read_text(encoding="utf-8")
     step = _section(text, "1. Create the project on the board")
     for piece in (
-        "It asks for the **title** and, optionally, the **goal** from step 0, and nothing else.",
+        "It asks for the **title** from step 0, and nothing else.",
         "**Team > Agents > Add agent**, pick this agent.",
         "the role starts at **Coordinator**",
         "Press **Fit to role** on this agent's row in **Team > Agents**.",

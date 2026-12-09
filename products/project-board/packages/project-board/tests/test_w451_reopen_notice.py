@@ -22,7 +22,7 @@ def field(tmp_path):
     store = SharedFieldStore(tmp_path / "field")
     store.initialize(field_id="synthetic-reopen")
     store.register_worker(worker_name=WORKER, runtime_kind="codex", capabilities=[], authority_label="synthetic")
-    store.create_project(project_id="project-one", title="Synthetic reopen", goal="Tests only", owner="operator")
+    store.create_project(project_id="project-one", title="Synthetic reopen", owner="operator")
     return store
 
 

@@ -32,7 +32,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store.initialize(field_id="inbox-test")
     for name in (WORKER, SENDER):
         store.register_worker(worker_name=name, runtime_kind="codex", capabilities=[], authority_label=f"authority:{name}")
-    store.create_project(project_id=PROJECT, title="Inbox", goal="Find new decisions behind a backlog.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Inbox", owner="operator")
     store.sync_worker_attendances(WORKER, [f"work:project:{PROJECT}"])
     store.listen_worker(WORKER)
     return store

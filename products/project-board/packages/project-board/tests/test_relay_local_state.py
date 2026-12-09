@@ -46,7 +46,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store.initialize(field_id="test-field")
     for name, kind in ((WORKER, "codex"), ("claude-docs", "claude-code")):
         store.register_worker(worker_name=name, runtime_kind=kind, capabilities=[], authority_label=f"authority:{name}")
-    store.create_project(project_id=PROJECT, title="Local state", goal="Keep the relay's local state bounded.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Local state", owner="operator")
     return store
 
 
@@ -400,7 +400,6 @@ async def test_guard_a_large_history_costs_neither_cycles_nor_first_heartbeat(
     field.create_project(
         project_id=PROJECT,
         title="Local state",
-        goal="Keep the relay's local state bounded.",
         owner="operator",
     )
 
@@ -520,7 +519,7 @@ async def test_a_refused_publication_names_the_card_fix_and_the_relay_row_counts
         host_kind=host.host_kind,
         relay_id=host.relay_id,
     )
-    field.create_project(project_id=PROJECT, title="Local state", goal="Keep the relay's local state bounded.", owner="operator")
+    field.create_project(project_id=PROJECT, title="Local state", owner="operator")
     receipt = _receipt(receipt_id="mailbox-reconciliation_20260801T130000Z_b2c3", started_at="2026-08-01T13:00:00Z", archived=1, reporter=identity.worker_name)
     receipts.record_receipt(field, PROJECT, worker_name=identity.worker_name, receipt=receipt)
 
@@ -589,7 +588,7 @@ def test_guard_a_large_partitioned_history_costs_the_cycle_nothing(tmp_path, mon
         store = SharedFieldStore(tmp_path / name)
         store.initialize(field_id=name)
         store.register_worker(worker_name=WORKER, runtime_kind="codex", capabilities=[], authority_label=f"authority:{WORKER}")
-        store.create_project(project_id=PROJECT, title="Local state", goal="Keep the relay's local state bounded.", owner="operator")
+        store.create_project(project_id=PROJECT, title="Local state", owner="operator")
         return store, _seed_partitioned_history(store, count)
 
     small, small_hours = field_with(100, "small")
@@ -658,7 +657,7 @@ async def test_the_heartbeat_carries_the_last_store_reads_once_per_change(tmp_pa
         host_kind=host.host_kind,
         relay_id=host.relay_id,
     )
-    field.create_project(project_id=PROJECT, title="Local state", goal="Keep the relay's local state bounded.", owner="operator")
+    field.create_project(project_id=PROJECT, title="Local state", owner="operator")
     heartbeats: list[dict] = []
 
     class Client:

@@ -5594,7 +5594,6 @@ class ProblemBoardHostRelayAdapter:
             self.field.create_project(
                 project_id=project_id,
                 title=title,
-                goal=str(project.get("goal") or title),
                 owner="control-plane",
             )
         except DomainError as exc:
@@ -5626,7 +5625,6 @@ class ProblemBoardHostRelayAdapter:
             self.config.project_id,
             files=project.get("files"),
             revision=int(project.get("files_revision") or 0),
-            goal=project.get("goal"),
             edit_allowed=allowed if isinstance(allowed, bool) else None,
             worker_name=self.config.worker_name,
         )
@@ -5647,17 +5645,15 @@ class ProblemBoardHostRelayAdapter:
         )
 
     def _sync_project_card(self, project: Mapping[str, Any]) -> None:
-        """Keep the card's goal and facts on this host (W370).
+        """Keep the card's facts on this host (W370).
 
-        ``facts_revision`` marks a board that sends the card: the project row
-        carried a ``goal`` long before, so a goal alone says nothing.
+        ``facts_revision`` marks a board that sends the card.
         """
 
         if "facts_revision" not in project:
             return
         self.field.sync_project_card(
             self.config.project_id,
-            goal=project.get("goal"),
             facts=project.get("facts"),
             revision=int(project.get("facts_revision") or 0),
         )

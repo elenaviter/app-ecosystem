@@ -1091,7 +1091,6 @@ class SharedFieldStore:
         *,
         project_id: str | None,
         title: str,
-        goal: str,
         owner: str,
     ) -> dict[str, Any]:
         self.initialize()
@@ -1111,7 +1110,6 @@ class SharedFieldStore:
                 "project_id": clean_id,
                 "project_ref": make_ref("project", clean_id),
                 "title": bounded_text(title, field="title", maximum=1000, required=True),
-                "goal": bounded_text(goal, field="goal", maximum=256_000, required=True),
                 "owner": bounded_text(owner, field="owner", maximum=512, required=True),
                 "status": "planning",
                 "revision": 1,
@@ -9988,7 +9986,6 @@ class SharedFieldStore:
             self.create_project(
                 project_id=parsed_project.object_id,
                 title=project.get("title"),
-                goal=project.get("goal"),
                 owner=project.get("owner") or "control-plane",
             )
         assignment_receipt: dict[str, Any] | None = None
@@ -10451,8 +10448,7 @@ class SharedFieldStore:
             "received_at": str(record.get("updated_at") or ""),
         }
 
-    # W370: the project card's goal and facts, as the board bounds them.
-    PROJECT_GOAL_MAX = 2000
+    # W370: the project card's facts, as the board bounds them.
     PROJECT_FACTS_MAX = 50
     PROJECT_FACT_LABEL_MAX = 80
     PROJECT_FACT_VALUE_MAX = 500
@@ -10461,11 +10457,10 @@ class SharedFieldStore:
         self,
         project_id: str,
         *,
-        goal: Any,
         facts: Any,
         revision: int,
     ) -> bool:
-        """Keep the project card's goal and facts on this host, by the board's facts revision (W370).
+        """Keep the project card's facts on this host, by the board's facts revision (W370).
 
         Every agent reads them from ``pb worker context``: they are the
         project's own record, the only one when the project keeps no journal.
@@ -10499,7 +10494,6 @@ class SharedFieldStore:
             atomic_write_json(
                 path,
                 {
-                    "goal": str(goal or "").strip()[: self.PROJECT_GOAL_MAX] if isinstance(goal, str) else "",
                     "facts": rows,
                     "facts_revision": int(revision),
                     "updated_at": utc_now(),
@@ -10518,7 +10512,6 @@ class SharedFieldStore:
         *,
         files: Any,
         revision: int,
-        goal: Any = None,
         edit_allowed: bool | None = None,
         worker_name: str = "",
     ) -> bool:
@@ -10589,7 +10582,6 @@ class SharedFieldStore:
                     {
                         "files": rows,
                         "files_revision": int(revision),
-                        "goal": str(goal).strip()[: self.PROJECT_GOAL_MAX] if isinstance(goal, str) else "",
                     }
                 )
                 changed = True
@@ -10770,18 +10762,16 @@ class SharedFieldStore:
             "known": bool(record),
             "files": [dict(row) for row in record.get("files") or [] if isinstance(row, Mapping)],
             "files_revision": int(record.get("files_revision") or 0),
-            "goal": str(record.get("goal") or ""),
             "edit_allowed": access.get("edit_allowed") is True,
         }
 
     def read_project_card(self, project_id: str) -> dict[str, Any]:
-        """The card's goal and facts; ``known`` is False until a board that sends them answered (W370)."""
+        """The card's facts; ``known`` is False until a board that sends them answered (W370)."""
 
         path = self._project_dir(component(project_id, field="project_id")) / "card.json"
         record = read_json(path, required=False) or {}
         return {
             "known": bool(record),
-            "goal": str(record.get("goal") or ""),
             "facts": [dict(row) for row in record.get("facts") or [] if isinstance(row, Mapping)],
             "facts_revision": int(record.get("facts_revision") or 0),
         }

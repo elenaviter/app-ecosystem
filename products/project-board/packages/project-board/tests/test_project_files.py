@@ -121,7 +121,8 @@ def test_context_lists_each_file_in_this_agents_clone_and_the_purposes_decide_th
     assert context["project_files_editable"] is True
     # The label/value facts retire once the list is known.
     assert context["project_card"] == "known" and "project_facts" not in context
-    assert context["project_goal"] == "Onboard agents."
+    # The project goal is gone (the operator, 9 Dec 2026: "remove it at all"), even when the board still sends one.
+    assert "project_goal" not in context
 
 
 def test_the_direction_purpose_has_its_own_refs_and_an_unknown_purpose_stays_a_further_file(tmp_path):
@@ -161,7 +162,7 @@ def test_a_board_that_predates_the_list_keeps_todays_behaviour(tmp_path, monkeyp
 
 def test_the_list_is_kept_by_revision_and_the_permission_follows_every_answer(tmp_path):
     field = SharedFieldStore(tmp_path / "field")
-    field.create_project(project_id=PROJECT_ID, title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id=PROJECT_ID, title="Demo", owner="control-plane")
     assert field.sync_project_files(PROJECT_ID, files=FILES, revision=2, edit_allowed=False, worker_name="codex-a") is True
     # An older list never replaces a newer one; the permission changes at any revision.
     assert field.sync_project_files(PROJECT_ID, files=[], revision=1, edit_allowed=False, worker_name="codex-a") is False
@@ -185,7 +186,7 @@ def test_the_store_keeps_every_purpose_the_board_lists_and_context_imports_the_d
     purposes it knew. It keeps any well-formed purpose the board lists now, once each, and context reads it."""
 
     field = SharedFieldStore(tmp_path / "field")
-    field.create_project(project_id=PROJECT_ID, title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id=PROJECT_ID, title="Demo", owner="control-plane")
     listed = [
         {"purpose": "direction", "alias": "applications", "path": "docs/direction.md"},
         {"purpose": "instructions", "alias": "applications", "path": "docs/instructions.md"},
@@ -214,7 +215,7 @@ def test_a_list_kept_lossily_at_the_same_revision_is_repaired_and_an_older_one_s
     board's next answer at the same revision; an unchanged answer writes nothing; an older revision never wins."""
 
     field = SharedFieldStore(tmp_path / "field")
-    field.create_project(project_id=PROJECT_ID, title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id=PROJECT_ID, title="Demo", owner="control-plane")
     listed = [{"purpose": "direction", "alias": "applications", "path": "docs/direction.md"},
               {"purpose": "instructions", "alias": "applications", "path": "docs/instructions.md"}]
     path = field._project_dir(PROJECT_ID) / "files.json"  # noqa: SLF001
@@ -582,7 +583,7 @@ def test_each_worker_reads_its_own_edit_permission_and_the_shared_file_holds_non
     host read whichever worker's channel beat last, and the file flipped between them."""
 
     field = SharedFieldStore(tmp_path / "field")
-    field.create_project(project_id=PROJECT_ID, title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id=PROJECT_ID, title="Demo", owner="control-plane")
     shared = field._project_dir(PROJECT_ID) / "files.json"
     for _ in range(3):
         field.sync_project_files(PROJECT_ID, files=FILES, revision=2, edit_allowed=True, worker_name="coordinator")
@@ -603,7 +604,7 @@ def test_each_worker_reads_its_own_edit_permission_and_the_shared_file_holds_non
 
 def test_a_shared_permission_written_by_an_older_client_is_dropped(tmp_path):
     field = SharedFieldStore(tmp_path / "field")
-    field.create_project(project_id=PROJECT_ID, title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id=PROJECT_ID, title="Demo", owner="control-plane")
     shared = field._project_dir(PROJECT_ID) / "files.json"
     field.sync_project_files(PROJECT_ID, files=FILES, revision=2)
     record = json.loads(shared.read_text())

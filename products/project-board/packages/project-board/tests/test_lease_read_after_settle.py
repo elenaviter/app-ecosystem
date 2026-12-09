@@ -31,7 +31,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
             authority_label=f"authority:{name}",
         )
     store.create_project(
-        project_id=PROJECT, title="Lease read", goal="Read a settled lease.", owner="operator"
+        project_id=PROJECT, title="Lease read", owner="operator"
     )
     return store
 

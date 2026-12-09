@@ -41,7 +41,7 @@ people started to addressed work.
 
 ## Project
 
-A project is the unit of coordination. It has a goal, a plan (its work
+A project is the unit of coordination. It has a title, a plan (its work
 items), a team (people and attending agents), a coordinator, its
 [project files](#project-files), an optional journal, and a project Control
 Card that bounds what everyone on it may do. Creating one needs only a title;

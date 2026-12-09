@@ -181,7 +181,7 @@ def test_distinct_native_quota_holds_open_new_return_episodes(tmp_path, monkeypa
     host, identity, channel = make_host(tmp_path)
     field = SharedFieldStore(host.field_root)
     field.initialize(field_id="two-quota-holds")
-    field.create_project(project_id="project-one", title="Return", goal="Current work", owner="operator")
+    field.create_project(project_id="project-one", title="Return", owner="operator")
     field.register_worker(
         worker_name=identity.worker_name, worker_identity=identity.worker_identity,
         runtime_kind=identity.runtime_kind, runtime_session_id=identity.runtime_session_id,

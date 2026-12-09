@@ -35,7 +35,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
             authority_label=f"authority:{name}",
         )
     store.create_project(
-        project_id=PROJECT, title="Lease refs", goal="Name a mistyped ref.", owner="operator"
+        project_id=PROJECT, title="Lease refs", owner="operator"
     )
     return store
 
@@ -191,7 +191,7 @@ def test_a_call_for_another_project_never_names_this_projects_lease(field, call,
     # W534 review: the held-lease lookup never searches another project's mailbox.
     message_ref, lease_id = _leased(field)
     field.create_project(
-        project_id="project-two", title="Other", goal="Another mailbox.", owner="operator"
+        project_id="project-two", title="Other", owner="operator"
     )
     object_id = message_ref.split(":")[3]
     wrong = _with_id(

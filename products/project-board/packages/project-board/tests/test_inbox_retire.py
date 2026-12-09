@@ -40,7 +40,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store.initialize(field_id="retire-test")
     for name in (WORKER, PEER, OTHER):
         store.register_worker(worker_name=name, runtime_kind="codex", capabilities=[], authority_label=f"authority:{name}")
-    store.create_project(project_id=PROJECT, title="Retire", goal="Retire superseded notices only.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Retire", owner="operator")
     for name in (WORKER, OTHER):
         store.sync_worker_attendances(name, [PROJECT_REF])
         store.listen_worker(name)

@@ -42,7 +42,7 @@ def test_a_single_project_agent_and_an_older_board_show_nothing():
 def test_the_relay_keeps_only_the_count_and_drops_names_and_bad_values(tmp_path: Path):
     field = SharedFieldStore(tmp_path / "field")
     field.initialize(field_id="shared-team-field")
-    field.create_project(project_id="shared-team", title="Shared team", goal="See shared agents.", owner="operator")
+    field.create_project(project_id="shared-team", title="Shared team", owner="operator")
     team = [
         _member("named", other_project_count=3, other_projects=[{"project_ref": "work:project:secret", "title": "Secret"}]),
         _member("bad", other_project_count="x"),

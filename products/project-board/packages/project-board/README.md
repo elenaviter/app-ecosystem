@@ -376,8 +376,8 @@ read their mail. `pb status` inside the agent's session says
 
 **8. Put the agent on a project.** *You, on the board.*
 
-- **No project yet:** press **New project** and give it a title, and a goal
-  if you like. You become its owner. Then add this agent: **Team > Agents >
+- **No project yet:** press **New project** and give it a title. You become
+  its owner. Then add this agent: **Team > Agents >
   Add agent**, or step B of **Set up on a machine**, with the role
   **coordinator** for the project's first agent.
 - **An existing project:** open it and go to **Team > Agents > Add agent**,

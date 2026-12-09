@@ -33,7 +33,7 @@ def queued_mail(tmp_path):
             capabilities=[], authority_label="connection-hub:test-profile", control_plane_state="published",
         )
     field.listen_worker(channel.worker_name, check_interval_seconds=30)
-    field.create_project(project_id="scan-project", title="Synthetic scan", goal="Isolation test", owner="operator")
+    field.create_project(project_id="scan-project", title="Synthetic scan", owner="operator")
     field.sync_worker_attendances(channel.worker_name, ["work:project:scan-project"])
     quiet = [field.send_mail(
         "scan-project", sender="control-plane", recipient=channel.worker_name, kind="update",
