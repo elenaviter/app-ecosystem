@@ -388,6 +388,13 @@ the reader never acts on, and says so where it does.
   item read names its files without links; `work.attachment.link` issues one per
   download. A control admitted before W485 still carries its link and is served
   and kept exactly as admitted, so its proof stays valid until it ages out.
+- **A mail's files belong to the project (W1282).** A file sent with a mail is
+  not only the recipient's: any member of the project lists a mail's files by
+  its message ref (`project.mail.files`, `pb worker mail-attachment-list`),
+  live or archived, whoever it was sent to and whether or not that agent is
+  still on the project, and downloads one through a link minted for the reader
+  (`pb worker mail-attachment-read`, which checks the bytes against the
+  recorded hash). Each read is recorded in the project's History.
 - **A signed link is never printed.** An attachment's `download_url` is a
   short-lived credential: whoever holds it can download the file. Every brief
   view shows `(signed link withheld; use the attachment read command)` in its
