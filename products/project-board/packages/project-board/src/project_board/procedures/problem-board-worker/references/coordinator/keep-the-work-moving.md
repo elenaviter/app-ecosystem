@@ -27,6 +27,9 @@ who moves it next, and does it need a person? Then:
   status would hide the ALL CLEAR;
 - look for open items that merged change requests name, and settle each as
   part 6 says.
+- for each change merged since the last triage, check that part 23 ran: its
+  deploys organized, and the architecture file updated where the change moved
+  a part, a link, a setting's place or a deploy path.
 
 **The report table.** A triage's report and the morning report are one table,
 one row per piece of work, so whoever coordinates reports the same way:
@@ -39,6 +42,11 @@ one row per piece of work, so whoever coordinates reports the same way:
 - Under the table, one line names the person's rulings since the last report
   that are not yet in the project's direction file (with who adds them), or
   says there are none.
+- The morning report adds one more line under the table: the AI cost and a
+  person's attention minutes per merged change, by size, for the day and the
+  week, read from the board's Performance window (the project's machines
+  report them through the pb client). Where no machine reports them yet, the
+  line says so.
 - Nothing else goes in the report: what needs the person is a row whose State
   says so.
 
@@ -76,6 +84,20 @@ asking a person anything, read it: if a grant covers the act, do it and
 report it. When the person grants something new in conversation, add it in
 the same pass. A grant never covers a credential, a payment or a change to
 how the product works; those stay the person's.
+
+Then check whether the team can do it, from the project's files and not
+from memory:
+- can the project's test admin do it in the board as a project admin (a
+  setting, a tick on a Card, a screen walk)?
+- can an agent that attends the other project do it, where the act belongs
+  to a neighbour project?
+- can it be done from code on the project's own machines (a deploy from a
+  merged commit needs no release)?
+Only what passes none of these, and no grant covers, goes to the person.
+After a compaction or a resume, reread the list and the project facts
+before routing anything to the person. *Lasting practice, promoted 9 Dec
+2026:* the operator, on a wait that the team could have cleared itself,
+"you behave like of you do not know this".
 
 *Replaces:* asking again for what was already allowed.
 
@@ -121,19 +143,29 @@ moves each row. It is also the hand-off that is always already written: if a
 coordinator stops without warning (quota, a crash, a lost session), the next
 coordinator starts from its latest table, with no other hand-off. The board is
 the long-term plan; the cockpit is one item that never closes and stays in
-Working, whose latest note is the current table, one row per piece of work:
+Working, whose latest note is the evergreen note, in two tables:
 
-| What you will see when it's done | Item | Who, where | Exactly what is happening now | Expected | Waits on |
-| --- | --- | --- | --- | --- | --- |
-| what the person will see, in their words | its key, and its change request | the agent or person, and the machine | the step underway now, with its version or head | the owner's own estimate | whom or what, or "—" |
+| # | What you'll see when it's done | Item | Who | Now | Waits on |
+|---|---|---|---|---|---|
+| 1 | the result a person sees, in their words | its key(s) | the owner(s), by role | exactly what is happening now | a person, a row, or — |
 
-Under it, a **Done since** line (what landed, each with its evidence) and an
-**Accounts** line (each AI account's use, cap, reset and the agents sharing
-it). The coordinator adds a row the moment it routes a task, with its work
-item, and rewrites the table in the same turn a row moves, never later. It
-shows the person the same table, with its work items, on request. What it is,
-how a project chooses it and a worked example: PM Center's built-in page
+| When (UTC) | What a person now sees or gets | Item | State |
+|---|---|---|---|
+| when it landed | what changed for a person | its key(s) | live / in the kit / in our direction / merged, going live |
+
+The first is **Now and next**; the second, **Last delivered and closed**, is
+newest first, and a row moves there once a person can see or use it (only
+merged is not delivered). Under them, an **Accounts** line (each AI account's
+use, cap, reset and the agents sharing it). The coordinator adds a row the
+moment it routes a task, with its work
+item, and rewrites the note in the same turn a row moves, never later. It
+shows the person the same note, with its work items, on request. What it is,
+how a project chooses it, the reference note to follow and adapt, and a
+worked example: PM Center's built-in page
 `knowledge:wiki:project-board/people-and-roles/coordinator/the-coordinators-cockpit`.
+The operator, 2026-12-09, on that note: "the format of ever green you
+provided above must be recorded as referent", "so that other teams coords can
+follow similar idea".
 *Lasting practice, 9 Dec 2026.* Operator, 2026-12-08, on that item: "evergreen
 item! i like it"; 2026-12-09: "this is board invention, this is the
 coordinator cockpit", "its vector i meant that evergreen work item is that

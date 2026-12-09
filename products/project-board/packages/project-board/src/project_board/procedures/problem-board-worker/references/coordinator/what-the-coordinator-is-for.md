@@ -133,7 +133,10 @@ accountability (operator, 2026-10-03).
   association, not a claim about how the harness decides to compact. Bounds:
   - Read project context (`pb worker context`) at a session start or resume,
     and again only when a receive names `project.files.changed` or a decision
-    needs a fresh read (below). A compaction alone is not a reason.
+    needs a fresh read (below). A compaction alone is not a reason, with
+    one exception: before routing anything to the person after a
+    compaction, reread the project's Allowed without asking list and its
+    facts ([keep the work moving](keep-the-work-moving.md), part 4).
   - Read `pb` output with `--format brief`. A body the brief cuts is read in
     full with its `lease-read`, never guessed from the cut text.
   - Your own scripts print at most about 4,000 characters. Anything larger

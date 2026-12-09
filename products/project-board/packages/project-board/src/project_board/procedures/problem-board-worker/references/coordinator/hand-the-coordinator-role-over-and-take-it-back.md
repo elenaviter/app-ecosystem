@@ -57,12 +57,17 @@ mail.
    suggest somethign to write in the skills if you did not read it before???"
 1. `pb worker receive`, then read the note:
    `pb coordinate project.coordinator.get --object-ref <project-ref>`, `note`.
-2. Re-announce every open window from `runtime_windows` on its own channel, and
+2. Read the cockpit, the project's evergreen "Hot plan" item: its latest note
+   is who works on what now, and you keep it from here. Schedule the sweep in
+   your own session, naming the cockpit by its full ref
+   ([keep the work moving](keep-the-work-moving.md), "The coordinator's
+   sweep"); the previous coordinator's schedule ends with its session.
+3. Re-announce every open window from `runtime_windows` on its own channel, and
    reply to each inherited operator wait by its `message_ref`.
-3. Keep the promised notifications and the merge queue as your own.
-4. Nothing to set up for project-file edits made on the card: the project's
+4. Keep the promised notifications and the merge queue as your own.
+5. Nothing to set up for project-file edits made on the card: the project's
    PM Center serving machine applies them, wherever the coordinator runs.
-5. No handover note, or one that leaves you guessing? You may ask the previous
+6. No handover note, or one that leaves you guessing? You may ask the previous
    coordinator or any teammate what is in flight. This is a recommendation,
    never a condition: the role is yours whether or not anyone answers.
 

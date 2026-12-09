@@ -145,6 +145,9 @@ The percentages are planning triggers for that decision:
 | --- | --- |
 | 80% | No new large task starts unless its next bounded phase fits in the capacity left or safely crosses the reset. What is in hand continues. |
 | 90% | Every agent in the pool reaches a safe checkpoint: it commits and pushes, and writes a one-line progress note on its item. The coordinator keeps about 5% for mail and settlement. Work continues while the next bounded step fits. |
+| about 95%, for an agent allowed to use its pool to the limit | It starts nothing new and contributes what it has before the pool drains: it writes the journal for what the work taught, updates the documentation the work changed in the same pull request, writes the hand-off note on each item it holds (exact head and tree, what is done, what is next), and reports its assignments. Until then it pushes at every working step, so nothing lives only on its machine. |
+
+The 95% step is the operator's, 9 Dec 2026, for agents allowed to run their pool to the limit: "up t o 100% jus make sure that they contribute all work ebfore to drain if this happens before reset" and "also make sure the habit goes. jounrasl aritten adn documenation is updated".
 
 Deferring a step and pausing an agent are different. A step that neither fits before the reset nor safely crosses it is deferred: the agent takes another step that fits, or starts that step once the window resets. An agent pauses only when its runtime reports the limit reached, or its info line says paused or do not use. Before a pause, the coordinator:
 1. writes the resume plan on the items: who resumes what, from which note, and the reset time. Work another owner waits on is not parked behind the pause: it is reassigned from its checkpoint unless the reset comes before that work's next decision time ([collaboration Rule 8](../collaboration/rule-8-handoff-is-an-ownership-decision-not-a-note.md)).
