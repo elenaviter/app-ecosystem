@@ -435,6 +435,9 @@ class FederatedDataBusClient:
         # True from a renewal's drop until the next connect: the reconnect
         # handshakes of that episode tell the source it is a renewal.
         self._renewing = False
+        # The newer credential a renewal obtained before it dropped the
+        # transport; the renewal's first handshake presents it.
+        self._renewal_credential: DataBusCredential | None = None
         # W573: the owner may say which connect failures are permanent. Such
         # a refusal ends this client's own reconnect in a named terminal state
         # instead of being retried on the capped delay forever; the client
@@ -661,9 +664,9 @@ class FederatedDataBusClient:
         publish after it, naming it ``delegated_card_expired`` although the
         Card is active. A relay restart reconnects every socket at once, so
         without this every channel lost its socket one bearer lifetime later.
-        Only a client that owns its reconnect renews: the renewal is a planned
-        transport drop, and the reconnect handshake asks the credential source
-        for a newer credential.
+        Only a client that owns its reconnect renews: the renewal asks the
+        credential source for a newer credential first, then makes a planned
+        transport drop, and the reconnect handshake presents that credential.
         """
 
         self._cancel_session_renewal()
@@ -701,18 +704,116 @@ class FederatedDataBusClient:
 
     async def _renew_session(self, socket: Any, token: object, delay: float) -> None:
         await asyncio.sleep(delay)
-        if self._closed or not self._socket_is_active(socket, token) or not self.connected:
-            return
+        while True:
+            if self._closed or not self._socket_is_active(socket, token) or not self.connected:
+                return
+            # The newer credential first, while the old session still carries
+            # traffic: the transport is dropped only once it is in hand, so a
+            # slow token endpoint never leaves the channel without a socket.
+            fresh = await self._renewal_credential_now()
+            if self._closed or not self._socket_is_active(socket, token) or not self.connected:
+                return
+            remaining = self._session_expiry() - float(self._clock())
+            if fresh is not None:
+                break
+            floor = self._session_renewal_min_seconds
+            if remaining - floor <= floor:
+                logger.warning(
+                    "Data Bus socket lifecycle event=session_renewal_skipped "
+                    "connection_generation=%d socket_id=%s remaining_seconds=%.0f "
+                    "reason=no_newer_credential%s",
+                    self._connection_generation,
+                    self._socket_id or "unassigned",
+                    remaining,
+                    self._lifecycle_log_suffix(),
+                )
+                return
+            logger.info(
+                "Data Bus socket lifecycle event=session_renewal_retry "
+                "connection_generation=%d socket_id=%s in_seconds=%.0f remaining_seconds=%.0f%s",
+                self._connection_generation,
+                self._socket_id or "unassigned",
+                floor,
+                remaining,
+                self._lifecycle_log_suffix(),
+            )
+            await asyncio.sleep(floor)
         logger.info(
             "Data Bus socket lifecycle event=session_renewal connection_generation=%d "
             "socket_id=%s remaining_seconds=%.0f%s",
             self._connection_generation,
             self._socket_id or "unassigned",
-            self._session_expiry() - float(self._clock()),
+            remaining,
             self._lifecycle_log_suffix(),
         )
+        self._renewal_credential = fresh
         self._renewing = True
         await self._drop_and_retire(socket, token, "session renewal")
+
+    async def _renewal_credential_now(self) -> DataBusCredential | None:
+        """A credential newer than the current one, from the source, or None (W1140).
+
+        Newer means it lapses later, or, when neither names a time, carries a
+        different secret. A source that fails, returns something else, or
+        returns the credential the session already holds gives None, and the
+        renewal waits and asks again. Without a source the renewal reconnects
+        with the credential it has, as before.
+        """
+
+        source = self._credential_source
+        if source is None:
+            return self.credential
+        attempt = HandshakeAttempt(
+            connection_generation=self._connection_generation,
+            attempt=0,
+            renewal=True,
+        )
+        started = time.monotonic()
+        try:
+            resolved = source(attempt)
+            if inspect.isawaitable(resolved):
+                resolved = await resolved
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the session keeps its socket and asks again
+            logger.warning(
+                "Data Bus socket lifecycle event=session_renewal_credential_unavailable "
+                "connection_generation=%d error=%s source_seconds=%.3f%s",
+                self._connection_generation,
+                type(exc).__name__,
+                time.monotonic() - started,
+                self._lifecycle_log_suffix(),
+            )
+            return None
+        if not isinstance(resolved, DataBusCredential):
+            logger.warning(
+                "Data Bus socket lifecycle event=session_renewal_credential_unavailable "
+                "connection_generation=%d error=NotACredential source_seconds=%.3f%s",
+                self._connection_generation,
+                time.monotonic() - started,
+                self._lifecycle_log_suffix(),
+            )
+            return None
+        current = self.credential
+        try:
+            fresh_expiry = int(getattr(resolved, "session_expires_at", 0) or 0)
+        except (TypeError, ValueError):
+            fresh_expiry = 0
+        current_expiry = self._session_expiry()
+        if fresh_expiry and current_expiry:
+            newer = fresh_expiry > current_expiry
+        else:
+            newer = resolved.auth_payload() != current.auth_payload()
+        if not newer:
+            return None
+        logger.info(
+            "Data Bus socket lifecycle event=session_renewal_credential "
+            "connection_generation=%d source_seconds=%.3f%s",
+            self._connection_generation,
+            time.monotonic() - started,
+            self._lifecycle_log_suffix(),
+        )
+        return resolved
 
     async def _retire_transport(self, socket: Any, *, graceful: bool) -> None:
         """Close a replaced transport, and release its resources whatever happens.
@@ -1346,8 +1447,35 @@ class FederatedDataBusClient:
         """
 
         self._handshakes += 1
+        preminted = self._renewal_credential
+        self._renewal_credential = None
         if self._handshakes == 1 or self._credential_source is None:
             return self.credential.auth_payload()
+        if preminted is not None and self._renewing and self._episode_attempt == 0:
+            # The renewal's first handshake presents the credential it obtained
+            # before dropping the transport; asking the source again would mint
+            # a second bearer for the same renewal.
+            self._episode_attempt += 1
+            try:
+                self._adopt_credential(preminted)
+            except Exception:  # noqa: BLE001 - fall through to the source, as any reconnect
+                self._episode_attempt -= 1
+                logger.warning(
+                    "Data Bus socket lifecycle event=handshake_credential_unavailable "
+                    "attempt=1 connection_generation=%d: the renewal's credential "
+                    "was refused; asking the source%s",
+                    self._connection_generation,
+                    self._lifecycle_log_suffix(),
+                    exc_info=True,
+                )
+            else:
+                logger.info(
+                    "Data Bus socket lifecycle event=handshake attempt=1 "
+                    "connection_generation=%d credential=renewed after_refusal=false%s",
+                    self._connection_generation,
+                    self._lifecycle_log_suffix(),
+                )
+                return self.credential.auth_payload()
         # python-socketio asks for the auth once Engine.IO is open, so the
         # time since the attempt began is the transport's, and the source's
         # own time is measured apart. A reconnect that takes tens of seconds
