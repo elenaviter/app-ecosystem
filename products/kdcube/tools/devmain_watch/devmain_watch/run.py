@@ -59,21 +59,41 @@ def save_json(path: Path, value: dict) -> None:
 
 
 STALE_AFTER_SECONDS = 30 * 60
+# A lock whose line does not parse has no expected end: it is taken to end this long after it was written.
+MALFORMED_LOCK_END_SECONDS = 4 * 3600
 
 
 def window_lock_stale(text: str, now: float) -> bool:
-    """True when the WINDOW line's expected end (4th field, ISO UTC) passed more than 30 minutes ago."""
+    """True when the WINDOW line's expected end (4th field, ISO UTC) passed more than 30 minutes ago.
+
+    A line without a readable expected end is never stale here; with the file's mtime,
+    ``window_lock_warnings`` gives it one."""
+    return "window_lock_stale" in window_lock_warnings(text, now, None)
+
+
+def window_lock_warnings(text: str, now: float, written_at: Optional[float]) -> set:
+    """The warnings a WINDOW lock raises: ``window_lock_stale`` 30 minutes past its expected end, and
+    ``window_lock_malformed`` when its line is not ``<project> <item> <start ISO> <expected-end ISO>``.
+
+    A malformed lock still holds the watch to observing (fail safe), but no longer silently: it is reported,
+    and it goes stale ``MALFORMED_LOCK_END_SECONDS`` after it was written (the file's mtime)."""
     import datetime as dt
     parts = text.split()
-    if len(parts) < 4:
-        return False
-    try:
-        end = dt.datetime.fromisoformat(parts[3].replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if end.tzinfo is None:
-        end = end.replace(tzinfo=dt.timezone.utc)
-    return now - end.timestamp() > STALE_AFTER_SECONDS
+    end: Optional[float] = None
+    if len(parts) >= 4:
+        try:
+            parsed = dt.datetime.fromisoformat(parts[3].replace("Z", "+00:00"))
+            end = (parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)).timestamp()
+        except ValueError:
+            end = None
+    found = set()
+    if end is None:
+        found.add("window_lock_malformed")
+        if written_at is not None:
+            end = written_at + MALFORMED_LOCK_END_SECONDS
+    if end is not None and now - end > STALE_AFTER_SECONDS:
+        found.add("window_lock_stale")
+    return found
 
 
 def perform(action: str, cfg: checks_mod.Config, *, dry_run: bool,
@@ -113,11 +133,12 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
     decision = decide(observed, previous, window_open=window_open)
     if window_open:
         try:
-            stale = window_lock_stale(window_path.read_text(), observed.observed_at)
+            lock_warnings = window_lock_warnings(
+                window_path.read_text(), observed.observed_at, window_path.stat().st_mtime)
         except OSError:
-            stale = False
-        if stale:
-            decision = dataclasses.replace(decision, warnings=tuple(sorted(set(decision.warnings) | {"window_lock_stale"})))
+            lock_warnings = set()
+        if lock_warnings:
+            decision = dataclasses.replace(decision, warnings=tuple(sorted(set(decision.warnings) | lock_warnings)))
 
     receipt: Optional[dict] = None
     if decision.action:
@@ -170,6 +191,9 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
             if "vm_disk_low" in current_warnings and observed.vm_disk_free_gb is not None:
                 details.append(f"Docker's disk {observed.vm_disk_free_gb:.1f} GB free (< {VM_DISK_WARN_GB:.0f} GB, too little "
                                "for a refresh): reclaim before the next window (runtime profile, 'After a refresh')")
+            if "window_lock_malformed" in current_warnings:
+                details.append("the WINDOW lock's line is not '<project> <item> <start ISO> <expected-end ISO>'; the "
+                               "watch stays observe-only, and takes the lock as ending 4 h after it was written")
             if "window_lock_stale" in current_warnings:
                 details.append("the WINDOW lock is 30+ minutes past its expected end; the watch stays observe-only")
             if "vault_cert_expiring" in current_warnings and observed.cert_days_left is not None:
