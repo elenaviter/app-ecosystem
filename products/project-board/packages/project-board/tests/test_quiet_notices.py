@@ -19,7 +19,7 @@ PROJECT = "quiet-project"
 
 
 def _attend(field, worker: str) -> None:
-    field.create_project(project_id=PROJECT, title="Quiet", goal="Notices that need no action.", owner="operator")
+    field.create_project(project_id=PROJECT, title="Quiet", owner="operator")
     field.sync_worker_attendances(worker, [f"work:project:{PROJECT}"])
 
 

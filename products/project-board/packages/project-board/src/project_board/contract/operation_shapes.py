@@ -85,11 +85,6 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                                '(optional)',
                                            'project_artifact_ref': 'repo:<alias>/<relative-path> '
                                                                    '(optional)'}},
-    'project.set_goal': {
-        'description': "Set the project's goal under the owner/admin role and the current effective Cards.",
-        'object_ref': 'work:project:<project_id>',
-        'payload': {'goal': 'string; empty clears the goal'},
-    },
     'project.import': {
         'description': 'Start importing a sealed upload into an empty project; a background job runs it once.',
         'object_ref': 'work:project:<project_id>',

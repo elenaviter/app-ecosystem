@@ -16,7 +16,7 @@ PROJECT = "demo-project"
 def test_team_json_keeps_a_teammates_limit_and_leaves_an_unreported_one_empty(tmp_path):
     store = SharedFieldStore(tmp_path / "field")
     store.initialize(field_id="team-limits")
-    store.create_project(project_id=PROJECT, title="Quickstart works", goal="Onboard agents.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Quickstart works", owner="operator")
     store.sync_project_team(
         PROJECT,
         [
@@ -57,7 +57,7 @@ def test_team_json_keeps_a_teammates_limit_and_leaves_an_unreported_one_empty(tm
 def test_at_most_eight_windows_are_kept(tmp_path):
     store = SharedFieldStore(tmp_path / "field")
     store.initialize(field_id="team-limits")
-    store.create_project(project_id=PROJECT, title="Quickstart works", goal="Onboard agents.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Quickstart works", owner="operator")
     many = [{"name": f"w{i}", "used_percent": i} for i in range(20)]
     store.sync_project_team(PROJECT, [{"worker_name": "a", "role": "worker", "limit_state": {"kind": "ok", "windows": many}}])
     assert len(store.read_project_team(PROJECT)[0]["limit_state"]["windows"]) == 8
@@ -73,7 +73,7 @@ def test_context_shows_each_teammates_usage_windows_end_to_end(tmp_path, monkeyp
 
     host, identity, field, config, workspace = _host_with_workspace(tmp_path, monkeypatch)
     project_id = PROJECT_REF.split(":")[-1]
-    field.create_project(project_id=project_id, title="Quickstart works", goal="Onboard agents.", owner="operator")
+    field.create_project(project_id=project_id, title="Quickstart works", owner="operator")
     field.sync_project_team(
         project_id,
         [

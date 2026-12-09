@@ -43,7 +43,7 @@ def _field(root: Path) -> SharedFieldStore:
     store.initialize(field_id="test-field")
     store.register_worker(worker_name=WORKER, runtime_kind="codex", capabilities=[], authority_label="synthetic")
     store.listen_worker(WORKER)
-    store.create_project(project_id=PROJECT_ID, title="One", goal="Journals.", owner="operator")
+    store.create_project(project_id=PROJECT_ID, title="One", owner="operator")
     store.sync_worker_attendances(WORKER, [PROJECT_REF])
     return store
 

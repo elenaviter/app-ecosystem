@@ -268,7 +268,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store.initialize(field_id="test-field")
     for name, kind in (("codex-api", "codex"), ("claude-docs", "claude-code")):
         store.register_worker(worker_name=name, runtime_kind=kind, capabilities=[], authority_label=f"authority:{name}")
-    store.create_project(project_id="project-one", title="Partitions", goal="Read only what is needed.", owner="operator")
+    store.create_project(project_id="project-one", title="Partitions", owner="operator")
     return store
 
 

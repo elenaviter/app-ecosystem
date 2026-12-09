@@ -71,7 +71,7 @@ def _config(folder: Path, key: str) -> str:
 
 def test_the_relay_keeps_the_email_and_a_host_that_predates_it_takes_it_at_the_same_revision(tmp_path):
     field = SharedFieldStore(tmp_path / "field")
-    field.create_project(project_id=PROJECT_ID, title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id=PROJECT_ID, title="Demo", owner="control-plane")
     listed = [{"alias": "applications", "url": "git@github.com:kdcube/applications.git", "role": "journal"}]
 
     # A board older than the field: no email, and the record says so.

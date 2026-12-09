@@ -145,7 +145,7 @@ def test_the_sender_sees_its_own_delivery_refused_with_the_reason(tmp_path):
     field = SharedFieldStore(tmp_path / "field")
     field.initialize()
     field.register_worker(worker_name=sender, runtime_kind="claude-code", capabilities=[], authority_label="authority:claude-code")
-    field.create_project(project_id=project, title="Quickstart works", goal="Onboard agents.", owner="operator")
+    field.create_project(project_id=project, title="Quickstart works", owner="operator")
 
     field.sync_project_mail_recipients(project, [{"worker_name": "claude-code-a7b7935d-a064-43ec-937e-2b94f1660b68", "worker_alias": "claude-ops"}])
 

@@ -74,7 +74,6 @@ def execute(args: Any) -> Any:
         return field.create_project(
             project_id=args.project_id,
             title=args.title,
-            goal=args.goal,
             owner=args.owner,
         )
     if command == "project-list":

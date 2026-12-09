@@ -1,4 +1,4 @@
-"""W602: the published operation contract offers project.set_goal and project.cards.manage.
+"""W602: the published operation contract offers project.cards.manage (project.set_goal is gone).
 
 Problem Board already serves both (its operation rules and dispatch name them),
 but the platform's project_board package did not publish them, so a Card could
@@ -24,7 +24,6 @@ from project_board.contract.worker_operation_contract import (
 )
 
 EXPECTED = {
-    "project.set_goal": {"grants": ("work:coordinate",), "payload": {"goal": "string; empty clears the goal"}},
     "project.cards.manage": {"grants": ("work:admin",), "payload": {}},
 }
 
@@ -43,22 +42,27 @@ def test_each_operation_is_published_with_its_exact_grant_and_shape(operation):
     assert PROBLEM_BOARD_OPERATION_SHAPES[operation]["payload"] == EXPECTED[operation]["payload"]
 
 
-def test_both_are_project_kind_operations_and_belong_to_no_other_kind():
+def test_it_is_a_project_kind_operation_and_belongs_to_no_other_kind():
     for operation in EXPECTED:
         kinds = [kind for kind, operations in PROBLEM_BOARD_OPERATIONS_BY_KIND.items() if operation in operations]
         assert kinds == ["work.project"], (operation, kinds)
 
 
 def test_card_management_needs_the_admin_service_grant_never_only_coordination():
-    """A coordinate-only Card never manages Cards; the goal never needs the admin grant."""
+    """A coordinate-only Card never manages Cards."""
     assert "work:coordinate" not in required_grants_for_operation("project.cards.manage")
-    assert "work:admin" not in required_grants_for_operation("project.set_goal")
+
+
+def test_the_project_goal_operation_is_gone():
+    """The operator, 9 Dec 2026, on the project goal: "remove it at all"."""
+    assert "project.set_goal" not in PROBLEM_BOARD_OPERATIONS
+    assert "project.set_goal" not in PROBLEM_BOARD_OPERATION_SHAPES
+    assert all("project.set_goal" not in operations for operations in PROBLEM_BOARD_OPERATIONS_BY_KIND.values())
 
 
 def test_descriptions_state_the_role_and_card_rule_and_no_problem_board_card_write():
-    goal = PROBLEM_BOARD_OPERATION_POLICIES["project.set_goal"]["description"]
     manage = PROBLEM_BOARD_OPERATION_POLICIES["project.cards.manage"]["description"]
-    for text in (goal, manage):
+    for text in (manage,):
         assert "owner or admin role" in text and "current effective Cards" in text
         assert "on both" not in text  # the upstream AND/OR rule decides, never a blanket both-Cards tick
     assert "administrative Control minimum" in manage

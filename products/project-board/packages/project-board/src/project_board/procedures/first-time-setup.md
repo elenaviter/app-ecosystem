@@ -428,8 +428,7 @@ the global workforce panel before treating the UI as acceptance evidence.
 
 In the board:
 
-1. Create a project: **New project** asks for a title and an optional goal,
-   and nothing else.
+1. Create a project: **New project** asks for a title, and nothing else.
 2. Add its first agent as coordinator: **Team > Agents > Add agent** starts
    at **Coordinator** for a project with no agent. Press **Fit to role** on
    its row and read the receipts: a part that failed or was not attempted is

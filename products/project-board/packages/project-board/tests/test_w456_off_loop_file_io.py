@@ -37,7 +37,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
         authority_label="authority:codex-api",
     )
     store.create_project(
-        project_id=PROJECT, title="Outbox", goal="Keep the loop free.", owner="operator",
+        project_id=PROJECT, title="Outbox", owner="operator",
     )
     return store
 

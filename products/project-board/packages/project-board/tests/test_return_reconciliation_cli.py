@@ -37,7 +37,7 @@ def test_cli_census_request_coordinator_reply_and_explicit_confirmation(
     host, requester, coordinator = two_channel_host(tmp_path)
     field = SharedFieldStore(host.field_root)
     field.initialize(field_id="return-cli")
-    field.create_project(project_id="project-one", title="Return flow", goal="Current authority", owner="operator")
+    field.create_project(project_id="project-one", title="Return flow", owner="operator")
     for channel in (requester, coordinator):
         field.register_worker(
             worker_name=channel.worker_name, worker_identity=channel.worker_identity,

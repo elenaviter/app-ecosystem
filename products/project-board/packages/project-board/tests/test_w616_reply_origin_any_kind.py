@@ -28,7 +28,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store.initialize(field_id="w616-test")
     store.register_worker(worker_name=WORKER, runtime_kind="codex", capabilities=[],
                           authority_label=f"authority:{WORKER}")
-    store.create_project(project_id=PROJECT, title="W616", goal="Answers reach their writer.", owner="operator")
+    store.create_project(project_id=PROJECT, title="W616", owner="operator")
     store.sync_worker_attendances(WORKER, [f"work:project:{PROJECT}"])
     return store
 

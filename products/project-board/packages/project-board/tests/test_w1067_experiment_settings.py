@@ -87,7 +87,7 @@ def test_a_package_without_hosts_needs_no_index_and_one_without_experiments_is_q
 def test_the_client_keeps_the_experiment_results_role_it_receives(tmp_path):
     """The client used to drop a repository whose role it did not know; the results role must survive the sync."""
     field = SharedFieldStore(tmp_path / "field")
-    field.create_project(project_id="demo-project-0a1b2c3d", title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id="demo-project-0a1b2c3d", title="Demo", owner="control-plane")
     assert field.sync_project_repositories("demo-project-0a1b2c3d", CARD, revision=2) is True
     kept = field.read_project_repositories("demo-project-0a1b2c3d")["repositories"]
     assert [(r["alias"], r["role"], r.get("path", "")) for r in kept] == [

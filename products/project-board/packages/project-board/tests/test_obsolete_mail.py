@@ -15,7 +15,7 @@ def field(tmp_path: Path):
     field.initialize(field_id="test")
     field.register_worker(worker_name="worker-one", runtime_kind="codex",
                           capabilities=[], authority_label="test")
-    field.create_project(project_id="project-one", title="Test", goal="Test", owner="operator")
+    field.create_project(project_id="project-one", title="Test", owner="operator")
     return field
 
 

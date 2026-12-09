@@ -47,7 +47,7 @@ def host(tmp_path: Path):
         store.register_worker(worker_name=name, runtime_kind=kind, capabilities=[], authority_label=f"a:{name}")
         store.listen_worker(name)
     for project in PROJECTS:
-        store.create_project(project_id=project, title=project, goal="Mail.", owner="operator")
+        store.create_project(project_id=project, title=project, owner="operator")
     for name in (identity.worker_name, PEER):
         store.sync_worker_attendances(name, [f"work:project:{project}" for project in PROJECTS])
     return SimpleNamespace(config=config, identity=identity, channel=channel, field=store)

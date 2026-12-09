@@ -25,7 +25,7 @@ def store(tmp_path: Path) -> SharedFieldStore:
     field.initialize(field_id="test-field")
     field.register_worker(worker_name=WORKER, runtime_kind="claude-code", capabilities=[],
                           authority_label="authority:claude-code")
-    field.create_project(project_id=PROJECT, title="Stale", goal="Once.", owner="operator")
+    field.create_project(project_id=PROJECT, title="Stale", owner="operator")
     field.resolve_mail_recipient = lambda project_id, recipient: {"worker_name": recipient, "route": "remote"}
     return field
 

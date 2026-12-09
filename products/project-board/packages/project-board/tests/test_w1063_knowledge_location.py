@@ -153,7 +153,7 @@ def test_the_store_keeps_the_newest_section_by_revision(tmp_path):
 
     field = SharedFieldStore(tmp_path / "field")
     project = "demo-project-0a1b2c3d"
-    field.create_project(project_id=project, title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id=project, title="Demo", owner="control-plane")
     assert field.read_project_knowledge(project)["known"] is False
     assert field.sync_project_knowledge(project, knowledge={"location": "git:apps/k", "release": "0.2.0"}, revision=2)
     assert not field.sync_project_knowledge(project, knowledge={"location": "git:apps/old", "release": "0.1.0"}, revision=1)
@@ -270,7 +270,7 @@ def test_the_store_keeps_the_keeper_host(tmp_path):
 
     field = SharedFieldStore(tmp_path / "field")
     project = "demo-project-0a1b2c3d"
-    field.create_project(project_id=project, title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id=project, title="Demo", owner="control-plane")
     field.sync_project_knowledge(project, knowledge={"location": "git:apps/k", "release": "0.2.0", "keeper_host": "build-1"}, revision=1)
     assert field.read_project_knowledge(project)["keeper_host"] == "build-1"
 

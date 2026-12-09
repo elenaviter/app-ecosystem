@@ -192,7 +192,7 @@ def test_the_coordinators_relay_applies_an_edit_and_reports_the_result_to_the_bo
 
     identity, field, config, workspace = _host(tmp_path, monkeypatch)
     source = _local_repository(tmp_path / "remote-side")
-    field.create_project(project_id="demo-project-0a1b2c3d", title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id="demo-project-0a1b2c3d", title="Demo", owner="control-plane")
     field.sync_project_repositories(
         "demo-project-0a1b2c3d", [{"alias": "ledger", "url": str(source), "role": "work"}], revision=1,
         commit_identity_email="agents@example.com",
@@ -350,7 +350,7 @@ def test_an_applied_edit_the_board_refuses_reaches_the_coordinator_once_on_recei
     identity, field, config, workspace = _host(tmp_path, monkeypatch)
     source = _local_repository(tmp_path / "remote-side")
     project_id = "demo-project-0a1b2c3d"
-    field.create_project(project_id=project_id, title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id=project_id, title="Demo", owner="control-plane")
     field.sync_project_repositories(
         project_id, [{"alias": "ledger", "url": str(source), "role": "work"}], revision=1,
         commit_identity_email="agents@example.com",
@@ -483,7 +483,7 @@ def test_the_relay_asks_its_cards_github_key_and_passes_a_refusal_code_on(tmp_pa
     from test_commit_identity import _host
 
     identity, field, config, workspace = _host(tmp_path, monkeypatch)
-    field.create_project(project_id="demo-project-0a1b2c3d", title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id="demo-project-0a1b2c3d", title="Demo", owner="control-plane")
     field.sync_project_repositories(
         "demo-project-0a1b2c3d",
         [{"alias": "app-ecosystem", "url": "git@github.com:example-org/app-ecosystem.git", "role": "work"}],

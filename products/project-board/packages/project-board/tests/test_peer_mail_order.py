@@ -31,7 +31,7 @@ def field(tmp_path: Path, monkeypatch) -> SharedFieldStore:
         store.listen_worker(worker)
     for project in PROJECTS:
         store.create_project(
-            project_id=project, title=project, goal="Ordered mail.", owner="operator",
+            project_id=project, title=project, owner="operator",
         )
     store.sync_worker_attendances(WORKER, [f"work:project:{p}" for p in PROJECTS])
     original = store_module.new_id

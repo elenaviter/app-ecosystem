@@ -39,7 +39,7 @@ def _setup(tmp_path: Path, monkeypatch, *, code: str, availability: bool, age_se
     _git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "new", cwd=clone)
 
     field = SharedFieldStore(tmp_path / "field")
-    field.create_project(project_id=PROJECT_ID, title="Demo", goal="Demo", owner="control-plane")
+    field.create_project(project_id=PROJECT_ID, title="Demo", owner="control-plane")
     field.record_github_key_outcome("worker-one", PROJECT_ID, REPO, code=code, availability=availability)
     if age_seconds:
         path = next((tmp_path / "field").rglob("github-key-outcome/worker-one.json"))

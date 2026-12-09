@@ -1721,7 +1721,7 @@ class ResidentServer:
             return "knowledge_program_missing"
         args = [program, "onboard", "--package", str(paths["package_root"]), "--folder", str(resolved),
                 "--name", name, "--title", str(values.get("title") or name)[:200],
-                "--summary", str(values.get("goal") or "")[:1000], "--namespace", namespace,
+                "--namespace", namespace,
                 "--date", time.strftime("%Y-%m-%d", time.gmtime())]
         try:
             done = self.run_program(args, capture_output=True, text=True, timeout=ONBOARDING_TIMEOUT_SECONDS,

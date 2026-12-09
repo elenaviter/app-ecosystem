@@ -39,7 +39,7 @@ def _store(root: Path) -> SharedFieldStore:
         store.initialize(field_id="test-field")
         store.register_worker(worker_name=WORKER, runtime_kind="claude-code", capabilities=[],
                               authority_label="authority:claude-code")
-        store.create_project(project_id=PROJECT, title="Admission", goal="Once.", owner="operator")
+        store.create_project(project_id=PROJECT, title="Admission", owner="operator")
         (root / ".initialized").write_text("1")
     store.resolve_mail_recipient = lambda project_id, recipient: {
         "worker_name": recipient, "route": "local" if recipient == WORKER else "remote"}

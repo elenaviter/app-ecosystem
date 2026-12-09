@@ -28,7 +28,7 @@ def _host(path, host_id, session_id):
     host = host_config.HostRelayConfig.load(host.path)
     field = SharedFieldStore(host.field_root)
     field.initialize(field_id=host_id)
-    field.create_project(project_id="project-one", title="Return", goal="Current work", owner="operator")
+    field.create_project(project_id="project-one", title="Return", owner="operator")
     field.register_worker(
         worker_name=channel.worker_name, worker_identity=channel.worker_identity,
         runtime_kind=channel.runtime_kind, runtime_session_id=channel.runtime_session_id,

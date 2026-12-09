@@ -210,7 +210,7 @@ def test_an_empty_owner_and_an_older_board_are_told_apart():
 def test_the_team_snapshot_keeps_reported_wake_fields_bounded(tmp_path: Path):
     field = SharedFieldStore(tmp_path / "field")
     field.initialize(field_id="team-snapshot")
-    field.create_project(project_id="compact-team", title="Compact team", goal="Route from complete rows.", owner="operator")
+    field.create_project(project_id="compact-team", title="Compact team", owner="operator")
     team = _team()
     team[2]["wake_hold"]["pending"] = "not-a-number"
     team[3]["wake_recovery"]["unexpected"] = "dropped"

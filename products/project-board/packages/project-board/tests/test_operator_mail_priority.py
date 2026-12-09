@@ -34,7 +34,6 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store.create_project(
         project_id=PROJECT,
         title="Priority",
-        goal="Operator replies reach a bounded receive promptly.",
         owner="operator",
     )
     return store

@@ -115,7 +115,7 @@ def _store(root: Path, worker: str) -> SharedFieldStore:
         store.register_worker(worker_name=worker, runtime_kind="claude-code", capabilities=[],
                               authority_label="authority:claude-code")
         store.listen_worker(worker)
-        store.create_project(project_id=PROJECT, title="Experiments", goal="Relay.", owner="operator")
+        store.create_project(project_id=PROJECT, title="Experiments", owner="operator")
         store.sync_worker_attendances(worker, [f"work:project:{PROJECT}"])
         (root / ".initialized").write_text("1")
     store.resolve_mail_recipient = lambda project_id, recipient: {

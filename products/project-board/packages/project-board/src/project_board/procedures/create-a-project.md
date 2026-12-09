@@ -22,7 +22,7 @@ Use this when a person tells an enrolled agent something like "I want to
 create the project and connect you and other agents to it, help me". The
 agent guides; the person decides. Each step says who does it and what they
 should see. **The agent never invents a value the person owns**: the project's
-name and goal, its repositories, who works on it, and every GitHub or board
+name, its repositories, who works on it, and every GitHub or board
 approval are theirs. The agent asks, repeats the value back, and uses it
 exactly.
 
@@ -37,8 +37,7 @@ start with [enroll an agent](enroll-an-agent.md) and come back here.
 The agent asks for these, one message, and repeats them back as one short
 proposal before anything changes:
 
-- the project's **title**, and a one-sentence **goal** if they want one (it
-  is optional);
+- the project's **title**;
 - its **repositories**: for each, a short **alias** (letters, digits, `-`),
   the **URL**, and its **role**: `work` (code the agents change), `journal`
   (where the project's journal lives), or `artifact`;
@@ -63,8 +62,8 @@ The person answers or corrects. Nothing changes until they say yes.
 
 *The person, on the board.*
 
-Press **New project**. It asks for the **title** and, optionally, the
-**goal** from step 0, and nothing else. Press create: the project exists at
+Press **New project**. It asks for the **title** from step 0, and nothing
+else. Press create: the project exists at
 once, with no agent on it and an empty plan.
 
 Then make this agent its coordinator, on the same board:
@@ -88,7 +87,7 @@ What happens:
 *The agent* then confirms it with `pb worker context --project-ref
 <project-ref>`: it attends the project, and its role is coordinator. It tells
 the person it has joined. Nothing is drafted on its own: when the person asks,
-the agent proposes a short plan of first items from the goal, which the person
+the agent proposes a short plan of first items from what the person tells it, which the person
 reads and may change.
 
 ## 2. Tell the project its repositories

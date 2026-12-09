@@ -29,7 +29,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
         capabilities=[], authority_label="authority:one",
     )
     store.listen_worker(WORKER)
-    store.create_project(project_id=PROJECT, title="Leave", goal="Be told.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Leave", owner="operator")
     store.sync_worker_attendances(WORKER, [PROJECT_REF])
     return store
 

@@ -29,7 +29,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store = SharedFieldStore(tmp_path / "shared-field")
     store.initialize(field_id="test-field")
     store.register_worker(worker_name=WORKER, runtime_kind="claude-code", capabilities=[], authority_label="authority:abc")
-    store.create_project(project_id=PROJECT, title="Notices", goal="Notices are events.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Notices", owner="operator")
     return store
 
 

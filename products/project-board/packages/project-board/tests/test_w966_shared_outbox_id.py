@@ -28,7 +28,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store.initialize(field_id="test-field")
     for name in (A, B):
         store.register_worker(worker_name=name, runtime_kind="codex", capabilities=[], authority_label=f"authority:{name}")
-    store.create_project(project_id=PROJECT, title="Outbox", goal="Shared ids.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Outbox", owner="operator")
     return store
 
 

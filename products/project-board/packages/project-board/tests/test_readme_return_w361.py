@@ -80,7 +80,7 @@ def test_step_8_matches_new_project_and_the_update_section_follows_the_numbered_
 
     text = _readme()
     assert "**First worker**" not in text
-    assert "press **New project** and give it a title, and a goal if you like. You become its owner." in text
+    assert "press **New project** and give it a title. You become its owner." in text
     assert "with the role **coordinator** for the project's first agent" in text
     assert text.index("**9. Check it works.**") < text.index("## Update or roll back `pb`") < text.index("## Learn more")
     assert "`--disallowedTools AskUserQuestion` makes the agent ask you in the conversation" in text

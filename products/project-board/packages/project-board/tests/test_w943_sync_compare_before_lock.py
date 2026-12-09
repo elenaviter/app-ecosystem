@@ -32,7 +32,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store = SharedFieldStore(tmp_path / "field")
     store.initialize(field_id="test-field")
     store.register_worker(worker_name=WORKER, runtime_kind="codex", capabilities=[], authority_label="authority:api")
-    store.create_project(project_id=PROJECT, title="Syncs", goal="Write only on change.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Syncs", owner="operator")
     return store
 
 

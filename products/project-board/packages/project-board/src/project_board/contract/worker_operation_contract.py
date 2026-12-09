@@ -11,14 +11,6 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "description": "Register a project and its owner.",
         "grants": ("work:coordinate",),
     },
-    "project.set_goal": {
-        "description": (
-            "Set the project's goal; empty clears it. Needs the owner or admin "
-            "role AND this operation through the person's current effective "
-            "Cards, composed by each upstream Control's own AND/OR rule."
-        ),
-        "grants": ("work:coordinate",),
-    },
     # W908 D3: importing an export archive into a freshly created, empty project.
     "project.import": {
         "description": (
@@ -923,7 +915,6 @@ def operation_is_read(operation: str) -> bool:
 PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
     "work.project": (
         "project.register",
-        "project.set_goal",
         "project.import",
         "project.import.upload.begin",
         "project.import.upload.seal",

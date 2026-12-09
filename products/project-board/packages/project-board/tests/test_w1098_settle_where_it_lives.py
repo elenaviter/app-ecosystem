@@ -29,7 +29,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store.register_worker(worker_name=WORKER, runtime_kind="codex", capabilities=[], authority_label="authority:w")
     store.listen_worker(WORKER)
     for project in PROJECTS:
-        store.create_project(project_id=project, title=project, goal="Settle mail.", owner="operator")
+        store.create_project(project_id=project, title=project, owner="operator")
     store.sync_worker_attendances(WORKER, [f"work:project:{project}" for project in PROJECTS])
     return store
 

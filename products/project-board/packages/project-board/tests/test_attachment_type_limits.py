@@ -154,7 +154,7 @@ def field(tmp_path: Path) -> SharedFieldStore:
     store = SharedFieldStore(tmp_path / "shared-field")
     store.initialize(field_id="test-field")
     store.register_worker(worker_name=WORKER, runtime_kind="codex", capabilities=[], authority_label="authority:codex-api")
-    store.create_project(project_id=PROJECT, title="Limits", goal="Refuse early.", owner="operator")
+    store.create_project(project_id=PROJECT, title="Limits", owner="operator")
     return store
 
 

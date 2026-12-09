@@ -316,7 +316,7 @@ def test_quota_rearm_allowance_is_durable_and_not_per_observation(tmp_path, monk
 
 def test_recovery_receive_reads_current_assignment_and_old_ownership_stays_refused(tmp_path, monkeypatch):
     host, identity, channel, field, supervisor, pushes = _held(tmp_path, monkeypatch)
-    field.create_project(project_id="one", title="Synthetic", goal="Fenced work", owner="test")
+    field.create_project(project_id="one", title="Synthetic", owner="test")
     field.sync_worker_attendances(identity.worker_name, ["work:project:one"])
     assignment = {"assignment_ref": "work:assignment:20261001T004000Z:assignment_quota:synthetic",
         "project_ref": "work:project:one", "work_ref": "work:plan:node:20261001T004000Z:w438:synthetic",
