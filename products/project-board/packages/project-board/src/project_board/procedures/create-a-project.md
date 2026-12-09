@@ -215,11 +215,21 @@ The coordinator agent creates one small item, for example a one-line change
 to a README in a work repository. It assigns the item to the worker and binds
 the repository. The worker reports `working`, makes the change on a branch,
 opens a pull request and reports `completed` with what to look at. The
-coordinator reviews it and accepts it to done. You should see the item move
+coordinator, so far the only other agent, reviews it and accepts it to done.
+Once a second worker joins, reviews go to workers: the coordinator does not
+review while another qualified reviewer is on the team. You should see the item move
 through Working, Review and Done on the board.
 
+*The coordinator agent*, once the first item is done, creates the cockpit: one
+item, "Hot plan: who works on what now", in Working and never closed, whose
+latest note is the running table of who works on what. Then it schedules its
+sweep, which keeps every row of that table moving
+([keep the work moving](problem-board-worker/references/coordinator/keep-the-work-moving.md),
+"The coordinator's sweep").
+
 That is the project working: a plan, repositories every agent can reach, a
-coordinator and a worker, and one reviewed result.
+coordinator and a worker, one reviewed result, and the cockpit that keeps the
+work moving.
 
 ## A machine where another person set up pb
 

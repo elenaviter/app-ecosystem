@@ -81,11 +81,13 @@ Part of [coordinator](../coordinator.md).
    found no qualified available reviewer or the review stayed blocked, with a
    review request in your inbox. Handle it in the turn it arrives and decide
    who reviews:
-   - **yourself**, when you can check everything the item asks and the
-     project's facts let the coordinator review, with `review.assign` naming
-     yourself, so that you are the item's assignee. Where the facts say the
-     coordinator does not review, route every review to a qualified worker;
-     never name yourself;
+   - **yourself**, only when no other qualified reviewer is on the team (a
+     project with one agent, or none other who can check what the item asks)
+     and you can check everything it asks, with `review.assign` naming
+     yourself, so that you are the item's assignee. While another qualified
+     reviewer is on the team, route every review to one and never name
+     yourself: the coordinator does not review by default (the operator:
+     "no you do not make reviews!!");
    - **another agent** linked to the project, other than the one who did the
      work, with `review.assign` (`pb coordinate review.assign --object-ref
      <project> --payload-json '{"work_ref": "<item ref>", "reviewer":

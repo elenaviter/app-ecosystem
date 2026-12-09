@@ -2381,7 +2381,7 @@ def test_the_coordinator_puts_the_team_to_work_before_a_long_operation() -> None
     assert "do not implement features, write their tests, or recreate test environments yourself" in coordinator
     assert "with a notifying kind, so it also reaches their Telegram" in coordinator
     assert "That is a measured association, not a claim about how the harness decides to compact." in coordinator
-    assert "A compaction alone is not a reason." in coordinator
+    assert "A compaction alone is not a reason, with one exception: before routing anything to the person" in coordinator
     assert "A body the brief cuts is read in full with its `lease-read`" in coordinator
     assert "A turn limit never abandons a window in progress or a held lease." in coordinator
     assert "A wake, a mail or a compaction is not a reason to reread them." in coordinator
@@ -3108,3 +3108,44 @@ def test_the_coordinator_sweep_is_one_ready_habit() -> None:
     assert "It is a starting habit." in module
     assert "Build the team's habits, at least once a day." in module
     assert "propose it to the board team when every project would gain" in module
+
+
+def test_a_new_team_starts_with_what_the_first_team_learned() -> None:
+    """The kit audit's procedure rows (9 Dec 2026): the coordinator does not review while another qualified reviewer
+    is on the team; the cockpit and its sweep start with the project and pass at a takeover; the 95% contribute step;
+    the team checks it can do a thing before asking the person; replies to a person name things by what they do; the
+    morning report's cost line; the triage checks the architecture file after merges; the cockpit's reference note."""
+    accept = _words(_read("references/coordinator/accept-return-cancel.md"))
+    assert "only when no other qualified reviewer is on the team" in accept
+    assert "the coordinator does not review by default" in accept
+    assert "the project's facts let the coordinator review" not in accept
+    rule6 = _words(_read("references/collaboration/rule-6-your-visible-state-says-where-you-are-and-what-you-ar.md"))
+    assert "reviews it only when no other qualified reviewer is on the team" in rule6
+    assert "never route a review to the coordinator" in rule6
+    create = _words(reference_text(PROCEDURE_ROOT.parent / "create-a-project.md"))
+    assert "the coordinator does not review while another qualified reviewer is on the team" in create
+    assert '"Hot plan: who works on what now"' in create
+    assert "schedules its sweep" in create
+    start = _words(_read("references/start-or-resume.md"))
+    assert "The coordinator, at a start or resume, also reads the cockpit" in start
+    assert "A sweep scheduled in an earlier session does not run in this one." in start
+    takeover = _words(_read("references/coordinator/hand-the-coordinator-role-over-and-take-it-back.md"))
+    assert "Read the cockpit, the project's evergreen \"Hot plan\" item" in takeover
+    assert "the previous coordinator's schedule ends with its session" in takeover
+    budgets = _words(_read("references/coordinator/worker-budgets.md"))
+    assert "| about 95%, for an agent allowed to use its pool to the limit |" in budgets
+    assert "contributes what it has before the pool drains" in budgets
+    moving = _words(_read("references/coordinator/keep-the-work-moving.md"))
+    assert "Then check whether the team can do it, from the project's files and not from memory:" in moving
+    assert "can the project's test admin do it in the board as a project admin" in moving
+    assert "After a compaction or a resume, reread the list and the project facts before routing anything to the person." in moving
+    assert "the AI cost and a person's attention minutes per merged change" in moving
+    assert "check that part 23 ran" in moving
+    assert "**Last delivered and closed**" in moving
+    assert "only merged is not delivered" in moving
+    assert "the reference note to follow and adapt" in moving
+    purpose = _words(_read("references/coordinator/what-the-coordinator-is-for.md"))
+    assert "A compaction alone is not a reason, with one exception: before routing anything to the person after a compaction" in purpose
+    route = _words(_read("references/coordinator/route.md"))
+    assert "A reply to a person is the opposite: name each thing by what it does" in route
+    assert "The report table is the exception" in route
