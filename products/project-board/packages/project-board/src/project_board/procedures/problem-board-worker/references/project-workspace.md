@@ -291,6 +291,12 @@ kit, never a one-off explanation. Why: the operator, 9 Dec 2026: "and then
 (wha tthey are going to add in the duites/files, if anything)". *Lasting
 practice, 9 Dec 2026.*
 
+**Read the current text, and say which.** Before the re-read, bring your clone
+to its default branch (`git pull --ff-only`); the answer names the commit you
+read at (`git rev-parse --short HEAD`), so a reading of old text shows at once.
+Why: on 9 Dec 2026 an agent of another team attested against an old copy and
+quoted a line that was gone (W1318). *Lasting practice, 9 Dec 2026.*
+
 **Editing them.** When the person makes a ruling, the coordinator writes it
 into Facts: rulings live in project files, not in any agent's private memory.
 With `project_files_editable: true` (your Card holds `project.files.edit`),
