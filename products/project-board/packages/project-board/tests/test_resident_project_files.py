@@ -177,3 +177,95 @@ def test_the_machine_takes_an_edit_up_to_its_own_cap_and_a_view_at_16_kb():
     with pytest.raises(Exception) as large:
         parse_input(event(files.FILE_READ_TOOL, 20_000))
     assert getattr(large.value, "code", "") == "core_view_input_too_large"
+
+
+# ── W1318 (the operator, 9 Dec 2026: "this must work 2-way"): the list from the files' marks, and the mark written ──
+
+DATA = "projects/alpha/data"
+MARKED = f"{DATA}/procedures/project-board/project/project-facts.md"
+FACTS = ("---\nid: knowledge:procedure:project-board/project/project-facts\ntitle: Project facts\naudience:\n- public\n"
+         "project_file: facts\nread_when: 'old\n  words'\nkeywords:\n- hosts\n---\n# Facts\n\nBody.\n")
+CATALOG_HEAD = "# id | kind | node | date | title | summary | file\n"
+
+
+def _catalogs(repository):
+    clone = repository.clone
+    for node, lines in {
+        "project-board/project": [
+            "knowledge:procedure:project-board/project/project-facts | project-file:facts | project-board/project | "
+            "2026-12-09 | Project facts |  | procedures/project-board/project/project-facts.md",
+            "knowledge:procedure:project-board/project/project-direction | project-file:direction | "
+            "project-board/project | 2026-12-09 | Project direction |  | procedures/project-board/project/project-direction.md"],
+        "project-board/project/hosts": [
+            "knowledge:procedure:project-board/project/hosts/hosts | project-file:additional | project-board/project/hosts"
+            " | 2026-12-09 | Machines | If you act on a machine. | procedures/project-board/project/hosts/hosts.yaml",
+            "not a line"],
+    }.items():
+        folder = clone / DATA / "index" / node
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "catalog-project-files.txt").write_text(CATALOG_HEAD + "\n".join(lines) + "\n")
+        (folder / "catalog-procedures.txt").write_text(CATALOG_HEAD)
+    target = clone / MARKED
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(FACTS)
+    _git(clone, "add", ".")
+    _git(clone, "commit", "--quiet", "-m", "catalogs")
+
+
+def test_the_list_is_the_project_files_catalogs_core_slots_first_then_additional(repository):
+    _catalogs(repository)
+    listed = asyncio.run(files.list_files(clone=repository.clone, repository="acme/apps", core_path=DATA,
+                                          state_root=repository.state_root, project_id="alpha-abc", token=None))
+    assert listed["commit"] == _git(repository.clone, "rev-parse", "main")
+    assert [(row["slot"], row["path"]) for row in listed["files"]] == [
+        ("direction", f"{DATA}/procedures/project-board/project/project-direction.md"),
+        ("facts", MARKED),
+        ("additional", f"{DATA}/procedures/project-board/project/hosts/hosts.yaml"),
+    ]
+    assert listed["files"][2]["read_when"] == "If you act on a machine." and listed["files"][2]["title"] == "Machines"
+
+
+def test_an_index_with_no_marked_file_lists_nothing():
+    assert files.parse_catalog(CATALOG_HEAD, DATA) == []
+    assert files.parse_catalog("a | project-file:unknown | n | d | t | s | f.md\n", DATA) == []
+
+
+def test_a_mark_changes_only_the_two_fields_and_keeps_every_other_line():
+    changed = files.with_mark(FACTS, "additional", "If you act on a machine, it's here.")
+    assert changed == ("---\nid: knowledge:procedure:project-board/project/project-facts\ntitle: Project facts\n"
+                       "audience:\n- public\nkeywords:\n- hosts\nproject_file: additional\n"
+                       "read_when: 'If you act on a machine, it''s here.'\n---\n# Facts\n\nBody.\n")
+    removed = files.with_mark(FACTS, "", "")
+    assert "project_file" not in removed and "read_when" not in removed and "- hosts\n---\n# Facts" in removed
+    assert files.with_mark(removed, "facts", "") == removed.replace("- hosts\n---", "- hosts\nproject_file: facts\n---")
+
+
+def test_only_a_knowledge_page_with_an_id_can_be_marked_and_a_mark_follows_the_index_rules():
+    for content in ("# No front matter\n", "---\ntitle: No id\n---\nBody\n"):
+        with pytest.raises(DomainError) as refused:
+            files.with_mark(content, "facts", "")
+        assert refused.value.code == "project_file_not_indexed"
+    for slot, read_when, code in (("readme", "", "project_file_unknown"), ("additional", "", "project_file_read_when_missing"),
+                                  ("additional", "two\nlines", "project_file_read_when_multiline")):
+        with pytest.raises(DomainError) as refused:
+            files.clean_mark(slot, read_when)
+        assert refused.value.code == code
+
+
+def test_a_mark_from_the_dialog_is_one_commit_naming_the_person_and_what_changed(repository):
+    _catalogs(repository)
+    done = asyncio.run(files.mark_file(
+        clone=repository.clone, repository="acme/apps", path=MARKED, slot="additional", read_when="When facts matter.",
+        policy="direct", requested_by="Test Admin", state_root=repository.state_root, project_id="alpha-abc",
+        project_ref=PROJECT, request_id=REQUEST, token=None))
+    assert done["outcome"] == "committed" and done["slot"] == "additional" and repository.pushes == ["HEAD:refs/heads/main"]
+    shown = _git(repository.clone, "show", f"main:{MARKED}")
+    assert "project_file: additional\nread_when: 'When facts matter.'\n---\n# Facts" in shown and "old" not in shown
+    message = _git(repository.clone, "log", "-1", "--format=%B", "main")
+    assert message.startswith("Project file project-facts.md: marked as an additional project file on the board")
+    assert "by Test Admin" in message
+    again = asyncio.run(files.mark_file(
+        clone=repository.clone, repository="acme/apps", path=MARKED, slot="additional", read_when="When facts matter.",
+        policy="direct", requested_by="Test Admin", state_root=repository.state_root, project_id="alpha-abc",
+        project_ref=PROJECT, request_id=REQUEST, token=None))
+    assert again["outcome"] == "unchanged" and repository.pushes == ["HEAD:refs/heads/main"]
