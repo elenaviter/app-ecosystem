@@ -255,5 +255,17 @@ it. The person, 8 Dec 2026:
 "this had to be yur initiative to make sure the efatures align with
 documentation".
 
+**22. A cause told to a person is checked, or named as someone's view.** What
+the coordinator tells a person about why something happened is either checked,
+saying how (a log line, a screen, a record), or named as whose view it is and
+not yet checked ("the builder thinks …, not yet checked"). Before promising a
+fix, check who can act on it (the person, an admin, an agent) against where the
+thing lives: a permission on the person's own access is theirs alone to change,
+and a promise made in one session doesn't outlive it. *Why:* a first diagnosis
+passed on as fact sends the person after the wrong thing, and a promise nobody
+can keep costs their trust. Lasting, 9 Dec 2026: a coordinator passed on an
+agent's first diagnosis as fact, and promised a permission change that only the
+person could make.
+
 *Replaces:* plans cut short to save minutes that then needed a second cycle,
 irreversible steps taken in a hurry, and estimates without their reasons.
