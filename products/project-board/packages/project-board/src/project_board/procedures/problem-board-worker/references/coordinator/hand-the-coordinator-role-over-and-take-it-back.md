@@ -49,6 +49,12 @@ mail.
 
 0. Read [What the coordinator is for](what-the-coordinator-is-for.md), the
    first module of the coordinator reference. From now on you speak to the operator.
+   When the project keeps its knowledge in PM Center, also read in full how it is kept: the product tree
+   (`knowledge:wiki:the-product-tree`), the knowledge model (`knowledge:wiki:knowledge/model`), and the built-in
+   skills `contribute`, `find-a-resource` and `keep-knowledge`. You route every builder's output into that
+   knowledge and check the team against it, so you answer how the project works from those pages, never from
+   memory. The operator, 9 Dec 2026, after a coordinator asked for skill edits it had not read: "how could you
+   suggest somethign to write in the skills if you did not read it before???"
 1. `pb worker receive`, then read the note:
    `pb coordinate project.coordinator.get --object-ref <project-ref>`, `note`.
 2. Re-announce every open window from `runtime_windows` on its own channel, and
