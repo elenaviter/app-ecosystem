@@ -26,10 +26,21 @@ uses a temporary home and a loopback fake board.
   whose ref moved from the approved commit is refused without changing that selection.
 - Procedure install and verify agree on the digest in a temporary Codex profile.
   Changing the installed entrypoint produces the verification refusal.
+- Workspace declarations: a path that is not a directory is refused by name and
+  records nothing; a declaration is listed, filtered by `--item`, and forgotten by
+  `--clear` with its assignment, while `--clear` alone is refused.
+- A worker without a workspace folder sweeps nothing and cannot use scratch.
+- A scratch run needs a purpose, lives at `scratch/<item>/<run>/` in the workspace,
+  records each file's hash, size and maker, and closes only with where its findings
+  are published.
+- Backups: listing without a host backup root, and taking one as anyone but the
+  coordinator, are refused by name.
 
 ## Fixture compatibility and coverage gaps
 
-The worker case seeds the current client's local storage directly. It
+The worker and workspace cases seed the current client's local storage directly,
+and the workspace cases add the worker's `working_directory` to the setup
+configuration. It
 writes `problem-board.shared-field.v1` and `problem-board.local-mail.v1`
 records under `.problem-board/`. The runner is independent of the client's
 implementation language, but this fixture depends on that storage layout.
