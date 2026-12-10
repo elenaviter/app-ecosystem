@@ -99,3 +99,32 @@ def test_the_next_step_names_who_must_approve_it():
 
     status["next"] = {"step": "authorize", "command": "", "approval": "card_owner", "explain": ""}
     assert "next approval: card_owner" in render_envelope({"ok": True, "result": status})
+
+
+def test_status_finds_missing_pm_center_targets_in_workspace_clones(tmp_path):
+    from project_board.client.first_run import _broken_workspace_hooks
+    from project_board.client.project_connect import HOOK_MARK
+
+    clone = tmp_path / "workspace" / "agent" / "project" / "repo with spaces"
+    hooks = clone / ".git" / "hooks"
+    hooks.mkdir(parents=True)
+    package_hooks = tmp_path / "deleted package" / "knowledge" / "hooks"
+    missing = package_hooks / "pre-commit"
+    present = package_hooks / "post-pull"
+    present.parent.mkdir(parents=True)
+    present.touch()
+    for name, target in (("pre-commit", missing), ("post-merge", present)):
+        (hooks / name).write_text(f'#!/bin/sh\n{HOOK_MARK} ({name})\nexec sh "{target}" "$@"\n')
+    (hooks / "post-rewrite").write_text(f'#!/bin/sh\nexec sh "{missing}" "$@"\n')
+
+    issues = _broken_workspace_hooks(tmp_path / "workspace")
+    assert issues == [{
+        "hook": str(hooks / "pre-commit"),
+        "target": str(missing),
+        "fix": f"cd '{clone}' && sh src/project-mgmt@1-0/knowledge/hooks/install",
+    }]
+    status = _status()
+    status["machine"]["broken_pm_center_hooks"] = issues
+    rendered = render_envelope({"ok": True, "result": status})
+    assert str(missing) in rendered
+    assert issues[0]["fix"] in rendered

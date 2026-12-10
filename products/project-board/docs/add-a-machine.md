@@ -421,3 +421,9 @@ the revoke sheet ([add a worker host](../packages/project-board/src/project_boar
 "Remove old deploy keys"): for each block, open the repository's deploy keys,
 delete the key with the title and fingerprint it names, and tell your agent,
 which then removes the key file and its SSH block. Nothing else changes.
+
+### Repair a PM Center hook with a missing target
+
+If `pb status` reports a PM Center hook with a missing script, run the
+reinstall command it prints from the checkout. The installer writes the
+repository's hook wrappers so they can use the checkout's copy of PM Center.

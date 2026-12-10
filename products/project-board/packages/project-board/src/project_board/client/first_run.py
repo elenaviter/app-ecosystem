@@ -308,6 +308,52 @@ def _claude_unattended(loaded: HostRelayConfig | None, home: Path | None = None)
             for root in roots if Path(root).is_dir()]
 
 
+def _broken_workspace_hooks(root: Path) -> list[dict[str, str]]:
+    """Inspect installed PM Center wrappers in agent and project workspace clones."""
+    import re
+    import shlex
+
+    from .project_connect import HOOK_MARK
+
+    def clones(folder: Path, depth: int):
+        if (folder / ".git").is_dir():
+            yield folder
+            return
+        if depth:
+            try:
+                children = sorted(folder.iterdir())
+            except OSError:
+                return
+            for child in children:
+                if child.name.startswith(".") or child.name in {"wt", "rv", "scratch"}:
+                    continue
+                if not child.is_symlink() and child.is_dir():
+                    yield from clones(child, depth - 1)
+
+    issues = []
+    for clone in clones(root, 3):
+        for name in ("pre-commit", "post-merge", "post-rewrite"):
+            hook = clone / ".git" / "hooks" / name
+            try:
+                body = hook.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                continue
+            if not any(line.startswith(HOOK_MARK) for line in body.splitlines()):
+                continue
+            match = re.search(r'^exec sh "([^"\n]+/knowledge/hooks/(?:pre-commit|post-pull))" "\$@"$', body, re.M)
+            if match is None:
+                continue
+            target = Path(match.group(1))
+            if not target.is_absolute() or target.is_file():
+                continue
+            issues.append({
+                "hook": str(hook),
+                "target": str(target),
+                "fix": f"cd {shlex.quote(str(clone))} && sh src/project-mgmt@1-0/knowledge/hooks/install",
+            })
+    return issues
+
+
 def first_run_status(
     *,
     config: str | None = None,
@@ -407,6 +453,10 @@ def first_run_status(
         "session": session,
         "next": _next_step(state, config=config_path, relay=relay, session=session),
     }
+    if loaded is not None and loaded.effective_agent_workspace_root:
+        result["machine"]["broken_pm_center_hooks"] = _broken_workspace_hooks(
+            Path(loaded.effective_agent_workspace_root)
+        )
     if prerequisites is not None:
         result["machine"]["prerequisites"] = dict(prerequisites)
         missing = list(prerequisites.get("missing") or ())

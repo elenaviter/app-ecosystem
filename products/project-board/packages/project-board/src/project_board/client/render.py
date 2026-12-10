@@ -564,6 +564,8 @@ def _render_first_run_status(result: Mapping[str, Any]) -> list[str]:
             if profile.get("workspace_trusted") is False:
                 off.append("workspace trust")
             lines.append(f"claude profile {profile.get('config_dir')}: can stop at a prompt ({', '.join(off)}) · fix: {profile.get('fix')}")
+    for issue in machine.get("broken_pm_center_hooks") or []:
+        lines.append(f"PM Center hook {issue['hook']}: missing {issue['target']} · fix: {issue['fix']}")
     prerequisites = _mapping(machine.get("prerequisites"))
     checked = [item for item in prerequisites.get("checked") or [] if isinstance(item, Mapping)]
     keyring = next((item for item in checked if item.get("name") == "keyring"), {})
