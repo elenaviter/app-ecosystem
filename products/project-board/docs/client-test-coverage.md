@@ -10,10 +10,12 @@ Line coverage was **78.8%** (42,347 of 53,760 statements). Branch coverage
 was **68.2%** (12,673 of 18,582 directions). The instrumented suite returned
 exit 1 with 4,884 passed, 8 skipped and 2 failed.
 
-- One hash-prerequisite assertion received different diagnostic wording with
-  subprocess coverage enabled. The test passed without instrumentation.
-- One relay resident test stalled in the four-worker run. The worker was stopped
-  and pytest completed. The test passed in isolation and without instrumentation.
+- `tests/test_w933_hashlib_prerequisite.py::test_a_real_python_whose_blake2_cannot_load_is_not_ready`
+  received different diagnostic wording with subprocess coverage enabled.
+  The test passed without instrumentation.
+- `tests/test_relay_resident.py::test_a_standby_machine_waits_quietly_keeps_no_lease_and_serves_when_the_board_admits_it`
+  stalled in the four-worker run. The worker was stopped and pytest completed.
+  The test passed in isolation and without instrumentation.
 
 The run records observed coverage. The stalled test may have left some paths
 unmeasured. The isolated passes do not resolve the parallel-run failure.
