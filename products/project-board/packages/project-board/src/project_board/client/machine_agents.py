@@ -846,8 +846,14 @@ class AgentRunner:
         channel = self._channel(request.worker_name)
         launch = dict(channel.runtime_launch or {})
         if not [a for a in launch.get("argv") or [] if isinstance(a, str) and a]:
-            raise _refuse("work_agent_run_line_not_recorded",
-                          "This agent's start line wasn't recorded on this machine. Start it here by hand once.")
+            # Decided 10 Dec 2026 after people could not start agents from the board: a Codex agent whose conversation and folder this machine knows starts with the line the board's
+            # Run uses for a new Codex agent (the same flags), rebuilt, never "start it by hand once". A Claude agent
+            # still needs its captured line (its own profile and folders are in it).
+            if not (channel.runtime_kind == "codex" and channel.runtime_session_id and channel.working_directory):
+                raise _refuse("work_agent_run_line_not_recorded",
+                              "This agent's start line wasn't recorded on this machine. Start it here by hand once.")
+            launch = {}
+            _log("rebuilt", "", action=request.action, request=request.request_id, agent=channel.worker_name)
         built = build_session_resume_command(
             runtime_kind=channel.runtime_kind, runtime_session_id=channel.runtime_session_id,
             working_directory=channel.working_directory, launch=launch,

@@ -165,8 +165,27 @@ def test_a_claude_resume_names_its_account_folder_and_the_program_found_here(tmp
     assert "--resume" in session["argv"] and "--dangerously-skip-permissions" in session["argv"]
 
 
+def test_a_codex_agent_with_no_recorded_line_starts_with_runs_line_rebuilt(tmp_path):
+    """Decided 10 Dec 2026 after people could not start agents from the board: a Codex
+    agent whose conversation and folder are known starts from the board with Run's own Codex flags, never "start it by
+    hand once"; a Claude agent with no recorded line is still refused (condition 1)."""
+    host, channel, program = _host(tmp_path, launch={})
+    tmux = FakeTmux()
+    report = _runner(host, tmux, program).handle(
+        {"request_id": "r1", "action": "resume", "worker_name": channel.worker_name})
+    assert report["state"] == "running"
+    [session] = tmux.sessions.values()
+    argv = session["argv"]
+    assert argv[0] == str(program) and argv[1:3] == ["resume", channel.runtime_session_id]
+    assert ["-C", channel.working_directory] == argv[argv.index("-C"):argv.index("-C") + 2]
+    assert "danger-full-access" in argv and "never" in argv          # Run's flags (machine_agents codex line)
+    claude_host, claude_channel, claude_program = _host(tmp_path / "c", launch={}, runtime="claude-code")
+    refused = _runner(claude_host, FakeTmux(), claude_program).handle(
+        {"request_id": "r2", "action": "resume", "worker_name": claude_channel.worker_name})
+    assert refused == {"request_id": "r2", "state": "refused", "code": "work_agent_run_line_not_recorded"}
+
+
 @pytest.mark.parametrize(("setup", "raw", "code"), [
-    ({"launch": {}}, {"action": "resume"}, "work_agent_run_line_not_recorded"),                 # condition 1
     ({}, {"action": "resume", "worker_name": "claude-code-not-here"}, "work_agent_not_recorded_here"),  # 4
     ({"cwd": "/etc"}, {"action": "resume"}, "work_agent_run_root_refused"),                     # 4
     ({}, {"action": "explode"}, "work_agent_request_invalid"),

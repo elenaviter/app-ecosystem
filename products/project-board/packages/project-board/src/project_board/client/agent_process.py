@@ -54,6 +54,12 @@ def _program_words(args: str, program: str) -> list[str] | None:
     return None
 
 
+def _codex_cli_daemon(words: Sequence[str]) -> bool:
+    """The Codex CLI's managed background server or its watcher, never an agent's own process."""
+
+    return words[:1] == ["app-server"] and (words[1:2] == ["daemon"] or "--managed-daemon" in words)
+
+
 def _names_session(words: Sequence[str], runtime_kind: str, session_id: str) -> bool:
     if not session_id:
         return False
@@ -172,6 +178,12 @@ def program_runs(runtime_kind: str, session_id: str, workspace: str, *,
     for pid, args in rows:
         words = _program_words(args, program)
         if words is None:
+            continue
+        if runtime_kind == "codex" and _codex_cli_daemon(words):
+            # The Codex CLI's own background server (0.175 and later starts one per account): it serves the CLI's
+            # sessions, each of which still runs as its own `codex resume <id>` process found here. It is no agent, and
+            # counting it as the Codex app's server made every Codex agent on the machine unknown, so each kept its
+            # heartbeat and read as running with no Start on the board.
             continue
         if _names_session(words, runtime_kind, session_id):
             return True
