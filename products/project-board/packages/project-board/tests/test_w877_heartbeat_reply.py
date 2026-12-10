@@ -438,6 +438,66 @@ class HeartbeatReplySnapshotTests(unittest.TestCase):
         self.assertEqual(owner.apply(request, wire, context=self.context, materialize=seen.append), next_value)
         self.assertEqual(seen, [next_value])
 
+    def test_an_unchanged_reply_the_client_cannot_trust_is_discarded_and_the_next_beat_asks_full(self):
+        """Ruling B (W1285, 10 Dec about 00:44Z): no baseline for the scope, another scope, or a shape beyond the four
+        fields: discarded with heartbeat_unchanged_unmatched, and the next beat sends no known_version."""
+        from project_board.client.heartbeat_reply import ReplyDecodeError
+        from project_board.contract.heartbeat_reply import VERSION_UNCHANGED_FEATURE
+
+        def primed():
+            owner = self.ReplySnapshots()
+            first = owner.begin("p", self.context)
+            full = encode_reply(snapshot(), protocol=REPLY_PROTOCOL, scope=SCOPE)
+            full["heartbeat_reply"].update(version="42", features=[VERSION_UNCHANGED_FEATURE])
+            owner.apply(first, full, context=self.context, materialize=lambda value: None)
+            return owner, owner.begin("p", self.context)
+
+        owner, request = primed()
+        marker = {"protocol": REPLY_PROTOCOL, "scope": request.scope, "state": "unchanged", "version": "42"}
+        cases = {
+            "another scope": {**marker, "scope": "f" * 64},
+            "a revision beside it": {**marker, "revision": request.revision},
+            "features beside it": {**marker, "features": [VERSION_UNCHANGED_FEATURE]},
+        }
+        for name, reply in cases.items():
+            with self.subTest(name):
+                owner, request = primed()
+                seen = []
+                with self.assertRaisesRegex(ReplyDecodeError, "heartbeat_unchanged_unmatched"):
+                    owner.apply(request, {"heartbeat_reply": reply}, context=self.context, materialize=seen.append)
+                self.assertEqual(seen, [])
+                self.assertNotIn("known_version", owner.begin("p", self.context).payload())
+        with self.subTest("no baseline"):
+            fresh = self.ReplySnapshots()
+            request = fresh.begin("p", self.context)
+            self.assertNotIn("known_version", request.payload())
+            with self.assertRaisesRegex(ReplyDecodeError, "heartbeat_unchanged_unmatched"):
+                fresh.apply(request, {"heartbeat_reply": dict(marker)}, context=self.context,
+                            materialize=lambda value: None)
+
+    def test_version_unchanged_keeps_verified_baseline_and_features(self):
+        from project_board.client.heartbeat_reply import ReplyDecodeError
+        from project_board.contract.heartbeat_reply import VERSION_UNCHANGED_FEATURE
+        owner = self.ReplySnapshots()
+        first = owner.begin("p", self.context)
+        full = encode_reply(snapshot(), protocol=REPLY_PROTOCOL, scope=SCOPE)
+        full["heartbeat_reply"].update(version="1234567890123456789", features=[VERSION_UNCHANGED_FEATURE])
+        owner.apply(first, full, context=self.context, materialize=lambda value: None)
+        request = owner.begin("p", self.context)
+        self.assertEqual(request.payload()["known_version"], "1234567890123456789")
+        marker = {"protocol": REPLY_PROTOCOL, "scope": request.scope,
+                  "state": "unchanged", "version": request.version}
+        seen = []
+        self.assertEqual(owner.apply(request, {"heartbeat_reply": marker},
+                                     context=self.context, materialize=seen.append), snapshot())
+        self.assertEqual(seen, [])
+        self.assertEqual(owner.begin("p", self.context).payload()["known_version"], request.version)
+        bad = owner.begin("p", self.context)
+        with self.assertRaisesRegex(ReplyDecodeError, "heartbeat_unchanged_unmatched"):
+            owner.apply(bad, {"heartbeat_reply": {**marker, "version": "999"}},
+                        context=self.context, materialize=seen.append)
+        self.assertNotIn("known_version", owner.begin("p", self.context).payload())
+
     def test_late_request_cannot_materialize(self):
         owner = self.seed()
         older = owner.begin("p", self.context)
