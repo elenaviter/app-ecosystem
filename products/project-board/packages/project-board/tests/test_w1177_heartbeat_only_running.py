@@ -85,6 +85,9 @@ def test_the_codex_clis_background_server_is_no_agent():
     other = (40, "/usr/local/bin/codex resume 01a2-other -C /elsewhere/agent")
     assert _runs([*daemon, other], runtime="codex") is False
     assert _runs([*daemon, other, (41, f"codex resume {SID} -C {WS}")], runtime="codex") is True
+    # this client's own quota and wake probe is no agent either (it runs for a moment, often)
+    probe = (50, "/usr/local/lib/node_modules/@openai/codex/vendor/bin/codex app-server --stdio")
+    assert _runs([*daemon, probe, other], runtime="codex") is False
     # the Codex app's own server still can't be told apart from this agent (unknown keeps the heartbeat)
     assert _runs([*daemon, (20, "codex app-server")], runtime="codex", cwds={20: "/"}) is None
 
