@@ -420,3 +420,52 @@ def test_a_held_sign_ins_routes_go_when_the_machines_connection_ends(tmp_path, m
         assert ended, "the held sign-ins end with the connection"
 
     asyncio.run(go())
+
+
+# A Run still signing in is ended from the board by that Run's request id (the operator, 10 Dec 2026 07:56Z: "this row
+# is frozen. i cannot change nothing in it and i cannot stop it."), under the lapse's own checks.
+def _cancel(runner, run_request_id="r1"):
+    return runner.handle({"request_id": "c1", "action": "cancel", "run_request_id": run_request_id})
+
+
+def _signing(tmp_path, mark="1"):
+    host, _channel, program = _host(tmp_path, runtime="claude-code")
+    tmux = FakeTmux()
+    runner = _runner_with(host, tmux, program)
+    _run(runner, "claude-code", "ana@mint", sign_in=True)
+    [(sid, session)] = tmux.sessions.items()
+    session["options"] = {machine_agents.SIGNING_OPTION: mark}
+    return host, tmux, runner, sid
+
+
+@pytest.mark.parametrize("mark", ["1", machine_agents.OTHER_ACCOUNT])
+def test_cancel_kills_a_run_still_signing_in_by_its_id_at_once(tmp_path, _home_and_stub_tmux, mark):
+    host, tmux, runner, sid = _signing(tmp_path, mark)
+    assert _cancel(runner) == {"request_id": "c1", "state": "stopped"}
+    assert sid not in tmux.sessions and ["tmux", "kill-session", "-t", sid] in tmux.calls
+    assert machine_agents.Record(Path(host.field_root) / "machine-agents.json").read() == {}
+
+
+def test_cancel_leaves_a_run_past_its_sign_in_to_stop(tmp_path, _home_and_stub_tmux):
+    _host_, tmux, runner, sid = _signing(tmp_path, "0")                  # the account check passed: the agent runs
+    assert _cancel(runner) == {"request_id": "c1", "state": "refused", "code": "work_agent_cancel_not_signing"}
+    assert sid in tmux.sessions and not any(call[:2] == ["tmux", "kill-session"] for call in tmux.calls)
+
+
+def test_cancel_touches_nothing_for_another_run_or_a_reused_id(tmp_path, _home_and_stub_tmux):
+    host, tmux, runner, sid = _signing(tmp_path)
+    assert _cancel(runner, "r2")["code"] == "work_agent_cancel_not_signing"
+    record = machine_agents.Record(Path(host.field_root) / "machine-agents.json")
+    [(key, row)] = record.read().items()
+    record.put(key, {**row, "name": "someone-else"})                       # the id names another session now
+    assert _cancel(runner)["code"] == "work_agent_cancel_not_signing"
+    assert sid in tmux.sessions and not any(call[:2] == ["tmux", "kill-session"] for call in tmux.calls)
+
+
+@pytest.mark.parametrize("raw", [{"request_id": "c1", "action": "cancel"},
+                                 {"request_id": "c1", "action": "cancel", "run_request_id": "bad id; rm"}])
+def test_a_cancel_names_a_valid_run(raw):
+    with pytest.raises(machine_agents.DomainError) as caught:
+        machine_agents.request_from(raw)
+    assert caught.value.code == "work_agent_request_invalid"
+    assert machine_agents.request_from({"request_id": "s1", "action": "stop", "run_request_id": "r1"}).run_request_id == ""
