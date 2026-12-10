@@ -42,6 +42,9 @@ uses a temporary home and a loopback fake board.
   project's repository list.
 - The workspace migration prints its plan and moves nothing without `--apply`.
 
+- Worker context reads project instructions from an approved folder on the named
+  host and shows a waiting state when the project names a different host.
+
 - The LOCAL journal commands work on a disposable Git repository with no
   board: workspace init, bind with a new journal home, refresh, search (a
   hit and a miss), read by repository journal reference, and project

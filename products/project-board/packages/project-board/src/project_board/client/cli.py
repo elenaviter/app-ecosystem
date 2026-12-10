@@ -9633,7 +9633,7 @@ def _worker_project_context(
     rules = (_project_files_block(
         workspace, channel, parsed.object_id, files, knowledge=knowledge, knowledge_fields=files_fields,
         core_context=(_core_context_resolver(args, workspace, parsed.object_id, knowledge,
-                                             repositories.get("repositories") or [], field=field)
+                                             repositories.get("repositories") or [], field=field, config=config)
                       if args is not None else None),
         governs=_card_governs(field, parsed.object_id, str(getattr(channel, "worker_name", "") or ""), files,
                               knowledge, repositories.get("repositories") or []),
@@ -9833,8 +9833,8 @@ def _card_governs(field: Any, project_id: str, worker_name: str, files: Mapping[
 
 def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge: Mapping[str, Any],
                            repositories: Iterable[Mapping[str, Any]],
-                           field: Any = None) -> Callable[[], Any] | None:
-    """W1082 track B: how ``pb worker context`` reads the Core's context view, or None for a non-git location.
+                           field: Any = None, config: Any = None) -> Callable[[], Any] | None:
+    """W1082 track B: how ``pb worker context`` reads the Core’s context view.
 
     The console's resolver (``relay_core_view.context_snapshot``: the HTTPS origin the card lists, its default
     branch's newest commit), with the owner's GitHub key from this command's own key session, the issuer
@@ -9843,7 +9843,25 @@ def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge
 
     from .project_area import git_package_root
     from .project_connect import github_repository
-    from .relay_core_view import CoreViewError, context_snapshot
+    from .relay_core_view import CoreViewError, context_snapshot, host_context_snapshot
+
+    location = str(knowledge.get("location") or "").strip()
+    if location.startswith("host:"):
+        from .knowledge_location import parse_location
+
+        def resolve_host() -> Any:
+            try:
+                place = parse_location(location)
+            except DomainError as exc:
+                raise CoreViewError(exc.code, str(exc), step="location") from exc
+            if place.host_id != getattr(config, "host_id", None):
+                raise CoreViewError("core_view_host_elsewhere",
+                                    "Waiting for the machine that stores the project.", step="location")
+            return host_context_snapshot(
+                folder=Path(place.path), allowed_roots=config.allowed_roots,
+                state_root=Path(workspace) / ".pb", project_id=project_id)
+
+        return resolve_host
 
     located = git_package_root(workspace, knowledge)
     if located is None:
@@ -10015,9 +10033,7 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
     from .relay_core_view import CoreViewError, protect_context
 
     log = logging.getLogger(__name__)
-    if not location.startswith("git:"):
-        # A host: location keeps the card's behaviour (W1066 amendment 1, F1): no skills section. Its skills, read in
-        # place on its own machine or through PM Center's serving machine, come with W1190's next step.
+    if not location.startswith(("git:", "host:")):
         return [], False, None
     if core_context is None:
         code, reason = "core_view_context_unresolved", "This pb cannot resolve the Core's commit here."
@@ -10047,8 +10063,10 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
                 return render_skills(_with_links_meta(links, orphans, meta)), False, None
             _with_links_meta(links, orphans, meta)
             lines = render_skills(links) or ["", "## Project skills"]
-            lines[2:2] = [f"The team's skills are read from `{location}` at `{view.commit[:12]}` (branch "
-                          f"`{view.branch}`).", ""]
+            source = f"`{location}`"
+            if view.commit:
+                source += f" at `{view.commit[:12]}` (branch `{view.branch}`)"
+            lines[2:2] = [f"The team's skills are read from {source}.", ""]
             return lines, True, view
     log.warning("pb worker context step=skills code=%s project=%s location=%s", code, project_id, location)
     seen.update(code=code, reason=reason)
@@ -10159,7 +10177,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
     if state_name == "unset":
         # No Core configured: no block, as with no files at all.
         body = ""
-    elif state_name in ("present", "missing"):
+    elif state_name in ("present", "missing") or location.startswith("host:"):
         # "missing": this clone predates the Core folder; the verified remote resolves it (review of #1065).
         try:
             if core_context is None:
@@ -10339,8 +10357,7 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
             return {"state": state["state"], "written": state["written"]} if state["written"] else {}
         listed = [row for row in files.get("files") or [] if isinstance(row, Mapping)]
         location = str((knowledge or {}).get("location") or "").strip() if (knowledge or {}).get("known") else ""
-        # Only a git: package is read here; a host: location keeps the card's behaviour (amendment 1, F1).
-        core_branch = not listed and location.startswith("git:")
+        core_branch = not listed and location.startswith(("git:", "host:"))
         # Review of #1065: the workspace guards come before pb changes anything in it, skill links included.
         refusal = workspace_refusal(workspace, alias)
         if refusal:

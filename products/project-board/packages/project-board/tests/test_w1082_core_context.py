@@ -255,10 +255,24 @@ def test_an_unanswered_owner_key_is_a_coded_refusal(world, monkeypatch):
     assert refused.value.code == "core_view_github_key_refused" and refused.value.step == "key"
 
 
-def test_a_host_location_has_no_resolver(world):
-    knowledge = dict(_knowledge(), location="host:build-1/projects/demo")
-    assert _core_context_resolver(SimpleNamespace(), str(world.workspace), "demo", knowledge, []) is None
+def test_host_context_copies_only_project_materials(world, tmp_path):
+    folder = tmp_path / "host-package"
+    instructions = folder / "data/wiki/project/instructions.md"
+    instructions.parent.mkdir(parents=True)
+    instructions.write_text(INSTRUCTIONS, encoding="utf-8")
+    secret = tmp_path / "unrelated.md"
+    secret.write_text("unrelated", encoding="utf-8")
+    (instructions.parent / "outside.md").symlink_to(secret)
+    knowledge = dict(_knowledge(), location=f"host:build-1:{folder}")
+    config = SimpleNamespace(host_id="build-1", allowed_roots=[str(folder)])
+    resolve = _core_context_resolver(SimpleNamespace(), str(world.workspace), "demo", knowledge, [],
+                                     config=config)
 
+    view = resolve()
+
+    assert (view.data_root / "wiki/project/instructions.md").read_text(encoding="utf-8") == INSTRUCTIONS
+    assert not (view.data_root / "wiki/project/outside.md").exists()
+    assert resolve() == view
 
 
 def _link(world, name="route-work", folder=".claude/skills"):

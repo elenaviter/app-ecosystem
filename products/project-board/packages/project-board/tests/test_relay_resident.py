@@ -809,6 +809,25 @@ def test_a_host_folder_outside_the_approved_roots_is_refused(tmp_path, package):
     assert (answered, code) == (False, "core_view_location_outside_roots")
 
 
+def test_host_project_writes_journal_under_its_data_folder(tmp_path):
+    folder = tmp_path / "pm"
+    (folder / "data").mkdir(parents=True)
+    (folder / "data/project.yaml").write_text("journals:\n- path: data/journals\n", encoding="utf-8")
+    knowledge = {"kind": "host", "location": f"host:{HOST}:{folder}", "host": HOST, "path": str(folder)}
+    board = Board([_answer(knowledge=knowledge, repositories=[])])
+    server = _server(tmp_path, board, allowed_roots=(str(folder),))
+    value = {"mode": "new", "title": "Review notes", "text": "Reviewed locally.",
+             "node": "knowledge:ontology:product-tree/client", "feature": "fixture", "author": "agent"}
+    read = rr.parse_input(_push(tool="journal_write", inputs=value))
+
+    assert asyncio.run(server.journal_write(read)) == (True, "")
+    result = board.calls[-1][1]["answer"]["structuredContent"]
+    assert result["host"] == HOST
+    entry = folder / result["path"]
+    assert entry.is_relative_to(folder / "data/journals")
+    assert "Reviewed locally." in entry.read_text(encoding="utf-8")
+
+
 def test_a_tool_outside_the_read_list_is_refused_without_reading(tmp_path):
     board = Board()
     server = _server(tmp_path, board)
