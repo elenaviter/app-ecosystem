@@ -135,3 +135,49 @@ async def test_the_revision_time_is_the_current_pointers() -> None:
     persistence._store = _Store()
     assert await persistence.current_revision_time("control-1", subject_hash="h") == "2026-11-28T20:00:00Z"
     assert await persistence.current_revision_time("missing", subject_hash="h") == ""
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_move_asks_again_inside_the_debounce_window() -> None:
+    now = {"t": 100.0}
+    publication = DescriptorControlPublication(debounce_seconds=10.0, clock=lambda: now["t"])
+    publisher = _Publisher("published", "published")
+
+    async def ask(version: str):
+        return await publication.publish_first(publisher, tenant=TENANT, project=PROJECT, application=APPLICATION,
+                                               agent="worker", catalog_version=version)
+
+    assert (await ask("catalog-1")).changed
+    assert (await ask("catalog-1")).state == "recent"
+    now["t"] += 1.0
+    assert (await ask("catalog-2")).changed  # another app's reload moved the catalog
+    assert len(publisher.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_concurrent_asks_for_one_agent_share_one_call() -> None:
+    import asyncio
+
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    async def publisher(application: str, agent: str) -> str:
+        calls.append(agent)
+        await release.wait()
+        return "published"
+
+    publication = DescriptorControlPublication()
+
+    async def ask():
+        return await publication.publish_first(publisher, tenant=TENANT, project=PROJECT, application=APPLICATION,
+                                               agent="worker", debounce=False, catalog_version="catalog-1")
+
+    asks = [asyncio.create_task(ask()) for _ in range(5)]
+    await asyncio.sleep(0)
+    release.set()
+    results = await asyncio.gather(*asks)
+    assert calls == ["worker"]
+    assert {result.state for result in results} == {"published"}
+    # The next ask after the shared call ends asks again (a Save always asks).
+    release.set()
+    assert (await ask()).state == "published" and calls == ["worker", "worker"]

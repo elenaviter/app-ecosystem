@@ -3198,9 +3198,15 @@ async def _publish_descriptor_control_first(
         get_current_descriptor_control_publisher,
     )
 
+    # A catalog move (another application's reload) asks again inside the debounce window.
+    try:
+        catalog_version = await service.active_catalog_version()
+    except Exception:  # noqa: BLE001 - an unreadable catalog: a debounced ask stays per agent
+        catalog_version = ""
     return await _DESCRIPTOR_PUBLICATION.publish_first(
         get_current_descriptor_control_publisher(), tenant=tenant, project=project,
-        application=target.application, agent=target.agent, debounce=debounce)
+        application=target.application, agent=target.agent, debounce=debounce,
+        catalog_version=catalog_version)
 
 
 def _shared_control_publisher(entrypoint: Any) -> Callable[[str], Awaitable[str]]:

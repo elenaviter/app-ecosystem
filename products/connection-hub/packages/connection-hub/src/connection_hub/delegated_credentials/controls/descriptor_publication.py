@@ -13,13 +13,19 @@ reviews or edits an older one.
   Hub back, so it is never called while this task holds a Card key; such a
   call is refused with ``card_lock_order_violation``.
 - Opening the same agent's Control again within ``debounce_seconds`` after a
-  current publication does not ask again (``recent``). A Save always asks.
+  current publication under the same catalog version does not ask again
+  (``recent``); a catalog move asks again. A Save always asks.
+- Concurrent asks for one agent (same tenant, project, application, agent and
+  catalog version) in this process share one call to the application
+  (single-flight); across processes the application's publication lock
+  serializes them and the later ones get ``unchanged``.
 - Anything but a current answer leaves the stored Control as it is; the
   editor then shows that Control with its revision and time.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections import OrderedDict
@@ -92,27 +98,42 @@ class DescriptorControlPublication:
         self._debounce = max(0.0, float(debounce_seconds))
         self._clock = clock
         self._max = max(1, int(max_agents))
-        self._last: "OrderedDict[tuple[str, str, str, str], float]" = OrderedDict()
+        self._last: "OrderedDict[tuple[str, str, str, str, str], float]" = OrderedDict()
+        self._inflight: dict[tuple[str, str, str, str, str], "asyncio.Future[str]"] = {}
 
     async def publish_first(self, publisher: Optional[DescriptorControlPublisher], *, tenant: str, project: str,
-                            application: str, agent: str, debounce: bool = True) -> DescriptorPublication:
+                            application: str, agent: str, debounce: bool = True,
+                            catalog_version: str = "") -> DescriptorPublication:
         if card_key_held():
             raise CardStorageError("card_lock_order_violation")
         if publisher is None:
             return DescriptorPublication(STATE_NOT_BOUND)
-        key = (tenant, project, application, agent)
+        key = (tenant, project, application, agent, str(catalog_version or ""))
         now = self._clock()
         last = self._last.get(key)
         if debounce and last is not None and now - last < self._debounce:
             return DescriptorPublication(STATE_RECENT)
+        inflight = self._inflight.get(key)
+        if inflight is not None:
+            return DescriptorPublication(await asyncio.shield(inflight))
+        future: "asyncio.Future[str]" = asyncio.get_running_loop().create_future()
+        self._inflight[key] = future
         try:
-            state = _normalized(await publisher(application, agent))
-        except Exception as exc:  # noqa: BLE001 - the stored Control stands; the editor says so
-            LOGGER.warning("Descriptor Control publish-first failed: application=%s agent=%s error=%s",
-                           application, agent, type(exc).__name__)
-            state = STATE_FAILED
+            try:
+                state = _normalized(await publisher(application, agent))
+            except Exception as exc:  # noqa: BLE001 - the stored Control stands; the editor says so
+                LOGGER.warning("Descriptor Control publish-first failed: application=%s agent=%s error=%s",
+                               application, agent, type(exc).__name__)
+                state = STATE_FAILED
+        except BaseException:
+            future.set_result(STATE_FAILED)
+            raise
+        finally:
+            if self._inflight.get(key) is future:
+                self._inflight.pop(key, None)
+        future.set_result(state)
         if state in (STATE_PUBLISHED, STATE_UNCHANGED):
-            self._last[key] = now
+            self._last[key] = self._clock()
             self._last.move_to_end(key)
             while len(self._last) > self._max:
                 self._last.popitem(last=False)
