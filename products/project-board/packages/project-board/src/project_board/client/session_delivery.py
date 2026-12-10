@@ -49,13 +49,16 @@ _THREAD_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 
 def _codex_homes() -> list[Path]:
     """The Codex homes on this machine, in the order a thread is looked for: the relay's own (``CODEX_HOME`` or
-    ``~/.codex``), then each per-account home under ``~/.codex-accounts``, never a link."""
+    ``~/.codex``), then each per-account home under ``~/.codex-accounts``, never a link: neither the account root
+    itself (as ``codex_profile.known_home`` refuses it) nor one of its homes."""
 
     from . import codex_profile
 
     home = Path.home()
     homes = [Path(os.environ.get(codex_profile.HOME_ENV) or home / codex_profile.DEFAULT_HOME_NAME)]
     root = codex_profile.profile_root(home)
+    if root.is_symlink():
+        return homes
     try:
         homes.extend(sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink()))
     except OSError:
