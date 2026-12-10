@@ -4809,7 +4809,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           {resourceFamilyRoot && isDescriptorControlCard(item) ? (
             <p className="muted resource-family-switch-note" role="note">
               The users' own MCP servers. This Control lists none of them: each user chooses theirs on their Agent
-              Card, and Resource families in the administrator preset switches the family on or off.
+              Card. Resource families in the administrator preset sets the default for new Agent Cards; the descriptor's
+              resource-family ceiling is what bounds them.
             </p>
           ) : null}
           {resource !== '*' && !isSelectionRoute ? (
@@ -6208,7 +6209,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                 singleChoiceCategories={['models', 'instruction_profiles']}
               />
               <div className="notice" role="status">
-                The application and agent descriptor initialize this preset. Platform administrators may edit its defaults within the descriptor ceiling.
+                The application and agent descriptor initialize this preset. Platform administrators may edit its defaults within the descriptor ceiling. Resource families here set the default for new Agent Cards only: switching one off does not take it from a Card that already holds it. The descriptor's resource-family ceiling is what bounds a user's own MCP servers and accounts.
               </div>
             </>
           ) : null}

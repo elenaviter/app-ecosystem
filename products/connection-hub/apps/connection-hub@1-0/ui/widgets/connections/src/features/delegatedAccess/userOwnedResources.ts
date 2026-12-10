@@ -29,8 +29,9 @@ export function isDescriptorControlCard(item: Pick<DelegatedAccessRecord, 'sourc
  *  A hosted Agent Card receives them from the Hub as `resource_family_roots`.
  *  On a descriptor Control, every selection route the editor could show
  *  (`candidates`: the Control's own resources and its offers) is one: the
- *  family's on/off switch is the administrator preset's "Resource families",
- *  not a grant on the route. Every other Card keeps its routes as authority
+ *  family is bounded by the descriptor's resource-family ceiling (the
+ *  administrator preset's "Resource families" only sets the default for new
+ *  Agent Cards), not by a grant on the route. Every other Card keeps its routes as authority
  *  (an OAuth client enters through one). */
 export function familyRouteResources(input: {
   item: Pick<DelegatedAccessRecord, 'source' | 'properties' | 'resource_family_roots'>;
@@ -66,4 +67,5 @@ export function cardTakesAccountBinding(item: Pick<DelegatedAccessRecord, 'sourc
 /** What the descriptor Control editor says where other Cards bind accounts. */
 export const DESCRIPTOR_CONTROL_ACCOUNTS_NOTE =
   'An application\'s Control takes no connected accounts. Each user binds their own accounts on their Agent Card; '
-  + 'the user\'s own MCP servers are switched under Resource families in the administrator preset.';
+  + 'the user\'s own MCP servers are bounded by the descriptor\'s resource-family ceiling, and Resource families in the '
+  + 'administrator preset sets their default for new Agent Cards.';
