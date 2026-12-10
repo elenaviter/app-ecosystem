@@ -82,7 +82,6 @@ def test_worker_context_keeps_coordinates_and_bounds_repeated_sections() -> None
         "project_ref": PROJECT_REF,
         "project_on_this_host": True,
         "project_card": "known",
-        "project_goal": LONG_PROSE,
         "workspace": "/workspaces/codex-main",
         "workspace_source": "worker_record",
         "journal_state": "available",

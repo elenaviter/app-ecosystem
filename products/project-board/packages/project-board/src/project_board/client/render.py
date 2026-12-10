@@ -1090,7 +1090,6 @@ def _render_worker_context(result: Mapping[str, Any]) -> list[str]:
             lines.append(f"{key} = {result[key]}")
 
     for key in (
-        "project_goal",
         "workspace_note",
         "project_note",
         "journal_error_code",

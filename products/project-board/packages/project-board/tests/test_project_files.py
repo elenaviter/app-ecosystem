@@ -121,7 +121,7 @@ def test_context_lists_each_file_in_this_agents_clone_and_the_purposes_decide_th
     assert context["project_files_editable"] is True
     # The label/value facts retire once the list is known.
     assert context["project_card"] == "known" and "project_facts" not in context
-    assert context["project_goal"] == "Onboard agents."
+    assert "project_goal" not in context
 
 
 def test_the_direction_purpose_has_its_own_refs_and_an_unknown_purpose_stays_a_further_file(tmp_path):

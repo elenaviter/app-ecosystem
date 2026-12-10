@@ -9636,13 +9636,13 @@ def _worker_project_context(
                               knowledge, repositories.get("repositories") or []),
         builtins_root=_board_builtins_root(config),
     ) if on_host else {})
+    # A project has no goal any more (removed 9 Dec 2026): none is returned.
     if files.get("known"):
-        card_fields: dict[str, Any] = {"project_card": "known", "project_goal": files["goal"]}
+        card_fields: dict[str, Any] = {"project_card": "known"}
     else:
         card_fields = (
             {
                 "project_card": "known",
-                "project_goal": card["goal"],
                 "project_facts": card["facts"],
                 "project_facts_revision": card["facts_revision"],
             }
