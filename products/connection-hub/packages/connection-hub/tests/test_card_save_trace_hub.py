@@ -116,3 +116,12 @@ def test_the_committed_hub_code_set_covers_the_card_save_modules():
             r'"((?:card|agent|project|lifecycle|control|managed_card_edit|delegated|catalog|resource)_[a-z0-9_]+)"', text)
             if not code.endswith("_"))
     assert found - card_save_codes.CARD_SAVE_CODES == set()
+
+
+def test_the_descriptor_control_save_codes_are_fixed_codes():
+    """An owner's Save after another application's catalog move logs these by name, never as "other"."""
+    from connection_hub.delegated_credentials.controls.descriptor_publication import DESCRIPTOR_CONTROL_CHANGED
+    from connection_hub.delegated_credentials.descriptor_control_current import NEEDS_PUBLICATION
+
+    assert card_save_trace.fixed_code(NEEDS_PUBLICATION) == "agent_descriptor_control_needs_publication"
+    assert card_save_trace.fixed_code(DESCRIPTOR_CONTROL_CHANGED) == "descriptor_control_changed"

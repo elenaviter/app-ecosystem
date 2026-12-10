@@ -140,14 +140,41 @@ class DescriptorControlPublication:
         return DescriptorPublication(state)
 
 
+def removed_control_entries(before: Any, after: Any) -> list[dict[str, str]]:
+    """What a newer Control no longer holds, by catalog key: resource, dimension and value."""
+    removed: list[dict[str, str]] = []
+    for dimension in ("resource_grants", "resource_operations"):
+        old, new = dict(getattr(before, dimension, None) or {}), dict(getattr(after, dimension, None) or {})
+        for resource in sorted(old):
+            for value in sorted(set(old[resource]) - set(new.get(resource, ()))):
+                removed.append({"resource": resource, "dimension": dimension, "value": str(value)})
+    old_named = getattr(getattr(before, "named_service_operations", None), "operations", None) or {}
+    new_named = getattr(getattr(after, "named_service_operations", None), "operations", None) or {}
+    for resource in sorted(old_named):
+        for namespace in sorted(old_named[resource]):
+            kept = set(dict(new_named.get(resource, {})).get(namespace, ()))
+            for operation in sorted(set(old_named[resource][namespace]) - kept):
+                removed.append({"resource": resource, "dimension": "named_service_operations",
+                                "value": f"{namespace}/{operation}"})
+    return removed
+
+
 def descriptor_control_changed_refusal(publication: DescriptorPublication,
-                                       access: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """The Save refusal when publishing first changed the Control under the administrator."""
-    return {"ok": False, "error": DESCRIPTOR_CONTROL_CHANGED, "message": DESCRIPTOR_CONTROL_CHANGED_MESSAGE,
-            "retryable": False, "status": 409,
-            "descriptor_publication": publication.to_dict(
-                published_revision=(access or {}).get("card_revision"),
-                published_at=(access or {}).get("updated_at"))}
+                                       access: Mapping[str, Any] | None = None,
+                                       *, removed: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    """The Save refusal when publishing first changed the Control under the person saving.
+
+    ``removed`` names what the newer Control no longer holds (the owner's Save
+    after a publication that narrowed it).
+    """
+    out = {"ok": False, "error": DESCRIPTOR_CONTROL_CHANGED, "message": DESCRIPTOR_CONTROL_CHANGED_MESSAGE,
+           "retryable": False, "status": 409,
+           "descriptor_publication": publication.to_dict(
+               published_revision=(access or {}).get("card_revision"),
+               published_at=(access or {}).get("updated_at"))}
+    if removed:
+        out["removed"] = list(removed)
+    return out
 
 
 __all__ = [
@@ -159,4 +186,5 @@ __all__ = [
     "DescriptorPublication",
     "card_key_held",
     "descriptor_control_changed_refusal",
+    "removed_control_entries",
 ]

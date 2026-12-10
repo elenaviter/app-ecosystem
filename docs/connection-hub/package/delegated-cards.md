@@ -171,15 +171,54 @@ descriptor binding that names any other holder or id
 (`descriptor_control_edge_invalid`). The descriptor's resource families (the
 user's own MCP and A2A connectors) admit resources only on that exact edge.
 
-Exactly two writers change it:
+Exactly three writers change it:
 
 | Writer | How | Recorded actor |
 | --- | --- | --- |
 | The application's deployment | `agent_capability.publish` (local-only), when the app deploys and when a user's sync finds the descriptor revision unpublished; the platform binds the calling app, which must be the descriptor's application. A publication of a revision already stored writes nothing; a concurrent one of the same revision is a no-op. It meets every configured issuer and caller gate. | the application holder |
 | A platform administrator | The Card editor and whole-Card Save on the shared Control; the editor names it by `holder_subject`, which the Hub checks against the Control's own `issuer_ref`. **Return to descriptor** takes the same route. | the administrator |
+| The Hub, after another application moved the catalog | A re-pin or a re-expansion (below), never a change of the descriptor's evidence. It runs before any Card key, in the reader of the Control, as one Card decision that reserves the active catalog version and re-checks it before the commit. An issuer- or caller-governed Control is never written this way. | the application holder, with `hub_catalog_repin` provenance |
 
-A user's sync, Save or consent never writes the Control. An administrator's
-edit therefore reaches every user's next governed call at once.
+A user's sync, Save or consent never writes the Control's authority: the Hub's
+re-pin keeps it as it is, and its re-expansion follows the descriptor's own
+`object.action` rule. An administrator's edit therefore reaches every user's
+next governed call at once.
+
+**When another application moves the catalog.** A descriptor Control is pinned
+to the catalog version it was written under, and any application's deployment
+that changes the catalog's content moves the active version. Before it reads
+the Control for an owner's Save, a picker selection, a consent, a sync, a
+conversation slice or the administrator's editor, the Hub brings it to the
+active version:
+
+| The Control | The Hub |
+| --- | --- |
+| no `object.action` parent, or saved by an administrator (an explicit list) | **re-pins** it: the same authority, validated strictly under the active catalog, written as a new revision with the active `catalog_version`. A descriptor's tools `"*"` stays as it was expanded at publication. |
+| an `object.action` parent under the descriptor's defaults | **re-expands** it: every action the active catalog now offers for that namespace joins the standard part (with the door grants and bridge operations the catalog names, as a publication resolves them) and the capability ceiling, in the same revision |
+| an entry or action the active catalog no longer offers, a namespace that no longer resolves to one resource, or an issuer- or caller-governed Control | leaves it as it is and refuses retryably with `agent_descriptor_control_needs_publication`; enforcement clamps meanwhile |
+
+The refusal clears itself: the agent application's post-ready ensure, its next
+publication or deployment, or the owner's Save publishes the Control again. An
+owner's Save (and a picker selection) in the Hub app that meets
+`agent_descriptor_control_needs_publication` asks the agent's application to
+publish first, once per agent at a time, and saves again; when that publication
+narrowed the Control under the owner's choice, the Save answers
+`descriptor_control_changed` (409, not retryable) and names in `removed` each
+entry the new Control no longer holds (`resource`, `dimension`, `value`). A
+sync never asks the application to publish: a sync that finds only the catalog
+moved re-pins or re-expands, and otherwise answers
+`agent_descriptor_control_not_current`, as before. A sync of the same
+descriptor revision whose evidence digest differs only because an
+`object.action` parent now resolves to more actions is current when the stored
+Control is exactly what that descriptor resolves to under the active catalog.
+
+Each re-pin or re-expansion records `hub_catalog_repin` provenance: the
+versions it moved `from` and `to`, the actions it `expanded`, the revision it
+wrote and the last catalog version a person or the application wrote
+(`acknowledged_catalog_version`). [Drift](#descriptor-and-catalog-drift) keeps
+its baseline there, so an addition under an administrator's list stays shown as
+newly available after any number of re-pins. A later publication or
+administrator Save advances the revision, and the record no longer applies.
 
 **Publications follow the catalog's rule.** The deployment and an on-demand
 request publish one at a time under the application's
@@ -214,11 +253,15 @@ only when it is ready in that process.
 | Answer | The read | The Save |
 | --- | --- | --- |
 | `published` (the Control changed) | shows the new Control and says "The agent's descriptor changed; review the new Control" | refused, `descriptor_control_changed` (409); nothing is written and the editor stays pinned until the Control is reloaded |
-| `unchanged`, or `recent` (the same agent was answered within 10 s; only an open is debounced) | shows the Control | saved |
+| `unchanged`, or `recent` (the same agent was answered within 10 s under the same catalog version; only an open is debounced) | shows the Control | saved |
 | `busy` (a deployment is publishing), `unavailable` (the app is not ready here), `not_bound` (the platform has no publisher), `failed`, `refused:<reason>` | shows the stored Control with its revision and the time it was written, and says it may be older than the descriptor | saved against the stored Control, as before |
 
 Each read reports the answer as `descriptor_publication` (`state`, `current`,
-`control_changed`, `published_revision`, `published_at`).
+`control_changed`, `published_revision`, `published_at`). Concurrent asks for
+one agent in a Hub process share one call to the application; across processes
+the application's publication lock serializes them, and the later ones answer
+`unchanged`. The open then brings the Control to the active catalog as above,
+so another application's catalog move shows at once.
 
 An Agent Card write (an owner's Save, a picker selection, a consent) is checked
 against the live Control and re-pins the Card to its revision. That revision is
@@ -1081,7 +1124,10 @@ An administrator Save on a descriptor Control is an explicit list. It narrows
 the standard part and the capability ceiling alike in the same Save, and every
 later synchronization bounds the ceiling by the saved standard part. Actions a
 service adds after that Save are not included until the administrator selects
-them and saves again. The Control editor states which of these applies under
+them and saves again. Under the descriptor's defaults, an action a service adds
+joins the Control as soon as the Hub next reads it (a re-expansion, see
+[One descriptor Control per agent](#one-descriptor-control-per-agent)), with no
+publication; a user's own selection still does not gain it by itself. The Control editor states which of these applies under
 Service actions.
 
 An MCP server with individually declared tool capabilities stores the selected

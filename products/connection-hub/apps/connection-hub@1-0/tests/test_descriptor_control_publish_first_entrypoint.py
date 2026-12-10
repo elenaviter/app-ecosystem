@@ -182,3 +182,81 @@ def test_other_cards_and_other_scopes_never_call_the_publisher(monkeypatch):
     foreign = asyncio.run(run_other())
     assert foreign["descriptor_publication"]["state"] == "unavailable"
     assert calls == []
+
+
+NEEDS = {"ok": False, "error": "agent_descriptor_control_needs_publication", "retryable": True, "status": 409}
+
+
+class _OwnerService(_Service):
+    """The owner's own Agent Card, whose shared Control only a publication can make current."""
+
+    def __init__(self, *answers, before=None, after=None):
+        super().__init__()
+        self.answers, self.controls = list(answers), [before, after]
+
+    async def owner_descriptor_control(self, user, *, access_id):
+        self.calls.append(("owner", access_id))
+        control = self.controls.pop(0) if len(self.controls) > 1 else self.controls[0]
+        return (self.target, control)
+
+    async def active_catalog_version(self):
+        return "catalog-2"
+
+    async def update_access(self, user, **kwargs):
+        self.calls.append(("update", kwargs["access_id"], kwargs["holder_subject"]))
+        return self.answers.pop(0)
+
+
+def _control(*operations):
+    return SimpleNamespace(
+        resource_grants={"https://hub/mcp": ("named_services:use",)}, resource_operations={},
+        named_service_operations=SimpleNamespace(operations={"https://hub/mcp": {"slack": operations}}))
+
+
+def _owner_save(module, instance, publish):
+    async def run():
+        with bind_descriptor_control_publisher(publish):
+            return await module.ConnectionHubEntrypoint.delegated_access_update(
+                instance, data={"access_id": "aut_agent", "label": "x", "expected_card_revision": 3})
+
+    return asyncio.run(run())
+
+
+def test_an_owner_save_that_needs_publication_publishes_first_and_saves_again(monkeypatch):
+    module = _module()
+    service = _OwnerService(NEEDS, {"ok": True})
+    instance = _instance(module, monkeypatch, service)
+    publish, calls = _publisher("published")
+
+    result = _owner_save(module, instance, publish)
+
+    assert result == {"ok": True}
+    assert calls == [("app@1-0", "worker")]
+    assert [call[0] for call in service.calls].count("update") == 2
+
+
+def test_a_publication_that_narrowed_the_control_names_what_it_removed(monkeypatch):
+    module = _module()
+    refused = {"ok": False, "error": "agent_capability_selection_outside_control", "status": 409}
+    service = _OwnerService(NEEDS, refused, before=_control("object.list", "object.action.post_message"),
+                            after=_control("object.list"))
+    instance = _instance(module, monkeypatch, service)
+    publish, _calls = _publisher("published")
+
+    result = _owner_save(module, instance, publish)
+
+    assert result["error"] == "descriptor_control_changed" and result["retryable"] is False
+    assert result["removed"] == [{"resource": "https://hub/mcp", "dimension": "named_service_operations",
+                                  "value": "slack/object.action.post_message"}]
+
+
+def test_an_application_that_cannot_publish_leaves_the_retryable_refusal(monkeypatch):
+    module = _module()
+    service = _OwnerService(NEEDS)
+    instance = _instance(module, monkeypatch, service)
+    publish, calls = _publisher("busy")
+
+    result = _owner_save(module, instance, publish)
+
+    assert result == NEEDS and calls == [("app@1-0", "worker")]
+    assert [call[0] for call in service.calls].count("update") == 1
