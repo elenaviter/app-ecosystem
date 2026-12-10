@@ -36,6 +36,8 @@ from .io import atomic_write_json, read_json
 LOG = logging.getLogger(__name__)
 
 PAYLOAD_KEY = "card_link"
+RESIDENT_PUSH_EVENT = "project.resident.link.v1"
+WORKER_EVENT_SCHEMA = "problem_board.worker.event.v1"
 # The board stores its own notices with sender_kind "service" and sender_worker_name "control-plane" (no worker
 # can hold that name); the kind is what a worker's mail can never carry.
 BOARD_SENDER_NAMES = frozenset({"", "control-plane"})
@@ -74,6 +76,25 @@ class CardLinkNotice:
     host_id: str = ""
 
 
+def resident_push_notice(event: Mapping[str, Any]) -> CardLinkNotice | None:
+    """A board push to this project's resident Card, checked against its outer refs before it can act."""
+
+    data = event.get("data") if isinstance(event.get("data"), Mapping) else event
+    if not isinstance(data, Mapping) or data.get("kind") != RESIDENT_PUSH_EVENT:
+        return None
+    if (event.get("type") != WORKER_EVENT_SCHEMA or data.get("schema") != WORKER_EVENT_SCHEMA
+            or not isinstance(data.get("refs"), Mapping) or not isinstance(data.get("payload"), Mapping)):
+        raise DomainError("work_relay_card_link_invalid", "The resident link push is malformed.", status=422)
+    raw = data["payload"].get(PAYLOAD_KEY)
+    link = parse_link(raw)
+    refs = data["refs"]
+    if (link.kind != "resident" or refs.get("link_id") != link.link_id
+            or refs.get("project_ref") != link.project_ref or refs.get("action") != link.action):
+        raise DomainError("work_relay_card_link_invalid", "The resident link push does not match its refs.",
+                          status=422)
+    return link
+
+
 def notice(item: Mapping[str, Any]) -> CardLinkNotice | None:
     """The card link a board control carries, or None when it is not one.
 
@@ -104,7 +125,12 @@ def notice(item: Mapping[str, Any]) -> CardLinkNotice | None:
     )
     if not from_board:
         raise DomainError("work_relay_card_link_not_from_board", "Only the board starts a card link.", status=403)
-    raw = inner[PAYLOAD_KEY]
+    return parse_link(inner[PAYLOAD_KEY])
+
+
+def parse_link(raw: Any) -> CardLinkNotice:
+    """The validated link shape shared by an agent control and a resident Card push."""
+
     if not isinstance(raw, Mapping):
         raise DomainError("work_relay_card_link_invalid", "The card link request is not an object.", status=422)
     link_id = str(raw.get("link_id") or "")

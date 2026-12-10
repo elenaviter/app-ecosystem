@@ -7261,7 +7261,8 @@ class ProblemBoardRelaySupervisor:
         self._machine_wake_host: HostRelayConfig | None = None
         self._residents = relay_resident.ResidentRunner(connector=self.connector, direct=self._resident_direct_call,
                                                        direct_session=self._resident_direct_session,
-                                                       on_card_ended=self._resident_card_ended)
+                                                       on_card_ended=self._resident_card_ended,
+                                                       on_link=self._resident_push_notice)
         # W1083: each channel's card links (one task per link) and the channels already swept after a start.
         self._card_links: dict[str, card_link.CardLinks] = {}
         self._card_links_swept: set[str] = set()
@@ -9064,7 +9065,29 @@ class ProblemBoardRelaySupervisor:
 
         return discard
 
-    def _resident_link_notice(self, host: HostRelayConfig, channel: WorkerChannelConfig,
+    def _resident_push_notice(self, host: HostRelayConfig, channel: Any,
+                              link: Any) -> tuple[bool, str, str]:
+        """Acknowledge a board push only after this machine has taken the resident link."""
+
+        handled, summary, code = self._resident_link_notice(host, channel, link)
+        if handled:
+            async def report_taken() -> None:
+                try:
+                    await self._card_link_report(host, channel, link.project_ref)(
+                        {"link_id": link.link_id, "state": "taken"})
+                except Exception as exc:  # noqa: BLE001 - a failed receipt must be visible, not stop the resident
+                    logger.warning("Problem Board resident link outcome=receipt_failed code=%s link=%s project=%s",
+                                   getattr(exc, "code", "") or type(exc).__name__, link.link_id, link.project_ref)
+                else:
+                    logger.info("Problem Board resident link outcome=delivered code=- link=%s project=%s",
+                                link.link_id, link.project_ref)
+
+            task = asyncio.get_running_loop().create_task(report_taken())
+            self._card_link_sweeps.add(task)
+            task.add_done_callback(self._card_link_sweeps.discard)
+        return handled, summary, code
+
+    def _resident_link_notice(self, host: HostRelayConfig, channel: Any,
                               link: Any) -> tuple[bool, str, str]:
         """W1082: the board asks this machine to serve a project's PM Center (authorize), stop asking (cancel), or
         stop serving it (release); W1146: register now as a stand-in (stand_in). The link's reports go out on the
@@ -9142,25 +9165,29 @@ class ProblemBoardRelaySupervisor:
 
     async def _release_resident(self, host: HostRelayConfig, link: Any, report: Any) -> None:
         """Stop serving ``link.project_ref`` here: leave residents.json (the relay stops serving it on its next
-        cycle) and disconnect this machine's resident Card for it. ``released`` also when nothing served."""
+        cycle) and disconnect a dedicated resident Card. A machine Card remains this machine's across projects."""
 
         from . import relay_resident
 
         loop = asyncio.get_running_loop()
         try:
+            self._residents.release(link.project_ref)   # stop reads now, even when a register answer is in flight
+            stored = next((row for row in relay_resident.load_residents(self.config_path)
+                           if row.project_ref == link.project_ref), None)
             removed = await loop.run_in_executor(
                 None, lambda: relay_resident.remove_resident(self.config_path, project_ref=link.project_ref))
             disconnected = False
-            from connection_hub.caller.paths import StatePaths
-            from connection_hub.caller.services import build_caller_services
+            dedicated = relay_resident.resident_profile_name(host.host_id, host.profile_scope, link.project_ref)
+            if stored is not None and stored.profile == dedicated:
+                from connection_hub.caller.paths import StatePaths
+                from connection_hub.caller.services import build_caller_services
 
-            paths = (StatePaths(host.connection_hub_state_root) if host.connection_hub_state_root is not None
-                     else StatePaths.default())
-            services = build_caller_services(paths=paths)
-            profile = relay_resident.resident_profile_name(host.host_id, host.profile_scope, link.project_ref)
-            if services.profiles.get(profile) is not None:
-                await services.profile_service.disconnect(profile)
-                disconnected = True
+                paths = (StatePaths(host.connection_hub_state_root) if host.connection_hub_state_root is not None
+                         else StatePaths.default())
+                services = build_caller_services(paths=paths)
+                if services.profiles.get(stored.profile) is not None:
+                    await services.profile_service.disconnect(stored.profile)
+                    disconnected = True
             logger.warning("Problem Board resident released link=%s project=%s served=%s card_disconnected=%s",
                            link.link_id, link.project_ref, removed, disconnected)
             end = {"link_id": link.link_id, "state": "released"}
