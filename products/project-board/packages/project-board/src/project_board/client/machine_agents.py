@@ -451,8 +451,10 @@ class Tmux:
         refuse_wide_launch_folders(cwd, argv)   # W1238: never a session over the whole disk, home or a cloud folder
         # -e sets a variable in the new session only (tmux 3.0+): the account folder, nothing from the request.
         extra = [word for key, value in (env or {}).items() for word in ("-e", f"{key}={value}")]
+        # W1356: the pane is kept after its program ends, set in the same tmux call so a program that ends at once is
+        # still kept; the start's watch reads how it ended, then turns this off (keep_dead) or removes the session.
         result = self._run_scoped(["tmux", "new-session", "-d", "-P", "-F", "#{session_id}", "-s", name, "-c", cwd,
-                                   *extra, "--", *argv], "session")
+                                   *extra, "--", *argv, ";", "set-option", "remain-on-exit", "on"], "session")
         session_id = (result.stdout or "").strip()
         if result.returncode != 0 or not _SESSION_ID.match(session_id):
             raise _refuse("work_agent_run_tmux_failed", "tmux could not start the session.")
@@ -537,6 +539,28 @@ class Tmux:
 
     def kill(self, session_id: str) -> None:
         self._run(["tmux", "kill-session", "-t", session_id])
+
+    def keep_dead(self, session_id: str, keep: bool) -> None:
+        """W1356: whether a session's pane stays after its program ends: on from its start (start), off once the
+        start's watch is over, so a later exit ends the session as before."""
+
+        self._run(["tmux", "set-option", "-t", session_id, "remain-on-exit", "on" if keep else "off"])
+
+    def ended(self, session_id: str) -> tuple[bool, str]:
+        """(the pane's program has ended, its exit status as tmux shows it), for a pane kept by keep_dead."""
+
+        result = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{pane_dead}\t#{pane_dead_status}"])
+        dead, _, status = (result.stdout or "").strip().partition("\t")
+        return (result.returncode == 0 and dead == "1"), status
+
+    def last_line(self, session_id: str) -> str:
+        """The last line the pane shows, without control characters, at most 200 characters; for the relay's own log."""
+
+        result = self._run(["tmux", "capture-pane", "-p", "-t", session_id, "-S", "-40"])
+        lines = [line for line in (result.stdout or "").splitlines()
+                 if line.strip() and not line.startswith("Pane is dead")] if result.returncode == 0 else []
+        text = lines[-1] if lines else ""
+        return "".join(c for c in text if c.isprintable()).strip()[:200]
 
     def option(self, session_id: str, name: str) -> str:
         """A session's user option (``@name``), or empty when it is unset or the session is gone."""
@@ -1166,12 +1190,23 @@ class AgentRunner:
         if out.get("state") != "running" or not session_id:
             return out
         deadline = self.clock() + START_WATCH_SECONDS
+        status, line = "", ""
         try:
             while True:
                 if not self.tmux.has_session(session_id) or self.tmux.name_of(session_id) != started.get("name"):
                     break
-                if self.clock() >= deadline:
-                    return out
+                dead, status = self.tmux.ended(session_id)
+                if not dead and self.clock() >= deadline:
+                    self.tmux.keep_dead(session_id, False)
+                    dead, status = self.tmux.ended(session_id)   # it may have ended just now: then it's an early exit
+                    if not dead:
+                        return out
+                if dead:
+                    # the pane kept after its program ended: how it ended, for the relay's own log; then the session
+                    # goes, by its exact id
+                    line = self.tmux.last_line(session_id)
+                    self.tmux.kill(session_id)
+                    break
                 self.sleep(0.25)
         except Exception as exc:  # noqa: BLE001 - a watch that can't read tmux leaves the start as reported
             _log("noted", "work_agent_start_watch_failed", request=str(started.get("request_id") or "")[:200],
@@ -1188,7 +1223,8 @@ class AgentRunner:
                 self.record.put(worker_name, {"stopped_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                                               **({"folder": known["folder"]} if known.get("folder") else {})})
         _log("exited", code, action=str(started.get("action") or ""), request=str(started.get("request_id") or "")[:200],
-             agent=worker_name, session=session_id, home=int(bool((started.get("env") or {}).get("CODEX_HOME"))))
+             agent=worker_name, session=session_id, home=int(bool((started.get("env") or {}).get("CODEX_HOME"))),
+             status=status or "-", last=json.dumps(line))
         return {"request_id": out.get("request_id", ""), "state": "refused", "code": code}
 
     # --- one request ------------------------------------------------------------------------------------------------

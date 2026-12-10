@@ -61,6 +61,8 @@ class FakeTmux:
         if verb == "new-session":
             name, cwd = argv[argv.index("-s") + 1], argv[argv.index("-c") + 1]
             command = argv[argv.index("--") + 1:]
+            if ";" in command:   # W1356: a tmux command chained after the session's own (keep the pane)
+                command = command[:command.index(";")]
             sid = f"${self._next}"
             self._next += 1
             index, program = machine_agents.program_of(command)

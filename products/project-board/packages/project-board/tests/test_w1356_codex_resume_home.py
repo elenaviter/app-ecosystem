@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
 from pathlib import Path
 
 from project_board.client import machine_agents
@@ -236,3 +237,52 @@ def test_a_resume_carries_the_persons_path_so_codex_finds_node(tmp_path, monkeyp
     _resume(_runner(host, tmux, program, binding=_binding(home)), channel)
     [path] = [w for w in _all_env_words(tmux) if w.startswith("PATH=")]
     assert path.split("=", 1)[1].split(os.pathsep)[:3] == [str(program.parent), "/opt/node/bin", "/usr/bin"]
+
+
+class DeadPaneTmux(FakeTmux):
+    """A program that ends at once while its pane is kept (remain-on-exit): the session stays, its pane is dead."""
+
+    def __call__(self, argv):
+        argv = list(argv)
+        if argv[1] == "set-option":
+            self.calls.append(argv)
+            sid = argv[3]
+            if sid in self.sessions:
+                self.sessions[sid]["kept"] = argv[-1] == "on"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1] == "display-message" and "#{pane_dead}" in argv[-1]:
+            self.calls.append(argv)
+            sid = argv[argv.index("-t") + 1]
+            gone = sid not in self.sessions
+            return subprocess.CompletedProcess(argv, 1 if gone else 0, "" if gone else "1\t1\n", "")
+        if argv[1] == "capture-pane":
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(
+                argv, 0, "\nError: No saved session found with ID x\x1b[0m\nPane is dead (status 1, now)\n\n", "")
+        return super().__call__(argv)
+
+
+def test_an_early_exit_logs_how_it_ended_and_removes_the_kept_pane(tmp_path, caplog):
+    import logging
+
+    host, channel, program, home = _codex(tmp_path)
+    tmux = DeadPaneTmux()
+    runner = _runner(host, tmux, program, binding=_binding(home))
+    first = _resume(runner, channel)
+    [call] = [c for c in tmux.calls if c[1] == "new-session"]
+    assert call[-4:] == [";", "set-option", "remain-on-exit", "on"]   # kept from its start, in the same tmux call
+    with caplog.at_level(logging.INFO, logger="project_board.client.machine_agents"):
+        report = runner.confirm_start(first)
+    assert report["state"] == "refused"
+    assert tmux.sessions == {}   # the dead pane's session is removed, by its exact id
+    [line] = [r.getMessage() for r in caplog.records if "outcome=exited" in r.getMessage()]
+    assert "status=1" in line and 'last="Error: No saved session found with ID x[0m"' in line
+
+
+def test_a_start_still_running_after_the_watch_no_longer_keeps_its_pane(tmp_path):
+    host, channel, program, home = _codex(tmp_path)
+    tmux = FakeTmux()
+    runner = _runner(host, tmux, program, binding=_binding(home))
+    runner.confirm_start(_resume(runner, channel))
+    keeps = [c[-1] for c in tmux.calls if "remain-on-exit" in c]
+    assert keeps == ["on", "off"]
