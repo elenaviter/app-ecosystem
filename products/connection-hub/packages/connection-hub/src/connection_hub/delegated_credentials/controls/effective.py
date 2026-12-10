@@ -138,6 +138,38 @@ def _active_resource_families(
     }
 
 
+def descriptor_family_switch(card: CardAuthority, control: CardAuthority, family_id: str) -> str:
+    """How a descriptor Control's resource family decides ``card``'s own connectors.
+
+    ``"on"`` when ``family_id`` is declared by the descriptor, selected on both
+    the Control's ceiling and the Card's own selection, and admitted on this
+    edge (``descriptor_families_admitted``), exactly as composition admits it;
+    ``"off"`` otherwise; ``""`` when ``control`` is not a descriptor Control.
+    The Agent Card editor reads it to show a connector the family admits as in
+    force, instead of comparing it with the Control's grant list, which never
+    holds one (delegated-cards.md, "Two classes of authority").
+    """
+
+    try:
+        if descriptor_control(control.properties) is None:
+            return ""
+        composed = compose_agent_capability_properties(
+            card.properties, control.properties, mode=control.composition_mode or CONTROL_COMPOSITION_AND)
+        projection = AgentCapabilityPolicy.from_property(composed[AGENT_CAPABILITY_PROJECTION_PROPERTY])
+    except (AgentCapabilityPolicyError, KeyError):
+        return "off"
+    if not descriptor_families_admitted(card, control):
+        return "off"
+    return "on" if family_id in _active_resource_families(control, projection) else "off"
+
+
+def descriptor_external_mcp_switch(card: CardAuthority, control: CardAuthority) -> str:
+    """``descriptor_family_switch`` for the user's own MCP connectors (``user_external_mcp``)."""
+    from connection_hub.delegated_credentials.controls.project_mcp_family import EXTERNAL_MCP_FAMILY_ID
+
+    return descriptor_family_switch(card, control, EXTERNAL_MCP_FAMILY_ID)
+
+
 def _family_resource_authority(
     card: CardAuthority,
     families: Mapping[str, Mapping[str, Any]],

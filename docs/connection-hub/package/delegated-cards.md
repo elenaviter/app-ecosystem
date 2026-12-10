@@ -269,6 +269,19 @@ reserved through the Card decision; when the Control moves between the read and
 the commit, the attempt aborts and the Hub retries once against the new
 Control. A write an issuer or caller gate decided is not retried.
 
+This holds for a Card whose lease lapsed (AWAITING SYNC) too. Such a write
+renews the lease through resident issuance, and the issuance first pins the
+Card to the live Control it is checked against
+(`descriptor_resident_issuance.pinned_to_live_control`). After an administrator
+changed the Control, the owner therefore saves an unsynced Card, or changes its
+selection, with no agent message in between. Only a binding behind the same
+Control moves: a binding ahead of it, or to another Control, is still refused.
+When the Control moves again during the Save and the Hub answers
+`agent_capability_control_revision_conflict`, the editor sends the Save once
+more; if that is refused too it says "The app's settings for this agent changed
+while you were editing. Your choices are kept; press Save again.", never the
+code.
+
 `descriptor_controls_migrate` (platform administrator) moves a deployment from
 the earlier per-user copies: a dry run lists each copy, its owner, whether an
 administrator edited it and how it differs from the shared Control, and names
@@ -1364,7 +1377,13 @@ rule (`object_action_ceiling.selection_matches`; shared test cases in the
 widget's `tests/fixtures/object-action-ceiling-cases.json`). The Card read
 names those choices (`control_card.outside_control`, with `by` naming the
 administrator's list or the descriptor), and the editor lists them under "Not
-in this agent's Control". A refused descriptor synchronization changes no Card;
+in this agent's Control". `by` is `administrator` when an administrator saved
+the Control, with one exception: a user connector the Card lost that no
+resource family the descriptor still declares admits is the descriptor's. A
+publication replaces the Control's declared families, an administrator's Save
+never does, so the editor says "No longer offered by this app" when the app
+withdrew the family. A dropped named-service operation cannot be told apart
+this way and stays the administrator's on an edited Control. A refused descriptor synchronization changes no Card;
 its code and time are kept per owner and agent (`agent_sync_refusal` on the
 Agent Card and the Control read) until the next successful synchronization. Descriptor and
 bundle properties stay unchanged; on a later descriptor revision, sync keeps

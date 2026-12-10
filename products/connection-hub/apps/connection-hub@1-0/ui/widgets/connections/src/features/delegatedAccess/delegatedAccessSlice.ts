@@ -4,6 +4,7 @@ import { isPolicyPending } from './focusedGrantRecovery';
 import { outsideControlText } from './agentCardConsent';
 import { agentGrantWirePayload, type GrantAgentAccessArgs } from './agentGrantPayload';
 import { isStaleEditRefusal, withNewerCard } from './cardFreshness';
+import { CONTROL_CHANGED_MESSAGE, isControlRevisionConflict, saveRetryingControlChange } from './controlChangedSave';
 import {
   applyDelegatedAccessRevokeResult,
   delegatedAccessRevokePayload,
@@ -306,7 +307,7 @@ export const updateDelegatedAccess = createAsyncThunk<
     { rejectWithValue },
   ) => {
     try {
-      const res = await postOp<DelegatedAccessCreateResult>(
+      const res = await saveRetryingControlChange(() => postOp<DelegatedAccessCreateResult>(
         projectPersonControl
           ? 'project_person_control_update'
           : projectAgentCard
@@ -360,7 +361,8 @@ export const updateDelegatedAccess = createAsyncThunk<
             ? { removed_outside_control: removedOutsideControl }
             : {}),
         },
-      );
+      ));
+      if (isControlRevisionConflict(res)) return rejectWithValue(CONTROL_CHANGED_MESSAGE);
       if (res?.ok === false && res.error === 'card_transactions_direct_write_refused') {
         return rejectWithValue(res.message || 'Coordinated Card changes are unavailable. Your draft and current Card are kept.');
       }
