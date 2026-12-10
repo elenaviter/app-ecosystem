@@ -103,7 +103,7 @@ from .runtime_launch import observe_session
 from .claude_profile import SessionAccount, read_session_account, resume_profile
 from .coordinate_queue import COORDINATE_LEASE_LOST, CoordinateQueue
 from .credential_refusal import credential_refused
-from .relay_pacing import HANDSHAKE_TIMEOUT_REASON, PACING_FILENAME, RelayPacing, connection_hub_failure_code
+from .relay_pacing import HANDSHAKE_TIMEOUT_REASON, PACING_FILENAME, RelayPacing, connection_hub_failure_code, named_wait
 from .relay_logging import relay_log_owner
 from .relay_trace import DiagnosticWriter, RelayActivityTrace, record_outbox_send
 from .wake_trace import record as record_wake, WakeTrace
@@ -8626,7 +8626,8 @@ class ProblemBoardRelaySupervisor:
         self, pacing: RelayPacing, worker_name: str, error: BaseException
     ) -> float:
         """Back a failed channel off: quickly when only the handshake timed out
-        or the runtime is not there, with the doubling otherwise."""
+        or the runtime is not there, exactly as long as the server said when it
+        named a wait (its circuit breaker, W1341), with the doubling otherwise."""
 
         handshake = is_namespace_handshake_timeout(error)
         session = getattr(self, "_sessions", {}).get(worker_name)
@@ -8642,6 +8643,7 @@ class ProblemBoardRelaySupervisor:
             runtime_unavailable=not handshake and is_runtime_unavailable(error),
             credential=credential_refused(error),
             retained_connected=retained_connected,
+            wait=named_wait(error),
         )
 
     @staticmethod
@@ -8654,7 +8656,7 @@ class ProblemBoardRelaySupervisor:
 
         The fastest attending channel sets the machine cycle. A failed channel
         keeps the base interval so its reconnect is not delayed. A channel
-        waiting on the runtime pulls the cycle to its retry, whatever else
+        waiting on the runtime, or on a wait the server named, pulls the cycle to its retry, whatever else
         failed, so a runtime that came back is seen within seconds.
         """
 
