@@ -56,6 +56,7 @@ from .worktree_files import (
 from ..contract.errors import PERMANENT_CREDENTIAL_CODES, DomainError
 from ..contract.heartbeat_reply import (
     MODEL_SESSION_TIMES_FEATURE, SESSION_TIME_FIELDS, SESSION_TIMES_FEATURE, STORE_READS_CHANGED_FEATURE, reply_features,
+    reply_marker,
 )
 from ..contract.operation_identity import transport_request_hash
 from ..contract.operation_outcomes import require_successful_operation_envelope
@@ -5769,6 +5770,8 @@ class ProblemBoardHostRelayAdapter:
         try:
             result = self._heartbeat_replies().apply(request, response, context=self._team_context(), materialize=materialize)
         except ReplyDecodeError as exc:
+            if str(exc) == "heartbeat_unchanged_unmatched":
+                logger.warning("Problem Board heartbeat reply discarded code=heartbeat_unchanged_unmatched")
             raise HostRelayRetryableError("work_heartbeat_reply_full_required", "Heartbeat reply requires a fresh full snapshot.") from exc
         if result is None:
             raise HostRelayRetryableError("work_heartbeat_reply_obsolete", "Heartbeat reply crossed a channel or newer request.")
@@ -5976,7 +5979,10 @@ class ProblemBoardHostRelayAdapter:
                 }
             heartbeat_result = _object_result(heartbeat_response)
             # W827 S2b: which compact forms the answering Board accepted.
-            prepared["reply_features"] = reply_features(heartbeat_result)
+            unchanged_reply = reply_marker(heartbeat_result).get("state") == "unchanged"
+            prepared["reply_features"] = (prepared["reply_request"].features
+                                          if unchanged_reply and isinstance(prepared.get("reply_request"), ReplyRequest)
+                                          else reply_features(heartbeat_result))
             prepared["reply_resend"] = _reply_resend(heartbeat_result)
             reply_request = prepared.get("reply_request")
             if isinstance(reply_request, ReplyRequest):
@@ -5986,6 +5992,14 @@ class ProblemBoardHostRelayAdapter:
                         project_ref=project_ref, prepared=prepared, heartbeat_result=value),
                     executor=self._store_thread(),
                 )
+                if unchanged_reply:
+                    # The verified snapshot is still available to the poll's
+                    # readers, but it contains no newly applied report. Keep
+                    # only the cadence; do not re-materialize projections or
+                    # acknowledge payload fields the Board skipped.
+                    await run_off_loop(self._record_project_heartbeat, project_ref,
+                                       started_at=prepared.get("heartbeat_started_at"),
+                                       executor=self._store_thread())
             else:
                 # Existing one-shot/test adapters can still provide legacy preparation.
                 await run_off_loop(self._record_project_heartbeat_result, project_ref=project_ref,

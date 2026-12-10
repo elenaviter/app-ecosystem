@@ -7,7 +7,7 @@ from threading import RLock
 from typing import Any, Callable, Mapping
 
 from ..contract.heartbeat_reply import (
-    KNOWN_DIGEST_FEATURE, REPLY_PROTOCOL, MAX_KNOWN_BYTES, canonical_bytes, decode_reply, digest, knowledge,
+    KNOWN_DIGEST_FEATURE, VERSION_UNCHANGED_FEATURE, REPLY_PROTOCOL, MAX_KNOWN_BYTES, canonical_bytes, decode_reply, digest, knowledge,
     known_record, reply_features, reply_marker, valid_known_digest,
 )
 
@@ -27,11 +27,14 @@ class ReplyRequest:
     # W827 S2b: the digest of this baseline's knowledge the Board said it kept,
     # and the request features its last reply for this project accepted.
     known_digest: str = ""
+    version: str = ""
     features: frozenset[str] = frozenset()
 
     def payload(self) -> dict[str, Any]:
         result: dict[str, Any] = {"reply_protocol": REPLY_PROTOCOL}
         if self.context is not None and self.baseline is not None and digest(self.baseline) == self.revision:
+            if self.version and VERSION_UNCHANGED_FEATURE in self.features:
+                result["known_version"] = self.version
             if self.known_digest and KNOWN_DIGEST_FEATURE in self.features:
                 # The Board resolves the digest to the identities it sent; a
                 # miss there is a full reply, never a wrong delta.
@@ -49,6 +52,7 @@ class _Saved:
     revision: str
     snapshot: dict[str, Any]
     known_digest: str = ""
+    version: str = ""
     features: frozenset[str] = frozenset()
 
 
@@ -82,7 +86,7 @@ class ReplySnapshots:
             return ReplyRequest(project_ref, context, self._sequence,
                                 deepcopy(saved.snapshot) if saved else None,
                                 saved.scope if saved else "", saved.revision if saved else "",
-                                saved.known_digest if saved else "",
+                                saved.known_digest if saved else "", saved.version if saved else "",
                                 saved.features if saved else frozenset())
 
     def forget(self, project_ref: str) -> None:
@@ -105,24 +109,31 @@ class ReplySnapshots:
                 if request.baseline is not None and digest(request.baseline) != request.revision:
                     raise ReplyDecodeError("Local heartbeat request baseline changed")
                 try:
-                    snapshot, scope = decode_reply(response, baseline=request.baseline, scope=request.scope)
+                    snapshot, scope = decode_reply(response, baseline=request.baseline, scope=request.scope,
+                                                   known_version=request.version)
                 except (TypeError, ValueError, KeyError, IndexError, OverflowError, RecursionError) as exc:
-                    raise ReplyDecodeError("Heartbeat reconstruction requires a full reply") from exc
+                    raise ReplyDecodeError("heartbeat_unchanged_unmatched" if str(exc) == "heartbeat_unchanged_unmatched"
+                                           else "Heartbeat reconstruction requires a full reply") from exc
                 candidate = deepcopy(snapshot)
-                materialize(deepcopy(snapshot))
+                unchanged = reply_marker(response).get("state") == "unchanged"
+                if not unchanged:
+                    materialize(deepcopy(snapshot))
             except BaseException:
                 self.forget(request.project_ref)
                 raise
             # A reentrant materializer may have invalidated attendance. Never
             # revive a discarded scope after it returns.
             if self._latest.get(request.project_ref) == request.sequence and context is not None and scope:
-                features = reply_features(response)
+                features = request.features if unchanged else reply_features(response)
                 # Echo a digest only when it names exactly the knowledge this
                 # relay would otherwise send in full.
                 offered = reply_marker(response).get("known_digest")
                 record = known_record(candidate, scope) if valid_known_digest(offered) else None
-                known_digest = offered if record is not None and record[0] == offered else ""
-                self._saved[request.project_ref] = _Saved(scope, digest(candidate), candidate, known_digest, features)
+                known_digest = (request.known_digest if unchanged else
+                                offered if record is not None and record[0] == offered else "")
+                version = request.version if unchanged else str(reply_marker(response).get("version") or "")
+                self._saved[request.project_ref] = _Saved(scope, digest(candidate), candidate, known_digest,
+                                                          version, features)
             else:
                 self._saved.pop(request.project_ref, None)
             return deepcopy(candidate)
