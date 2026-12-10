@@ -7,6 +7,13 @@ head, a result), or an assignment or a review has no reported start, check
 the worker's state yourself. Do this after about ten
 minutes, or at once when a window or a merge waits on that one worker:
 
+0. **Your own side first:** read every message that worker sent you in full,
+   never a cut-short preview, and check that you answered each question in it.
+   A worker that replied with a plan or a change request, or asked you
+   something, isn't silent: it waits on you. Why: on 10 Dec 2026 the
+   coordinator called three working agents idle after it had cut their replies
+   short and left one question unanswered (the operator: "codexes perfeclty
+   work with the receiving the email.").
 1. **The wake:** the relay log's `Project Board wake pushed` and
    `wake deduplicated` lines for that worker name the wake id and since when
    it is queued.
