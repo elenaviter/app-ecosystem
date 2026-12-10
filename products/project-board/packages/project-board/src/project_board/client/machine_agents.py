@@ -1498,6 +1498,27 @@ class Dispatcher:
         finally:
             self._running.discard(request_id)
 
+    async def run_here(self, host: Any, raw: Mapping[str, Any], *,
+                       runner: Callable[[Any], AgentRunner] = AgentRunner,
+                       take: Callable[[], bool] | None = None) -> dict[str, Any] | None:
+        """W1355: one request asked on this machine (pb agents resume|stop), under the same one-at-a-time lock as the
+        board's, and watched as a board start is. Its answer goes back to the pb that asked; the board hears nothing
+        (no request of its own) and shows the session from the record, as for any start of this relay. ``take`` claims
+        the request inside the lock, right before it runs; when it fails (its pb withdrew it while it waited behind
+        another request) nothing runs and None is returned."""
+
+        import asyncio
+
+        agent = runner(host)
+        async with self._lock:
+            if take is not None and not await asyncio.to_thread(take):
+                return None
+            payload = await asyncio.get_running_loop().run_in_executor(None, agent.handle, raw)
+        confirm = getattr(agent, "confirm_start", None)
+        if callable(confirm):
+            payload = await asyncio.get_running_loop().run_in_executor(None, confirm, payload)
+        return dict(payload)
+
     async def aclose(self) -> None:
         for task in list(self._tasks):
             task.cancel()
