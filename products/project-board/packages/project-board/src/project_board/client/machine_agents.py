@@ -47,6 +47,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -544,6 +545,9 @@ class Tmux:
         return (result.stdout or "").strip() if result.returncode == 0 else ""
 
 
+_RECORD_LOCK = threading.RLock()
+
+
 class Record:
     """The sessions this relay started, by agent: {worker_name: {session_id, name, program, started_at}}; an agent the
     board stopped keeps only {stopped_at, folder}."""
@@ -559,15 +563,27 @@ class Record:
         return {str(k): dict(v) for k, v in data.items() if isinstance(v, Mapping)} if isinstance(data, Mapping) else {}
 
     def put(self, worker_name: str, row: Mapping[str, Any] | None) -> None:
-        rows = self.read()
-        if row is None:
-            rows.pop(worker_name, None)
-        else:
-            rows[worker_name] = dict(row)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(rows, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.path)
+        # W1356 review: a start's watch marks an exited session stopped outside the Dispatcher's lock while the next
+        # request starts another agent, and sign-ins lapse from the event loop: every read-modify-write of the record
+        # holds one lock, and each write goes through its own temporary file, so no writer loses another's row.
+        import tempfile
+
+        with _RECORD_LOCK:
+            rows = self.read()
+            if row is None:
+                rows.pop(worker_name, None)
+            else:
+                rows[worker_name] = dict(row)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,
+                                                 prefix=f".{self.path.name}.", suffix=".tmp", delete=False)
+            try:
+                with handle:
+                    handle.write(json.dumps(rows, sort_keys=True))
+                os.replace(handle.name, self.path)
+            except BaseException:
+                Path(handle.name).unlink(missing_ok=True)
+                raise
 
 
 def board_start(path: str | Path, worker_name: str, working_directory: str = "", *,
@@ -1142,10 +1158,11 @@ class AgentRunner:
                 if conversation and not self._conversation_found(started.get("env") or {}, conversation)
                 else "work_agent_start_exited")
         worker_name = str(started.get("worker_name") or "")
-        known = self.record.read().get(worker_name) or {}
-        if str(known.get("session_id") or "") == session_id:
-            self.record.put(worker_name, {"stopped_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                          **({"folder": known["folder"]} if known.get("folder") else {})})
+        with _RECORD_LOCK:   # read, check and mark in one step: a newer start's row is never overwritten
+            known = self.record.read().get(worker_name) or {}
+            if str(known.get("session_id") or "") == session_id:
+                self.record.put(worker_name, {"stopped_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                              **({"folder": known["folder"]} if known.get("folder") else {})})
         _log("exited", code, action=str(started.get("action") or ""), request=str(started.get("request_id") or "")[:200],
              agent=worker_name, session=session_id, home=int(bool((started.get("env") or {}).get("CODEX_HOME"))))
         return {"request_id": out.get("request_id", ""), "state": "refused", "code": code}
@@ -1369,6 +1386,8 @@ class Dispatcher:
                 agent = runner(host)
                 async with self._lock:   # one request at a time on this machine
                     payload = await asyncio.get_running_loop().run_in_executor(None, agent.handle, raw)
+                    # remembered before the watch, so a relay restart inside it never runs the start a second time
+                    self._remember(request_id, payload, profile=profile)
                 # W1356: a start that ends at once is reported as failed; watched outside the lock, so other starts
                 # pressed with it don't wait behind it
                 confirm = getattr(agent, "confirm_start", None)

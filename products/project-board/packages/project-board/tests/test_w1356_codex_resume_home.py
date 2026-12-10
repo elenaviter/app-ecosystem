@@ -142,10 +142,19 @@ def test_the_dispatcher_reports_the_early_exit_and_watches_outside_its_lock(tmp_
     async def report(payload):
         reports.append(dict(payload))
 
+    remembered = []
+
     def runner(h):
         agent = _runner(h, ExitingTmux(), program, binding=_binding(home))
         confirm = agent.confirm_start
-        agent.confirm_start = lambda payload: (held.append(dispatcher._lock.locked()), confirm(payload))[1]
+
+        def watched(payload):
+            held.append(dispatcher._lock.locked())
+            # already in the done file before the watch: a relay restart inside it never runs the start again
+            remembered.append(machine_agents.Record(tmp_path / "requests.json").read().get("r1", {}).get("state"))
+            return confirm(payload)
+
+        agent.confirm_start = watched
         return agent
 
     raw = {"request_id": "r1", "action": "resume", "worker_name": channel.worker_name}
@@ -156,5 +165,36 @@ def test_the_dispatcher_reports_the_early_exit_and_watches_outside_its_lock(tmp_
     asyncio.run(scenario())
     assert reports == [{"request_id": "r1", "state": "refused", "code": "work_agent_resume_conversation_missing"}]
     assert held == [False]
+    assert remembered == ["running"]
     stored = machine_agents.Record(tmp_path / "requests.json").read()["r1"]
     assert stored["state"] == "refused"   # a lost report is resent as the failure, never as running
+
+
+def test_two_writers_of_the_record_never_lose_each_others_rows(tmp_path):
+    """The review's repro: a start's watch marks agent A stopped (outside the Dispatcher's lock) while the next request
+    records agent B's new session. Every write holds one lock and its own temporary file."""
+    import threading
+
+    lost = errors = 0
+    for trial in range(200):
+        record = machine_agents.Record(tmp_path / f"t{trial}" / "machine-agents.json")
+        record.put("agent-a", {"session_id": "$1", "name": "a"})
+        go = threading.Barrier(2)
+        failures = []
+
+        def write(name, row):
+            go.wait()
+            try:
+                record.put(name, row)
+            except Exception as exc:  # noqa: BLE001 - counted
+                failures.append(exc)
+
+        threads = [threading.Thread(target=write, args=("agent-a", {"stopped_at": "now"})),
+                   threading.Thread(target=write, args=("agent-b", {"session_id": "$2", "name": "b"}))]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        rows = record.read()
+        lost += "agent-b" not in rows or rows.get("agent-a") != {"stopped_at": "now"}
+        errors += len(failures)
+        assert not [p for p in record.path.parent.iterdir() if p.name.endswith(".tmp")]   # nothing left behind
+    assert (lost, errors) == (0, 0)
