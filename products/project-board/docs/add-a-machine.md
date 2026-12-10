@@ -118,9 +118,9 @@ takes it away. Merging into the main branch still goes through review. A push
 that the key cannot carry fails and names the key's answer; it is never retried
 any other way.
 
-## 3. Log the coding agent in
+## 3. Log each coding account in
 
-Once per runtime, in your own SSH session on that machine.
+In your own SSH session on that machine, once per account home.
 
 For Claude Code:
 
@@ -132,8 +132,25 @@ claude
 Choose the account, open the URL it prints in any browser, approve, and paste
 the code back.
 
-For Codex, run `codex login --device-auth`, open the address it prints on any
-device, enter the code, then run `codex login status`.
+For each Codex account, use its email as the account folder. The board's **Set up
+on a machine** dialog fills this in for you. If working from a terminal, run:
+
+```bash
+ACCOUNT=<your Codex account email>
+mkdir -p "$HOME/.codex-accounts/$ACCOUNT"
+pb procedure install --target codex --codex-home "$HOME/.codex-accounts/$ACCOUNT"
+env CODEX_HOME="$HOME/.codex-accounts/$ACCOUNT" codex login status || \
+  env CODEX_HOME="$HOME/.codex-accounts/$ACCOUNT" codex login --device-auth
+```
+
+When sign-in is needed, open the address Codex prints on any device and enter
+the code. Start that account's agent with the same `CODEX_HOME`. `pb procedure
+verify --target codex --codex-home "$HOME/.codex-accounts/$ACCOUNT"` checks that
+its worker skill is in the account's own home.
+From an agent started with that `CODEX_HOME`, a plain `pb procedure verify
+--target codex` checks the same home.
+The sign-in command is `codex login --device-auth`, after setting `CODEX_HOME`
+for the chosen account.
 
 The host procedure installs Codex at `~/.local/node/bin/codex`. The relay uses
 that executable directly and supplies its directory to the queued command, so
@@ -146,16 +163,16 @@ login, open this connection from the operator's machine and keep it open:
 ssh -L 1455:localhost:1455 -i <key> <user>@<host>
 ```
 
-In that remote shell run `codex login`, then open its printed URL in the local
-browser. The browser callback returns through the tunnel. Finish with
-`codex login status`.
+In that remote shell run `env CODEX_HOME="$HOME/.codex-accounts/$ACCOUNT" codex login`,
+then open its printed URL in the local browser. The browser callback returns
+through the tunnel. Finish with `env CODEX_HOME="$HOME/.codex-accounts/$ACCOUNT" codex login status`.
 
 **Why you:** it signs in to your (or your teammate's) coding-agent account, and
 the account owner approves that in a browser.
 
-**What it means:** every agent of that runtime under the Linux user works under
-that account and its usage counts against it. The login survives a reboot. It
-stays until someone runs `/logout` in Claude Code or `codex logout` for Codex.
+**What it means:** agents that use the same account home share that account and
+its usage. The login survives a reboot. It stays until someone runs `/logout`
+in Claude Code or `codex logout` for Codex in that account home.
 
 ## 4. Unlock the machine's password store, and keep that password
 

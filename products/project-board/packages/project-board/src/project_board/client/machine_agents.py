@@ -218,10 +218,11 @@ def request_from(raw: Mapping[str, Any]) -> AgentRequest:
 # Set up on a machine prints for a machine reached over SSH (kdcube/applications, the board's
 # services/connect_machine.py: CLAUDE_TMUX and _with_profile for Claude Code, the tmux worker start for Codex), with
 # ALIAS and ACCOUNT filled. They are copied here word for word; kdcube/applications'
-# tests/test_w1177_run_line_equals_setup.py fails when the two differ. Two words are added for Run, and only these:
-# the first prompt that tells the agent to join (the join line itself stays in a file), and for Codex the account's
-# home (CODEX_HOME), since the dialog has no Codex account to choose.
+# tests/test_w1177_run_line_equals_setup.py fails when the two differ. Run adds the first prompt that tells the
+# agent to join (the join line itself stays in a file). Both paths select the
+# Codex account's own home; Run resolves it before launch, while the dialog expands its ACCOUNT line.
 WORKSPACE = '"$HOME/.kdcube/pb/workspaces/$ALIAS"'
+CODEX_ACCOUNT_HOME = '"$HOME/.codex-accounts/$ACCOUNT"'
 CLAUDE_TMUX = (
     'tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '
     "'$HOME/.claude-accounts/$ACCOUNT' && cd ~/.kdcube/pb/workspaces/$ALIAS "
@@ -237,11 +238,16 @@ RUN_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9@-]{0,63}\Z")
 _PLAIN_ACCOUNT = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\Z")
 
 
-def codex_command(workspace: str = WORKSPACE, profile: str = "") -> str:
+def codex_command(workspace: str = WORKSPACE, profile: str = "", codex_home: str = CODEX_ACCOUNT_HOME) -> str:
     """The board's connect_machine._runtime_command for Codex, word for word."""
 
-    board = f"env PB_PROFILE={profile} " if profile else ""
-    return f"{board}codex -C {workspace} --sandbox danger-full-access --ask-for-approval never --search"
+    board = f"PB_PROFILE={profile} " if profile else ""
+    return f"env {board}CODEX_HOME={codex_home} codex -C {workspace} --sandbox danger-full-access --ask-for-approval never --search"
+
+
+def codex_keep_shell(profile: str = "", codex_home: str = CODEX_ACCOUNT_HOME) -> str:
+    board = f"PB_PROFILE={profile} " if profile else ""
+    return f'; exec env {board}CODEX_HOME={codex_home} "$SHELL" -l'
 
 
 def with_profile(command: str, profile: str) -> str:
@@ -256,7 +262,7 @@ def with_profile(command: str, profile: str) -> str:
 def codex_tmux(profile: str = "") -> str:
     """The board's tmux worker start for Codex (connect_machine._guided_steps, worker_start), word for word."""
 
-    keep = KEEP_SHELL.replace("exec ", f"exec env PB_PROFILE={profile} ") if profile else KEEP_SHELL
+    keep = codex_keep_shell(profile)
     return (f'tmux new-session -d -s "$ALIAS" -c {WORKSPACE} '
             f"{shlex.quote(codex_command(workspace='.', profile=profile) + keep)}")
 
@@ -296,11 +302,9 @@ def run_script(kind: str, *, profile: str = "", codex_home: str = "", sign_in_em
             line = line.replace("&& env ", f"&& {steps}env ", 1)
         return line
     if kind == "codex":
-        keep = KEEP_SHELL.replace("exec ", f"exec env PB_PROFILE={profile} ") if profile else KEEP_SHELL
-        inner = codex_command(workspace=".", profile=profile)
-        if codex_home:
-            home = f"CODEX_HOME={shlex.quote(codex_home)}"
-            inner = (inner.replace("env ", f"env {home} ", 1) if inner.startswith("env ") else f"env {home} {inner}")
+        account_home = shlex.quote(codex_home) if codex_home else '"$HOME/.codex"'
+        keep = codex_keep_shell(profile, account_home)
+        inner = codex_command(workspace=".", profile=profile, codex_home=account_home)
         inner = f"{inner} {shlex.quote(RUN_PROMPT)}{keep}"
         if sign_in_email:
             if not codex_home:

@@ -225,11 +225,13 @@ def source_package() -> dict[str, Any]:
     return {key: value for key, value in package.items() if key != "contents"}
 
 
-def _target_path(target: str, root: Path, claude_root: Path | None = None) -> Path:
+def _target_path(
+    target: str, root: Path, claude_root: Path | None = None, codex_root: Path | None = None
+) -> Path:
     # W763: a Claude profile reads its skills from its own configuration
     # directory, never from ~/.claude, so the skill goes where the profile is.
     destinations = {
-        "codex": root / ".codex" / "skills" / PROCEDURE_ID / "SKILL.md",
+        "codex": (codex_root or root / ".codex") / "skills" / PROCEDURE_ID / "SKILL.md",
         "claude-code": (claude_root or root / ".claude") / "skills" / PROCEDURE_ID / "SKILL.md",
     }
     clean = str(target or "").strip().lower()
@@ -243,7 +245,8 @@ def _target_path(target: str, root: Path, claude_root: Path | None = None) -> Pa
 
 
 def _target_destinations(
-    targets: Sequence[str], root: Path, claude_root: Path | Sequence[Path] | None = None
+    targets: Sequence[str], root: Path, claude_root: Path | Sequence[Path] | None = None,
+    codex_root: Path | None = None,
 ) -> list[tuple[str, Path]]:
     """One destination per target, and for claude-code one per Claude configuration directory (W969)."""
 
@@ -255,7 +258,7 @@ def _target_destinations(
     for raw in targets:
         target = str(raw or "").strip().lower()
         for one_root in (claude_roots if target == "claude-code" else [None]):
-            destination = _target_path(target, root, one_root)
+            destination = _target_path(target, root, one_root, codex_root)
             key = (target, str(destination))
             if key in seen:
                 continue
@@ -929,6 +932,28 @@ def _changed_since_previous(release_root: Path) -> dict[str, Any]:
     return {"changed_since_revision": previous_revision, "changed_files": changed}
 
 
+def codex_config_root(
+    home: str | Path | None = None, codex_home: str | Path | None = None,
+    *, environ: Mapping[str, str] | None = None,
+) -> Path:
+    """The selected account home, then this Codex session's home, then the default home."""
+
+    if codex_home:
+        selected = Path(codex_home).expanduser()
+        if not selected.is_absolute():
+            raise DomainError(
+                "work_agent_procedure_path_invalid",
+                "The Codex home must be an absolute path.",
+                details={"codex_home": str(codex_home)},
+            )
+        return Path(os.path.abspath(selected))
+    env = os.environ if environ is None else environ
+    started = str(env.get("CODEX_HOME") or "").strip()
+    if home is None and started and Path(started).expanduser().is_absolute():
+        return Path(os.path.abspath(Path(started).expanduser()))
+    return _home_path(home) / ".codex"
+
+
 def claude_config_root(
     home: str | Path | None = None,
     claude_config_dir: str | Path | None = None,
@@ -990,12 +1015,15 @@ def claude_config_roots(
 def verify_agent_procedure(
     targets: Sequence[str], *, home: str | Path | None = None,
     claude_config_dir: str | Path | Sequence[str | Path] | None = None,
+    codex_home: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     root = _home_path(home)
     package = _read_source_package()
     return [
         _verify_destination(target, destination, package)
-        for target, destination in _target_destinations(targets, root, claude_config_roots(home, claude_config_dir))
+        for target, destination in _target_destinations(
+            targets, root, claude_config_roots(home, claude_config_dir), codex_config_root(home, codex_home)
+        )
     ]
 
 
@@ -1049,10 +1077,13 @@ def install_agent_procedure(
     allow_downgrade: bool = False,
     installed_by: Mapping[str, Any] | None = None,
     claude_config_dir: str | Path | None = None,
+    codex_home: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     root = _home_path(home)
     package = _read_source_package()
-    destinations = _target_destinations(targets, root, claude_config_roots(home, claude_config_dir))
+    destinations = _target_destinations(
+        targets, root, claude_config_roots(home, claude_config_dir), codex_config_root(home, codex_home)
+    )
 
     def reject_unsafe_paths() -> None:
         for _, destination in destinations:
