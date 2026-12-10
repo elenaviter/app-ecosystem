@@ -35,15 +35,30 @@ RUNTIME_NAMES = {"claude-code": "claude", "codex": "codex"}
 # Codex's own servers (a shared app-server daemon serves several sessions and runs their commands): never an agent's start
 # line, and never the process a session is bound to (W1356).
 CODEX_SERVER_COMMANDS = frozenset({"app-server", "mcp-server", "exec", "daemon"})
+# Codex's options that take their value as the next word ("--name=value" is one word), from `codex --help` (0.175.0):
+# skipped when finding the subcommand
+CODEX_VALUE_OPTIONS = frozenset({
+    "-a", "--ask-for-approval", "-c", "--config", "-C", "--cd", "-i", "--image", "-m", "--model", "-p", "--profile",
+    "-s", "--sandbox", "--add-dir", "--disable", "--enable", "--env", "--local-provider", "--remote",
+    "--remote-auth-token-env"})
 
 
 def is_codex_server(argv: Sequence[str]) -> bool:
     """Whether a Codex command line is one of Codex's servers rather than a person's session."""
 
-    # only the subcommand, the first word after the program that isn't an option: a prompt word such as "exec" after
-    # "codex resume <id>" never makes a person's session read as a server
-    command = next((str(arg) for arg in list(argv)[1:] if not str(arg).startswith("-")), "")
-    return command in CODEX_SERVER_COMMANDS
+    # only the subcommand, the first word after the program that is neither an option nor an option's value: a prompt
+    # word such as "exec" after "codex resume <id>" never makes a person's session read as a server, and "-m gpt-5
+    # exec" or "-c k=v app-server" still does
+    words, index = [str(arg) for arg in list(argv)[1:]], 0
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            index += 1
+            break
+        if not word.startswith("-"):
+            break
+        index += 2 if word in CODEX_VALUE_OPTIONS else 1
+    return index < len(words) and words[index] in CODEX_SERVER_COMMANDS
 _SECRET_NAME = re.compile(r"(token|secret|key|password|passwd|credential)", re.IGNORECASE)
 # A bare credential: 32+ base64/hex-like characters with letters and digits,
 # no dot (paths, hosts and config keys carry one), optional "=" padding.
