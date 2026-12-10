@@ -47,6 +47,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -73,6 +74,10 @@ RUN_PROMPT = ("Join the Project Board project you were started for: run `pb conn
 # The coordinator, rerun 5 (7 Dec 2026): "Please make Resume type one short resume line ... Claude Code only".
 RESUME_PROMPT = "You were resumed from the board: restart your Problem Board watch and receive."
 STOP_SECONDS = 20.0
+# W1356: a start is watched this long after tmux reports it; a session gone by then is reported as failed, never left on
+# Starting. Codex exits within a second when it can't find the conversation; three starts pressed together still answer
+# inside ten seconds, because the watch runs outside the one-at-a-time lock.
+START_WATCH_SECONDS = 3.0
 # W1177 sign-in. The operator, 7 Dec 2026 about 01:54Z: "we must have the smooth and intuitive story for any kind of
 # user in UI. including the case when on machine no yet p;rofile for claude code and for codex and one should be
 # creted for user account". claude-e-main's security GO (7 Dec 02:01Z) sets the conditions below. Run with
@@ -540,6 +545,9 @@ class Tmux:
         return (result.stdout or "").strip() if result.returncode == 0 else ""
 
 
+_RECORD_LOCK = threading.RLock()
+
+
 class Record:
     """The sessions this relay started, by agent: {worker_name: {session_id, name, program, started_at}}; an agent the
     board stopped keeps only {stopped_at, folder}."""
@@ -555,15 +563,27 @@ class Record:
         return {str(k): dict(v) for k, v in data.items() if isinstance(v, Mapping)} if isinstance(data, Mapping) else {}
 
     def put(self, worker_name: str, row: Mapping[str, Any] | None) -> None:
-        rows = self.read()
-        if row is None:
-            rows.pop(worker_name, None)
-        else:
-            rows[worker_name] = dict(row)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(rows, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.path)
+        # W1356 review: a start's watch marks an exited session stopped outside the Dispatcher's lock while the next
+        # request starts another agent, and sign-ins lapse from the event loop: every read-modify-write of the record
+        # holds one lock, and each write goes through its own temporary file, so no writer loses another's row.
+        import tempfile
+
+        with _RECORD_LOCK:
+            rows = self.read()
+            if row is None:
+                rows.pop(worker_name, None)
+            else:
+                rows[worker_name] = dict(row)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,
+                                                 prefix=f".{self.path.name}.", suffix=".tmp", delete=False)
+            try:
+                with handle:
+                    handle.write(json.dumps(rows, sort_keys=True))
+                os.replace(handle.name, self.path)
+            except BaseException:
+                Path(handle.name).unlink(missing_ok=True)
+                raise
 
 
 def board_start(path: str | Path, worker_name: str, working_directory: str = "", *,
@@ -757,8 +777,12 @@ class AgentRunner:
                  accounts: Callable[[str, str], Path | None] | None = None,
                  signed_in: Callable[[str, str, Path, str], bool] | None = None,
                  extra_person: bool = False, account_folders: Callable[..., Path] | None = None,
-                 wall: Callable[[], float] | None = None) -> None:
+                 wall: Callable[[], float] | None = None,
+                 binding: Callable[[str], Mapping[str, Any]] | None = None) -> None:
         self.host = host
+        # W1356: the session binding pb listen recorded for an agent (W1348), read from this machine's field store
+        self.binding = binding or self._field_binding
+        self.started: dict[str, Any] = {}   # W1356: the session the last request started, for confirm_start
         # W1177: this request came through another person's Card on this machine, whose relay runs as the owner's
         # OS user: a sign-in here would put that person's login in the owner's home (claude-e-main's point 3).
         self.extra_person = extra_person
@@ -842,6 +866,43 @@ class AgentRunner:
             return {name: folder}
         return {}
 
+    def _field_binding(self, worker_name: str) -> Mapping[str, Any]:
+        from .store import SharedFieldStore
+
+        try:
+            row = SharedFieldStore(self.host.field_root).read_worker(worker_name)
+        except Exception as exc:  # noqa: BLE001 - no binding is read as none; the start goes on without it
+            _log("noted", "work_agent_binding_unreadable", agent=worker_name, error=type(exc).__name__)
+            return {}
+        binding = row.get("model_session_binding")
+        return binding if isinstance(binding, Mapping) else {}
+
+    def _bound_codex_home(self, channel: Any) -> dict[str, str]:
+        """W1356: the account home a Codex agent's own session runs in, as pb listen bound it (W1348), when the binding
+        names this agent's current conversation and the home is still a folder. Without it Codex looks for the
+        conversation in ~/.codex, says "No saved session found" and exits."""
+
+        binding = self.binding(channel.worker_name)
+        if not channel.runtime_session_id or str(binding.get("session_id") or "") != channel.runtime_session_id:
+            return {}
+        home = binding.get("codex_home")
+        if not isinstance(home, str) or not home:
+            return {}
+        folder = os.path.expanduser(home)
+        if not os.path.isabs(folder) or not os.path.isdir(folder) or os.path.islink(folder):
+            return {}
+        return {"CODEX_HOME": folder}
+
+    @staticmethod
+    def _conversation_found(env: Mapping[str, str], session_id: str) -> bool:
+        """Whether Codex's conversation file for this id is under the home the start used (Codex's sessions folder)."""
+
+        home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
+        try:
+            return bool(session_id) and any((home / "sessions").rglob(f"*{session_id}*.jsonl"))
+        except OSError:
+            return False
+
     def _board_profile(self) -> str:
         """The KDCube profile name that selects this machine's config, or empty (W913), as the dialogs read it."""
 
@@ -883,8 +944,13 @@ class AgentRunner:
         name = _session_name(str(built.get("tmux_session") or ""), channel.worker_alias, channel.worker_name)
         # A Claude agent's own profile is already in its resume line; an agent Run started also gets the account
         # folder recorded then (never a fresh email from the board).
-        return self._start(request, channel.worker_name, channel.runtime_kind, name, cwd, argv,
-                           env=self._recorded_account(channel))
+        env = self._recorded_account(channel)
+        if channel.runtime_kind == "codex" and "CODEX_HOME" not in env:
+            env = {**env, **self._bound_codex_home(channel)}   # W1356: the home its conversation is in
+        outcome = self._start(request, channel.worker_name, channel.runtime_kind, name, cwd, argv, env=env)
+        if channel.runtime_kind == "codex":
+            self.started["conversation"] = channel.runtime_session_id
+        return outcome
 
     def _start(self, request: AgentRequest, worker_name: str, runtime_kind: str, name: str, cwd: str,
                argv: list[str], *, folder: str = "", env: Mapping[str, str] | None = None,
@@ -897,7 +963,11 @@ class AgentRunner:
             channel = next((c for c in self.host.workers if c.worker_name == worker_name), None)
             if channel is not None:
                 known = self._known(channel)[1]
-        if self.tmux.has_session(name) or (known.get("session_id") and self.tmux.has_session(known["session_id"])):
+        # W1356: judged by this agent's own session only. tmux reuses $N ids after its server restarts, so a recorded
+        # id counts only while it still names the recorded session; another agent's new session never refuses this one.
+        recorded = str(known.get("session_id") or "")
+        if self.tmux.has_session(name) or (recorded and self.tmux.has_session(recorded)
+                                           and self.tmux.name_of(recorded) == str(known.get("name") or "")):
             raise _refuse("work_agent_already_running", "That agent is already running on this machine.")
         # Run: the board's start lines in a shell (they name the account folder themselves); Resume: one argv.
         if script:
@@ -916,6 +986,8 @@ class AgentRunner:
         if sign_in:
             row["sign_in_until"] = self.wall() + SIGN_IN_SECONDS
         self.record.put(worker_name, row)
+        self.started = {"worker_name": worker_name, "session_id": session_id, "name": name, "env": dict(env or {}),
+                        "action": request.action, "request_id": request.request_id}
         _log("running", "", action=request.action, request=request.request_id, agent=worker_name, session=session_id,
              account=account or "-", sign_in=int(sign_in))
         # A new agent has no name until it listens; the board shows it Starting until then.
@@ -1059,11 +1131,48 @@ class AgentRunner:
         _log("stopped", "", request=request.request_id, agent=channel.worker_name, session=session_id)
         return {"state": "stopped", "worker_name": channel.worker_name}
 
+    # --- a start that ends at once -----------------------------------------------------------------------------------
+    def confirm_start(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """W1356: after a start tmux accepted, watch the session for its first seconds. One that is gone by then is
+        reported as failed with its reason, and its record is marked stopped, never left on Starting. Runs outside the
+        one-at-a-time lock, so starts pressed together are each judged by their own session. Never raises."""
+
+        started, out = dict(self.started), dict(payload)
+        session_id = str(started.get("session_id") or "")
+        if out.get("state") != "running" or not session_id:
+            return out
+        deadline = self.clock() + START_WATCH_SECONDS
+        try:
+            while True:
+                if not self.tmux.has_session(session_id) or self.tmux.name_of(session_id) != started.get("name"):
+                    break
+                if self.clock() >= deadline:
+                    return out
+                self.sleep(0.25)
+        except Exception as exc:  # noqa: BLE001 - a watch that can't read tmux leaves the start as reported
+            _log("noted", "work_agent_start_watch_failed", request=str(started.get("request_id") or "")[:200],
+                 error=type(exc).__name__)
+            return out
+        conversation = str(started.get("conversation") or "")
+        code = ("work_agent_resume_conversation_missing"
+                if conversation and not self._conversation_found(started.get("env") or {}, conversation)
+                else "work_agent_start_exited")
+        worker_name = str(started.get("worker_name") or "")
+        with _RECORD_LOCK:   # read, check and mark in one step: a newer start's row is never overwritten
+            known = self.record.read().get(worker_name) or {}
+            if str(known.get("session_id") or "") == session_id:
+                self.record.put(worker_name, {"stopped_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                              **({"folder": known["folder"]} if known.get("folder") else {})})
+        _log("exited", code, action=str(started.get("action") or ""), request=str(started.get("request_id") or "")[:200],
+             agent=worker_name, session=session_id, home=int(bool((started.get("env") or {}).get("CODEX_HOME"))))
+        return {"request_id": out.get("request_id", ""), "state": "refused", "code": code}
+
     # --- one request ------------------------------------------------------------------------------------------------
     def handle(self, raw: Mapping[str, Any]) -> dict[str, Any]:
         """The report payload for one request: running, stopped, or refused with its code. Never raises."""
 
         request_id = str(raw.get("request_id") or "")
+        self.started = {}
         try:
             request = request_from(raw)
             if request.action == "resume":
@@ -1274,9 +1383,17 @@ class Dispatcher:
         request_id = str(raw.get("request_id") or "")
         try:
             if payload is None:
+                agent = runner(host)
                 async with self._lock:   # one request at a time on this machine
-                    payload = await asyncio.get_running_loop().run_in_executor(None, runner(host).handle, raw)
+                    payload = await asyncio.get_running_loop().run_in_executor(None, agent.handle, raw)
+                    # remembered before the watch, so a relay restart inside it never runs the start a second time
                     self._remember(request_id, payload, profile=profile)
+                # W1356: a start that ends at once is reported as failed; watched outside the lock, so other starts
+                # pressed with it don't wait behind it
+                confirm = getattr(agent, "confirm_start", None)
+                if callable(confirm):
+                    payload = await asyncio.get_running_loop().run_in_executor(None, confirm, payload)
+                self._remember(request_id, payload, profile=profile)
             else:
                 _log("resent", "", request=request_id[:200], state=str(payload.get("state") or ""))
             try:

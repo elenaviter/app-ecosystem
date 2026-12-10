@@ -135,7 +135,10 @@ def _runner(host, tmux, program=None, **kw):
     folder.mkdir(parents=True, exist_ok=True)
     kw.setdefault("accounts", lambda kind, email: folder if email == ACCOUNT.lower() else None)
     kw.setdefault("signed_in", lambda kind, program, home, email: True)
-    return machine_agents.AgentRunner(host, tmux=machine_agents.Tmux(tmux), which=which, sleep=lambda s: None, **kw)
+    now = [0.0]   # W1356: the start watch waits on this clock, so a test never waits in real time
+    kw.setdefault("clock", lambda: now[0])
+    return machine_agents.AgentRunner(host, tmux=machine_agents.Tmux(tmux), which=which,
+                                      sleep=lambda s: now.__setitem__(0, now[0] + s), **kw)
 
 
 def test_resume_runs_the_captured_line_in_a_detached_tmux_session_and_records_its_id(tmp_path):
