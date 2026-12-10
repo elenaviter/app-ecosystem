@@ -188,9 +188,20 @@ def test_a_codex_agent_with_no_recorded_line_starts_with_runs_line_rebuilt(tmp_p
     assert refused == {"request_id": "r2", "state": "refused", "code": "work_agent_run_line_not_recorded"}
 
 
+def test_a_line_captured_outside_the_allowed_folders_never_runs_there(tmp_path):
+    """Condition 4. W1356: a captured line from another folder is never this agent's; the agent runs in its own folder,
+    which enrolling keeps inside the allowed roots, and never in the captured one."""
+    host, channel, program = _host(tmp_path, cwd="/etc")
+    tmux = FakeTmux()
+    assert _runner(host, tmux, program).handle(
+        {"request_id": "r1", "action": "resume", "worker_name": channel.worker_name})["state"] == "running"
+    [session] = tmux.sessions.values()
+    assert session["cwd"] == channel.working_directory != "/etc"
+    assert "/etc" not in session["argv"]
+
+
 @pytest.mark.parametrize(("setup", "raw", "code"), [
     ({}, {"action": "resume", "worker_name": "claude-code-not-here"}, "work_agent_not_recorded_here"),  # 4
-    ({"cwd": "/etc"}, {"action": "resume"}, "work_agent_run_root_refused"),                     # 4
     ({}, {"action": "explode"}, "work_agent_request_invalid"),
 ])
 def test_a_request_is_refused_by_code_and_nothing_runs(tmp_path, setup, raw, code):

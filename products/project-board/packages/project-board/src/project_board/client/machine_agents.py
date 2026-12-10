@@ -620,10 +620,19 @@ def board_start(path: str | Path, worker_name: str, working_directory: str = "",
     return {"session_name": name, "started_at": started}
 
 
-def _session_name(recorded: str, alias: str, worker_name: str) -> str:
-    # End-to-end rerun 4: the session is named after the agent's alias, as Run names it; a recorded name only
-    # when the alias can't be one.
-    for candidate in (alias, recorded):
+def _launch_is_own(launch: Mapping[str, Any], working_directory: Any) -> bool:
+    """W1356: a captured line is this agent's own only when it ran in the agent's own folder (or names no folder)."""
+
+    cwd, own = str(launch.get("cwd") or ""), str(working_directory or "")
+    if not cwd or not own:
+        return True
+    return os.path.realpath(cwd) == os.path.realpath(own)
+
+
+def _session_name(recorded: str, alias: str, worker_name: str, *, folder: str = "") -> str:
+    # End-to-end rerun 4: the session is named after the agent's alias, as Run names it. W1356: with no alias, after
+    # its own folder (an agent's folder is its alias), and a recorded name only when neither can be one.
+    for candidate in (alias, os.path.basename(folder.rstrip(os.sep)) if folder else "", recorded):
         if candidate and _SESSION_NAME.match(candidate):
             return candidate
     slug = re.sub(r"[^A-Za-z0-9_@-]+", "-", alias or worker_name).strip("-")[:64]
@@ -871,6 +880,8 @@ class AgentRunner:
 
         try:
             row = SharedFieldStore(self.host.field_root).read_worker(worker_name)
+        except DomainError:
+            return {}   # no worker row here yet: no binding, the start goes on without it
         except Exception as exc:  # noqa: BLE001 - no binding is read as none; the start goes on without it
             _log("noted", "work_agent_binding_unreadable", agent=worker_name, error=type(exc).__name__)
             return {}
@@ -921,6 +932,15 @@ class AgentRunner:
 
         channel = self._channel(request.worker_name)
         launch = dict(channel.runtime_launch or {})
+        if not _launch_is_own(launch, channel.working_directory):
+            # W1356: three Codex agents' captured lines named one other agent's folder and tmux session (captured while
+            # they ran inside its session), so every play started that agent's session and collided. A line captured in
+            # another folder is never this agent's: Codex rebuilds its line from its own folder; a Claude agent keeps
+            # its flags but runs in its own folder, under its own name.
+            _log("noted", "work_agent_launch_not_own", action=request.action, request=request.request_id,
+                 agent=channel.worker_name)
+            launch = {} if channel.runtime_kind == "codex" else {
+                key: value for key, value in launch.items() if key not in ("cwd", "tmux_session")}
         if not [a for a in launch.get("argv") or [] if isinstance(a, str) and a]:
             # Decided 10 Dec 2026 after people could not start agents from the board: a Codex agent whose conversation and folder this machine knows starts with the line the board's
             # Run uses for a new Codex agent (the same flags), rebuilt, never "start it by hand once". A Claude agent
@@ -941,10 +961,14 @@ class AgentRunner:
         if channel.runtime_kind == "claude-code":
             self._trust_resume_folders(argv, cwd, self._recorded_account(channel))
             argv += ["--", RESUME_PROMPT]          # after "--", so no variadic option (--disallowedTools) takes it
-        name = _session_name(str(built.get("tmux_session") or ""), channel.worker_alias, channel.worker_name)
+        name = _session_name(str(built.get("tmux_session") or ""), channel.worker_alias, channel.worker_name,
+                             folder=str(channel.working_directory or ""))
         # A Claude agent's own profile is already in its resume line; an agent Run started also gets the account
         # folder recorded then (never a fresh email from the board).
         env = self._recorded_account(channel)
+        # W1356: the person's PATH, as Run's lines get it: Codex is a script (`#!/usr/bin/env node`), and a tmux server
+        # another process started hands its own PATH to every new session, where node isn't found and Codex exits at once.
+        env = {**env, "PATH": merge(os.path.dirname(argv[program_of(argv)[0]]), person_path())}
         if channel.runtime_kind == "codex" and "CODEX_HOME" not in env:
             env = {**env, **self._bound_codex_home(channel)}   # W1356: the home its conversation is in
         outcome = self._start(request, channel.worker_name, channel.runtime_kind, name, cwd, argv, env=env)

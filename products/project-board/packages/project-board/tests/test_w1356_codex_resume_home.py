@@ -28,6 +28,11 @@ def _binding(home, session=SESSION):
 
 
 def _env_words(tmux):
+    """The account folder a start names (PATH, which every resume carries, is checked on its own)."""
+    return [w for w in _all_env_words(tmux) if not w.startswith("PATH=")]
+
+
+def _all_env_words(tmux):
     [call] = [c for c in tmux.calls if c[1] == "new-session"]
     words = call[:call.index("--")]
     return [words[i + 1] for i, w in enumerate(words) if w == "-e"]
@@ -198,3 +203,36 @@ def test_two_writers_of_the_record_never_lose_each_others_rows(tmp_path):
         errors += len(failures)
         assert not [p for p in record.path.parent.iterdir() if p.name.endswith(".tmp")]   # nothing left behind
     assert (lost, errors) == (0, 0)
+
+
+def test_a_line_captured_in_another_agents_folder_is_never_used(tmp_path):
+    """An agent's captured line named another agent's folder and tmux session, and its alias was empty, so its play
+    started a session under the other agent's name in the other agent's folder. It now starts in its own folder, under
+    its own folder's name, with its line rebuilt."""
+    other = tmp_path / "agents" / "other-agent@machine"
+    other.mkdir(parents=True)
+    host, channel, program, home = _codex(tmp_path, launch={"argv": ["codex", "-C", str(other), "--search"],
+                                                            "cwd": str(other), "tmux_session": "other-agent@machine"})
+    tmux = FakeTmux()
+    report = _resume(_runner(host, tmux, program, binding=_binding(home)), channel)
+    assert report["state"] == "running"
+    [session] = tmux.sessions.values()
+    assert session["cwd"] == channel.working_directory
+    assert session["name"] == Path(channel.working_directory).name != "other-agent@machine"
+    assert str(other) not in session["argv"] and "-C" in session["argv"]
+    assert session["argv"][session["argv"].index("-C") + 1] == channel.working_directory
+
+
+def test_with_no_alias_the_session_is_named_after_the_agents_own_folder():
+    assert machine_agents._session_name("other@machine", "", "codex-x", folder="/w/own@machine") == "own@machine"
+    assert machine_agents._session_name("rec", "alias-one", "codex-x", folder="/w/f") == "alias-one"
+    assert machine_agents._session_name("rec", "", "codex-x") == "rec"
+
+
+def test_a_resume_carries_the_persons_path_so_codex_finds_node(tmp_path, monkeypatch):
+    monkeypatch.setattr(machine_agents, "person_path", lambda refresh=False: "/opt/node/bin:/usr/bin")
+    host, channel, program, home = _codex(tmp_path)
+    tmux = FakeTmux()
+    _resume(_runner(host, tmux, program, binding=_binding(home)), channel)
+    [path] = [w for w in _all_env_words(tmux) if w.startswith("PATH=")]
+    assert path.split("=", 1)[1].split(os.pathsep)[:3] == [str(program.parent), "/opt/node/bin", "/usr/bin"]
