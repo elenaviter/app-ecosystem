@@ -41,6 +41,12 @@ uses a temporary home and a loopback fake board.
 - The workspace report is refused by name until the relay has written the
   project's repository list.
 - The workspace migration prints its plan and moves nothing without `--apply`.
+- A declaration records the tree's HEAD as its base; ending a job keeps its reason
+  and time; a consumer's pin is recorded and forgotten by `--unpin`.
+- The sweep never removes a tree that no clone lists, with or without `--apply`,
+  and says why it keeps it.
+- With a host backup root, a worker lists the project's (empty) backup folder,
+  and still cannot take a backup.
 
 ## Fixture compatibility and coverage gaps
 
