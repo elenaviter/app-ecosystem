@@ -796,7 +796,10 @@ class AgentRunner:
         """Condition 3: the runtime's own status command in that folder, bounded, exit status only; then the folder's
         login names ``email``, through the client's existing readers (only the email claim is compared)."""
 
-        env = {**os.environ, ACCOUNT_ENV[kind]: str(folder)}
+        # The person's PATH, as resolving the program used (and as the run line gets): a runtime that is a script
+        # (Codex's `#!/usr/bin/env node`) finds its interpreter there, never under the relay's bare service PATH, where
+        # the status command exits 127 and a signed-in person reads as not signed in.
+        env = {**os.environ, "PATH": merge(os.path.dirname(program), person_path()), ACCOUNT_ENV[kind]: str(folder)}
         try:
             result = subprocess.run([program, *SIGNED_IN_ARGS[kind]], env=env, capture_output=True, text=True,
                                     timeout=SIGNED_IN_SECONDS, check=False)

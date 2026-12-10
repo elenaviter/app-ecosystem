@@ -433,6 +433,31 @@ def test_signed_in_reads_only_the_exit_status_of_the_runtimes_status_command(tmp
     assert calls == [(["/bin/claude", "auth", "status"], str(tmp_path), machine_agents.SIGNED_IN_SECONDS)]
 
 
+def test_signed_in_finds_a_script_runtimes_interpreter_on_the_persons_path(tmp_path, monkeypatch):
+    """A runtime that is a script (Codex: `#!/usr/bin/env node`) under the relay's bare service PATH: its status command
+    runs with the person's PATH, so its interpreter is found and a signed-in person reads as signed in."""
+    import os
+    import stat
+
+    tools = tmp_path / "person-tools"
+    tools.mkdir()
+    interpreter = tools / "pbtestnode"
+    interpreter.write_text("#!/bin/sh\nexit 0\n")
+    program = tmp_path / "bin" / "codex"
+    program.parent.mkdir()
+    program.write_text("#!/usr/bin/env pbtestnode\n")
+    for path in (interpreter, program):
+        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    folder = tmp_path / "acct"
+    folder.mkdir()
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")       # the relay's service PATH, as launchd gives it
+    monkeypatch.setattr(machine_agents, "person_path", lambda **_kw: f"{tools}:/usr/bin:/bin")
+    monkeypatch.setattr(machine_agents, "login_names", lambda kind, path, email: True)
+    assert machine_agents.AgentRunner._signed_in("codex", str(program), folder, "ana@example.com") is True
+    monkeypatch.setattr(machine_agents, "person_path", lambda **_kw: os.environ["PATH"])   # no interpreter anywhere
+    assert machine_agents.AgentRunner._signed_in("codex", str(program), folder, "ana@example.com") is False
+
+
 def _claude_login(folder, email):
     import json
     (folder / ".claude.json").write_text(json.dumps({"oauthAccount": {
