@@ -3671,6 +3671,11 @@ class AutomationAccessService:
         control = loaded[0]
         if control.access_token or control.refresh_token or control.session_id:
             raise DescriptorAgentCardRefused("agent_capability_control_identity_conflict")
+        # Another application's deployment may have moved the catalog under this
+        # Control: the Hub re-pins or re-expands it before any Card key, or
+        # refuses retryably until the agent's application publishes.
+        from .descriptor_control_current import ensure_descriptor_control_current
+        control = await ensure_descriptor_control_current(self, control)
         # A stale pin is not a refusal here; the write re-pins to this Control.
         from .descriptor_agent_lifecycle import _prior_binding
         validate_descriptor_agent_control(_prior_binding(resident, card_authority_from_record(control)),
@@ -4302,7 +4307,10 @@ class AutomationAccessService:
         )
         baselines: dict[str, tuple[Any, str]] = {}
         out: dict[str, dict[str, Any]] = {}
-        for record in rows:
+        from .descriptor_control_current import drift_baseline_record
+        for listed in rows:
+            # A Hub catalog re-pin keeps the last acknowledged catalog as the baseline.
+            record = drift_baseline_record(listed)
             version = _clean(record.catalog_version)
             if version and version == active.version:
                 out[record.access_id] = card_drift(
@@ -8837,6 +8845,33 @@ class AutomationAccessService:
         except (CardUnavailable, ValueError):
             return None
 
+    async def owner_descriptor_control(
+        self, user: Mapping[str, Any], *, access_id: str,
+    ) -> tuple[ApplicationResource, AutomationAccessRecord] | None:
+        """The agent and the shared descriptor Control behind the owner's own Agent Card.
+
+        None unless ``access_id`` is this user's Card bound to an agent's
+        descriptor Control. The agent comes from the stored Control's own
+        issuer_ref, never from the request.
+        """
+
+        from .agent_capability_control import AGENT_DESCRIPTOR_ISSUER_KIND
+        subject = _subject_from_user(user)
+        if not subject or not _clean(access_id):
+            return None
+        try:
+            loaded = await self._load_record_any_state(_clean(access_id), grantor_subject=subject)
+            binding = loaded[0].control_card if loaded is not None else None
+            if binding is None or binding.issuer_kind != AGENT_DESCRIPTOR_ISSUER_KIND:
+                return None
+            control = await self._load_record_any_state(
+                binding.control_id, grantor_subject=binding.holder_subject or subject)
+            if control is None:
+                return None
+            return ApplicationResource.parse(control[0].issuer_ref), control[0]
+        except (CardUnavailable, ValueError):
+            return None
+
     async def descriptor_control_revision_time(self, *, control_id: str, holder_subject: str) -> str:
         """When the shared descriptor Control's current revision was written, or ""."""
 
@@ -8910,6 +8945,16 @@ class AutomationAccessService:
                     "retryable": True,
                     "status": 503,
                 }
+            if _is_descriptor_control_record(record):
+                # Another application's catalog move shows at once: the Hub re-pins
+                # or re-expands the Control. When only a publication can make it
+                # current, the editor shows the stored Control with its revision.
+                from .descriptor_agent_card import DescriptorAgentCardRefused
+                from .descriptor_control_current import ensure_descriptor_control_current
+                try:
+                    record = await ensure_descriptor_control_current(self, record)
+                except (DescriptorAgentCardRefused, CatalogUnavailable, CardUnavailable):
+                    pass
         card = await self._control_card_public_view(
             user,
             record,

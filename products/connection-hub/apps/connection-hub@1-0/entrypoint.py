@@ -3198,9 +3198,15 @@ async def _publish_descriptor_control_first(
         get_current_descriptor_control_publisher,
     )
 
+    # A catalog move (another application's reload) asks again inside the debounce window.
+    try:
+        catalog_version = await service.active_catalog_version()
+    except Exception:  # noqa: BLE001 - an unreadable catalog: a debounced ask stays per agent
+        catalog_version = ""
     return await _DESCRIPTOR_PUBLICATION.publish_first(
         get_current_descriptor_control_publisher(), tenant=tenant, project=project,
-        application=target.application, agent=target.agent, debounce=debounce)
+        application=target.application, agent=target.agent, debounce=debounce,
+        catalog_version=catalog_version)
 
 
 def _shared_control_publisher(entrypoint: Any) -> Callable[[str], Awaitable[str]]:
@@ -3230,6 +3236,54 @@ def _shared_control_publisher(entrypoint: Any) -> Callable[[str], Awaitable[str]
         return publication.state
 
     return publish
+
+
+async def _owner_save_after_publication(
+    entrypoint: Any, service: Any, user: Mapping[str, Any], result: Any, *, access_id: str, holder_subject: str,
+    save: Callable[[], Awaitable[Any]],
+) -> Any:
+    """The owner's Save of an Agent Card whose shared Control only a publication can make current.
+
+    The Hub re-pins or re-expands a Control whose catalog moved; when it
+    cannot (an entry the Control holds was removed), the package answers
+    ``agent_descriptor_control_needs_publication``. Here, before any Card key,
+    the agent's application is asked to publish (single-flight per agent), and
+    the Save runs once more. A publication that narrowed the Control under the
+    owner's choice answers ``descriptor_control_changed``, naming what it removed.
+    """
+
+    from connection_hub.delegated_credentials.controls.descriptor_publication import removed_control_entries
+    from connection_hub.delegated_credentials.descriptor_control_current import NEEDS_PUBLICATION
+
+    if holder_subject or not isinstance(result, dict) or result.get("error") != NEEDS_PUBLICATION:
+        return result
+    owned = await service.owner_descriptor_control(user, access_id=access_id)
+    if owned is None:
+        return result
+    target, before = owned
+    tenant, project = _runtime_tenant_project(entrypoint)
+    if (target.tenant, target.project) != (tenant, project):
+        return result
+    from kdcube_ai_app.apps.chat.sdk.infra.descriptor_control_publisher import (
+        get_current_descriptor_control_publisher,
+    )
+
+    try:
+        catalog_version = await service.active_catalog_version()
+    except Exception:  # noqa: BLE001 - the ask stays per agent
+        catalog_version = ""
+    publication = await _DESCRIPTOR_PUBLICATION.publish_first(
+        get_current_descriptor_control_publisher(), tenant=tenant, project=project,
+        application=target.application, agent=target.agent, debounce=False, catalog_version=catalog_version)
+    if not publication.current:
+        return result
+    retried = await save()
+    if publication.changed and isinstance(retried, dict) and retried.get("ok") is False:
+        after = await service.owner_descriptor_control(user, access_id=access_id)
+        removed = removed_control_entries(before, after[1]) if after is not None else []
+        if removed:
+            return descriptor_control_changed_refusal(publication, removed=removed)
+    return retried
 
 
 async def _with_descriptor_publication(
@@ -7784,24 +7838,34 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     raise ValueError(
                         "reset_to_control_defaults cannot include selected_capabilities"
                     )
-                _result = await access_service.update_agent_capability_selection(
-                    user,
-                    access_id=_access_id_for_log,
-                    selected_capabilities=None,
-                    expected_card_revision=_expected_card_revision(payload),
-                    reset_to_control_defaults=True,
-                )
+                async def _reset_save() -> Any:
+                    return await access_service.update_agent_capability_selection(
+                        user,
+                        access_id=_access_id_for_log,
+                        selected_capabilities=None,
+                        expected_card_revision=_expected_card_revision(payload),
+                        reset_to_control_defaults=True,
+                    )
+
+                _result = await _owner_save_after_publication(
+                    self, access_service, user, await _reset_save(), access_id=_access_id_for_log,
+                    holder_subject="", save=_reset_save)
             elif "selected_capabilities" in payload:
                 selected_capabilities = payload.get("selected_capabilities")
                 if not isinstance(selected_capabilities, Mapping):
                     raise ValueError("selected_capabilities must be an object")
-                _result = await access_service.update_agent_capability_selection(
-                    user,
-                    access_id=_access_id_for_log,
-                    selected_capabilities=dict(selected_capabilities),
-                    expected_card_revision=_expected_card_revision(payload),
-                    revoke=_revoke_requested(payload),
-                )
+                async def _selection_save() -> Any:
+                    return await access_service.update_agent_capability_selection(
+                        user,
+                        access_id=_access_id_for_log,
+                        selected_capabilities=dict(selected_capabilities),
+                        expected_card_revision=_expected_card_revision(payload),
+                        revoke=_revoke_requested(payload),
+                    )
+
+                _result = await _owner_save_after_publication(
+                    self, access_service, user, await _selection_save(), access_id=_access_id_for_log,
+                    holder_subject="", save=_selection_save)
             else:
                 async def authorize_agent_card(access_id: str, project_ref: str) -> Any:
                     # W727: the owner's Save of a bound agent Card changes it only as its project allows.
@@ -7814,68 +7878,74 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 if _publication is not None and _publication.changed:
                     # The Save would edit the older descriptor: the administrator reviews the new Control first.
                     return descriptor_control_changed_refusal(_publication)
-                _result = await access_service.update_access(
-                    user,
-                    access_id=_access_id_for_log,
-                    holder_subject=str(payload.get("holder_subject") or "").strip(),
-                    _authorize_agent_card=authorize_agent_card,
-                    # The owner's Save of an Agent Card's selection keeps what was
-                    # granted, so older conversations keep their choices; with
-                    # ``revoke`` it withdraws every permission left unticked.
-                    _keep_grants=not _revoke_requested(payload),
-                    # W737: omitted stays omitted (an Accept-only save changes no selection).
-                    resource_grants=(
-                        dict(payload.get("resource_grants") or {})
-                        if "resource_grants" in payload
-                        else None
-                    ),
-                    resource_operations=(
-                        dict(payload.get("resource_operations") or {})
-                        if "resource_operations" in payload
-                        else None
-                    ),
-                    operations=(
-                        _safe_list(payload.get("operations"))
-                        if "operations" in payload
-                        else ()
-                    ),
-                    named_service_operations=(
-                        payload.get("named_service_operations")
-                        if "named_service_operations" in payload
-                        else None
-                    ),
-                    account_scope=(
-                        dict(payload.get("account_scope") or {})
-                        if "account_scope" in payload
-                        else None
-                    ),
-                    label=str(payload.get("label") or "").strip() or None,
-                    invocation_modes=payload.get("invocation_modes"),
-                    _screen_save=True,
-                    expected_card_revision=_expected_card_revision(payload),
-                    expected_catalog_version=str(
-                        payload.get("expected_catalog_version") or ""
-                    ).strip()
-                    or None,
-                    accepted_operations=(
-                        dict(payload.get("accepted_operations") or {})
-                        if "accepted_operations" in payload
-                        else None
-                    ),
-                    properties=(
-                        dict(payload.get("properties") or {})
-                        if "properties" in payload
-                        and isinstance(payload.get("properties"), Mapping)
-                        else None
-                    ),
-                    composition_mode=(
-                        str(payload.get("composition_mode") or "").strip()
-                        if "composition_mode" in payload
-                        else None
-                    ),
-                    # Held choices outside the Control the owner removes explicitly.
-                    removed_outside_control=_removed_outside_control(payload),
-                )
+                async def _owner_save() -> Any:
+                    return await access_service.update_access(
+                        user,
+                        access_id=_access_id_for_log,
+                        holder_subject=str(payload.get("holder_subject") or "").strip(),
+                        _authorize_agent_card=authorize_agent_card,
+                        # The owner's Save of an Agent Card's selection keeps what was
+                        # granted, so older conversations keep their choices; with
+                        # ``revoke`` it withdraws every permission left unticked.
+                        _keep_grants=not _revoke_requested(payload),
+                        # W737: omitted stays omitted (an Accept-only save changes no selection).
+                        resource_grants=(
+                            dict(payload.get("resource_grants") or {})
+                            if "resource_grants" in payload
+                            else None
+                        ),
+                        resource_operations=(
+                            dict(payload.get("resource_operations") or {})
+                            if "resource_operations" in payload
+                            else None
+                        ),
+                        operations=(
+                            _safe_list(payload.get("operations"))
+                            if "operations" in payload
+                            else ()
+                        ),
+                        named_service_operations=(
+                            payload.get("named_service_operations")
+                            if "named_service_operations" in payload
+                            else None
+                        ),
+                        account_scope=(
+                            dict(payload.get("account_scope") or {})
+                            if "account_scope" in payload
+                            else None
+                        ),
+                        label=str(payload.get("label") or "").strip() or None,
+                        invocation_modes=payload.get("invocation_modes"),
+                        _screen_save=True,
+                        expected_card_revision=_expected_card_revision(payload),
+                        expected_catalog_version=str(
+                            payload.get("expected_catalog_version") or ""
+                        ).strip()
+                        or None,
+                        accepted_operations=(
+                            dict(payload.get("accepted_operations") or {})
+                            if "accepted_operations" in payload
+                            else None
+                        ),
+                        properties=(
+                            dict(payload.get("properties") or {})
+                            if "properties" in payload
+                            and isinstance(payload.get("properties"), Mapping)
+                            else None
+                        ),
+                        composition_mode=(
+                            str(payload.get("composition_mode") or "").strip()
+                            if "composition_mode" in payload
+                            else None
+                        ),
+                        # Held choices outside the Control the owner removes explicitly.
+                        removed_outside_control=_removed_outside_control(payload),
+                    )
+
+                _result = await _owner_save()
+                _result = await _owner_save_after_publication(
+                    self, access_service, user, _result, access_id=_access_id_for_log,
+                    holder_subject=str(payload.get("holder_subject") or "").strip(), save=_owner_save)
             LOGGER.info(
                 "[automation-access.update] result access_id=%s ok=%s error=%s status=%s mismatched=%s message=%s",
                 _access_id_for_log,

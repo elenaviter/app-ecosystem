@@ -1353,10 +1353,13 @@ async def sync_agent_capability_control(
         if existing_control is not None
         else None
     )
-    descriptor_is_current = (
+    same_descriptor_revision = (
         existing_descriptor is not None
         and existing_descriptor.kind == AGENT_DESCRIPTOR_ACCEPTANCE_KIND
         and existing_descriptor.revision == descriptor_revision
+    )
+    descriptor_is_current = (
+        same_descriptor_revision
         and existing_descriptor.digest == descriptor_evidence.digest
     )
     # A Control is pinned to the catalog it was published under. Another
@@ -1372,6 +1375,26 @@ async def sync_agent_capability_control(
     if not _publication:
         if existing_control is None:
             return {"ok": False, "error": "agent_descriptor_control_not_published", "retryable": True, "status": 503}
+        if same_descriptor_revision and not control_is_current:
+            # Only the catalog moved (another application's deployment): the Hub
+            # re-pins or re-expands the stored Control. Otherwise the application
+            # publishes, as before; a sync never asks it to.
+            from connection_hub.delegated_credentials.descriptor_control_current import (
+                control_matches_resolution, ensure_descriptor_control_current,
+            )
+            try:
+                existing_control = await ensure_descriptor_control_current(service, existing_control)
+            except DescriptorAgentCardRefused:
+                pass
+            if not descriptor_is_current:
+                # The evidence digest covers what the descriptor resolves to, so an
+                # object.action parent reads as changed once the catalog adds an
+                # action. The same descriptor revision is current when the Control
+                # is exactly what it resolves to under the active catalog.
+                descriptor_is_current = control_matches_resolution(
+                    existing_control, resolved, authority=authority)
+            control_is_current = descriptor_is_current and (
+                _clean(existing_control.catalog_version) == _clean(catalog_version))
         if not control_is_current:
             return {"ok": False, "error": "agent_descriptor_control_not_current", "retryable": True, "status": 409,
                     "control_revision": existing_control.card_revision}
