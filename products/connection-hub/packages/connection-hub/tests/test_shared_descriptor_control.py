@@ -278,15 +278,20 @@ async def _another_application_changes_the_catalog(service) -> str:
 
 
 @pytest.mark.asyncio
-async def test_a_catalog_change_elsewhere_makes_the_control_not_current_for_a_users_sync() -> None:
+async def test_a_catalog_change_elsewhere_is_repinned_by_the_hub_for_a_users_sync() -> None:
+    """Only the catalog moved: the Hub re-pins the Control, and the sync passes with no publication."""
     service, persistence = _service(named_services=True)
     published = await _publish(service, READ, POST)
     control = persistence.records[published["control_card"]["access_id"]][0]
-    await _another_application_changes_the_catalog(service)
+    active = await _another_application_changes_the_catalog(service)
 
-    stale = await service.user_sync_only({"user_id": OWNER}, **_arguments(READ, POST))
-    assert stale == {"ok": False, "error": "agent_descriptor_control_not_current", "retryable": True,
-                     "status": 409, "control_revision": control.card_revision}
+    synced = await service.user_sync_only({"user_id": OWNER}, **_arguments(READ, POST))
+    assert synced["ok"] is True, synced
+    repinned = persistence.records[control.access_id][0]
+    assert repinned.catalog_version == active and repinned.card_revision == control.card_revision + 1
+    assert (repinned.resource_grants, repinned.resource_operations, _named(repinned)) == (
+        control.resource_grants, control.resource_operations, _named(control))
+    assert repinned.provenance["hub_catalog_repin"]["actor"] == "hub_catalog_repin"
 
 
 @pytest.mark.asyncio
