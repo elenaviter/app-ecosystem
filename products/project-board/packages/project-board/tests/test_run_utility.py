@@ -65,14 +65,14 @@ def test_the_child_environment_drops_pb_credentials_and_code_injection_variables
          "DYLD_INSERT_LIBRARIES": "/l", "CONNECTION_HUB_STATE": "/s", "NODE_OPTIONS": "-r x",
          # macOS xcrun shims (/usr/bin/python3) start the interpreter of the toolchain these name
          "DEVELOPER_DIR": "/Users/someone/Toolchain.app", "TOOLCHAINS": "someone.toolchain"},
-        {"API_TOKEN": VALUE})
-    assert env == {"PATH": "/bin", "HOME": "/h", "API_TOKEN": VALUE}
+        {"API_TOKEN": VALUE, "PATH": "/custom", "VIRTUAL_ENV": "/custom", "CONDA_PREFIX": "/custom"})
+    assert env == {"PATH": "/usr/bin:/bin", "HOME": "/h", "API_TOKEN": VALUE}
 
 
 def test_only_the_pinned_file_runs(tmp_path):
     folder = tmp_path / "tool"
     folder.mkdir()
-    (folder / "run.sh").write_text("echo hi\n")
+    (folder / "run.sh").write_text("#!/bin/sh\necho hi\n")
     pinned = module.PinnedCode("git:" + "a" * 40, folder.resolve(), True)
     for command in (["env"], ["sh", "-c", "echo $API_TOKEN"], ["python3", "-m", "http.server"],
                     ["sh", str(tmp_path / "other.sh")], ["/usr/bin/env"]):
@@ -82,7 +82,7 @@ def test_only_the_pinned_file_runs(tmp_path):
     sh = module.system_interpreter("sh")
     assert module.program_argv(["sh", "tool/run.sh", "x"], pinned, cwd=tmp_path) == [
         sh, str((folder / "run.sh").resolve()), "x"]
-    assert module.program_argv(["tool/run.sh"], pinned, cwd=tmp_path) == [str((folder / "run.sh").resolve())]
+    assert module.program_argv(["tool/run.sh"], pinned, cwd=tmp_path) == [module.system_interpreter("/bin/sh"), str((folder / "run.sh").resolve())]
 
 
 def test_the_interpreter_comes_from_the_system_folders_never_the_callers_path(tmp_path, monkeypatch):
@@ -108,6 +108,25 @@ def test_the_interpreter_comes_from_the_system_folders_never_the_callers_path(tm
     assert refused.value.code == "run_utility_interpreter_not_found"
 
 
+
+def test_direct_shebang_requires_an_approved_absolute_interpreter(tmp_path, monkeypatch):
+    script = tmp_path / "run.py"
+    pinned = module.PinnedCode("git:" + "a" * 40, script.resolve(), False)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for shebang in ("#!/usr/bin/env python3", "#!/usr/bin/python3 -s", "python3"):
+        script.write_text(shebang + "\n")
+        with pytest.raises(DomainError) as refused:
+            module.program_argv([str(script)], pinned, cwd=tmp_path)
+        assert refused.value.code == "run_utility_shebang_unsupported"
+
+    script.write_text("#!/usr/bin/python3\n")
+    checked = []
+    monkeypatch.setattr(module, "system_interpreter", lambda path: checked.append(path) or path)
+    assert module.program_argv([str(script), "arg"], pinned, cwd=tmp_path) == [
+        "/usr/bin/python3", "-E", "-s", "-B", str(script.resolve()), "arg"]
+    assert checked == ["/usr/bin/python3"]
+
+
 def test_an_interpreter_the_user_can_change_is_refused(tmp_path, monkeypatch):
     """The keeper's delta review: Homebrew's folders are the user's own, so an interpreter there could be swapped."""
 
@@ -121,7 +140,8 @@ def test_an_interpreter_the_user_can_change_is_refused(tmp_path, monkeypatch):
     folder.mkdir()
     (folder / "run.py").write_text("print('hi')\n")
     pinned = module.PinnedCode("git:" + "a" * 40, folder.resolve(), True)
-    for command in (["python3", "tool/run.py"], [str(own), "tool/run.py"]):
+    (folder / "run.py").write_text(f"#!{own}\n")
+    for command in (["python3", "tool/run.py"], [str(own), "tool/run.py"], ["tool/run.py"]):
         with pytest.raises(DomainError) as refused:
             module.program_argv(command, pinned, cwd=tmp_path)
         assert refused.value.code == "run_utility_interpreter_writable"
