@@ -364,3 +364,59 @@ def test_the_machines_connection_carries_a_sign_in_only_while_one_is_held_and_st
         assert all(hooks[key] is None for key in hooks if key.startswith("machine:wake:"))
 
     asyncio.run(go())
+
+
+def test_a_held_sign_ins_routes_go_when_the_machines_connection_ends(tmp_path, monkeypatch):
+    """The end-of-connection path (lost, refused, revoked or the relay stopping): with a sign-in still held, both the
+    screen route and the stream route of the sign-in are gone once the machine stream ends, and the sign-ins end."""
+    import asyncio
+    import contextlib
+    from types import SimpleNamespace
+
+    from project_board.client import machine_terminal, relay
+
+    monkeypatch.setattr(machine_agents.AgentRunner, "__init__", lambda self, host: None)
+    monkeypatch.setattr(machine_agents.AgentRunner, "held_sign_ins", lambda self: {"ar_signin12345": {}})
+    monkeypatch.setattr(machine_terminal, "HELD_CHECK_SECONDS", 0.01)
+    ended: list[bool] = []
+
+    class Client:
+        connected = True
+
+        def set_event_hook(self, key, hook):
+            pass
+
+        async def action(self, *, object_ref, action, payload):
+            return None
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        yield Client()
+
+    async def end():
+        ended.append(True)
+
+    async def direct(host, channel, action, object_ref, payload):
+        return None
+
+    terminals = SimpleNamespace(on_sign_in_input=lambda event: True, end_sign_ins=end)
+    owner = SimpleNamespace(connector=connector, _terminal_routes={}, _terminal_streams={},
+                            _terminal_host=lambda host: terminals, _machine_direct_call=direct,
+                            _machine_stream_retry={}, _sign_in_poke=None, _on_machine_wake=lambda event: False,
+                            _on_builtins=lambda event: False, MACHINE_STREAM_HEALTH_SECONDS=0.01,
+                            _machine_stream_lost=lambda client: False)
+
+    async def go():
+        task = asyncio.get_running_loop().create_task(relay.ProblemBoardRelaySupervisor._run_machine_stream(
+            owner, SimpleNamespace(host_id="studio"), "machine-profile", first=True))
+        await asyncio.sleep(0.05)
+        assert machine_terminal.SIGN_IN_KEY in owner._terminal_routes
+        assert machine_terminal.SIGN_IN_KEY in owner._terminal_streams
+        task.cancel()                                      # the connection ends while the sign-in is still held
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert machine_terminal.SIGN_IN_KEY not in owner._terminal_routes
+        assert machine_terminal.SIGN_IN_KEY not in owner._terminal_streams
+        assert ended, "the held sign-ins end with the connection"
+
+    asyncio.run(go())
