@@ -13,9 +13,12 @@ requests. The session it starts is recorded the same way, so the board shows Sto
 Files, in ``<field>/machine-agent-local/``, each written whole through a temporary file and renamed:
 
 - ``<id>.request.json`` (pb): ``{request_id, action, worker_name, requested_at}``. Never argv, a path or a flag.
+- ``<id>.taken.json`` (the relay): the request renamed, inside the Dispatcher's lock, right before it runs. pb withdraws
+  a request by removing ``<id>.request.json``; the rename and that removal can't both succeed, so a withdrawn request
+  never runs, and a taken one is always answered.
 - ``<id>.outcome.json`` (the relay): the runner's own answer, ``{request_id, state, code?, worker_name?}``.
 
-pb removes both once it has read the outcome; a request older than ``STALE_SECONDS`` is dropped by the relay unrun.
+pb removes the outcome once it has read it; a request older than ``STALE_SECONDS`` is dropped by the relay unrun.
 """
 
 from __future__ import annotations
@@ -39,7 +42,8 @@ logger = logging.getLogger(__name__)
 FOLDER = "machine-agent-local"
 GONE_FILE = "machine-agents-gone.json"
 ACTIONS = ("resume", "stop")
-WAIT_SECONDS = 20.0          # how long pb waits for the relay's answer
+WAIT_SECONDS = 20.0          # how long pb waits for the relay to take its request, then withdraws it
+TAKEN_SECONDS = 60.0         # once taken, how long pb waits for the answer: a stop's 20 s and the start's 3 s watch, and more
 STALE_SECONDS = 120.0        # a request the relay finds older than this was given up by its pb: dropped unrun
 SERVER_PROBE_SECONDS = 30.0  # the relay's look without a wake
 _ID = re.compile(r"al_[A-Za-z0-9_-]{16,64}\Z")
@@ -56,7 +60,10 @@ SENTENCES = {
     "work_agent_local_relay_unreachable": "The relay on this machine isn't running. Start it with "
                                           "`pb relay-service start`.",
     "work_agent_local_unknown_agent": "No agent by that name works from this machine.",
-    "work_agent_local_timed_out": "The relay didn't answer in 20 s; look at `pb agents`.",
+    "work_agent_local_timed_out": "The relay didn't take the request in 20 s, so it was withdrawn and nothing ran; "
+                                  "look at `pb agents`.",
+    "work_agent_local_no_answer": "The relay took the request but didn't answer in time; look at `pb agents` for what "
+                                  "happened.",
     "work_agent_local_request_invalid": "Use `pb agents resume <agent>`, `pb agents stop <agent>` or "
                                         "`pb agents resume --all-stopped-since <UTC time>`.",
 }
@@ -107,8 +114,8 @@ def parse_since(text: str) -> float:
 
 # --- pb's side -------------------------------------------------------------------------------------------------------
 def ask(field_root: str | Path, action: str, worker_name: str, *, wait: float = WAIT_SECONDS,
-        notify: Callable[[str | Path], bool] | None = None, clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep, wall: Callable[[], float] = time.time) -> dict[str, Any]:
+        taken_wait: float = TAKEN_SECONDS, notify: Callable[[str | Path], bool] | None = None,
+        clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep, wall: Callable[[], float] = time.time) -> dict[str, Any]:
     """Ask this machine's relay to resume or stop one agent, and wait for its answer: the runner's payload
     (``state`` running, stopped or refused with ``code``). Raises the local path's own refusals."""
 
@@ -125,17 +132,24 @@ def ask(field_root: str | Path, action: str, worker_name: str, *, wait: float = 
         # nobody listens on this field's socket: no relay runs here, so nothing would take the request
         request_path.unlink(missing_ok=True)
         raise _refuse("work_agent_local_relay_unreachable")
-    deadline = clock() + max(0.0, float(wait))
+    deadline, taken = clock() + max(0.0, float(wait)), False
     while True:
         outcome = _read(outcome_path)
         if outcome is not None:
             outcome_path.unlink(missing_ok=True)
             return outcome
+        if not taken and not request_path.exists():
+            taken, deadline = True, clock() + max(0.0, float(taken_wait))   # the relay runs it now: wait for its answer
         if clock() >= deadline:
-            break
+            if taken:
+                raise _refuse("work_agent_local_no_answer")
+            try:
+                request_path.unlink()   # withdrawn before the relay took it: it never runs
+            except FileNotFoundError:
+                taken, deadline = True, clock() + max(0.0, float(taken_wait))   # taken just now: its answer follows
+                continue
+            raise _refuse("work_agent_local_timed_out")
         sleep(0.2)
-    request_path.unlink(missing_ok=True)   # not taken yet: never run late; taken: its outcome is the relay's to drop
-    raise _refuse("work_agent_local_timed_out")
 
 
 def stopped_since(field_root: str | Path, worker_names: Sequence[str], since: float) -> list[str]:
@@ -187,7 +201,7 @@ def pending(field_root: str | Path, *, wall: Callable[[], float] = time.time) ->
         paths = sorted(base.glob("al_*.request.json"), key=lambda p: p.stat().st_mtime)
     except OSError:
         return []
-    for path in base.glob("al_*.outcome.json"):   # an answer its pb gave up on before it came
+    for path in [*base.glob("al_*.outcome.json"), *base.glob("al_*.taken.json")]:   # left by a pb or relay that ended
         try:
             if wall() - path.stat().st_mtime > STALE_SECONDS:
                 path.unlink(missing_ok=True)
@@ -212,10 +226,21 @@ def pending(field_root: str | Path, *, wall: Callable[[], float] = time.time) ->
     return found
 
 
+def take(field_root: str | Path, request_id: str) -> bool:
+    """The relay takes a request right before it runs it: False when its pb has withdrawn it (nothing runs)."""
+
+    base = folder(field_root)
+    try:
+        os.rename(base / f"{request_id}.request.json", base / f"{request_id}.taken.json")
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def answer(field_root: str | Path, request_id: str, payload: Mapping[str, Any]) -> None:
     base = folder(field_root)
     _write(base / f"{request_id}.outcome.json", {**dict(payload), "request_id": request_id})
-    (base / f"{request_id}.request.json").unlink(missing_ok=True)
+    (base / f"{request_id}.taken.json").unlink(missing_ok=True)
 
 
 class LocalAgentServer:
@@ -257,11 +282,16 @@ class LocalAgentServer:
         for request in await asyncio.to_thread(pending, host.field_root):
             raw = {"request_id": request["request_id"], "action": request["action"],
                    "worker_name": request["worker_name"]}
+            request_id = request["request_id"]
             try:
-                payload = await self.dispatcher(host).run_here(host, raw)
+                payload = await self.dispatcher(host).run_here(
+                    host, raw, take=lambda request_id=request_id: take(host.field_root, request_id))
             except Exception as exc:  # noqa: BLE001 - pb hears the end, never the text
                 payload = {"state": "refused", "code": "work_agent_run_failed"}
                 logger.warning("Problem Board local agent request outcome=failed code=%s", type(exc).__name__)
+            if payload is None:   # its pb withdrew it before its turn: nothing ran, nobody waits for an answer
+                logger.info("Problem Board local agent request outcome=withdrawn agent=%s", request["worker_name"])
+                continue
             await asyncio.to_thread(answer, host.field_root, request["request_id"], payload)
             logger.info("Problem Board machine agent outcome=%s code=%s action=%s agent=%s requested_by=local",
                         str(payload.get("state") or ""), str(payload.get("code") or "-"), request["action"],
@@ -392,5 +422,5 @@ def main(argv: Sequence[str], *, out: Any = None, load_host: Callable[[str | Non
     return 0 if ok else 1
 
 
-__all__ = ["ACTIONS", "LocalAgentServer", "SENTENCES", "answer", "ask", "handles", "main", "mark_gone", "parse_since", "pending",
+__all__ = ["ACTIONS", "LocalAgentServer", "SENTENCES", "answer", "ask", "handles", "take", "main", "mark_gone", "parse_since", "pending",
            "stopped_since"]

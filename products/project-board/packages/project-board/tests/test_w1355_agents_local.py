@@ -45,6 +45,53 @@ def test_a_relay_that_does_not_answer_times_out_and_the_request_is_withdrawn(tmp
     assert not list(agents_local.folder(tmp_path).glob("*.request.json"))   # never run late
 
 
+def test_a_request_taken_as_pb_gives_up_is_waited_for_and_one_taken_without_answer_says_so(tmp_path):
+    now = [0.0]
+    clock, step = (lambda: now[0]), (lambda s: now.__setitem__(0, now[0] + s))
+
+    def notify(root):
+        [path] = agents_local.folder(root).glob("*.request.json")
+        assert agents_local.take(root, path.name[: -len(".request.json")])
+        return True
+
+    with pytest.raises(DomainError) as refused:
+        agents_local.ask(tmp_path, "stop", "codex-one", notify=notify, wait=1.0, taken_wait=5.0, clock=clock, sleep=step)
+    assert refused.value.code == "work_agent_local_no_answer"   # never "timed out, nothing ran": it was taken
+    assert now[0] >= 5.0
+
+
+def test_a_withdrawn_request_never_runs_even_queued_behind_another(tmp_path):
+    """claude-app@e-home's probe on fb155188: A runs, B waits behind it, B's pb withdraws it. B must not run."""
+
+    host, channel, program = _host_for(tmp_path)
+    dispatcher = machine_agents.Dispatcher(Path(host.field_root) / "machine-agent-requests.json")
+    ran = []
+    base = agents_local.folder(host.field_root)
+    base.mkdir(parents=True)
+    for rid, name in (("al_aaaaaaaaaaaaaaaaaaaaaa", "one"), ("al_bbbbbbbbbbbbbbbbbbbbbb", "two")):
+        (base / f"{rid}.request.json").write_text(json.dumps({"request_id": rid, "action": "stop", "worker_name": name}))
+        os.utime(base / f"{rid}.request.json", (time.time() - (10 if name == "one" else 5),) * 2)
+
+    class Slow:
+        def __init__(self, _host, **_kw):
+            pass
+
+        def handle(self, raw):
+            ran.append(raw["worker_name"])
+            if raw["worker_name"] == "one":   # while A runs, B's pb gives up and withdraws it
+                (base / "al_bbbbbbbbbbbbbbbbbbbbbb.request.json").unlink()
+            return {"request_id": raw["request_id"], "state": "stopped"}
+
+    async def runner_dispatch(h, raw, *, take=None, runner=None):
+        return await machine_agents.Dispatcher.run_here(dispatcher, h, raw, take=take, runner=Slow)
+
+    dispatcher.run_here = runner_dispatch
+    server = agents_local.LocalAgentServer(lambda: host, lambda h: dispatcher, lambda: None)
+    assert asyncio.run(server.serve_once(host)) == 1
+    assert ran == ["one"]
+    assert sorted(p.name for p in base.iterdir()) == ["al_aaaaaaaaaaaaaaaaaaaaaa.outcome.json"]
+
+
 @pytest.mark.parametrize(("action", "name"), [("run", "codex-one"), ("cancel", "codex-one"), ("resume", ""),
                                               ("resume", "-rf"), ("resume", "a b")])
 def test_only_resume_or_stop_of_a_plain_name_is_written(tmp_path, action, name):
@@ -61,6 +108,7 @@ def test_the_request_file_holds_only_the_action_the_name_and_ids(tmp_path):
         [path] = agents_local.folder(root).glob("*.request.json")
         seen.update(json.loads(path.read_text()))
         seen["mode"] = oct(path.stat().st_mode & 0o777)
+        assert agents_local.take(root, seen["request_id"])
         agents_local.answer(root, seen["request_id"], {"state": "stopped"})
         return True
 
@@ -133,8 +181,9 @@ def test_end_to_end_resume_through_the_socket_records_the_session_for_the_board(
     started = threading.Event()
     server = agents_local.LocalAgentServer(lambda: host, lambda h: dispatcher, started.set)
 
-    async def runner_dispatch(h, raw, *, runner=None):
-        return await machine_agents.Dispatcher.run_here(dispatcher, h, raw, runner=lambda hh: _runner(hh, tmux, program))
+    async def runner_dispatch(h, raw, *, take=None, runner=None):
+        return await machine_agents.Dispatcher.run_here(dispatcher, h, raw, take=take,
+                                                        runner=lambda hh: _runner(hh, tmux, program))
 
     dispatcher.run_here = runner_dispatch
     result = {}
