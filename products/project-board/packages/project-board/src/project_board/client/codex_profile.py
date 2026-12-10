@@ -121,7 +121,9 @@ def known_home(email: Any, *, home: str | Path | None = None) -> Path | None:
     wanted = normalize_email(email)
     base = _home(home)
     root = profile_root(base)
-    if root.is_dir():
+    # A linked account root is never followed: ``_inside`` compares resolved paths, which would both land in the
+    # link's target; the relay's wake (``session_delivery._codex_homes``) refuses it the same way.
+    if root.is_dir() and not root.is_symlink():
         for folder in _registry_homes(wanted, root):
             if _inside(folder, root):
                 return folder.resolve()
