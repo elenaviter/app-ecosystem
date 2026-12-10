@@ -111,3 +111,13 @@ test('the editor applies both rules on Save and in its account section', () => {
   assert.match(panel, /\{editing && cardTakesAccountBinding\(item\)\n\s+\? renderAccountScopePicker\(/)
   assert.match(panel, /DESCRIPTOR_CONTROL_ACCOUNTS_NOTE/)
 })
+
+test('the administrator preset says its resource families set a default, never a gate', () => {
+  const panel = readFileSync(
+    new URL('../src/features/delegatedAccess/DelegatedAccessPanel.tsx', import.meta.url), 'utf8')
+  // The preset's switch writes only the Control's defaults; the descriptor's ceiling bounds a user's own resources.
+  assert.match(panel, /Resource families here set the default for new Agent Cards only/)
+  assert.match(panel, /resource-family ceiling is what bounds a user's own MCP servers and accounts/)
+  assert.doesNotMatch(panel, /switches the family on or off/)
+  assert.match(DESCRIPTOR_CONTROL_ACCOUNTS_NOTE, /sets their default for new Agent Cards/)
+})
