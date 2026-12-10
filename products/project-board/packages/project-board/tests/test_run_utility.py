@@ -75,7 +75,9 @@ def test_the_child_environment_drops_pb_credentials_and_code_injection_variables
 def test_shell_and_loader_controls_do_not_reach_a_utility(tmp_path):
     env = module.child_environment(
         {"BASH_FUNC_echo%%": "inert fixture", "BASH_FUNC_test%%": "inert fixture",
-         "LD_AUDIT": "inert fixture", "LD_BIND_NOW": "inert fixture", "TOOL_MODE": "fixture"},
+         "LD_AUDIT": "inert fixture", "LD_BIND_NOW": "inert fixture",
+         "SHELLOPTS": "xtrace", "BASHOPTS": "extdebug", "PS4": "trace fixture: ",
+         "BASH_XTRACEFD": "2", "TOOL_MODE": "fixture"},
         {},
     )
     assert env == {"PATH": "/usr/bin:/bin", "TOOL_MODE": "fixture"}
@@ -88,7 +90,7 @@ def test_shell_and_loader_controls_do_not_reach_a_utility(tmp_path):
     assert output.stderr == b""
 
 
-@pytest.mark.parametrize("name", ["PATH", "VIRTUAL_ENV", "CONDA_PREFIX", "NODE_OPTIONS", "LD_AUDIT"])
+@pytest.mark.parametrize("name", ["PATH", "VIRTUAL_ENV", "CONDA_PREFIX", "NODE_OPTIONS", "LD_AUDIT", "SHELLOPTS", "PS4"])
 def test_execution_control_secret_names_are_refused_before_issue(tmp_path, name):
     def unexpected_call(*args):
         pytest.fail("the client must refuse before requesting secret values")
