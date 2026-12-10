@@ -35,6 +35,12 @@ uses a temporary home and a loopback fake board.
   are published.
 - Backups: listing without a host backup root, and taking one as anyone but the
   coordinator, are refused by name.
+- Git's credential helper answers nothing on stdout, with exit 0, for another host
+  or a repository not on the project card, and names the refusal on stderr;
+  store and erase are silent no-ops.
+- The workspace report is refused by name until the relay has written the
+  project's repository list.
+- The workspace migration prints its plan and moves nothing without `--apply`.
 
 ## Fixture compatibility and coverage gaps
 
