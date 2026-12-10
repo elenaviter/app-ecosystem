@@ -231,6 +231,16 @@ Execute the action the table names for the tree, at the commit the ref names:
   CLI release that contains kdcube #520 on, the refresh records it once the
   images are built; with an older host CLI, set it by hand after the refresh.
   Either way the worktree stays in place, since later commands read it.
+  **What is down, and when:** from the host CLI release that contains
+  kdcube #556 on, the refresh builds every image while the running stack
+  keeps serving, and stops it only for the swap. The board is then down from
+  the stop to a healthy `chat-proc`, not for the whole build, and a failed
+  build leaves the running stack untouched. Record that swap interval (the
+  CLI's `Docker compose stopped.` line to `chat-proc` healthy) in the receipt.
+  With an older host CLI the stack is stopped before the build, so the
+  window's notice names the whole build as down time. The build now runs next
+  to the running stack: the pre-refresh disk gate above is unchanged, but
+  memory is shared with the running services.
 - **The Project Board client** on the same host: select only the approved
   App Ecosystem commit, under the host agreement in the worker procedure's
   [client source selection](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/runtime-actions.md#client-source-selection):
