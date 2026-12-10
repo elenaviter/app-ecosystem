@@ -476,3 +476,15 @@ workers and collects line and branch coverage from Python subprocesses.
 The report includes the source commit and tree, test exit status, and
 per-module counts in `coverage.json`. A failing suite still produces coverage
 when data is available, and the script preserves the failing exit status.
+
+The runner has no test timeout. Monitor `pytest.txt`. If progress stops,
+identify the stalled xdist worker before stopping that worker by PID.
+xdist reports the interrupted test and continues with a replacement worker.
+
+Coverage instrumentation can change test outcomes. For example, subprocess
+coverage changed the diagnostic in `test_w933_hashlib_prerequisite.py`.
+Compare failures by test name and rerun them without instrumentation before
+drawing conclusions about the plain suite.
+
+See the [measured coverage report](../../docs/client-test-coverage.md) for
+both runs and the per-module results.
