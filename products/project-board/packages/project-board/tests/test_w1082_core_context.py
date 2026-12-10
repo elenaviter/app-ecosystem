@@ -255,10 +255,72 @@ def test_an_unanswered_owner_key_is_a_coded_refusal(world, monkeypatch):
     assert refused.value.code == "core_view_github_key_refused" and refused.value.step == "key"
 
 
-def test_a_host_location_has_no_resolver(world):
-    knowledge = dict(_knowledge(), location="host:build-1/projects/demo")
-    assert _core_context_resolver(SimpleNamespace(), str(world.workspace), "demo", knowledge, []) is None
+def test_host_context_copies_only_project_materials(world, tmp_path):
+    folder = tmp_path / "host-package"
+    instructions = folder / "data/wiki/project/instructions.md"
+    instructions.parent.mkdir(parents=True)
+    instructions.write_text(INSTRUCTIONS, encoding="utf-8")
+    secret = tmp_path / "unrelated.md"
+    secret.write_text("unrelated", encoding="utf-8")
+    (instructions.parent / "outside.md").symlink_to(secret)
+    knowledge = dict(_knowledge(), location=f"host:build-1:{folder}")
+    config = SimpleNamespace(host_id="build-1", allowed_roots=[str(folder)])
+    resolve = _core_context_resolver(SimpleNamespace(), str(world.workspace), "demo", knowledge, [],
+                                     config=config)
 
+    view = resolve()
+
+    assert (view.data_root / "wiki/project/instructions.md").read_text(encoding="utf-8") == INSTRUCTIONS
+    assert not (view.data_root / "wiki/project/outside.md").exists()
+    assert resolve() == view
+
+
+def test_missing_host_folder_is_reported_as_missing(tmp_path):
+    workspace = tmp_path / "alias"
+    workspace.mkdir()
+    folder = tmp_path / "missing"
+    knowledge = dict(_knowledge(), location=f"host:build-1:{folder}")
+    config = SimpleNamespace(host_id="build-1", allowed_roots=[str(tmp_path)])
+    resolve = _core_context_resolver(None, str(workspace), "demo", knowledge, [], config=config)
+
+    result = _project_files_block(str(workspace), CODEX, "demo", {"known": True, "files": []},
+                                  knowledge=knowledge, core_context=resolve)
+
+    assert result["code"] == "core_view_location_missing"
+    assert "The project's folder isn't on this machine yet." in (workspace / "AGENTS.md").read_text()
+
+
+@pytest.mark.parametrize("listed", [[], [{"alias": "docs", "path": "guide.md", "purpose": "instructions"}]])
+def test_host_context_keeps_then_prunes_replaced_views(tmp_path, listed):
+    workspace = tmp_path / "alias"
+    workspace.mkdir()
+    folder = tmp_path / "host-package"
+    instructions = folder / "data/wiki/project/instructions.md"
+    instructions.parent.mkdir(parents=True)
+    knowledge = dict(_knowledge(), location=f"host:build-1:{folder}")
+    config = SimpleNamespace(host_id="build-1", allowed_roots=[str(tmp_path)])
+    resolve = _core_context_resolver(None, str(workspace), "demo", knowledge, [], config=config)
+    project_state = workspace / ".pb/context/demo"
+
+    def refresh(contents):
+        instructions.write_text(contents, encoding="utf-8")
+        _project_files_block(str(workspace), CODEX, "demo", {"known": True, "files": listed},
+                             knowledge=knowledge, core_context=resolve)
+        return project_state / (project_state / "current").read_text().strip()
+
+    first = refresh("# First")
+    second = refresh("# Second")
+    replaced = first / ".replaced"
+    assert first.is_dir() and replaced.is_file()
+    past = time.time() - cv.CONTEXT_KEEP_SECONDS - 60
+    os.utime(replaced, (past, past))
+
+    third = refresh("# Third")
+
+    assert not first.exists()
+    assert second.is_dir() and third.is_dir()
+    (project_state / cv.NEWEST_FILE).write_text("a" * 40, encoding="utf-8")
+    assert cv.context_behind(workspace / ".pb", "demo") is None
 
 
 def _link(world, name="route-work", folder=".claude/skills"):

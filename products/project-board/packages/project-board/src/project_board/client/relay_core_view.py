@@ -54,7 +54,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Iterable, Mapping
 
 import yaml
 
@@ -824,6 +824,52 @@ class CoreContext:
     builtins_place: str = ""
 
 
+def host_context_snapshot(*, folder: Path, allowed_roots: Iterable[str], state_root: Path,
+                          project_id: str) -> CoreContext:
+    """Copy the project context from a folder approved by the local host."""
+    try:
+        folder = folder.expanduser().resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        raise CoreViewError("core_view_location_missing",
+                            "The project's folder isn't on this machine yet.", step="location") from None
+    if not folder.is_dir():
+        raise CoreViewError("core_view_location_missing",
+                            "The project's folder isn't on this machine yet.", step="location")
+    roots = [Path(root).expanduser().resolve() for root in allowed_roots if root]
+    if not any(folder.is_relative_to(root) for root in roots):
+        raise CoreViewError("core_view_location_outside_roots",
+                            "The card's host folder is outside this machine's approved roots.", step="location")
+
+    project_state = state_root / "context" / project_id
+    project_state.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".host.", dir=project_state) as temporary:
+        building = Path(temporary)
+        digest = hashlib.sha256()
+        for relative in CONTEXT_PATHS:
+            source = folder / relative
+            if not source.exists() or source.resolve() != source:
+                continue
+            candidates = [source]
+            if source.is_dir():
+                candidates.extend(sorted(source.rglob("*")))
+            for candidate in candidates:
+                path = candidate.relative_to(folder)
+                if candidate.is_symlink() or candidate.resolve() != candidate:
+                    continue
+                target = building / path
+                if candidate.is_file():
+                    data = candidate.read_bytes()
+                    digest.update(str(path).encode() + b"\0" + hashlib.sha256(data).digest())
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+        key = "host-" + digest.hexdigest()
+        target = project_state / key
+        with _locked(project_state / ".lock"):
+            if not target.is_dir():
+                building.rename(target)
+    return CoreContext(data_root=target / PACKAGE_DATA, view_root=target, commit="", branch="")
+
+
 def _context_key(expected_repository: str, core_path: str, commit: str) -> str:
     # Review of the B2 design: a view is the repository, the Core folder and the commit together, so a location
     # switch at the same commit never reuses another folder's view.
@@ -1008,6 +1054,8 @@ def context_behind(state_root: Path, project_id: str) -> tuple[str, str] | None:
         key = (project_state / "current").read_text(encoding="utf-8").strip()
         newest = (project_state / NEWEST_FILE).read_text(encoding="utf-8").strip()
     except OSError:
+        return None
+    if key.startswith("host-"):
         return None
     seen = key.rpartition("-")[2]
     if not _COMMIT.fullmatch(seen) or not _COMMIT.fullmatch(newest) or seen == newest:

@@ -1373,21 +1373,36 @@ class ResidentServer:
             source = self._settled(await self.source())
             pins = dict(source.source_pins or {})
             core = pins.get("core") if isinstance(pins.get("core"), Mapping) else None
-            if source.builtin or core is None:
+            host_source = not source.builtin and str((self.lease.knowledge if self.lease else {}).get(
+                "kind") or "") == "host"
+            if source.builtin or (core is None and not host_source):
                 raise relay_core_view.CoreViewError("journal_write_not_set_up",
                                                     "PM Center isn't set up for this project, so it has no journal.",
                                                     step="location")
             repositories = dict(source.repositories or {})
-            settings = await self._settings_at(Path(repositories[str(core["repository"])]), str(core["commit"]),
-                                               str(core.get("path") or "."))
+            if host_source:
+                settings = await asyncio.to_thread(relay_core_view._project_settings, source.project_root)
+            else:
+                settings = await self._settings_at(Path(repositories[str(core["repository"])]), str(core["commit"]),
+                                                   str(core.get("path") or "."))
             roots = [row for row in (settings.get("journals") or []) if isinstance(row, Mapping)]
             step = "write"
             root = relay_journal_write.pick_root(roots, read.input)
-            if str(root.get("host") or ""):
+            if host_source and not root.get("repository") and not root.get("host"):
+                path = PurePosixPath(str(root["path"]))
+                if path.is_absolute() or ".." in path.parts or path.parts[:1] == ("~",):
+                    raise relay_core_view.CoreViewError(
+                        "journal_write_root_unreadable", "The journal must be inside the project folder.", step="write")
+                result = await relay_journal_write.write_on_machine(
+                    folder=source.project_root, root={**root, "host": self.host_id}, value=read.input,
+                    project_ref=self.project_ref, request_id=read.request_id)
+            elif str(root.get("host") or ""):
                 if str(root["host"]) != self.host_id:
                     raise relay_core_view.CoreViewError("journal_write_root_elsewhere",
                                                         "This journal is kept on another machine.", step="write")
                 folder = Path(os.path.expanduser("~")) if str(root["path"]).startswith("~") else Path("/")
+                if host_source:
+                    self._host_folder(str(root["path"]))
                 result = await relay_journal_write.write_on_machine(
                     folder=folder, root={**root, "path": str(root["path"]).lstrip("~/").lstrip("/")},
                     value=read.input, project_ref=self.project_ref, request_id=read.request_id)
@@ -1396,7 +1411,7 @@ class ResidentServer:
                 clone = repositories.get(label)
                 repository = self._repository_for(label) or (
                     relay_core_view._github_repository(str((self.lease.knowledge if self.lease else {}).get(
-                        "repository") or "")) if label == str(core["repository"]) else "")
+                        "repository") or "")) if core is not None and label == str(core["repository"]) else "")
                 if not clone or not repository:
                     raise relay_core_view.CoreViewError("journal_write_root_unreadable",
                                                         "This machine has no copy of the journal's repository.",
