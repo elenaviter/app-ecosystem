@@ -488,3 +488,8 @@ drawing conclusions about the plain suite.
 
 See the [measured coverage report](../../docs/client-test-coverage.md) for
 both runs and the per-module results.
+
+To check the wiki command reference against this checkout, set
+`PB_COMMAND_REFERENCE` to the checked-out reference Markdown and run
+`python -m pytest tests/test_command_reference.py`. The check compares the
+parser's command paths to the command column of the reference tables.
