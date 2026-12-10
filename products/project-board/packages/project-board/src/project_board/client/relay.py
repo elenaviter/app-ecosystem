@@ -2792,6 +2792,8 @@ class ProblemBoardHostRelayAdapter:
             capabilities.add("journal-view")
         # W370: this relay serves views of the project's listed files.
         capabilities.add("file-view")
+        # this relay's agent terminals take a Data Bus room the board offers (keys and screen stored nowhere).
+        capabilities.add(machine_terminal.TERMINAL_ROOM_CAPABILITY)
         if self._extra_capabilities is not None:
             capabilities.update(str(item) for item in self._extra_capabilities() if str(item))
         # W1068: this relay serves the PM Center console when the package is installed here and one attended
@@ -9620,7 +9622,8 @@ class ProblemBoardRelaySupervisor:
             self._terminals.use(host)
         if self._terminals is None:
             self._terminals = machine_terminal.TerminalHost(host, self._terminal_routes.get,
-                                                            stream_for=self._terminal_streams.get)
+                                                            stream_for=self._terminal_streams.get,
+                                                            room_for=self._terminal_live_client)
             try:
                 self._terminals.sweep()
             except Exception as exc:  # noqa: BLE001 - a failed sweep never stops the relay; logged by code
@@ -9643,22 +9646,7 @@ class ProblemBoardRelaySupervisor:
         stream tries again."""
 
         async def call(project_ref: str, action: str, payload: Mapping[str, Any]) -> Any:
-            session = self._sessions.get(channel.worker_name)
-            adapter = getattr(session, "adapter", None)
-            client = None
-            if session is not None:
-                clients = getattr(session, "project_clients", None) or {}
-                # As the outbox chooses (W1183 fix, the keeper's terminal on 7 Dec): a project with its own Card uses
-                # that Card's client, and refuses while it isn't connected; any other project the agent attends is
-                # served by its base Card. The base session's project id is "attendance", never the terminal's
-                # project, so comparing with it left an agent without a per-project Card with no live connection.
-                # The session's own profiles, as the outbox reads them: its clients and profiles are one snapshot,
-                # whenever the stream was bound (claude-app-eg's review of #1306).
-                profiles = getattr(session, "project_profiles", None) or {}
-                if project_ref in clients:
-                    client = clients[project_ref]
-                elif project_ref not in profiles:
-                    client = getattr(adapter, "own_client", None) or getattr(adapter, "client", None)
+            client = self._terminal_live_client(channel.worker_name, project_ref)
             if client is None or not getattr(client, "connected", False) or not callable(getattr(client, "action", None)):
                 # Review of #1283: never a web call per chunk (the flow the operator rejected); the terminal goes back
                 # to screen copies.
@@ -9667,6 +9655,28 @@ class ProblemBoardRelaySupervisor:
             return await client.action(object_ref=project_ref, action=action, payload=dict(payload))
 
         return call
+
+    def _terminal_live_client(self, worker_name: str, project_ref: str) -> Any:
+        """The agent's live Data Bus client for a terminal of ``project_ref``: its stream's route and its room's
+        card member, so the room's card is the registration the board names. None without one."""
+
+        session = self._sessions.get(worker_name)
+        adapter = getattr(session, "adapter", None)
+        client = None
+        if session is not None:
+            clients = getattr(session, "project_clients", None) or {}
+            # As the outbox chooses (W1183 fix, the keeper's terminal on 7 Dec): a project with its own Card uses
+            # that Card's client, and refuses while it isn't connected; any other project the agent attends is
+            # served by its base Card. The base session's project id is "attendance", never the terminal's
+            # project, so comparing with it left an agent without a per-project Card with no live connection.
+            # The session's own profiles, as the outbox reads them: its clients and profiles are one snapshot,
+            # whenever the stream was bound (claude-app-eg's review of #1306).
+            profiles = getattr(session, "project_profiles", None) or {}
+            if project_ref in clients:
+                client = clients[project_ref]
+            elif project_ref not in profiles:
+                client = getattr(adapter, "own_client", None) or getattr(adapter, "client", None)
+        return client
 
     def _core_view_direct_call(self, host: HostRelayConfig, channel: WorkerChannelConfig) -> Any:
         """W1068: a console answer's direct HTTPS MCP call, with the Card of the project it answers for."""

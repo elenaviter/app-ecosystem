@@ -70,6 +70,12 @@ def _normalize_lifecycle_labels(
     return tuple(labels)
 
 
+ROOM_JOIN_EVENT = "data_bus.room.join"
+ROOM_SEND_EVENT = "data_bus.room.send"
+ROOM_MESSAGE_EVENT = "data_bus.room.message"
+ROOM_CLOSED_EVENT = "data_bus.room.closed"
+
+
 def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
@@ -421,6 +427,9 @@ class FederatedDataBusClient:
             maxsize=max(1, int(event_queue_size))
         )
         self._event_hooks: dict[str, Callable[[dict[str, Any]], None]] = {}
+        # Rooms (the platform's Data Bus README, "Rooms Between A Card Socket And A Page Socket"): what arrives for
+        # a room this socket joined, by hook key; each hook gets ("message" | "closed", the event's data).
+        self._room_hooks: dict[str, Callable[[str, dict[str, Any]], Any]] = {}
         self._connected = asyncio.Event()
         self._close_lock = asyncio.Lock()
         self._closed = False
@@ -520,6 +529,15 @@ class FederatedDataBusClient:
         socket.on("connect_error", on_connect_error)
         socket.on("disconnect", on_disconnect)
         socket.on("chat_service", on_service_event)
+
+        async def on_room_message(payload: Any) -> None:
+            self._on_room_event(socket, token, "message", payload)
+
+        async def on_room_closed(payload: Any) -> None:
+            self._on_room_event(socket, token, "closed", payload)
+
+        socket.on(ROOM_MESSAGE_EVENT, on_room_message)
+        socket.on(ROOM_CLOSED_EVENT, on_room_closed)
         return token
 
     def _socket_is_active(self, socket: Any, token: object) -> bool:
@@ -1160,6 +1178,57 @@ class FederatedDataBusClient:
             self._event_hooks.pop(key, None)
         else:
             self._event_hooks[key] = hook
+
+    def set_room_hook(self, key: str, hook: Callable[[str, dict[str, Any]], Any] | None) -> None:
+        """Call ``hook(kind, data)`` for each room event on the current socket: ``"message"`` with
+        ``{room_id, generation, from, n, data}``, ``"closed"`` with ``{room_id, code}``. One hook per key; ``None``
+        removes it. A hook must not block; a failing hook is logged by type and never stops the others."""
+
+        if hook is None:
+            self._room_hooks.pop(key, None)
+        else:
+            self._room_hooks[key] = hook
+
+    def _on_room_event(self, socket: Any, token: object, kind: str, payload: Any) -> None:
+        if not self._socket_is_active(socket, token):
+            return
+        self._note_inbound(token)
+        data = _mapping(payload)
+        for hook in list(getattr(self, "_room_hooks", {}).values()):
+            try:
+                hook(kind, dict(data))
+            except Exception as exc:  # noqa: BLE001 - a hook never stops delivery; its content is never logged
+                logger.warning("Data Bus room hook failed error=%s", type(exc).__name__)
+
+    async def room_join(self, room_id: str) -> dict[str, Any]:
+        """Join a room as its Card member (no token: ingress admits this exact registration). The ingress answer,
+        ``{"ok": True, ...}`` or ``{"ok": False, "error": <code>}``; never raises for a refusal."""
+
+        return await self._room_call(ROOM_JOIN_EVENT, {"room_id": str(room_id)})
+
+    async def room_send(self, room_id: str, data: Mapping[str, Any], *, n: int | None = None) -> dict[str, Any]:
+        """Send one message (at most 16 KiB of JSON) to the room's other member: delivery is at most once, and
+        ``room_peer_absent`` means nobody holds it now. The answer as for ``room_join``."""
+
+        body: dict[str, Any] = {"room_id": str(room_id), "data": dict(data)}
+        if n is not None:
+            body["n"] = int(n)
+        return await self._room_call(ROOM_SEND_EVENT, body)
+
+    async def _room_call(self, event: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        socket = self.socket
+        if not self.connected or socket is None:
+            return {"ok": False, "error": "room_not_connected"}
+        try:
+            answer = await socket.call(event, dict(body), timeout=self.ingress_timeout_seconds)
+        except Exception as exc:  # noqa: BLE001 - a lost ack is a refusal with a fixed code
+            if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or _is_socketio_timeout(exc):
+                return {"ok": False, "error": "room_timeout"}
+            return {"ok": False, "error": "room_unavailable"}
+        answer = _mapping(answer)
+        if answer.get("ok") is True:
+            return answer
+        return {"ok": False, "error": str(answer.get("error") or "room_refused")}
 
     def has_event_hook(self, key: str) -> bool:
         """Whether a hook is set under ``key`` now."""

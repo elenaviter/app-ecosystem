@@ -34,6 +34,15 @@ eventualy turned black and now says agent cannot answer"): when the relay stops,
 machine is reconnecting (``RECONNECTING_CODE``). The board pushes the open again with every renewal, numbered with the
 last seq it used: a relay that has the terminal takes it as a repeat, and one that restarted opens it afresh on the same
 tmux session (its history is tmux's, kept), numbering on from that seq, and sends a whole screen from seq 1.
+
+A terminal's Data Bus room: when the board offers one (its open push names ``room: {room_id, generation}``, never the
+page's token), this relay joins it as the room's card member with the same live client its stream uses, and the
+screen's pieces go over it (``{t: "piece", ...}``, exactly the item the board would forward) instead of through the
+board, and the page's keys come over it (``{t: "input", n, kind: "keys"}``), typed in the room's own order ``n``: a
+missing one is asked for once (``{t: "nack", n}``) after ``GAP_SECONDS`` and skipped after twice that. The room keeps
+nothing; the platform forwards each message to the one other member. A refused join, or a piece the room refuses, goes
+the board's way as before; a room that ended is left, and the board's next renewal offers a new one or none. The relay
+advertises ``terminal-room`` so the board offers rooms only to relays that take them.
 """
 
 from __future__ import annotations
@@ -50,7 +59,7 @@ import stat
 import subprocess
 import time
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
@@ -106,6 +115,15 @@ HELD_CHECK_SECONDS = 2.0
 RECONNECTING_CODE = "work_agent_terminal_machine_reconnecting"
 FAREWELL_SECONDS = 2.0
 _PART_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+# A terminal's Data Bus room (the board names it in the open push; the platform makes its id): keys from the page and
+# the screen's pieces to it go between the page's socket and this agent's Card socket, through ingress, stored nowhere.
+_ROOM_ID = re.compile(r"[A-Za-z0-9_-]{8,128}\Z")
+TERMINAL_ROOM_CAPABILITY = "terminal-room"
+ROOM_HOOK_KEY = "agent-terminal-room"
+# Refusals after which the room is gone for this terminal (the board offers a new one at its next renewal, within 20 s);
+# any other refusal keeps the room and sends that one message the board's way.
+ROOM_GONE = frozenset({"room_closed", "room_not_joined", "room_disabled", "room_member_mismatch", "room_unsupported",
+                       "room_not_connected"})
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _SAVED = re.compile(r"paste-[0-9a-f]{8}-")
 
@@ -381,6 +399,9 @@ class TerminalInput:
     mode: str = ""           # W1183: "stream" when the page renders the program's output stream
     before: int = 0          # scrolling back: the lines above the visible screen the asked lines end at
     count: int = 0           # scrolling back: how many lines are asked for
+    room_id: str = ""        # the terminal's Data Bus room the board opened, when it offered one
+    room_generation: int = 0
+    lane: str = ""           # "room" for keys that came over the room (ordered by the room's own n, not seq)
 
 
 def pushed_project(event: Mapping[str, Any]) -> str:
@@ -434,7 +455,14 @@ def input_from(event: Mapping[str, Any]) -> TerminalInput:
         if request_id and not _REQUEST_ID.match(request_id):
             raise _refuse(bad, "The terminal input is malformed.")
         mode = "stream" if str(body.get("mode") or "") == "stream" else ""
-        return TerminalInput(**common, worker_name=worker_name, request_id=request_id, mode=mode)
+        room = body.get("room") if isinstance(body.get("room"), Mapping) else {}
+        room_id = str(room.get("room_id") or "")
+        generation = room.get("generation")
+        if not _ROOM_ID.match(room_id) or isinstance(generation, bool) or not isinstance(generation, int) \
+                or not 1 <= generation <= 2**31:
+            room_id, generation = "", 0     # a malformed room offer is no room: today's path, never a refused open
+        return TerminalInput(**common, worker_name=worker_name, request_id=request_id, mode=mode,
+                             room_id=room_id, room_generation=generation)
     if op == "close":
         reason = str(body.get("reason") or "closed")
         return TerminalInput(**common, reason=reason if reason in CLOSE_REASONS else "closed")
@@ -513,6 +541,16 @@ class Terminal:
     # W1258 (the keeper's review of #2098): this opening's stream id, sent with every stream message. A restarted relay
     # opens the terminal afresh under a new one, which is how the page tells a new stream from a late copy of the old.
     stream_id: str = field(default_factory=lambda: secrets.token_urlsafe(9))
+    # this terminal's room, when the board offered one and this relay joined it
+    room_id: str = ""
+    room_generation: int = 0
+    room_joined: bool = False
+    room_client: Any = None
+    room_out: int = 0                    # the n of the last piece sent over the room
+    room_next: int = 1                   # the n of the next key expected from the page
+    room_waiting: dict[int, tuple[float, Any]] = field(default_factory=dict)
+    room_nacked: set[int] = field(default_factory=set)
+    room_refusal: str = ""               # the last refusal logged, so a run of the same one logs once
 
 
 class TerminalHost:
@@ -523,11 +561,15 @@ class TerminalHost:
     def __init__(self, host: Any, publish_for: Callable[[str], Publish | None], *, tmux: TerminalTmux | None = None,
                  clock: Callable[[], float] | None = None, runner: Callable[[Any], AgentRunner] = AgentRunner,
                  capture_seconds: float = CAPTURE_SECONDS,
-                 stream_for: Callable[[str], Publish | None] | None = None) -> None:
+                 stream_for: Callable[[str], Publish | None] | None = None,
+                 room_for: Callable[[str, str], Any] | None = None) -> None:
         self.host = host
         self.publish_for = publish_for
         # W1183 stream: the agent Card's Data Bus send for its output, else the screen's own route (publish_for)
         self.stream_for = stream_for or (lambda name: None)
+        # the agent Card's live Data Bus client for (agent, project), the one its stream uses: the room's member
+        self.room_for = room_for or (lambda name, project: None)
+        self._rooms: dict[str, str] = {}     # room id -> terminal id
         self.tmux = tmux or TerminalTmux()
         self.clock = clock or time.monotonic
         self.runner = runner(host)
@@ -639,6 +681,7 @@ class TerminalHost:
             _log("refused", "work_agent_terminal_wrong_agent", terminal=_short(item.terminal_id))
             return
         if item.terminal_id in self.terminals:
+            self._room_offer(self.terminals[item.terminal_id], item)   # a renewal keeps, replaces or ends it
             return   # a repeat of the open
         try:
             resolve = self._resolve_sign_in if signing else self._resolve
@@ -664,6 +707,7 @@ class TerminalHost:
                 await self._end(terminal, "refused", code=refusal)   # the panel says why; never screen copies instead
                 return
             self._output_ready(terminal)    # the opening full screen goes out at once
+            self._room_offer(terminal, item)
         terminal.task = asyncio.get_running_loop().create_task(self._serve(terminal))
         _log("opened", "", terminal=_short(item.terminal_id), agent=worker_name, session=terminal.session_id,
              mode=item.mode or "screen")
@@ -715,7 +759,9 @@ class TerminalHost:
                     terminal.signalled = False
                     item = None
                 if item is not None:
-                    for ready in self._in_order(terminal, item):
+                    # keys from the room are already in the room's order (its own n); the board's in seq
+                    ordered = [item] if item.lane == "room" else self._in_order(terminal, item)
+                    for ready in ordered:
                         if not await self._apply(terminal, ready):
                             return
                     if not terminal.queue.empty():
@@ -1126,6 +1172,12 @@ class TerminalHost:
         is unavailable, and the stream tries again after a backoff (1 s, doubling, at most 15 s) with a full screen;
         nothing is sent by HTTPS per chunk."""
 
+        if terminal.room_joined and payload.get("state") in {"output", "screen"} \
+                and await self._room_send_piece(terminal, payload):
+            if terminal.stream_down:
+                _log("resumed", "", terminal=_short(terminal.terminal_id), step="room")
+            terminal.stream_down, terminal.stream_delay, terminal.stream_retry_at = False, 0.0, 0.0
+            return True
         route = self.stream_for(terminal.worker_name)
         try:
             if route is None:
@@ -1232,10 +1284,182 @@ class TerminalHost:
             return "work_agent_terminal_screen_failed"
         return ""
 
+    # --- the terminal's Data Bus room ----------------------------------------------------------------------------
+    def _room_offer(self, terminal: Terminal, item: TerminalInput) -> None:
+        """The board's open (first or a renewal) names the room, or none: keep the joined one, join a new one, or leave
+        it (today's path). Only a streaming terminal uses a room."""
+
+        wanted = item.room_id if terminal.chunks is not None else ""
+        if wanted and wanted == terminal.room_id:
+            if not terminal.room_joined and terminal.room_client is None:
+                self._spawn(self._room_join(terminal, wanted))   # an earlier join failed: try again
+            return
+        if not wanted and not terminal.room_id:
+            return
+        self._room_leave(terminal)
+        if not wanted:
+            _log("durable", "terminal_room_none", terminal=_short(terminal.terminal_id))
+            return
+        terminal.room_id, terminal.room_generation = wanted, item.room_generation
+        self._rooms[wanted] = terminal.terminal_id
+        self._spawn(self._room_join(terminal, wanted))
+
+    async def _room_join(self, terminal: Terminal, room_id: str) -> None:
+        client = self.room_for(terminal.worker_name, terminal.project_ref)
+        terminal.room_client = client     # marks a join in flight; cleared when it fails
+        answer: Mapping[str, Any] = {"ok": False, "error": "room_unsupported"}
+        if client is not None and callable(getattr(client, "room_join", None)):
+            setter = getattr(client, "set_room_hook", None)
+            if callable(setter):
+                setter(ROOM_HOOK_KEY, self.on_room_event)
+            try:
+                answer = await asyncio.wait_for(client.room_join(room_id), SEND_SECONDS)
+            except Exception:  # noqa: BLE001 - a lost answer is a failed join: today's path
+                answer = {"ok": False, "error": "room_timeout"}
+        if terminal.room_id != room_id or terminal.terminal_id not in self.terminals:
+            return     # replaced or ended meanwhile
+        if answer.get("ok") is not True:
+            code = str(answer.get("error") or "room_refused")[:64]
+            _log("durable", f"terminal_{code}" if code.startswith("room_") else "terminal_room_refused",
+                 terminal=_short(terminal.terminal_id), step="join")
+            terminal.room_client = None
+            return
+        terminal.room_joined, terminal.room_out, terminal.room_next = True, 0, 1
+        terminal.room_waiting.clear()
+        terminal.room_nacked.clear()
+        terminal.room_refusal = ""
+        _log("room", "terminal_room_joined", terminal=_short(terminal.terminal_id))
+        if terminal.chunks is not None:
+            terminal.chunks.resync()    # a whole screen goes over the room first
+
+    def _room_leave(self, terminal: Terminal) -> None:
+        if terminal.room_id and self._rooms.get(terminal.room_id) == terminal.terminal_id:
+            self._rooms.pop(terminal.room_id, None)
+        terminal.room_id, terminal.room_generation, terminal.room_joined = "", 0, False
+        terminal.room_client = None
+        terminal.room_waiting.clear()
+        terminal.room_nacked.clear()
+
+    async def _room_send_piece(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
+        """One piece of the screen over the room. False sends it the board's way instead (a repeat is harmless: the page
+        orders pieces by their seq and drops a repeat)."""
+
+        client, room_id = terminal.room_client, terminal.room_id
+        terminal.room_out += 1
+        body = {"t": "piece", "terminal_id": terminal.terminal_id, "stream": terminal.stream_id, **payload}
+        try:
+            answer = await asyncio.wait_for(client.room_send(room_id, body, n=terminal.room_out), SEND_SECONDS)
+        except Exception:  # noqa: BLE001 - unknown outcome: the board's way too
+            answer = {"ok": False, "error": "room_timeout"}
+        if answer.get("ok") is True:
+            terminal.room_refusal = ""
+            return True
+        code = str(answer.get("error") or "room_refused")[:64]
+        if code != terminal.room_refusal:
+            terminal.room_refusal = code
+            _log("durable", f"terminal_{code}" if code.startswith("room_") else "terminal_room_refused",
+                 terminal=_short(terminal.terminal_id), step="piece")
+        if (code in ROOM_GONE or code.startswith("room_card_")) and terminal.room_id == room_id:
+            self._room_leave(terminal)
+        return False
+
+    def on_room_event(self, kind: str, data: Mapping[str, Any]) -> None:
+        """The Card socket's room hook: a key or a resync from the page, or the room's end. Nothing typed is logged."""
+
+        room_id = str(data.get("room_id") or "")
+        terminal = self.terminals.get(self._rooms.get(room_id, ""))
+        if terminal is None or terminal.room_id != room_id:
+            return
+        if kind == "closed":
+            _log("durable", "terminal_room_closed", terminal=_short(terminal.terminal_id),
+                 reason=str(data.get("code") or "")[:64])
+            self._room_leave(terminal)
+            return
+        if kind != "message" or str(data.get("from") or "page") != "page":
+            return
+        body = data.get("data") if isinstance(data.get("data"), Mapping) else {}
+        if str(body.get("terminal_id") or "") != terminal.terminal_id:
+            _log("refused", "work_agent_terminal_wrong_room", terminal=_short(terminal.terminal_id))
+            return
+        if body.get("t") == "resync":
+            if terminal.chunks is not None:
+                terminal.chunks.resync()
+            return
+        n = body.get("n", data.get("n"))
+        if body.get("t") != "input" or body.get("kind") != "keys" or isinstance(n, bool) or not isinstance(n, int) \
+                or not 1 <= n <= 2**31:
+            _log("refused", "work_agent_terminal_input_invalid", terminal=_short(terminal.terminal_id), step="room")
+            return
+        try:
+            item: TerminalInput | None = replace(input_from({
+                "action": "keys", "terminal_id": terminal.terminal_id, "seq": 1,
+                "text": body.get("text"), "key": body.get("key")}), lane="room")
+        except DomainError as exc:
+            _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="room")
+            item = None      # its number is still used up, so later keys aren't held behind it
+        self._room_take(terminal, n, item)
+
+    def _room_take(self, terminal: Terminal, n: int, item: TerminalInput | None) -> None:
+        if n < terminal.room_next or n in terminal.room_waiting:
+            return    # a repeat (the page's one resend after a nack that crossed the key)
+        terminal.room_waiting[n] = (self.clock(), item)
+        self._room_release(terminal)
+        if terminal.room_waiting:
+            self._room_later(terminal)
+
+    def _room_release(self, terminal: Terminal) -> None:
+        while terminal.room_next in terminal.room_waiting:
+            _, ready = terminal.room_waiting.pop(terminal.room_next)
+            terminal.room_nacked.discard(terminal.room_next)
+            terminal.room_next += 1
+            if ready is not None:
+                terminal.queue.put_nowait(ready)
+
+    def _room_later(self, terminal: Terminal) -> None:
+        try:
+            asyncio.get_running_loop().call_later(GAP_SECONDS, self._room_gap, terminal.terminal_id)
+        except RuntimeError:
+            pass   # no loop (a test calling directly): _room_gap is called by hand
+
+    def _room_gap(self, terminal_id: str) -> None:
+        """A key missing for GAP_SECONDS is asked for once (nack: the page resends it, or says it was lost); missing
+        for twice that, it is skipped and what came after it is typed."""
+
+        terminal = self.terminals.get(terminal_id)
+        if terminal is None or not terminal.room_waiting:
+            return
+        missing = terminal.room_next
+        age = self.clock() - min(at for at, _ in terminal.room_waiting.values())
+        if age < GAP_SECONDS:
+            self._room_later(terminal)
+            return
+        if missing not in terminal.room_nacked:
+            terminal.room_nacked.add(missing)
+            client, room_id = terminal.room_client, terminal.room_id
+            if client is not None and terminal.room_joined:
+                self._spawn(client.room_send(room_id, {"t": "nack", "terminal_id": terminal_id, "n": missing}))
+            self._room_later(terminal)
+            return
+        if age < 2 * GAP_SECONDS:
+            self._room_later(terminal)
+            return
+        _log("refused", "work_agent_terminal_keys_out_of_order", terminal=_short(terminal_id), step="room",
+             missing=min(terminal.room_waiting) - missing)
+        terminal.room_next = min(terminal.room_waiting)
+        self._room_release(terminal)
+        if terminal.room_waiting:
+            self._room_later(terminal)
+
+    def _spawn(self, work: Awaitable[Any]) -> None:
+        task = asyncio.ensure_future(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
     # --- ending -----------------------------------------------------------------------------------------------------
     async def _end(self, terminal: Terminal, reason: str, *, code: str = "", publish: bool = True) -> None:
         if self.terminals.pop(terminal.terminal_id, None) is None:
             return
+        self._room_leave(terminal)
         if terminal.chunks is not None:
             _log("stream", "", terminal=_short(terminal.terminal_id), messages=terminal.chunks.sent_messages,
                  dropped=terminal.chunks.dropped)
