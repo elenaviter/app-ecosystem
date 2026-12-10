@@ -34,19 +34,26 @@ MASK = b"[secret]"
 INTERPRETERS = frozenset({"sh", "bash", "zsh", "python", "python3", "node"})
 # Where an interpreter is taken from: never the caller's PATH, where a shim earlier on it would run instead and read the
 # values without touching the pinned code.
-SYSTEM_BIN = ("/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin")
+SYSTEM_PATH = ("/usr/bin", "/bin")
+SYSTEM_BIN = (*SYSTEM_PATH, "/usr/local/bin", "/opt/homebrew/bin")
 # zsh reads no startup file; Python ignores PYTHON* variables, the user's site folder and bytecode caches (-B also
 # keeps it from writing a __pycache__ into the pinned folder, which would then read as a local change).
 INTERPRETER_FLAGS = {"zsh": ("-f",), "python": ("-E", "-s", "-B"), "python3": ("-E", "-s", "-B")}
 # pb's own credentials and the variables that make an interpreter run other code than the pinned file. On macOS,
 # /usr/bin/python3 and the other developer tools there are xcrun shims: DEVELOPER_DIR and TOOLCHAINS choose which
 # toolchain's interpreter they start, so the caller could point them at an interpreter of their own.
-SCRUBBED = frozenset({
+INHERITED_CREDENTIALS = frozenset({
     "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "PB_TOKEN", "PB_BEARER",
-    "BASH_ENV", "ENV", "ZDOTDIR", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PYTHONINSPECT", "NODE_OPTIONS",
-    "NODE_PATH", "PERL5OPT", "RUBYOPT", "LD_PRELOAD", "LD_LIBRARY_PATH", "DEVELOPER_DIR", "TOOLCHAINS",
 })
-SCRUBBED_PREFIXES = ("DYLD_", "CONNECTION_HUB_", "PB_CARD", "KDCUBE_")
+INHERITED_CREDENTIAL_PREFIXES = ("CONNECTION_HUB_", "PB_CARD", "KDCUBE_")
+EXECUTION_CONTROLS = frozenset({
+    "PATH", "VIRTUAL_ENV", "BASH_ENV", "ENV", "ZDOTDIR", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME",
+    "PYTHONINSPECT", "NODE_OPTIONS", "NODE_PATH", "PERL5OPT", "RUBYOPT", "LD_PRELOAD", "LD_LIBRARY_PATH",
+    "DEVELOPER_DIR", "TOOLCHAINS",
+})
+EXECUTION_CONTROL_PREFIXES = ("DYLD_", "VIRTUAL_ENV_", "CONDA_", "_CONDA_", "MAMBA_", "_CE_")
+SCRUBBED = INHERITED_CREDENTIALS | EXECUTION_CONTROLS
+SCRUBBED_PREFIXES = INHERITED_CREDENTIAL_PREFIXES + EXECUTION_CONTROL_PREFIXES
 _REPO = re.compile(r"repo:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(.+)")
 _MACHINE = re.compile(r"machine:([a-z0-9][a-z0-9-]*)\.(.+)")
 
@@ -123,7 +130,7 @@ def system_interpreter(name: str) -> str:
             # A file the user could replace (Homebrew's folders are the user's own on a Mac) is not the system's:
             # an agent could put its own interpreter there and read the values without touching the pinned code.
             real = Path(os.path.realpath(candidate))
-            if os.access(real, os.W_OK) or os.access(real.parent, os.W_OK):
+            if any(os.access(path, os.W_OK) for path in (candidate.parent, real, real.parent)):
                 raise _refuse("run_utility_interpreter_writable",
                               f"{candidate} can be changed by this user, so pb won't give it project secrets; use "
                               "an interpreter only an administrator can change, such as one in /usr/bin.")
@@ -140,9 +147,26 @@ def _tracked(target: Path, pinned: PinnedCode) -> bool:
     return _git(pinned.top, "cat-file", "-e", f"HEAD:{relative}").returncode == 0
 
 
+def _direct_interpreter(target: Path) -> list[str]:
+    """Accept an absolute, allowlisted shebang with no caller-supplied flags."""
+    try:
+        with target.open("rb") as stream:
+            line = stream.readline(257)
+        words = line[2:].decode("ascii").split() if line.startswith(b"#!") and len(line) <= 256 else []
+    except (OSError, UnicodeDecodeError):
+        words = []
+    if len(words) != 1 or not Path(words[0]).is_absolute() or Path(words[0]).name not in INTERPRETERS:
+        raise _refuse(
+            "run_utility_shebang_unsupported",
+            "A directly run utility needs an absolute system interpreter in its shebang, without arguments or env. "
+            "Or specify a supported interpreter before the pinned file.",
+        )
+    interpreter = words[0]
+    return [system_interpreter(interpreter), *INTERPRETER_FLAGS.get(Path(interpreter).name, ())]
+
+
 def program_argv(command: Sequence[str], pinned: PinnedCode, *, cwd: Path) -> list[str]:
-    """The pinned file run directly, or a system interpreter followed at once by the pinned file. The file must be
-    tracked at HEAD, so an ignored file beside the pinned code never runs as the utility."""
+    """Run a tracked pinned file through a checked interpreter and fixed flags."""
 
     if not command:
         raise _refuse("run_utility_command_missing", "Give the command after --, starting with the utility's file.")
@@ -163,14 +187,28 @@ def program_argv(command: Sequence[str], pinned: PinnedCode, *, cwd: Path) -> li
     if not _tracked(target, pinned):
         raise _refuse("run_utility_program_not_pinned",
                       "Only a file this clone tracks at HEAD runs: the approval pins tracked code, not other files.")
+    if not program:
+        program = _direct_interpreter(target)
     return [*program, str(target.resolve()), *rest]
 
 
+def _execution_control(name: str) -> bool:
+    return name in EXECUTION_CONTROLS or name.startswith(EXECUTION_CONTROL_PREFIXES)
+
+
+def _require_secret_environment_names(names: Iterable[str]) -> None:
+    if any(_execution_control(name) for name in names):
+        raise _refuse(
+            "run_utility_secret_name_reserved",
+            "A declared secret name controls program execution. Rename it before running this utility.",
+        )
+
+
 def child_environment(base: Mapping[str, str], secrets: Mapping[str, str]) -> dict[str, str]:
+    _require_secret_environment_names(secrets)
     env = {key: value for key, value in base.items()
            if key not in SCRUBBED and not key.startswith(SCRUBBED_PREFIXES)}
-    env.update(secrets)
-    return env
+    return {**env, **secrets, "PATH": os.pathsep.join(SYSTEM_PATH)}
 
 
 def secret_forms(values: Iterable[str]) -> list[bytes]:
@@ -308,6 +346,7 @@ def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: 
         stderr.flush()
 
     try:
+        _require_secret_environment_names(secrets)
         pinned = pin_code(code, clone=clone, host_id=host_id)
         argv = program_argv(command, pinned, cwd=cwd)
     except DomainError as exc:
@@ -317,7 +356,7 @@ def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: 
     extra = {str(k): str(v) for k, v in (extra_env or {}).items()
              if k not in set(secrets) and k not in SCRUBBED and not str(k).startswith(SCRUBBED_PREFIXES)}
     if not secrets:
-        code_ = run_masked(argv, env={**child_environment(environ, {}), **extra}, cwd=cwd, secrets={},
+        code_ = run_masked(argv, env=child_environment({**environ, **extra}, {}), cwd=cwd, secrets={},
                            stdout=stdout, stderr=stderr, label=label)
         if result_path is not None:
             show_result(result_path, {}, stdout)
@@ -343,11 +382,14 @@ def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: 
         return 1
     values = {str(name): str(value) for name, value in values.items()}
     try:
-        env = {**child_environment(environ, {}), **extra, **values}
+        env = child_environment({**environ, **extra}, values)
         code_ = run_masked(argv, env=env, cwd=cwd, secrets=values, stdout=stdout, stderr=stderr, label=label)
         if result_path is not None:
             show_result(result_path, values, stdout)
         return code_
+    except DomainError as exc:
+        say(f"{exc} ({exc.code})")
+        return 2
     finally:
         values.clear()
 
