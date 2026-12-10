@@ -1846,9 +1846,11 @@ class ResidentServer:
         program = str(paths.get("knowledge") or "")
         if not program:
             return "knowledge_program_missing"
+        # A project has no goal any more (removed 9 Dec 2026): its knowledge base starts with its title as the
+        # summary, never "Unset".
+        title = str(values.get("title") or name)[:200]
         args = [program, "onboard", "--package", str(paths["package_root"]), "--folder", str(resolved),
-                "--name", name, "--title", str(values.get("title") or name)[:200],
-                "--summary", str(values.get("goal") or "")[:1000], "--namespace", namespace,
+                "--name", name, "--title", title, "--summary", title, "--namespace", namespace,
                 "--date", time.strftime("%Y-%m-%d", time.gmtime())]
         try:
             done = self.run_program(args, capture_output=True, text=True, timeout=ONBOARDING_TIMEOUT_SECONDS,

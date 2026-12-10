@@ -2128,7 +2128,7 @@ def test_a_new_projects_first_pages_are_written_once_into_an_approved_folder_and
 
     asyncio.run(walk())
     assert len(ran) == 1 and ran[0][1] == "onboard" and ran[0][ran[0].index("--folder") + 1] == str(folder.resolve())
-    for flag, value in (("--name", "fresh"), ("--title", "Fresh"), ("--summary", "Count the saved rows."),
+    for flag, value in (("--name", "fresh"), ("--title", "Fresh"), ("--summary", "Fresh"),
                         ("--namespace", "knowledge")):
         assert ran[0][ran[0].index(flag) + 1] == value
     registers = [payload for action, payload in board.calls if action == rr.REGISTER_ACTION]
