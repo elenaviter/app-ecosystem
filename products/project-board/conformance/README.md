@@ -22,6 +22,11 @@ uses a temporary home and a loopback fake board.
 - Attachment-read resolves the leased file and returns its verified bytes.
   A same-size edit to the file triggers the integrity refusal.
 
+- Source status reports the initial selection. Selecting a temporary Git checkout
+  whose ref moved from the approved commit is refused without changing that selection.
+- Procedure install and verify agree on the digest in a temporary Codex profile.
+  Changing the installed entrypoint produces the verification refusal.
+
 ## Fixture compatibility and coverage gaps
 
 The worker case seeds the current client's local storage directly. It
@@ -36,3 +41,7 @@ delivery, a send leaving the outbox, the board's settlement receipt, and
 remote attachment transfer still need cases. The suite has been run
 against the existing client. A second client implementation has yet to
 be tested.
+
+Successful client source installation, published release activation and relay
+restart are outside the current fixture. They require installable packages and
+an isolated service manager. The procedure case does not cover other agent profiles.
