@@ -68,6 +68,12 @@ class FakeTmux:
             index, program = machine_agents.program_of(command)
             self.sessions[sid] = {"name": name, "cwd": cwd, "argv": command, "commands": [program]}
             return ok(sid + "\n")
+        if verb == "display-message" and argv[-1] == "#{pane_dead}\t#{session_id}":   # W1356
+            sid = argv[argv.index("-t") + 1]
+            found = [k for k, v in self.sessions.items() if sid in (k, f"={v['name']}:")]
+            if not found:
+                return bad
+            return ok(f"{1 if self.sessions[found[0]].get('dead') else 0}\t{found[0]}\n")
         if verb == "display-message":
             sid = argv[argv.index("-t") + 1]
             if sid.startswith("="):   # by its exact name: answer the session's id
@@ -191,8 +197,8 @@ def test_a_codex_agent_with_no_recorded_line_starts_with_runs_line_rebuilt(tmp_p
 
 
 def test_a_line_captured_outside_the_allowed_folders_never_runs_there(tmp_path):
-    """Condition 4. W1356: a captured line from another folder is never this agent's; the agent runs in its own folder,
-    which enrolling keeps inside the allowed roots, and never in the captured one."""
+    """Condition 4. W1356: a Codex line captured in another folder is never this agent's: Codex finds its conversation
+    by id, so it runs in its own folder, which enrolling keeps inside the allowed roots, never in the captured one."""
     host, channel, program = _host(tmp_path, cwd="/etc")
     tmux = FakeTmux()
     assert _runner(host, tmux, program).handle(
@@ -205,8 +211,15 @@ def test_a_line_captured_outside_the_allowed_folders_never_runs_there(tmp_path):
 @pytest.mark.parametrize(("setup", "raw", "code"), [
     ({}, {"action": "resume", "worker_name": "claude-code-not-here"}, "work_agent_not_recorded_here"),  # 4
     ({}, {"action": "explode"}, "work_agent_request_invalid"),
+    # W1356: a Claude agent keeps the folder its line was captured in (its conversation is kept under that folder), so a
+    # captured folder outside the allowed roots is still refused for Claude; a Codex line from another folder is rebuilt
+    ({"cwd": "/etc", "runtime": "claude-code", "profile": "claude"}, {"action": "resume"},
+     "work_agent_run_root_refused"),  # 4
 ])
 def test_a_request_is_refused_by_code_and_nothing_runs(tmp_path, setup, raw, code):
+    setup = dict(setup)
+    if setup.get("profile") == "claude":
+        setup["profile"] = {"config_dir": str(tmp_path / "acct"), "executable": str(tmp_path / "bin" / "claude")}
     host, channel, program = _host(tmp_path, **setup)
     tmux = FakeTmux()
     report = _runner(host, tmux, program).handle({"request_id": "r1", "worker_name": channel.worker_name, **raw})

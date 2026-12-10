@@ -32,6 +32,15 @@ MAX_ARG_BYTES = 512
 MAX_CWD_BYTES = 1024
 MAX_WALK = 16
 RUNTIME_NAMES = {"claude-code": "claude", "codex": "codex"}
+# Codex's own servers (a shared app-server daemon serves several sessions and runs their commands): never an agent's start
+# line, and never the process a session is bound to (W1356).
+CODEX_SERVER_COMMANDS = frozenset({"app-server", "mcp-server", "exec", "daemon"})
+
+
+def is_codex_server(argv: Sequence[str]) -> bool:
+    """Whether a Codex command line is one of Codex's servers rather than a person's session."""
+
+    return any(str(arg) in CODEX_SERVER_COMMANDS for arg in list(argv)[1:])
 _SECRET_NAME = re.compile(r"(token|secret|key|password|passwd|credential)", re.IGNORECASE)
 # A bare credential: 32+ base64/hex-like characters with letters and digits,
 # no dot (paths, hosts and config keys carry one), optional "=" padding.
@@ -264,6 +273,11 @@ def capture(runtime_kind: str, *, probes: Probes | None = None, start_pid: int |
             return {}
         argv = probes.argv(pid)
         if _is_runtime(argv, name):
+            if runtime_kind == "codex" and is_codex_server(_without_node(argv, name)):
+                # W1356: the agent's commands run under Codex's shared app-server daemon, which isn't its start line;
+                # recording it gave every Codex agent the daemon's line, folder and tmux session. Nothing is recorded,
+                # and Resume rebuilds the line from the agent's own folder.
+                return {}
             cwd = probes.cwd(pid)
             return {
                 "argv": sanitize(_without_node(argv, name), runtime_kind),
@@ -323,7 +337,7 @@ def capture_session_binding(
                 continue
         command = _without_node(argv, name)
         # A shared server can keep running after the addressed thread closes.
-        if runtime_kind == "codex" and any(arg in {"app-server", "mcp-server", "exec", "daemon"} for arg in command[1:]):
+        if runtime_kind == "codex" and is_codex_server(command):
             break
         selected = _selected_native_id(runtime_kind, command)
         if (selected and selected != session_id) or (not inherited and not selected):

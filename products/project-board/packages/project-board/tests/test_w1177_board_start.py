@@ -19,11 +19,14 @@ class _Tmux:
     """tmux's answer per session id: (name, created epoch), or absent when the session is gone."""
 
     def __init__(self, sessions: dict):
-        self.sessions, self.asked = sessions, []
+        self.sessions, self.asked, self.dead = sessions, [], set()
 
     def name_and_created(self, session_id):
         self.asked.append(session_id)
         return self.sessions.get(session_id)
+
+    def dead_session(self, session_id):
+        return session_id if session_id in self.dead else ""
 
 
 def _record(tmp_path: Path, rows: dict) -> Path:
@@ -95,3 +98,12 @@ def test_a_start_records_its_time_and_tmux_gives_name_and_creation_in_one_call()
     assert calls == [["tmux", "display-message", "-p", "-t", "$3", "#{session_name}\t#{session_created}"]]
     gone = machine_agents.Tmux(run=lambda argv: SimpleNamespace(returncode=1, stdout=""))
     assert gone.name_and_created("$3") is None
+
+
+def test_a_session_whose_program_ended_and_only_its_pane_is_left_is_not_sent(tmp_path):
+    """W1356: a pane kept after its program ended holds no agent, so the board offers Resume, never Stop."""
+    path = _record(tmp_path, {"claude-code-a": {"name": "agent-a@mac", "session_id": "$4",
+                                                "started_at": "2026-12-07T16:14:50Z"}})
+    tmux = _Tmux({"$4": ("agent-a@mac", 1)})
+    tmux.dead.add("$4")
+    assert machine_agents.board_start(path, "claude-code-a", tmux=tmux) == {}
