@@ -156,12 +156,31 @@ def test_a_missing_required_field_is_refused_locally(submits, tmp_path, action, 
     assert submits == []
 
 
-def test_an_unknown_operation_names_the_close_one(submits):
+def test_an_operation_this_copy_does_not_name_goes_to_the_board(tmp_path):
+    # The board is the authority on its operations; pb's copy never refuses one it does not name. The call
+    # passes the local catalog check and goes on to the relay step, which stops here for want of a relay.
+    with pytest.raises(DomainError) as stopped:
+        cli._coordinate_command(
+            _args("project.agent.control", object_ref=PROJECT, payload={"x": 1}, config=str(tmp_path / "no-relay.json"))
+        )
+    assert stopped.value.code not in {"work_coordinate_operation_unknown", "work_coordinate_shape_invalid"}
+
+
+def test_a_known_operation_is_still_checked_locally(submits, tmp_path):
     with pytest.raises(DomainError) as refused:
-        cli._coordinate_command(_args("project.plan.items", object_ref=PROJECT, payload={}))
+        cli._coordinate_command(
+            _args("project.plan.item", object_ref=PROJECT, payload={}, config=str(tmp_path / "no-relay.json"))
+        )
+    assert refused.value.code == "work_coordinate_shape_invalid"
+    assert submits == []
+
+
+def test_the_contract_of_an_operation_this_copy_does_not_name_names_the_close_one():
+    with pytest.raises(DomainError) as refused:
+        cli._coordinate_command(_args("project.plan.items", contract=True))
     assert refused.value.code == "work_coordinate_operation_unknown"
     assert "project.plan.item" in refused.value.details["close_matches"]
-    assert submits == []
+    assert "the board decides" in str(refused.value)
 
 
 def _relay_completes(queue, channel, result):
@@ -696,7 +715,8 @@ def test_the_worker_procedure_points_to_the_operation_contract():
     assert "Every call is checked against that shape before it is sent" in interface
     assert "`work_coordinate_shape_invalid`, with the corrected command" in interface
     assert "`work_coordinate_idempotency_key_reused`" in interface
-    assert "`work_coordinate_shape_invalid` and `work_coordinate_operation_unknown` come from the operation catalog before anything is sent" in brief
+    assert "`work_coordinate_shape_invalid` comes from the operation catalog before anything is sent" in brief
+    assert "an operation pb's copy does not name is sent, and the board decides" in brief
     assert "On `pb coordinate`, run the same command unchanged" in brief
     assert "`work_coordinate_idempotency_key_reused`, naming the original request" in brief
     assert "`work_coordinate_response_too_large` is in this class too" in brief
