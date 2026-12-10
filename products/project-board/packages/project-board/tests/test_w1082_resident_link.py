@@ -196,6 +196,18 @@ async def test_release_where_nothing_serves_is_still_released(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_retried_release_disconnects_a_dedicated_card_after_its_row_was_removed(tmp_path, monkeypatch):
+    world = _World(tmp_path, monkeypatch)
+    profile = relay_resident.resident_profile_name("host-one", "scope", P)
+    disconnected: list[str] = []
+    _hub(monkeypatch, {profile: SimpleNamespace(name=profile, access_id="aut-res")}, disconnected)
+    world.notice(action="release", link_id="rl-retry")
+    await _drain(world)
+    assert disconnected == [profile]
+    assert world.reports == [{"link_id": "rl-retry", "state": "released"}]
+
+
+@pytest.mark.asyncio
 async def test_release_of_a_machine_card_stops_only_this_project(tmp_path, monkeypatch):
     world = _World(tmp_path, monkeypatch)
     profile = "problem-board-machine-keep"

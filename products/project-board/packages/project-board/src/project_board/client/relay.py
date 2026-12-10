@@ -9172,22 +9172,19 @@ class ProblemBoardRelaySupervisor:
         loop = asyncio.get_running_loop()
         try:
             self._residents.release(link.project_ref)   # stop reads now, even when a register answer is in flight
-            stored = next((row for row in relay_resident.load_residents(self.config_path)
-                           if row.project_ref == link.project_ref), None)
             removed = await loop.run_in_executor(
                 None, lambda: relay_resident.remove_resident(self.config_path, project_ref=link.project_ref))
             disconnected = False
             dedicated = relay_resident.resident_profile_name(host.host_id, host.profile_scope, link.project_ref)
-            if stored is not None and stored.profile == dedicated:
-                from connection_hub.caller.paths import StatePaths
-                from connection_hub.caller.services import build_caller_services
+            from connection_hub.caller.paths import StatePaths
+            from connection_hub.caller.services import build_caller_services
 
-                paths = (StatePaths(host.connection_hub_state_root) if host.connection_hub_state_root is not None
-                         else StatePaths.default())
-                services = build_caller_services(paths=paths)
-                if services.profiles.get(stored.profile) is not None:
-                    await services.profile_service.disconnect(stored.profile)
-                    disconnected = True
+            paths = (StatePaths(host.connection_hub_state_root) if host.connection_hub_state_root is not None
+                     else StatePaths.default())
+            services = build_caller_services(paths=paths)
+            if services.profiles.get(dedicated) is not None:
+                await services.profile_service.disconnect(dedicated)
+                disconnected = True
             logger.warning("Problem Board resident released link=%s project=%s served=%s card_disconnected=%s",
                            link.link_id, link.project_ref, removed, disconnected)
             end = {"link_id": link.link_id, "state": "released"}
