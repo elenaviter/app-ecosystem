@@ -45,6 +45,9 @@ uses a temporary home and a loopback fake board.
   and time; a consumer's pin is recorded and forgotten by `--unpin`.
 - The sweep never removes a tree that no clone lists, with or without `--apply`,
   and says why it keeps it.
+- With a real clone, its worktree and a local bare origin, the sweep removes a
+  worktree only once its job has a recorded end and it is clean and pushed; an
+  untracked file keeps it; the clone itself stays.
 - With a host backup root, a worker lists the project's (empty) backup folder,
   and still cannot take a backup.
 

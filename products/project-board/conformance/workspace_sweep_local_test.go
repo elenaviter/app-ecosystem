@@ -144,3 +144,76 @@ func TestBackupListingWithAHostRoot(t *testing.T) {
 		t.Fatalf("a root does not make a worker the coordinator: %+v", refused)
 	}
 }
+
+// cloneWithWorktree makes a bare origin, a clone of it at <workspace>/repo and a worktree of that clone at
+// <workspace>/wt/tree on branch feature, with one commit pushed to the origin. It returns the worktree's path.
+func cloneWithWorktree(t *testing.T, home, workspace string) string {
+	t.Helper()
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=Example", "GIT_AUTHOR_EMAIL=example@example.invalid",
+			"GIT_COMMITTER_NAME=Example", "GIT_COMMITTER_EMAIL=example@example.invalid"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	origin := filepath.Join(home, "origin.git")
+	clone := filepath.Join(workspace, "repo")
+	tree := filepath.Join(workspace, "wt", "tree")
+	if err := os.MkdirAll(filepath.Dir(tree), 0700); err != nil {
+		t.Fatal(err)
+	}
+	git(home, "init", "-q", "--bare", "-b", "main", origin)
+	git(home, "clone", "-q", origin, clone)
+	git(clone, "commit", "-q", "--allow-empty", "-m", "base")
+	git(clone, "push", "-q", "origin", "HEAD:main")
+	git(clone, "remote", "set-head", "origin", "main")
+	git(clone, "worktree", "add", "-q", "-b", "feature", tree)
+	git(tree, "commit", "-q", "--allow-empty", "-m", "change")
+	git(tree, "push", "-q", "-u", "origin", "feature")
+	return tree
+}
+
+func TestWorkspaceSweepRemovesOnlyAnEndedCleanPushedWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		untracked bool
+	}{{"clean and pushed", false}, {"with an untracked file", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newLocalWorker(t, true)
+			workspace := filepath.Join(w.home, "agent")
+			tree := cloneWithWorktree(t, w.home, workspace)
+			if tc.untracked {
+				if err := os.WriteFile(filepath.Join(tree, "evidence.txt"), []byte("keep me\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Declared and ended by path, with no item: no consumer is waited for.
+			w.call(0, "workspace", "--assignment-ref", "work:assignment:example", "--repository", "repo:example/repo", "--path", tree)
+			before := w.call(0, "workspace", "--sweep")
+			if remove, _ := before["would_remove"].([]any); len(remove) != 0 {
+				t.Fatalf("a job not ended is never removed: %+v", before["would_remove"])
+			}
+			w.call(0, "workspace", "--end", "--path", tree, "--reason", "merged")
+			planned := w.call(0, "workspace", "--sweep")
+			remove, _ := planned["would_remove"].([]any)
+			applied := w.call(0, "workspace", "--sweep", "--apply")
+			removed, _ := applied["removed"].([]any)
+			_, statErr := os.Stat(tree)
+			if tc.untracked {
+				if len(remove) != 0 || len(removed) != 0 || statErr != nil {
+					t.Fatalf("an untracked file keeps the tree: plan %+v, applied %+v, stat %v", remove, applied, statErr)
+				}
+				return
+			}
+			if len(remove) != 1 || len(removed) != 1 || !os.IsNotExist(statErr) {
+				t.Fatalf("the ended, clean, pushed worktree is planned and removed: plan %+v, applied %+v, stat %v", remove, applied, statErr)
+			}
+			if _, err := os.Stat(filepath.Join(workspace, "repo", ".git")); err != nil {
+				t.Fatalf("the clone itself stays: %v", err)
+			}
+		})
+	}
+}
