@@ -32,6 +32,9 @@ def _call(project_profiles, project_clients, own, *, channel_profiles=None):
                               adapter=SimpleNamespace(config=SimpleNamespace(project_id="attendance"),
                                                       own_client=own, client=own))
     supervisor = SimpleNamespace(_sessions={"claude-code-keeper": session})
+    # the lookup the stream and the terminal's room share
+    supervisor._terminal_live_client = lambda worker, project: ProblemBoardRelaySupervisor._terminal_live_client(
+        supervisor, worker, project)
     channel = SimpleNamespace(worker_name="claude-code-keeper",
                               project_profiles=project_profiles if channel_profiles is None else channel_profiles)
     return ProblemBoardRelaySupervisor._terminal_stream_call(supervisor, None, channel)
@@ -67,6 +70,8 @@ def test_the_base_card_down_or_no_session_refuses():
     with pytest.raises(DomainError):
         asyncio.run(call(OTHER, "screen", {}))
     supervisor = SimpleNamespace(_sessions={})
+    supervisor._terminal_live_client = lambda worker, project: ProblemBoardRelaySupervisor._terminal_live_client(
+        supervisor, worker, project)
     gone = ProblemBoardRelaySupervisor._terminal_stream_call(
         supervisor, None, SimpleNamespace(worker_name="claude-code-keeper", project_profiles={}))
     with pytest.raises(DomainError):
