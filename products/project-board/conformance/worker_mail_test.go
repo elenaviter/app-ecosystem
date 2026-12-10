@@ -58,13 +58,15 @@ func seedWorkerMailbox(t *testing.T, field string) {
 		})
 	}
 	const id = "mail_072c1b2c5d60408aae15a04faa43c093"
-	seedMailJSON(t, root, "projects/mail-example/mail/codex-mail-reader/inbox/"+id+".json", mailObject{
+	mailbox := filepath.Join(root, "projects/mail-example/mail/codex-mail-reader")
+	attachment := seedMailAttachment(t, mailbox)
+	seedMailJSON(t, mailbox, "inbox/"+id+".json", mailObject{
 		"schema": "problem-board.local-mail.v1", "project_ref": mailProject,
 		"message_id": id, "message_ref": mailRef, "sender": mailPeer, "recipient": "codex-" + mailSession,
 		"kind": "request", "subject": "Synthetic question", "body": "Synthetic body.", "payload": mailObject{},
 		"created_at": "2026-12-10T20:13:55.782361Z", "state": "pending", "delivery_status": "pending",
 		"content_hash":    "3094ef127c647e1ec17465bacfa47a44ddd1f35cd1497730321567789f2b6616",
-		"idempotency_key": "inbound-example", "correlation_id": id, "attachments": []any{},
+		"idempotency_key": "inbound-example", "correlation_id": id, "attachments": []mailObject{attachment}, "attachment_count": 1,
 	})
 }
 
@@ -171,6 +173,7 @@ func TestWorkerMailLifecycle(t *testing.T) {
 	if read := call(0, "lease-read", args...); read["message"].(map[string]any)["body"] != "Synthetic body." {
 		t.Fatalf("lease replay did not return the same body: %+v", read)
 	}
+	checkLeasedAttachment(t, call, args)
 	sendArgs := []string{"--project-ref", mailProject, "--recipient", mailPeer,
 		"--kind", "reply", "--subject", "Synthetic reply", "--body", "Reply body.",
 		"--reply-to", mailRef, "--idempotency-key", "example-reply"}
