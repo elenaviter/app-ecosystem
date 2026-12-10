@@ -608,7 +608,7 @@ def test_run_starts_codex_with_the_boards_worker_line_and_its_account_home(tmp_p
     assert session["tmux"] == [
         "new-session", "-d", "-s", "cx@mint", "-c", str(folder),
         f"env CODEX_HOME={codex_home} codex -C . --sandbox danger-full-access --ask-for-approval never --search "
-        f"{shlex.quote(machine_agents.RUN_PROMPT)}; exec \"$SHELL\" -l"]
+        f"{shlex.quote(machine_agents.RUN_PROMPT)}; exec env CODEX_HOME={codex_home} \"$SHELL\" -l"]
     assert (folder / machine_agents.JOIN_FILE).is_file()
 
 

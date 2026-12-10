@@ -969,6 +969,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
     )
     command.add_argument("--home", help="Testing or alternate user home.")
+    command.add_argument("--codex-home", help="The Codex account home to install or check, instead of ~/.codex.")
     command.add_argument(
         "--claude-config-dir",
         action="append",
@@ -987,6 +988,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
     )
     command.add_argument("--home", help="Testing or alternate user home.")
+    command.add_argument("--codex-home", help="The Codex account home to install or check, instead of ~/.codex.")
     command.add_argument(
         "--claude-config-dir",
         action="append",
@@ -1009,6 +1011,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
     )
     command.add_argument("--home", help="Testing or alternate user home.")
+    command.add_argument("--codex-home", help="The Codex account home to install or check, instead of ~/.codex.")
     command.add_argument(
         "--claude-config-dir",
         action="append",
@@ -10421,6 +10424,7 @@ def _procedure_command(args: Any) -> dict[str, Any]:
                 targets,
                 home=getattr(args, "home", None),
                 claude_config_dir=getattr(args, "claude_config_dir", None),
+                codex_home=getattr(args, "codex_home", None),
             ),
             "instruction": (
                 "Install the complete package for future sessions. A running session "
@@ -10429,7 +10433,8 @@ def _procedure_command(args: Any) -> dict[str, Any]:
         }
     if args.procedure_command == "verify":
         verified = verify_agent_procedure(
-            targets, home=args.home, claude_config_dir=getattr(args, "claude_config_dir", None)
+            targets, home=args.home, claude_config_dir=getattr(args, "claude_config_dir", None),
+            codex_home=getattr(args, "codex_home", None),
         )
         if any(row["state"] != "current" for row in verified):
             raise DomainError(
@@ -10478,6 +10483,7 @@ def _procedure_command(args: Any) -> dict[str, Any]:
             allow_downgrade=bool(getattr(args, "allow_downgrade", False)),
             installed_by=installing,
             claude_config_dir=getattr(args, "claude_config_dir", None),
+            codex_home=getattr(args, "codex_home", None),
         )
         result = {
             "procedure": str(source_path()),
