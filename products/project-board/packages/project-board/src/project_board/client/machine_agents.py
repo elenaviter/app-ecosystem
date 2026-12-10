@@ -56,6 +56,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from ..contract.errors import DomainError
 from .person_path import merge, person_path, subprocess_env
+from .runtime_launch import is_codex_server
 
 logger = logging.getLogger(__name__)
 
@@ -451,8 +452,10 @@ class Tmux:
         refuse_wide_launch_folders(cwd, argv)   # W1238: never a session over the whole disk, home or a cloud folder
         # -e sets a variable in the new session only (tmux 3.0+): the account folder, nothing from the request.
         extra = [word for key, value in (env or {}).items() for word in ("-e", f"{key}={value}")]
+        # W1356: the pane is kept after its program ends, set in the same tmux call so a program that ends at once is
+        # still kept; the start's watch reads how it ended, then turns this off (keep_dead) or removes the session.
         result = self._run_scoped(["tmux", "new-session", "-d", "-P", "-F", "#{session_id}", "-s", name, "-c", cwd,
-                                   *extra, "--", *argv], "session")
+                                   *extra, "--", *argv, ";", "set-option", "remain-on-exit", "on"], "session")
         session_id = (result.stdout or "").strip()
         if result.returncode != 0 or not _SESSION_ID.match(session_id):
             raise _refuse("work_agent_run_tmux_failed", "tmux could not start the session.")
@@ -538,6 +541,37 @@ class Tmux:
     def kill(self, session_id: str) -> None:
         self._run(["tmux", "kill-session", "-t", session_id])
 
+    def keep_dead(self, session_id: str, keep: bool) -> None:
+        """W1356: whether a session's pane stays after its program ends: on from its start (start), off once the
+        start's watch is over, so a later exit ends the session as before."""
+
+        self._run(["tmux", "set-option", "-t", session_id, "remain-on-exit", "on" if keep else "off"])
+
+    def ended(self, session_id: str) -> tuple[bool, str]:
+        """(the pane's program has ended, its exit status as tmux shows it), for a pane kept by keep_dead."""
+
+        result = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{pane_dead}\t#{pane_dead_status}"])
+        dead, _, status = (result.stdout or "").strip().partition("\t")
+        return (result.returncode == 0 and dead == "1"), status
+
+    def dead_session(self, target: str) -> str:
+        """W1356: the id of a session (by exact name or id) whose pane stayed after its program ended, or "": such a
+        session holds no agent, so it never counts as running and is removed by that id before a new start."""
+
+        exact = target if target.startswith("$") else f"={target}:"
+        result = self._run(["tmux", "display-message", "-p", "-t", exact, "#{pane_dead}\t#{session_id}"])
+        dead, _, session_id = (result.stdout or "").strip().partition("\t")
+        return session_id if result.returncode == 0 and dead == "1" and _SESSION_ID.match(session_id) else ""
+
+    def last_line(self, session_id: str) -> str:
+        """The last line the pane shows, without control characters, at most 200 characters; for the relay's own log."""
+
+        result = self._run(["tmux", "capture-pane", "-p", "-t", session_id, "-S", "-40"])
+        lines = [line for line in (result.stdout or "").splitlines()
+                 if line.strip() and not line.startswith("Pane is dead")] if result.returncode == 0 else []
+        text = lines[-1] if lines else ""
+        return "".join(c for c in text if c.isprintable()).strip()[:200]
+
     def option(self, session_id: str, name: str) -> str:
         """A session's user option (``@name``), or empty when it is unset or the session is gone."""
 
@@ -609,9 +643,12 @@ def board_start(path: str | Path, worker_name: str, working_directory: str = "",
     session_id = str((row or {}).get("session_id") or "")
     if not name or len(name) > 128 or not name.isprintable() or not _SESSION_ID.match(session_id):
         return {}
-    shown = (tmux or Tmux()).name_and_created(session_id)
+    tmux = tmux or Tmux()
+    shown = tmux.name_and_created(session_id)
     if shown is None or shown[0] != name:
         return {}   # gone, or tmux reused the id for another session after a restart: not this relay's session
+    if tmux.dead_session(session_id):
+        return {}   # W1356: its program ended and only its kept pane is left: not running, the board offers Resume
     started = str(row.get("started_at") or "")
     if not started:
         if shown[1] <= 0:
@@ -620,10 +657,19 @@ def board_start(path: str | Path, worker_name: str, working_directory: str = "",
     return {"session_name": name, "started_at": started}
 
 
-def _session_name(recorded: str, alias: str, worker_name: str) -> str:
-    # End-to-end rerun 4: the session is named after the agent's alias, as Run names it; a recorded name only
-    # when the alias can't be one.
-    for candidate in (alias, recorded):
+def _launch_is_own(launch: Mapping[str, Any], working_directory: Any) -> bool:
+    """W1356: a captured line is this agent's own only when it ran in the agent's own folder (or names no folder)."""
+
+    cwd, own = str(launch.get("cwd") or ""), str(working_directory or "")
+    if not cwd or not own:
+        return True
+    return os.path.realpath(cwd) == os.path.realpath(own)
+
+
+def _session_name(recorded: str, alias: str, worker_name: str, *, folder: str = "") -> str:
+    # End-to-end rerun 4: the session is named after the agent's alias, as Run names it. W1356: with no alias, after
+    # its own folder (an agent's folder is its alias), and a recorded name only when neither can be one.
+    for candidate in (alias, os.path.basename(folder.rstrip(os.sep)) if folder else "", recorded):
         if candidate and _SESSION_NAME.match(candidate):
             return candidate
     slug = re.sub(r"[^A-Za-z0-9_@-]+", "-", alias or worker_name).strip("-")[:64]
@@ -871,6 +917,8 @@ class AgentRunner:
 
         try:
             row = SharedFieldStore(self.host.field_root).read_worker(worker_name)
+        except DomainError:
+            return {}   # no worker row here yet: no binding, the start goes on without it
         except Exception as exc:  # noqa: BLE001 - no binding is read as none; the start goes on without it
             _log("noted", "work_agent_binding_unreadable", agent=worker_name, error=type(exc).__name__)
             return {}
@@ -921,6 +969,20 @@ class AgentRunner:
 
         channel = self._channel(request.worker_name)
         launch = dict(channel.runtime_launch or {})
+        if channel.runtime_kind == "codex" and is_codex_server(launch.get("argv") or []):
+            # W1356: the line pb listen captured was Codex's shared app-server daemon, not the agent's own session;
+            # resuming it appended the daemon's arguments and Codex exited at once. Rebuilt from the agent's own folder.
+            _log("noted", "work_agent_launch_codex_server", action=request.action, request=request.request_id,
+                 agent=channel.worker_name)
+            launch = {}
+        if not _launch_is_own(launch, channel.working_directory):
+            # W1356: a captured line can name another agent's folder and tmux session. Codex finds its conversation by
+            # id under its home, so its line is rebuilt from its own folder. Claude Code keeps a conversation under the
+            # folder it ran in, so a Claude agent keeps that folder, but never another agent's tmux name.
+            _log("noted", "work_agent_launch_not_own", action=request.action, request=request.request_id,
+                 agent=channel.worker_name)
+            launch = {} if channel.runtime_kind == "codex" else {
+                key: value for key, value in launch.items() if key != "tmux_session"}
         if not [a for a in launch.get("argv") or [] if isinstance(a, str) and a]:
             # Decided 10 Dec 2026 after people could not start agents from the board: a Codex agent whose conversation and folder this machine knows starts with the line the board's
             # Run uses for a new Codex agent (the same flags), rebuilt, never "start it by hand once". A Claude agent
@@ -941,10 +1003,14 @@ class AgentRunner:
         if channel.runtime_kind == "claude-code":
             self._trust_resume_folders(argv, cwd, self._recorded_account(channel))
             argv += ["--", RESUME_PROMPT]          # after "--", so no variadic option (--disallowedTools) takes it
-        name = _session_name(str(built.get("tmux_session") or ""), channel.worker_alias, channel.worker_name)
+        name = _session_name(str(built.get("tmux_session") or ""), channel.worker_alias, channel.worker_name,
+                             folder=str(channel.working_directory or ""))
         # A Claude agent's own profile is already in its resume line; an agent Run started also gets the account
         # folder recorded then (never a fresh email from the board).
         env = self._recorded_account(channel)
+        # W1356: the person's PATH, as Run's lines get it: Codex is a script (`#!/usr/bin/env node`), and a tmux server
+        # another process started hands its own PATH to every new session, where node isn't found and Codex exits at once.
+        env = {**env, "PATH": merge(os.path.dirname(argv[program_of(argv)[0]]), person_path())}
         if channel.runtime_kind == "codex" and "CODEX_HOME" not in env:
             env = {**env, **self._bound_codex_home(channel)}   # W1356: the home its conversation is in
         outcome = self._start(request, channel.worker_name, channel.runtime_kind, name, cwd, argv, env=env)
@@ -966,6 +1032,14 @@ class AgentRunner:
         # W1356: judged by this agent's own session only. tmux reuses $N ids after its server restarts, so a recorded
         # id counts only while it still names the recorded session; another agent's new session never refuses this one.
         recorded = str(known.get("session_id") or "")
+        # W1356: a session whose pane stayed after its program ended (a start whose watch never finished, as when the
+        # relay restarted within it) holds no agent: removed by its exact id, so it never blocks this start.
+        own = [name] + ([recorded] if recorded and self.tmux.name_of(recorded) == str(known.get("name") or "") else [])
+        for target in own:
+            dead = self.tmux.dead_session(target)
+            if dead:
+                self.tmux.kill(dead)
+                _log("noted", "work_agent_dead_pane_removed", agent=worker_name, session=dead)
         if self.tmux.has_session(name) or (recorded and self.tmux.has_session(recorded)
                                            and self.tmux.name_of(recorded) == str(known.get("name") or "")):
             raise _refuse("work_agent_already_running", "That agent is already running on this machine.")
@@ -1142,16 +1216,34 @@ class AgentRunner:
         if out.get("state") != "running" or not session_id:
             return out
         deadline = self.clock() + START_WATCH_SECONDS
+        status, line = "", ""
         try:
             while True:
                 if not self.tmux.has_session(session_id) or self.tmux.name_of(session_id) != started.get("name"):
                     break
-                if self.clock() >= deadline:
-                    return out
+                dead, status = self.tmux.ended(session_id)
+                if not dead and self.clock() >= deadline:
+                    self.tmux.keep_dead(session_id, False)
+                    dead, status = self.tmux.ended(session_id)   # it may have ended just now: then it's an early exit
+                    if not dead:
+                        return out
+                if dead:
+                    # the pane kept after its program ended: how it ended, for the relay's own log; then the session
+                    # goes, by its exact id
+                    line = self.tmux.last_line(session_id)
+                    self.tmux.kill(session_id)
+                    break
                 self.sleep(0.25)
         except Exception as exc:  # noqa: BLE001 - a watch that can't read tmux leaves the start as reported
             _log("noted", "work_agent_start_watch_failed", request=str(started.get("request_id") or "")[:200],
                  error=type(exc).__name__)
+            try:   # never leave the pane kept: a later exit then ends the session as before
+                self.tmux.keep_dead(session_id, False)
+                dead = self.tmux.dead_session(session_id)
+                if dead:
+                    self.tmux.kill(dead)
+            except Exception:  # noqa: BLE001 - best effort; a dead pane left anyway never counts as running
+                pass
             return out
         conversation = str(started.get("conversation") or "")
         code = ("work_agent_resume_conversation_missing"
@@ -1164,7 +1256,8 @@ class AgentRunner:
                 self.record.put(worker_name, {"stopped_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                                               **({"folder": known["folder"]} if known.get("folder") else {})})
         _log("exited", code, action=str(started.get("action") or ""), request=str(started.get("request_id") or "")[:200],
-             agent=worker_name, session=session_id, home=int(bool((started.get("env") or {}).get("CODEX_HOME"))))
+             agent=worker_name, session=session_id, home=int(bool((started.get("env") or {}).get("CODEX_HOME"))),
+             status=status or "-", last=json.dumps(line))
         return {"request_id": out.get("request_id", ""), "state": "refused", "code": code}
 
     # --- one request ------------------------------------------------------------------------------------------------

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
 from pathlib import Path
 
 from project_board.client import machine_agents
@@ -28,6 +29,11 @@ def _binding(home, session=SESSION):
 
 
 def _env_words(tmux):
+    """The account folder a start names (PATH, which every resume carries, is checked on its own)."""
+    return [w for w in _all_env_words(tmux) if not w.startswith("PATH=")]
+
+
+def _all_env_words(tmux):
     [call] = [c for c in tmux.calls if c[1] == "new-session"]
     words = call[:call.index("--")]
     return [words[i + 1] for i, w in enumerate(words) if w == "-e"]
@@ -198,3 +204,142 @@ def test_two_writers_of_the_record_never_lose_each_others_rows(tmp_path):
         errors += len(failures)
         assert not [p for p in record.path.parent.iterdir() if p.name.endswith(".tmp")]   # nothing left behind
     assert (lost, errors) == (0, 0)
+
+
+def test_a_line_captured_in_another_agents_folder_is_never_used(tmp_path):
+    """An agent's captured line named another agent's folder and tmux session, and its alias was empty, so its play
+    started a session under the other agent's name in the other agent's folder. It now starts in its own folder, under
+    its own folder's name, with its line rebuilt."""
+    other = tmp_path / "agents" / "other-agent@machine"
+    other.mkdir(parents=True)
+    host, channel, program, home = _codex(tmp_path, launch={"argv": ["codex", "-C", str(other), "--search"],
+                                                            "cwd": str(other), "tmux_session": "other-agent@machine"})
+    tmux = FakeTmux()
+    report = _resume(_runner(host, tmux, program, binding=_binding(home)), channel)
+    assert report["state"] == "running"
+    [session] = tmux.sessions.values()
+    assert session["cwd"] == channel.working_directory
+    assert session["name"] == Path(channel.working_directory).name != "other-agent@machine"
+    assert str(other) not in session["argv"] and "-C" in session["argv"]
+    assert session["argv"][session["argv"].index("-C") + 1] == channel.working_directory
+
+
+def test_with_no_alias_the_session_is_named_after_the_agents_own_folder():
+    assert machine_agents._session_name("other@machine", "", "codex-x", folder="/w/own@machine") == "own@machine"
+    assert machine_agents._session_name("rec", "alias-one", "codex-x", folder="/w/f") == "alias-one"
+    assert machine_agents._session_name("rec", "", "codex-x") == "rec"
+
+
+def test_a_resume_carries_the_persons_path_so_codex_finds_node(tmp_path, monkeypatch):
+    monkeypatch.setattr(machine_agents, "person_path", lambda refresh=False: "/opt/node/bin:/usr/bin")
+    host, channel, program, home = _codex(tmp_path)
+    tmux = FakeTmux()
+    _resume(_runner(host, tmux, program, binding=_binding(home)), channel)
+    [path] = [w for w in _all_env_words(tmux) if w.startswith("PATH=")]
+    assert path.split("=", 1)[1].split(os.pathsep)[:3] == [str(program.parent), "/opt/node/bin", "/usr/bin"]
+
+
+class DeadPaneTmux(FakeTmux):
+    """A program that ends at once while its pane is kept (remain-on-exit): the session stays, its pane is dead."""
+
+    def __call__(self, argv):
+        argv = list(argv)
+        if argv[1] == "set-option":
+            self.calls.append(argv)
+            sid = argv[3]
+            if sid in self.sessions:
+                self.sessions[sid]["kept"] = argv[-1] == "on"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[1] == "display-message" and "#{pane_dead}" in argv[-1]:
+            self.calls.append(argv)
+            sid = argv[argv.index("-t") + 1]
+            gone = sid not in self.sessions
+            return subprocess.CompletedProcess(argv, 1 if gone else 0, "" if gone else "1\t1\n", "")
+        if argv[1] == "capture-pane":
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(
+                argv, 0, "\nError: No saved session found with ID x\x1b[0m\nPane is dead (status 1, now)\n\n", "")
+        return super().__call__(argv)
+
+
+def test_an_early_exit_logs_how_it_ended_and_removes_the_kept_pane(tmp_path, caplog):
+    import logging
+
+    host, channel, program, home = _codex(tmp_path)
+    tmux = DeadPaneTmux()
+    runner = _runner(host, tmux, program, binding=_binding(home))
+    first = _resume(runner, channel)
+    [call] = [c for c in tmux.calls if c[1] == "new-session"]
+    assert call[-4:] == [";", "set-option", "remain-on-exit", "on"]   # kept from its start, in the same tmux call
+    with caplog.at_level(logging.INFO, logger="project_board.client.machine_agents"):
+        report = runner.confirm_start(first)
+    assert report["state"] == "refused"
+    assert tmux.sessions == {}   # the dead pane's session is removed, by its exact id
+    [line] = [r.getMessage() for r in caplog.records if "outcome=exited" in r.getMessage()]
+    assert "status=1" in line and 'last="Error: No saved session found with ID x[0m"' in line
+
+
+def test_a_start_still_running_after_the_watch_no_longer_keeps_its_pane(tmp_path):
+    host, channel, program, home = _codex(tmp_path)
+    tmux = FakeTmux()
+    runner = _runner(host, tmux, program, binding=_binding(home))
+    runner.confirm_start(_resume(runner, channel))
+    keeps = [c[-1] for c in tmux.calls if "remain-on-exit" in c]
+    assert keeps == ["on", "off"]
+
+
+DAEMON = ["/home/ana/.codex-accounts/ana/packages/app-server-daemon/releases/0.175.0/bin/codex", "app-server",
+          "--listen", "unix://", "--analytics-default-enabled", "--managed-daemon"]
+
+
+def test_a_captured_codex_app_server_line_is_never_resumed_the_line_is_rebuilt(tmp_path):
+    """The captured line was Codex's shared app-server daemon, in the agent's own folder: resuming it appended
+    'app-server --listen unix:// --managed-daemon' after the conversation id and Codex exited at once."""
+    host, channel, program, home = _codex(tmp_path / "x", launch={
+        "argv": DAEMON, "cwd": str(Path(_host_root(tmp_path / "x")) / "codex-one"), "tmux_session": "other@machine"})
+    tmux = FakeTmux()
+    assert _resume(_runner(host, tmux, program, binding=_binding(home)), channel)["state"] == "running"
+    [session] = tmux.sessions.values()
+    words = [str(w) for w in session["argv"]]
+    assert "resume" in words and SESSION in words
+    assert not {"app-server", "--listen", "--managed-daemon", "unix://"} & set(words)
+    assert session["name"] != "other@machine"
+
+
+def _host_root(tmp_path):
+    return Path(tmp_path) / "agents"
+
+
+def test_a_claude_agent_with_a_line_from_another_folder_resumes_in_that_folder_under_its_own_name(tmp_path):
+    """Claude Code keeps a conversation under the folder it ran in, so a Claude agent keeps its captured folder; only
+    another agent's tmux name is dropped."""
+    other = tmp_path / "agents" / "other-agent@machine"
+    other.mkdir(parents=True)
+    host, channel, program = _host(
+        tmp_path, runtime="claude-code",
+        profile={"config_dir": str(tmp_path / "acct"), "executable": str(tmp_path / "bin" / "claude")},
+        launch={"argv": ["claude", "--dangerously-skip-permissions"], "cwd": str(other),
+                "tmux_session": "other-agent@machine"})
+    tmux = FakeTmux()
+    assert _runner(host, tmux, program).handle(
+        {"request_id": "r1", "action": "resume", "worker_name": channel.worker_name})["state"] == "running"
+    [session] = tmux.sessions.values()
+    assert session["cwd"] == str(other)
+    assert session["name"] != "other-agent@machine"
+    assert "--dangerously-skip-permissions" in [str(w) for w in session["argv"]]
+
+
+def test_a_session_left_with_a_dead_pane_never_blocks_a_resume_and_is_not_shown_running(tmp_path):
+    """The relay restarted within a start's watch, so the pane it kept stayed after the program ended: the board must
+    not show Stop for it, and Resume removes it by its exact id and starts again."""
+    host, channel, program, home = _codex(tmp_path)
+    tmux = FakeTmux()
+    runner = _runner(host, tmux, program, binding=_binding(home))
+    first = _resume(runner, channel)   # no watch: as if the relay restarted here
+    [sid] = tmux.sessions
+    tmux.sessions[sid]["dead"] = True
+    assert machine_agents.board_start(Path(host.field_root) / "machine-agents.json", channel.worker_name,
+                                      tmux=machine_agents.Tmux(tmux)) == {}
+    again = _resume(runner, channel, rid="r2")
+    assert first["state"] == again["state"] == "running"
+    assert sid not in tmux.sessions and len(tmux.sessions) == 1

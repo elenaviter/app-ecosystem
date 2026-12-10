@@ -231,3 +231,14 @@ def test_the_relay_serves_the_captured_resume_command(tmp_path):
     assert published["command"] == (
         f"cd {workspace} && codex resume {config.runtime_session_id} --sandbox danger-full-access --ask-for-approval never --search"
     )
+
+
+
+def test_codex_s_shared_app_server_daemon_is_never_captured_as_an_agent_s_line():
+    """W1356: an agent's commands ran under Codex's shared app-server daemon, and every Codex agent recorded the
+    daemon's line, folder and tmux session as its own."""
+    daemon = ["/x/bin/codex", "app-server", "--listen", "unix://", "--analytics-default-enabled", "--managed-daemon"]
+    tree = {300: (200, ["bash", "-lc", "pb worker listen"], "/w/one"), 200: (1, daemon, "/w/other")}
+    assert capture("codex", probes=FakeProbes(tree, tmux="other@machine"), start_pid=300) == {}
+    tui = {300: (200, ["bash"], "/w/one"), 200: (1, ["codex", "resume", "abc"], "/w/one")}
+    assert capture("codex", probes=FakeProbes(tui), start_pid=300)["cwd"] == "/w/one"   # a person's session still is
