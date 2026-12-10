@@ -34,6 +34,7 @@ from typing import Any, Awaitable, Callable, Mapping
 
 from ..contract.errors import DomainError
 from ..contract.resident_view import RESIDENT_VIEW_INPUT_EVENT, RESIDENT_VIEW_INPUT_MAX_BYTES
+from . import card_link
 from . import machine_folders
 from . import machine_index
 from . import relay_core_view
@@ -795,6 +796,7 @@ class ResidentServer:
     _slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_READS))
     _clones: ResidentClones | None = None
     _woken: asyncio.Event = field(default_factory=asyncio.Event)
+    _release_generation: int = 0
     _sync: asyncio.Task[None] | None = None
     _folder_requests: int = 0
     _warmed: str = ""
@@ -840,6 +842,7 @@ class ResidentServer:
         """Register, or renew with the last token; the answer replaces the lease. Refusals keep their code."""
 
         async with self._register_lock:
+            generation = self._release_generation
             payload: dict[str, Any] = {"host_id": self.host_id, "places": [dict(row) for row in self.places]}
             report = self._onboarding_report
             if report is not None:
@@ -851,6 +854,9 @@ class ResidentServer:
             try:
                 answer = await self._answer_within(self.call(REGISTER_ACTION, payload), REGISTER_TIMEOUT_SECONDS)
                 lease = ResidentLease.from_answer(answer if isinstance(answer, Mapping) else {})
+                if generation != self._release_generation:
+                    raise DomainError("work_resident_released_locally", "This project stopped serving here.",
+                                      status=409)
             except DomainError as exc:
                 if exc.code == SUPERSEDED_CODE:
                     # A newer process of this Card serves: this one stops serving and waits with its own token; the
@@ -889,6 +895,14 @@ class ResidentServer:
                 # it (a changed list registers again now), without waiting for the warm
                 self._note_place("content", await asyncio.to_thread(self._content_refusal, dict(lease.knowledge)))
             return lease
+
+    def stop_serving(self) -> None:
+        """A release ends this project's live lease, including a register answer already in flight."""
+
+        self._release_generation += 1
+        self.lease = None
+        self._keep_token("")
+        self.wake()
 
     @staticmethod
     async def _answer_within(call: Awaitable[Any], seconds: float) -> Any:
@@ -2167,13 +2181,16 @@ class ResidentRunner:
     def __init__(self, *, connector: Any, direct: Callable[..., Awaitable[Any]],
                  direct_session: Callable[[Any, Any], Any] | None = None,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-                 on_card_ended: Callable[[Any, "ResidentConfig"], Awaitable[None]] | None = None) -> None:
+                 on_card_ended: Callable[[Any, "ResidentConfig"], Awaitable[None]] | None = None,
+                 on_link: Callable[[Any, ResidentChannel, card_link.CardLinkNotice], tuple[bool, str, str]] | None = None
+                 ) -> None:
         self._connector = connector
         self._direct = direct
         self._direct_session = direct_session
         self._sleep = sleep
         # W1165: what the relay does once a resident's Card is revoked (leave residents.json, drop the local Card).
         self._on_card_ended = on_card_ended
+        self._on_link = on_link
         self._tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
         # The residents whose Card ended: never started again by this relay, even if forgetting them failed.
         self._ended: set[tuple[str, str]] = set()
@@ -2192,6 +2209,39 @@ class ResidentRunner:
                 self._reconnect.pop(key, None)   # the next reconcile starts it again
             return False
         server.wake()
+        return True
+
+    def release(self, project_ref: str) -> bool:
+        """Stop this project's reads now; its next register learns whether it is stand-by. Keep its Card."""
+
+        server = self.servers.get(project_ref)
+        if server is None:
+            return False
+        server.stop_serving()
+        return True
+
+    def on_input(self, host: Any, channel: ResidentChannel, server: ResidentServer,
+                 event: Mapping[str, Any]) -> bool:
+        """The resident Card's one hook takes viewer input and board link pushes for its project."""
+
+        try:
+            link = card_link.resident_push_notice(event)
+        except DomainError as exc:
+            LOGGER.warning("Problem Board resident link outcome=refused code=%s step=input project=%s",
+                           exc.code, server.project_ref)
+            return True
+        if link is None:
+            return server.on_input(event)
+        if link.project_ref != server.project_ref:
+            return False   # another project's resident hook owns it
+        if self._on_link is None:
+            LOGGER.warning("Problem Board resident link outcome=refused code=work_relay_card_link_unavailable "
+                           "step=input project=%s", server.project_ref)
+            return True
+        handled, _summary, code = self._on_link(host, channel, link)
+        LOGGER.log(logging.INFO if handled else logging.WARNING,
+                   "Problem Board resident link outcome=%s code=%s step=input project=%s action=%s link=%s",
+                   "taken" if handled else "refused", code or "-", server.project_ref, link.action, link.link_id)
         return True
 
     def reconcile(self, host: Any, config_path: str | Path, state_root: Path,
@@ -2292,7 +2342,8 @@ class ResidentRunner:
                         state_root=state_root, relay_label=channel.worker_name,
                         allowed_roots=() if resident.slot_host else tuple(getattr(host, "allowed_roots", ()) or ()))
                     self.servers[resident.project_ref] = server
-                    client.set_event_hook(server.hook_key, server.on_input)
+                    client.set_event_hook(server.hook_key,
+                                          lambda event: self.on_input(host, channel, server, event))
                     try:
                         await server.run()
                     finally:

@@ -99,6 +99,20 @@ LOCAL: machine A                    LOCAL: machine B
 +-------------------------------+  +-------------------------------+
 ```
 
+### PM Center resident link pushes
+
+When a machine has no agent to carry a PM Center link, the board sends
+`project.resident.link.v1` to that project's resident Card. The resident's live
+Data Bus hook checks that the link and its outer refs agree, then uses the same
+resident link handler as an agent-carried notice. A release clears that
+project's serving lease immediately, including a registration already in
+flight. It disconnects a dedicated resident Card only when that project has a
+row in `residents.json`; the machine Card remains available to its other
+projects. A push queued by the transport is not yet proof that the resident
+took it. Once the relay dispatches the link, it sends a receipt-only `taken`
+report; the board logs `delivered` only after that receipt. The link's later
+reports record the resulting action.
+
 KDCube stores the authoritative active plan, coordination state, immutable work
 body refs, and owner-worker conversation turns. Each machine stores direct and
 project mail, bounded working context, source state, and private path mappings.
