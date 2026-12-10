@@ -505,3 +505,29 @@ async def test_a_tombstone_behind_a_reconsented_card_is_replaced(redis_client, s
     )
 
     assert pointer.card_revision == 4
+
+
+async def test_card_resolution_reads_redis_run_id_once_per_connection(
+    redis_client, service, store, cache
+):
+    await service.commit(_authority(), subject_hash=SUBJECT_HASH, expected_revision=0, now=NOW)
+    await _mark_swept(redis_client, cache)
+    resolver = DelegatedCardResolver(cache=cache, store=store)
+    await redis_client.connection_pool.disconnect()
+
+    async def info_calls():
+        stats = await redis_client.info("commandstats")
+        return stats["cmdstat_info"]["calls"]
+
+    before = await info_calls()
+    for _ in range(100):
+        authority = await resolver.resolve(subject_hash=SUBJECT_HASH, access_id=ACCESS_ID, now=NOW)
+        assert authority is not None
+    measured = await info_calls() - before - 1
+    assert measured == 1, f"100 Card resolutions issued {measured} INFO calls"
+
+    await redis_client.connection_pool.disconnect()
+    before = await info_calls()
+    authority = await resolver.resolve(subject_hash=SUBJECT_HASH, access_id=ACCESS_ID, now=NOW)
+    assert authority is not None
+    assert await info_calls() - before - 1 == 1

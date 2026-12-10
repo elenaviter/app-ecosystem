@@ -28,6 +28,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from connection_hub.redis_epoch import execute_epoch_transaction
+
 from connection_hub.delegated_credentials.cache_io import (
     decode_cache_value,
     encode_cache_value,
@@ -288,17 +290,14 @@ class DelegatedCardRuntimeCache:
         """The cached state, read in one transaction with the proof that the
         current Redis run has been swept (``cards/reconcile.py``).
 
-        Returns ``(False, None)`` when the run is not proven swept: the live
-        ``run_id`` is missing or differs from the recorded epoch. The run and
-        the projection come from the same ``MULTI``, so a restart cannot fall
-        between the check and the read.
+        Returns ``(False, None)`` when the run is not proven swept: the
+        connection run ID is missing or differs from the recorded epoch.
+        The epoch and projection are read in one transaction on that connection.
         """
         pipe = self._redis.pipeline(transaction=True)
-        pipe.info("server")
         pipe.get(self.projection_epoch_key())
         pipe.get(self.card_key(access_id))
-        info, epoch, raw = await pipe.execute()
-        run_id = str((info or {}).get("run_id") or "").strip()
+        run_id, (epoch, raw) = await execute_epoch_transaction(pipe)
         recorded = epoch.decode("utf-8") if isinstance(epoch, (bytes, bytearray)) else str(epoch or "")
         if not run_id or recorded != run_id:
             return False, None

@@ -402,11 +402,15 @@ values are never touched.
 **Projections are served only after the current Redis run is swept.** Redis
 reports a `run_id` that changes on every restart. `cards-epoch` records the
 `run_id` whose sweep completed with no failure, and a restore from an older
-snapshot brings back an older value or none. Every authority read proves the
-run in the same Redis transaction as the projection it reads (`INFO`, the epoch
-and the Card key in one `MULTI`), so the first read after a restart is already
-refused, and no process trusts an earlier check. Until the epoch matches the
-live `run_id`:
+snapshot brings back an older value or none. Each authority read compares the
+epoch and Card key in one transaction on a connection with a proven run ID.
+The first epoch-bound transaction on a Redis connection fetches `INFO server`
+alongside its reads. Later transactions reuse that run ID only on the same
+connection. Reconnect clears the cached ID, and an operation that crosses a
+reconnect discards its result. The host must provide a direct Redis connection
+whose reconnect follows a backend switch. Redis adapters without a usable
+connection pool keep the transaction-level INFO check. Until the epoch
+matches the live `run_id`:
 
 | Reader | Behaviour |
 | --- | --- |
