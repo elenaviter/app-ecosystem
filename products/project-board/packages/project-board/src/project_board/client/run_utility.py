@@ -42,12 +42,18 @@ INTERPRETER_FLAGS = {"zsh": ("-f",), "python": ("-E", "-s", "-B"), "python3": ("
 # pb's own credentials and the variables that make an interpreter run other code than the pinned file. On macOS,
 # /usr/bin/python3 and the other developer tools there are xcrun shims: DEVELOPER_DIR and TOOLCHAINS choose which
 # toolchain's interpreter they start, so the caller could point them at an interpreter of their own.
-SCRUBBED = frozenset({
+INHERITED_CREDENTIALS = frozenset({
     "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "PB_TOKEN", "PB_BEARER",
-    "PATH", "VIRTUAL_ENV", "BASH_ENV", "ENV", "ZDOTDIR", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PYTHONINSPECT", "NODE_OPTIONS",
-    "NODE_PATH", "PERL5OPT", "RUBYOPT", "LD_PRELOAD", "LD_LIBRARY_PATH", "DEVELOPER_DIR", "TOOLCHAINS",
 })
-SCRUBBED_PREFIXES = ("DYLD_", "CONNECTION_HUB_", "PB_CARD", "KDCUBE_", "VIRTUAL_ENV_", "CONDA_", "_CONDA_", "MAMBA_", "_CE_")
+INHERITED_CREDENTIAL_PREFIXES = ("CONNECTION_HUB_", "PB_CARD", "KDCUBE_")
+EXECUTION_CONTROLS = frozenset({
+    "PATH", "VIRTUAL_ENV", "BASH_ENV", "ENV", "ZDOTDIR", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME",
+    "PYTHONINSPECT", "NODE_OPTIONS", "NODE_PATH", "PERL5OPT", "RUBYOPT", "LD_PRELOAD", "LD_LIBRARY_PATH",
+    "DEVELOPER_DIR", "TOOLCHAINS",
+})
+EXECUTION_CONTROL_PREFIXES = ("DYLD_", "VIRTUAL_ENV_", "CONDA_", "_CONDA_", "MAMBA_", "_CE_")
+SCRUBBED = INHERITED_CREDENTIALS | EXECUTION_CONTROLS
+SCRUBBED_PREFIXES = INHERITED_CREDENTIAL_PREFIXES + EXECUTION_CONTROL_PREFIXES
 _REPO = re.compile(r"repo:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(.+)")
 _MACHINE = re.compile(r"machine:([a-z0-9][a-z0-9-]*)\.(.+)")
 
@@ -186,10 +192,23 @@ def program_argv(command: Sequence[str], pinned: PinnedCode, *, cwd: Path) -> li
     return [*program, str(target.resolve()), *rest]
 
 
+def _execution_control(name: str) -> bool:
+    return name in EXECUTION_CONTROLS or name.startswith(EXECUTION_CONTROL_PREFIXES)
+
+
+def _require_secret_environment_names(names: Iterable[str]) -> None:
+    if any(_execution_control(name) for name in names):
+        raise _refuse(
+            "run_utility_secret_name_reserved",
+            "A declared secret name controls program execution. Rename it before running this utility.",
+        )
+
+
 def child_environment(base: Mapping[str, str], secrets: Mapping[str, str]) -> dict[str, str]:
-    env = {key: value for key, value in {**base, **secrets}.items()
+    _require_secret_environment_names(secrets)
+    env = {key: value for key, value in base.items()
            if key not in SCRUBBED and not key.startswith(SCRUBBED_PREFIXES)}
-    return {**env, "PATH": os.pathsep.join(SYSTEM_PATH)}
+    return {**env, **secrets, "PATH": os.pathsep.join(SYSTEM_PATH)}
 
 
 def secret_forms(values: Iterable[str]) -> list[bytes]:
@@ -327,6 +346,7 @@ def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: 
         stderr.flush()
 
     try:
+        _require_secret_environment_names(secrets)
         pinned = pin_code(code, clone=clone, host_id=host_id)
         argv = program_argv(command, pinned, cwd=cwd)
     except DomainError as exc:
@@ -367,6 +387,9 @@ def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: 
         if result_path is not None:
             show_result(result_path, values, stdout)
         return code_
+    except DomainError as exc:
+        say(f"{exc} ({exc.code})")
+        return 2
     finally:
         values.clear()
 

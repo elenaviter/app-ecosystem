@@ -64,9 +64,26 @@ def test_the_child_environment_drops_pb_credentials_and_code_injection_variables
         {"PATH": "/bin", "HOME": "/h", "GH_TOKEN": "t", "BASH_ENV": "/x", "PYTHONPATH": "/y", "ZDOTDIR": "/z",
          "DYLD_INSERT_LIBRARIES": "/l", "CONNECTION_HUB_STATE": "/s", "NODE_OPTIONS": "-r x",
          # macOS xcrun shims (/usr/bin/python3) start the interpreter of the toolchain these name
-         "DEVELOPER_DIR": "/Users/someone/Toolchain.app", "TOOLCHAINS": "someone.toolchain"},
-        {"API_TOKEN": VALUE, "PATH": "/custom", "VIRTUAL_ENV": "/custom", "CONDA_PREFIX": "/custom"})
-    assert env == {"PATH": "/usr/bin:/bin", "HOME": "/h", "API_TOKEN": VALUE}
+         "DEVELOPER_DIR": "/Users/someone/Toolchain.app", "TOOLCHAINS": "someone.toolchain",
+         "VIRTUAL_ENV": "/custom", "CONDA_PREFIX": "/custom"},
+        {"API_TOKEN": VALUE, "GITHUB_TOKEN": "approved", "KDCUBE_API_KEY": "approved"})
+    assert env == {"PATH": "/usr/bin:/bin", "HOME": "/h", "API_TOKEN": VALUE,
+                   "GITHUB_TOKEN": "approved", "KDCUBE_API_KEY": "approved"}
+
+
+
+@pytest.mark.parametrize("name", ["PATH", "VIRTUAL_ENV", "CONDA_PREFIX", "NODE_OPTIONS"])
+def test_execution_control_secret_names_are_refused_before_issue(tmp_path, name):
+    def unexpected_call(*args):
+        pytest.fail("the client must refuse before requesting secret values")
+
+    stderr = io.BytesIO()
+    assert module.run_utility(
+        utility_id=UTILITY, code="unused", secrets=[name], command=["unused"],
+        call=unexpected_call, clone=tmp_path, cwd=tmp_path, host_id="fixture",
+        environ={}, stdout=io.BytesIO(), stderr=stderr,
+    ) == 2
+    assert b"run_utility_secret_name_reserved" in stderr.getvalue()
 
 
 def test_only_the_pinned_file_runs(tmp_path):
