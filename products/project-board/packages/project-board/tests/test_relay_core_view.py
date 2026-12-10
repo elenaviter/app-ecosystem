@@ -464,7 +464,7 @@ def test_the_read_list_is_exactly_the_boards():
         # Journals in PM Center (5 Dec 2026), as the board's list names them (applications #1612).
         "journal_search", "journal_read",
         # The changelog in PM Center (W1309), as the board's list names them.
-        "changelog_days", "changelog_day", "changelog_picture",
+        "changelog_days", "changelog_day", "changelog_picture", "changelog_film",
     })
 
 

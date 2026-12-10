@@ -114,9 +114,10 @@ NATIVE_TOOLS = frozenset({
 # journal reads, a page of entries and one entry. Their arguments go through unchanged, as a native tool's do.
 JOURNAL_TOOLS = frozenset({"journal_search", "journal_read"})
 # W1309: the changelog in PM Center, read by New Features and the console's Changelog area. A product's days, one
-# day with its neighbours (and its picture when it fits one answer), and one chunk of a larger picture. Read-only,
-# arguments through unchanged; an answer still passes CORE_VIEW_MAX_ANSWER_BYTES like every other read.
-CHANGELOG_TOOLS = frozenset({"changelog_days", "changelog_day", "changelog_picture"})
+# day with its neighbours (and its picture when it fits one answer), one chunk of a larger picture, and one chunk of a
+# day's short film. Read-only, arguments through unchanged; an answer still passes CORE_VIEW_MAX_ANSWER_BYTES like every
+# other read.
+CHANGELOG_TOOLS = frozenset({"changelog_days", "changelog_day", "changelog_picture", "changelog_film"})
 CORE_VIEW_TOOLS = OP_TOOLS | EMPTY_TOOLS | NATIVE_TOOLS | JOURNAL_TOOLS | CHANGELOG_TOOLS
 
 _REQUEST_ID = re.compile(r"^cv_[0-9a-f]{8,64}$")
