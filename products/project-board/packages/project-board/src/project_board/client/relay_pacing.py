@@ -108,6 +108,15 @@ RUNTIME_RETRY_CAP_SECONDS = 10.0
 RUNTIME_RETRY_WINDOW_SECONDS = 15 * 60.0
 RUNTIME_RETRY_LONG_SECONDS = 60.0
 RUNTIME_SCHEDULE = "runtime"
+# The server named its wait (the gateway's circuit breaker, a rate or publish
+# limit): the channel retries when it says, plus a little jitter so a fleet
+# does not reach the reopening breaker in the same second, and never sooner.
+# Why: the breaker refuses everyone for up to 60 s; doubling from one minute
+# past it left reports more than 90 s apart, so every agent looked gone.
+WAITED_SCHEDULE = "waited"
+WAITED_JITTER_CAP_SECONDS = 10.0
+# A wait that is about one session, not the host: it paces that channel only.
+PER_SESSION_WAITS = frozenset({"data_bus_limit"})
 RESTART_ATTEMPTED = "attempted"
 RESTART_KEPT_BACKOFF = "kept_backoff"
 RESTART_PARKED_PERMANENT = "parked_permanent"
@@ -146,17 +155,45 @@ def connection_hub_failure_code(error: BaseException) -> str:
     return ""
 
 
-def rate_limit_wait(error: BaseException) -> float | None:
-    """Seconds the gateway asked this host to wait, or ``None`` if not rate limited.
+def named_wait(error: BaseException) -> float | None:
+    """Seconds the server named before the next attempt, or ``None``.
 
-    Reads the status and ``retry_after_seconds`` a failure carries, on the
-    error or anything it wraps. A 429 without a wait uses the default window.
-    A 503 counts only when it names a wait.
+    Reads ``retry_after_seconds`` on a 429 or 503 the failure carries, on the
+    error or anything it wraps, whatever its scope.
     """
 
     for item in _error_chain(error):
         details = getattr(item, "details", None)
         details = details if isinstance(details, Mapping) else {}
+        try:
+            status = int(details.get("status") or getattr(item, "status", 0) or 0)
+        except (TypeError, ValueError):
+            status = 0
+        wait = details.get("retry_after_seconds")
+        if isinstance(wait, (int, float)) and not isinstance(wait, bool) and status in {429, 503}:
+            return float(max(0.0, min(HOST_QUIET_CAP_SECONDS, wait)))
+    return None
+
+
+def _per_session(details: Mapping[str, Any], item: BaseException) -> bool:
+    kinds = {str(details.get("error_type") or ""), str(details.get("code") or ""), str(getattr(item, "code", "") or "")}
+    return bool(kinds & PER_SESSION_WAITS)
+
+
+def rate_limit_wait(error: BaseException) -> float | None:
+    """Seconds the gateway asked this host to wait, or ``None`` if not rate limited.
+
+    Reads the status and ``retry_after_seconds`` a failure carries, on the
+    error or anything it wraps. A 429 without a wait uses the default window.
+    A 503 counts only when it names a wait. A wait about one session (the Data
+    Bus publish limit) quiets no host: ``named_wait`` paces its channel.
+    """
+
+    for item in _error_chain(error):
+        details = getattr(item, "details", None)
+        details = details if isinstance(details, Mapping) else {}
+        if _per_session(details, item):
+            return None
         try:
             status = int(details.get("status") or getattr(item, "status", 0) or 0)
         except (TypeError, ValueError):
@@ -350,6 +387,7 @@ class RelayPacing:
         runtime_unavailable: bool = False,
         credential: bool = False,
         retained_connected: bool = False,
+        wait: float | None = None,
     ) -> float:
         """Back ``name`` off after a transient failure; return the delay.
 
@@ -365,6 +403,9 @@ class RelayPacing:
         a socket that is connected, and one whose client is repairing a plain
         transport drop on its own; foreground work waits until it is connected
         again (``channel_request_due``).
+        ``wait`` is the server's own wait (``named_wait``): the channel retries
+        after it plus a jitter of up to ``WAITED_JITTER_CAP_SECONDS``, and those
+        attempts never feed the doubling either.
         """
 
         now = self._clock()
@@ -372,8 +413,14 @@ class RelayPacing:
         attempts = int(record.get("attempts") or 0) + 1
         quick = int(record.get("handshake_attempts") or 0)
         runtime_attempts = int(record.get("runtime_attempts") or 0)
+        waited_attempts = int(record.get("waited_attempts") or 0)
         runtime_since = record.get("runtime_since")
-        if runtime_unavailable:
+        if wait is not None and not runtime_unavailable and not credential:
+            waited_attempts += 1
+            delay = float(wait) + float(self._rng()) * min(WAITED_JITTER_CAP_SECONDS, max(1.0, float(wait) / 4.0))
+            schedule = WAITED_SCHEDULE
+            runtime_since = None
+        elif runtime_unavailable:
             runtime_attempts += 1
             if not isinstance(runtime_since, (int, float)) or record.get("schedule") != RUNTIME_SCHEDULE:
                 runtime_since = now
@@ -397,19 +444,20 @@ class RelayPacing:
             # Only normal attempts count toward the doubling, so a channel
             # leaving the short handshake or runtime retries starts again at
             # one minute instead of jumping to the cap.
-            normal = max(1, attempts - quick - runtime_attempts)
+            normal = max(1, attempts - quick - runtime_attempts - waited_attempts)
             delay = min(
                 CHANNEL_BACKOFF_CAP_SECONDS,
                 CHANNEL_BACKOFF_BASE_SECONDS * (2 ** (normal - 1)),
             )
             schedule = "backoff"
             runtime_since = None
-        if schedule != RUNTIME_SCHEDULE:
+        if schedule not in {RUNTIME_SCHEDULE, WAITED_SCHEDULE}:
             delay *= 0.5 + 0.5 * float(self._rng())
         record.update(
             attempts=attempts,
             handshake_attempts=quick,
             runtime_attempts=runtime_attempts,
+            waited_attempts=waited_attempts,
             next_at=now + delay,
             reason=str(reason),
             schedule=schedule,
@@ -487,13 +535,15 @@ class RelayPacing:
         ]
 
     def soonest_runtime_retry_seconds(self) -> float | None:
-        """Seconds until the next retry of a channel waiting on the runtime,
-        or None when no channel is. The cycle shortens itself to this."""
+        """Seconds until the next retry of a channel waiting on the runtime or
+        on a wait the server named, or None when no channel is. The cycle
+        shortens itself to this, so the retry is not left to the next tick."""
 
         now = self._clock()
         waits = [
-            max(0.0, float(self._state["channels"][name].get("next_at") or 0.0) - now)
-            for name in self._runtime_channels()
+            max(0.0, float(record.get("next_at") or 0.0) - now)
+            for record in self._state["channels"].values()
+            if record.get("schedule") in {RUNTIME_SCHEDULE, WAITED_SCHEDULE}
         ]
         return min(waits) if waits else None
 
@@ -711,5 +761,6 @@ __all__ = [
     "RUNTIME_RETRY_WINDOW_SECONDS",
     "RUNTIME_SCHEDULE",
     "RelayPacing",
+    "named_wait",
     "rate_limit_wait",
 ]

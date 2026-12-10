@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 import random
 import re
 import time
@@ -148,6 +149,31 @@ def _failure_facts(error: BaseException) -> str:
         current = current.__cause__ or current.__context__
     return f"error_errno={errno_value} error_status={status}"
 
+def _retry_after_seconds(value: Any) -> float | None:
+    """The wait a refusal names, in seconds, or ``None``.
+
+    The ingress names it ``retry_after`` (its gateway's circuit breaker, its
+    rate and publish limits); a caller paces its next attempt by it instead of
+    guessing a backoff. Only a plain non-negative number counts, never a
+    boolean, capped at an hour.
+    """
+
+    if not isinstance(value, Mapping):
+        return None
+    for key in ("retry_after_seconds", "retry_after"):
+        raw = value.get(key)
+        if isinstance(raw, bool):
+            continue
+        if isinstance(raw, str):
+            try:
+                raw = float(raw.strip())
+            except ValueError:
+                continue
+        if isinstance(raw, (int, float)) and math.isfinite(raw) and raw >= 0:
+            return float(min(raw, 3600.0))
+    return None
+
+
 def _refusal_payload(value: Any) -> dict[str, Any]:
     """The server's refusal as a flat mapping: message, and a code when it sent one.
 
@@ -169,6 +195,11 @@ def _refusal_payload(value: Any) -> dict[str, Any]:
             for key in ("reason", "status"):
                 if source.get(key) not in (None, ""):
                     payload[key] = source[key]
+        wait = _retry_after_seconds(value)
+        if wait is None:
+            wait = _retry_after_seconds(nested)
+        if wait is not None:
+            payload["retry_after_seconds"] = wait
     elif value not in (None, ""):
         payload["message"] = str(value)[:512]
     return payload
@@ -1834,6 +1865,9 @@ class FederatedDataBusClient:
                         details["error_type"] = str(first["error_type"])
                     if first.get("status") is not None:
                         details["status"] = first["status"]
+                    wait = _retry_after_seconds(first)
+                    if wait is not None:
+                        details["retry_after_seconds"] = wait
                 raise DataBusIngressRejected(
                     "data_bus_ingress_rejected", message, details=details
                 )

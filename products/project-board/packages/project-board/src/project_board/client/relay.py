@@ -103,7 +103,7 @@ from .runtime_launch import observe_session
 from .claude_profile import SessionAccount, read_session_account, resume_profile
 from .coordinate_queue import COORDINATE_LEASE_LOST, CoordinateQueue
 from .credential_refusal import credential_refused
-from .relay_pacing import HANDSHAKE_TIMEOUT_REASON, PACING_FILENAME, RelayPacing, connection_hub_failure_code
+from .relay_pacing import HANDSHAKE_TIMEOUT_REASON, PACING_FILENAME, RelayPacing, connection_hub_failure_code, named_wait
 from .relay_logging import relay_log_owner
 from .relay_trace import DiagnosticWriter, RelayActivityTrace, record_outbox_send
 from .wake_trace import record as record_wake, WakeTrace
@@ -8626,7 +8626,8 @@ class ProblemBoardRelaySupervisor:
         self, pacing: RelayPacing, worker_name: str, error: BaseException
     ) -> float:
         """Back a failed channel off: quickly when only the handshake timed out
-        or the runtime is not there, with the doubling otherwise."""
+        or the runtime is not there, exactly as long as the server said when it
+        named a wait (its circuit breaker, W1341), with the doubling otherwise."""
 
         handshake = is_namespace_handshake_timeout(error)
         session = getattr(self, "_sessions", {}).get(worker_name)
@@ -8642,6 +8643,7 @@ class ProblemBoardRelaySupervisor:
             runtime_unavailable=not handshake and is_runtime_unavailable(error),
             credential=credential_refused(error),
             retained_connected=retained_connected,
+            wait=named_wait(error),
         )
 
     @staticmethod
@@ -8649,13 +8651,19 @@ class ProblemBoardRelaySupervisor:
         next_poll_seconds: Sequence[int],
         failures: Sequence[BaseException],
         pacing: RelayPacing,
+        base_seconds: int | None = None,
     ) -> int | None:
         """The seconds until the next cycle, or None for the base interval.
 
         The fastest attending channel sets the machine cycle. A failed channel
         keeps the base interval so its reconnect is not delayed. A channel
-        waiting on the runtime pulls the cycle to its retry, whatever else
-        failed, so a runtime that came back is seen within seconds.
+        waiting on the runtime, or on a wait the server named, pulls the cycle
+        to its retry, whatever else failed, so a runtime that came back is
+        seen within seconds. A retry only ever brings the cycle forward: one
+        channel's long named wait (a session's publish limit, 60 s and more)
+        never pushes the cycle past the interval it would otherwise wait
+        (``base_seconds`` when a channel failed), so the healthy channels keep
+        their cadence (the review of W1341).
         """
 
         candidates: list[int] = []
@@ -8663,7 +8671,10 @@ class ProblemBoardRelaySupervisor:
             candidates.append(min(next_poll_seconds))
         soonest = pacing.soonest_runtime_retry_seconds()
         if soonest is not None:
-            candidates.append(max(1, math.ceil(soonest)))
+            retry = max(1, math.ceil(soonest))
+            ceiling = min(candidates) if candidates else base_seconds
+            if ceiling is None or retry < ceiling:
+                candidates.append(retry)
         return min(candidates) if candidates else None
 
     @staticmethod
@@ -12709,7 +12720,7 @@ class ProblemBoardRelaySupervisor:
             "workers": workers,
             "pacing": pacing.snapshot(),
         }
-        hint = self._cycle_next_poll(next_poll_seconds, failures, pacing)
+        hint = self._cycle_next_poll(next_poll_seconds, failures, pacing, host.reconcile_ceiling_seconds)
         if hint is not None:
             result["next_poll_seconds"] = hint
         return result
