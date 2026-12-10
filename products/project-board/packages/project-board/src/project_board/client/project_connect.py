@@ -606,7 +606,10 @@ class Connector:
             if pre_commit is not None and pre_commit.is_file():
                 body = pre_commit.read_text(encoding="utf-8", errors="replace")
                 package = str(installer.parent.parent.parent)
-                if HOOK_MARK in body and package not in body:
+                if HOOK_MARK in body and package not in body and not any(
+                    missing_pm_center_hook_target(pre_commit.parent / name) is not None
+                    for name in PM_CENTER_HOOK_NAMES
+                ):
                     return "present"
             done = self.run(["sh", str(installer)], folder, self.timeout, _hook_env())
             if done.returncode != 0:
@@ -650,6 +653,28 @@ class Connector:
 
 # The line PM Center's installer writes into each hook it installs (knowledge/hooks/install, MARK).
 HOOK_MARK = "# PM Center knowledge pre-commit hook"
+
+
+PM_CENTER_HOOK_NAMES = ("pre-commit", "post-merge", "post-rewrite")
+
+
+def missing_pm_center_hook_target(hook: Path) -> Path | None:
+    """Return a missing absolute target for a recognized PM Center wrapper."""
+    import re
+
+    try:
+        if not hook.is_file():
+            return None
+        body = hook.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    if not any(line.startswith(HOOK_MARK) for line in body.splitlines()):
+        return None
+    match = re.search(r'^exec (?:sh )?"([^"\n]+/knowledge/hooks/(?:pre-commit|post-pull))"(?: "\$@")?$', body, re.M)
+    if match is None:
+        return None
+    target = Path(match.group(1))
+    return target if target.is_absolute() and not target.is_file() else None
 
 
 def _hook_env() -> dict[str, str]:

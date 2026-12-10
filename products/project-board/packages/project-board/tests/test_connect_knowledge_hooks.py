@@ -126,10 +126,18 @@ def test_hooks_of_another_copy_of_the_package_are_kept(tmp_path, installed):
     connector = _connector(tmp_path)
     connector.connect({"alias": "knowledge", "url": str(remote)})
     hook = tmp_path / "workspace" / "knowledge" / ".git" / "hooks" / "pre-commit"
-    own = f'#!/bin/sh\n{HOOK_MARK}\nexec "/work/applications/src/project-mgmt@1-0/knowledge/hooks/pre-commit"\n'
+    target = tmp_path / "other-package" / "knowledge" / "hooks" / "pre-commit"
+    target.parent.mkdir(parents=True)
+    target.touch()
+    own = f'#!/bin/sh\n{HOOK_MARK}\nexec "{target}"\n'
     hook.write_text(own, encoding="utf-8")
     row = connector.connect({"alias": "knowledge", "url": str(remote)})
     assert row["knowledge_hooks"] == "present" and hook.read_text(encoding="utf-8") == own
+
+    target.unlink()
+    repaired = connector.connect({"alias": "knowledge", "url": str(remote)})
+    assert repaired["knowledge_hooks"] == "installed"
+    assert hook.read_text(encoding="utf-8") != own
 
 
 def test_a_foreign_hook_is_kept_and_the_row_still_connects(tmp_path, installed, caplog):
