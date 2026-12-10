@@ -116,9 +116,9 @@ which of three things happened. Read it before any retry.
   a note at the current `expected_revision` after `work_item_revision_conflict`)
   is a new request under a new `idempotency_key`; under the old key it is refused
   `work_operation_idempotency_conflict`, because the refused request stays bound
-  to its key (W718). On the `pb coordinate` path, `work_coordinate_shape_invalid` and
-  `work_coordinate_operation_unknown` come from the operation catalog before
-  anything is sent, and name the corrected command.
+  to its key (W718). On the `pb coordinate` path, `work_coordinate_shape_invalid` comes from the
+  operation catalog before anything is sent, and names the corrected command;
+  an operation pb's copy does not name is sent, and the board decides.
 - The outcome is unknown: the request may have applied and its response been
   lost, or it may never have arrived. `work_coordinate_outcome_unknown` names
   this class on the `pb coordinate` path (the relay claimed the request and no
