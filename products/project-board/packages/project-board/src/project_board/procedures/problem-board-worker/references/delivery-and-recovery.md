@@ -494,7 +494,7 @@ actions, perform these steps:
    request to the inventory and coordinator identity/revision. An inventory
    or coordinator that changed before the coordinator replied needs a fresh
    request, reply and key, not a retry reinterpreted as new approval. Mail
-   that arrives after the reply never reopens it (step 5). Without a PB episode, send an ordinary
+   the coordinator sends after the reply never reopens it (step 5). Without a PB episode, send an ordinary
    correlated reconciliation request and record its decision on the items;
    the same execution gate applies, but no episode command is invented.
 4. **Wait for explicit reconciliation.** The coordinator must return **one
