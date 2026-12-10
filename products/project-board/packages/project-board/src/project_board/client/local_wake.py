@@ -18,6 +18,7 @@ from pathlib import Path
 
 _WAKE_BYTE = b"1"
 _RELAY_OUTBOX_IDENTITY = "relay-outbox"
+_MACHINE_AGENTS_IDENTITY = "machine-agents"   # W1355: pb agents resume|stop, to this field's relay
 
 
 def _wake_socket_path(identity: bytes) -> Path:
@@ -41,6 +42,15 @@ def relay_outbox_wake_socket_path(field_root: str | Path) -> Path:
 
     identity = (
         f"{Path(field_root).expanduser().resolve()}\0{_RELAY_OUTBOX_IDENTITY}"
+    ).encode()
+    return _wake_socket_path(identity)
+
+
+def machine_agents_wake_socket_path(field_root: str | Path) -> Path:
+    """Return the bounded socket path for this field's relay, for pb agents resume|stop (W1355)."""
+
+    identity = (
+        f"{Path(field_root).expanduser().resolve()}\0{_MACHINE_AGENTS_IDENTITY}"
     ).encode()
     return _wake_socket_path(identity)
 
@@ -69,6 +79,12 @@ def notify_relay_outbox(field_root: str | Path) -> bool:
     """Wake the field's relay outbox drain after its durable write."""
 
     return _notify(relay_outbox_wake_socket_path(field_root))
+
+
+def notify_machine_agents(field_root: str | Path) -> bool:
+    """Wake the field's relay after pb wrote an agent request; false when no relay listens (W1355)."""
+
+    return _notify(machine_agents_wake_socket_path(field_root))
 
 
 class _LocalWakeListener:
@@ -151,9 +167,19 @@ class RelayOutboxWakeListener(_LocalWakeListener):
         super().__init__(relay_outbox_wake_socket_path(field_root))
 
 
+class MachineAgentsWakeListener(_LocalWakeListener):
+    """The field's relay listener for pb agents resume|stop (W1355), with a timer-only fallback."""
+
+    def __init__(self, field_root: str | Path) -> None:
+        super().__init__(machine_agents_wake_socket_path(field_root))
+
+
 __all__ = [
+    "MachineAgentsWakeListener",
     "RelayOutboxWakeListener",
     "WorkerWakeListener",
+    "machine_agents_wake_socket_path",
+    "notify_machine_agents",
     "notify_relay_outbox",
     "notify_worker_watch",
     "relay_outbox_wake_socket_path",

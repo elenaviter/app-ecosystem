@@ -224,6 +224,12 @@ def main() -> int:
             os.environ[INVOKED_PB_ENV] = invoked
         os.execv(selected[0], list(selected))
         return 1
+    if _top_level_command(argv) == "agents":
+        from project_board.client import agents_local
+
+        if agents_local.handles(argv):
+            # W1355: resume and stop go to this machine's relay; plain `pb agents` stays the client program's
+            return agents_local.main(argv)
     if _top_level_command(argv) in CLIENT_COMMANDS:
         # W1198: a command the project-board-client program owns runs there, before any network or keyring work (board down too).
         return run_client(argv)

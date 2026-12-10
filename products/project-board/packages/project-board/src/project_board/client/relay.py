@@ -6520,10 +6520,21 @@ class ProblemBoardHostRelayAdapter:
                             str(getattr(config, "workspace", "") or getattr(config, "working_directory", "") or ""))
         gone = runs is False
         worker = str(getattr(config, "worker_name", "") or "")
+        if (gone != _PROGRAM_GONE.get(worker, False) or worker not in _PROGRAM_GONE) and runs is not None:
+            # W1355: when it went, kept across relay restarts, for pb agents resume --all-stopped-since
+            root = getattr(getattr(self, "field", None), "root", None)
+            if root is not None:
+                try:
+                    from .agents_local import mark_gone
+
+                    mark_gone(root, worker, gone)
+                except Exception:  # noqa: BLE001 - the mark never stops the heartbeat
+                    logger.warning("Problem Board agent gone mark failed worker=%s", worker, exc_info=True)
         if gone != _PROGRAM_GONE.get(worker, False):
-            _PROGRAM_GONE[worker] = gone
             logger.info("Problem Board agent program worker=%s state=%s", getattr(config, "worker_name", ""),
                         "gone_no_heartbeat" if gone else "running")
+        if runs is not None or worker in _PROGRAM_GONE:
+            _PROGRAM_GONE[worker] = gone
         return gone
 
     def _prepare_discovery_heartbeat(
@@ -7281,6 +7292,11 @@ class ProblemBoardRelaySupervisor:
         self._access_done: dict[str, str] = {}      # request id -> the new Card's profile, once swapped
         # W1177: Run, Resume and Stop of the person's agents on this machine, asked from the board.
         self._machine_agents: Any = None
+        # W1355: pb agents resume|stop on this machine, run here through the same Dispatcher (agents_local).
+        from .agents_local import LocalAgentServer
+
+        self._local_agents = LocalAgentServer(lambda: HostRelayConfig.load(self.config_path),
+                                              self._machine_dispatcher, self._agents_started)
         # W1183: the agents' terminals open in the board (one TerminalHost per machine) and each agent's Card route.
         self._terminals: Any = None
         self._terminal_routes: dict[str, Any] = {}
@@ -9388,8 +9404,7 @@ class ProblemBoardRelaySupervisor:
         requests = [r for r in requests if r.get("action") not in ("update_access", pb_update.ACTION)]
         if not requests:
             return
-        if self._machine_agents is None:
-            self._machine_agents = machine_agents.Dispatcher(Path(host.field_root) / "machine-agent-requests.json")
+        self._machine_dispatcher(host)
         # W1177: another person's Card on this machine (not the first person's) never signs in here.
         base = str(machine_card.read_record(self.config_path).get("profile") or "")
 
@@ -9405,6 +9420,24 @@ class ProblemBoardRelaySupervisor:
                 raise
 
         self._machine_agents.take(host, requests, report, extra_person=profile != base, profile=profile)
+
+    def _machine_dispatcher(self, host: HostRelayConfig) -> Any:
+        """The one Dispatcher of this machine: the board's requests and pb agents' (W1355) share its lock."""
+
+        from . import machine_agents
+
+        if self._machine_agents is None:
+            self._machine_agents = machine_agents.Dispatcher(Path(host.field_root) / "machine-agent-requests.json")
+        return self._machine_agents
+
+    def _agents_started(self) -> None:
+        """W1355: a session pb agents asked for has started: every channel turns now, so the new session's
+        board_start reaches the board in this turn (Stop and Terminal), not after the interval."""
+
+        self._channel_next_at.clear()
+        wake = self._late_turn_finished
+        if wake is not None:
+            wake.set()
 
     def _start_access_update(self, host: HostRelayConfig, profile: str, request_id: str) -> None:
         """W1177 decision B: one access update per machine Card at a time; a repeated listing of it is a no-op."""
@@ -10813,6 +10846,7 @@ class ProblemBoardRelaySupervisor:
         await self._transcriber.close()
         await self._residents.aclose()
         await self._machine_presence.aclose()
+        await self._local_agents.stop()
         if self._machine_agents is not None:
             await self._machine_agents.aclose()
         streams = list(self._machine_streams.values())
@@ -12516,6 +12550,7 @@ class ProblemBoardRelaySupervisor:
         self._late_turn_finished.clear()
         self._ensure_coordinate_server()
         self._ensure_outbox_server()
+        self._local_agents.ensure_started()   # W1355
         with self._trace.stage("host.load", operation="relay.config"):
             # Off the event loop (W456 criterion 4, dev-main 2026-10-06: this
             # read held the shared loop 4.7 s). Read fresh every cycle.
