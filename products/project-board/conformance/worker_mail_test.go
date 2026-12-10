@@ -70,16 +70,21 @@ func seedWorkerMailbox(t *testing.T, field string) {
 	})
 }
 
-func runMailCommand(t *testing.T, bin, home, config string, wantExit int, subcommand string, args ...string) mailObject {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+func mailCommand(ctx context.Context, bin, home, config, subcommand string, args ...string) *exec.Cmd {
 	flags := []string{"--format", "json", "worker", subcommand, "--config", config,
 		"--runtime-kind", "codex", "--runtime-session-id", mailSession}
 	cmd := exec.CommandContext(ctx, bin, append(flags, args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
 		"XDG_STATE_HOME=" + filepath.Join(home, "xdg-state"), "NO_PROXY=127.0.0.1"}
+	return cmd
+}
+
+func runMailCommand(t *testing.T, bin, home, config string, wantExit int, subcommand string, args ...string) mailObject {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := mailCommand(ctx, bin, home, config, subcommand, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
