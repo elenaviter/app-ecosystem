@@ -55,9 +55,14 @@ def _program_words(args: str, program: str) -> list[str] | None:
 
 
 def _codex_cli_daemon(words: Sequence[str]) -> bool:
-    """The Codex CLI's managed background server or its watcher, never an agent's own process."""
+    """A Codex server that is never an agent's own process: the CLI's managed background server or its watcher, and
+    the short-lived `codex app-server --stdio` this client starts itself to read the account's quota (codex_quota.py)
+    and to wake a Codex agent (codex_queue.py). Seen in the table, that probe made every Codex agent unknown for the
+    moment it ran, so an agent with no process kept its heartbeat whenever a probe was running."""
 
-    return words[:1] == ["app-server"] and (words[1:2] == ["daemon"] or "--managed-daemon" in words)
+    if words[:1] != ["app-server"]:
+        return False
+    return words[1:2] == ["daemon"] or "--managed-daemon" in words or list(words) == ["app-server", "--stdio"]
 
 
 def _names_session(words: Sequence[str], runtime_kind: str, session_id: str) -> bool:
@@ -180,10 +185,10 @@ def program_runs(runtime_kind: str, session_id: str, workspace: str, *,
         if words is None:
             continue
         if runtime_kind == "codex" and _codex_cli_daemon(words):
-            # The Codex CLI's own background server (0.175 and later starts one per account): it serves the CLI's
-            # sessions, each of which still runs as its own `codex resume <id>` process found here. It is no agent, and
-            # counting it as the Codex app's server made every Codex agent on the machine unknown, so each kept its
-            # heartbeat and read as running with no Start on the board.
+            # The Codex CLI's own background server (0.175 and later starts one per account), which serves the CLI's
+            # sessions, each still running as its own `codex resume <id>` process found here; or this client's own
+            # quota and wake probe. Neither is an agent, and counting it as the Codex app's server made every Codex
+            # agent on the machine unknown, so each kept its heartbeat and read as running with no Start on the board.
             continue
         if _names_session(words, runtime_kind, session_id):
             return True
