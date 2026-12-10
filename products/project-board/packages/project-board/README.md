@@ -465,3 +465,14 @@ The board itself runs in a KDCube deployment and is not part of this package.
 [add-a-machine]: https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/docs/add-a-machine.md
 [enroll]: https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/packages/project-board/src/project_board/procedures/enroll-an-agent.md
 [first-time-setup]: https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/packages/project-board/src/project_board/procedures/first-time-setup.md
+
+### Measuring client test coverage
+
+Install the package with its test extras and Coverage.py 7.10 or later in a
+test environment. From this directory, run
+`sh scripts/measure-coverage.sh /path/to/new-report-directory`. Set `PYTHON`
+to the environment's interpreter if needed. The script runs pytest with four
+workers and collects line and branch coverage from Python subprocesses.
+The report includes the source commit and tree, test exit status, and
+per-module counts in `coverage.json`. A failing suite still produces coverage
+when data is available, and the script preserves the failing exit status.
