@@ -263,7 +263,9 @@ def codex_tmux(profile: str = "") -> str:
     """The board's tmux worker start for Codex (connect_machine._guided_steps, worker_start), word for word."""
 
     keep = codex_keep_shell(profile)
-    return (f'tmux new-session -d -s "$ALIAS" -c {WORKSPACE} '
+    # -e hands ACCOUNT to the new session: a session started on an already running tmux server gets that server's
+    # environment, not this shell's, so the single-quoted child would read an empty ACCOUNT.
+    return (f'tmux new-session -d -s "$ALIAS" -e "ACCOUNT=$ACCOUNT" -c {WORKSPACE} '
             f"{shlex.quote(codex_command(workspace='.', profile=profile) + keep)}")
 
 
