@@ -311,6 +311,16 @@ HEARTBEAT_SUBSCRIPTION_FIELDS = (
 )
 
 
+def _codex_sessions_root(worker: Mapping[str, Any], session_id: str) -> Path | None:
+    binding = worker.get("model_session_binding")
+    if not session_id or not isinstance(binding, Mapping) or binding.get("session_id") != session_id:
+        return None
+    home = binding.get("codex_home")
+    if not isinstance(home, str) or not home:
+        return None
+    return Path(home).expanduser() / "sessions"
+
+
 def session_with_wake_hold(
     session: Mapping[str, Any], *, hold: Mapping[str, Any] | None, pending: int
 ) -> dict[str, Any]:
@@ -6407,18 +6417,25 @@ class ProblemBoardHostRelayAdapter:
         if listener is None:
             return []
         recorded_model = self.field.runtime_model(self.config.worker_name)
+        sessions_root = None
+        if self.config.runtime_kind == "codex":
+            sessions_root = _codex_sessions_root(
+                self.field.read_worker(self.config.worker_name), self.config.runtime_session_id,
+            )
         row = session_with_runtime_model(
             session_with_limit_state(
                 listener,
                 runtime_kind=self.config.runtime_kind,
                 runtime_session_id=self.config.runtime_session_id,
                 now=utc_now(),
+                sessions_root=sessions_root,
                 recorded=self.field.runtime_limit_state(self.config.worker_name),
                 use_credits=worker_use_credits(self.field.worker_board_record(self.config.worker_name)),
             ),
             runtime_kind=self.config.runtime_kind,
             runtime_session_id=self.config.runtime_session_id,
             recorded=recorded_model,
+            sessions_root=sessions_root,
         )
         # W310: a Codex sample names the host login it was read under, when
         # the login predates it. Claude Code's recorder names it when it
@@ -7690,8 +7707,11 @@ class ProblemBoardRelaySupervisor:
             return state, ""
         # Merge against the actual newest turn/buckets, not an already merged
         # capacity projection whose age may have elapsed while a queue was held.
-        base_state = codex_limit_state(channel.runtime_session_id, now=now) or state
         worker = field.read_worker(channel.worker_name)
+        base_state = codex_limit_state(
+            channel.runtime_session_id, now=now,
+            sessions_root=_codex_sessions_root(worker, channel.runtime_session_id),
+        ) or state
         if worker.get("runtime_session_id") != channel.runtime_session_id:
             return state, "work_codex_quota_session_mismatch"
         if (_limit_ended_after_refusal(base_state)
@@ -7948,8 +7968,10 @@ class ProblemBoardRelaySupervisor:
         credit_policy = worker_use_credits(await self._channel_off_loop(
             channel, field.worker_board_record, channel.worker_name
         ))
+        worker = await self._channel_off_loop(channel, field.read_worker, channel.worker_name)
         limit_state = session_with_limit_state(
             listener,
+            sessions_root=_codex_sessions_root(worker, channel.runtime_session_id),
             runtime_kind=channel.runtime_kind,
             runtime_session_id=channel.runtime_session_id,
             now=now,
