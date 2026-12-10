@@ -60,3 +60,12 @@ The case selects A, then B, then A again and checks status and the reported
 restart requirement after each selection. The fixture has no installed relay
 service. Published release activation, service-manager calls, relay restart
 and other procedure profiles remain outside coverage.
+
+## Foreground relay fixture
+
+`newRelayFixture` prepares a temporary client home and a loopback board.
+It handles setup's MCP discovery and delegates other HTTP requests to the
+case's handler. The smoke case runs one foreground relay cycle with no
+channels. It does not start a system service. The fixture still needs
+channel admission and the relay event transport before it can serve
+remote worker or board-operation cases.
