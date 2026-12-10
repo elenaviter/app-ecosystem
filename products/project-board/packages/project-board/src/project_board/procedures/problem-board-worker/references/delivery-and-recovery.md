@@ -491,9 +491,10 @@ actions, perform these steps:
    ```
 
    The client freshly reads `project.coordinator.get` and durably binds the
-   request to the inventory and coordinator identity/revision. A changed
-   inventory or coordinator needs a fresh request, reply and key, not a retry
-   reinterpreted as new approval. Without a PB episode, send an ordinary
+   request to the inventory and coordinator identity/revision. An inventory
+   or coordinator that changed before the coordinator replied needs a fresh
+   request, reply and key, not a retry reinterpreted as new approval. Mail
+   that arrives after the reply never reopens it (step 5). Without a PB episode, send an ordinary
    correlated reconciliation request and record its decision on the items;
    the same execution gate applies, but no episode command is invented.
 4. **Wait for explicit reconciliation.** The coordinator must return **one
@@ -552,6 +553,14 @@ actions, perform these steps:
    parse prose into actions or supply a missing resume list. A decision for
    one project never clears another project's episode. Silence, an ordinary
    receive, reply settlement or lease expiry is not confirmation.
+
+   **One resume list closes the return.** Once the coordinator's one current
+   resume list is recorded and `return-confirm` accepted it, the return is
+   over. Mail the coordinator sends after that reply is current work, handled
+   as any addressed mail: it is not queued input, and it never reopens the
+   inventory. Never ask the coordinator to confirm again because more mail
+   arrived while you reconciled; that only repeats the gate and holds the
+   work. A new episode starts only with a new absence.
 
 Do not bulk acknowledge unread requests or infer that old means obsolete.
 Existing typed-notice retirement still requires its own reviewed selection
