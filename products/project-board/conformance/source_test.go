@@ -11,14 +11,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestSourceStatusAndCommitApproval(t *testing.T) {
-	bin := client(t)
-	home, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+func setupSourceFixture(t *testing.T, bin, home string) string {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := "http://" + r.Host
 		switch {
@@ -31,11 +28,21 @@ func TestSourceStatusAndCommitApproval(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	out, config, err := setup(t, bin, home, server.URL+endpointPath)
 	if err != nil {
 		t.Fatalf("setup: %v\n%s", err, out)
 	}
+	return config
+}
+
+func TestSourceStatusAndCommitApproval(t *testing.T) {
+	bin := client(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := setupSourceFixture(t, bin, home)
 	type selection struct {
 		Selected      map[string]any `json:"selected"`
 		ActiveRelease map[string]any `json:"active_release"`
@@ -72,7 +79,7 @@ func TestSourceStatusAndCommitApproval(t *testing.T) {
 	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-q", "--allow-empty", "-m", "Moved")
 	moved := git("rev-parse", "HEAD")
 
-	out, err = runIsolatedClient(t, bin, home, "source", "use-code", "--config", config,
+	out, err := runIsolatedClient(t, bin, home, "source", "use-code", "--config", config,
 		"--repository", home, "--ref", "HEAD", "--expect", approved)
 	var refusal struct {
 		OK    bool `json:"ok"`
@@ -88,5 +95,55 @@ func TestSourceStatusAndCommitApproval(t *testing.T) {
 	}
 	if after := status(); !reflect.DeepEqual(before, after) {
 		t.Fatal("refused selection changed the active source")
+	}
+}
+
+// This exercises the installer, rather than starting any host relay. The
+// caller supplies a disposable checkout with two installable revisions.
+func TestSourceActivationAndSwitchBack(t *testing.T) {
+	bin := client(t)
+	repo := os.Getenv("PB_SOURCE_REPOSITORY")
+	first, second := os.Getenv("PB_SOURCE_FIRST_COMMIT"), os.Getenv("PB_SOURCE_SECOND_COMMIT")
+	if repo == "" || first == "" || second == "" {
+		t.Skip("set PB_SOURCE_REPOSITORY and both PB_SOURCE_*_COMMIT values to run isolated activation")
+	}
+	if first == second {
+		t.Fatal("source activation needs two different commits")
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := setupSourceFixture(t, bin, home)
+	for _, commit := range []string{first, second, first} {
+		var report struct {
+			OK     bool `json:"ok"`
+			Result struct {
+				State        string         `json:"state"`
+				Selected     map[string]any `json:"selected"`
+				RelayRunning bool           `json:"relay_installed"`
+				NeedsRestart bool           `json:"relay_restart_required"`
+			} `json:"result"`
+		}
+		out, err := runIsolatedClientWithTimeout(t, bin, home, 3*time.Minute, "source", "use-code",
+			"--config", config, "--repository", repo, "--ref", commit, "--expect", commit)
+		if decodeErr := json.Unmarshal(out, &report); decodeErr != nil || err != nil || !report.OK ||
+			report.Result.State != "selected" || report.Result.RelayRunning || !report.Result.NeedsRestart {
+			t.Fatalf("activation %s: exit=%v decode=%v reply=%s", commit, err, decodeErr, out)
+		}
+		if report.Result.Selected["mode"] != "snapshot" || report.Result.Selected["commit"] != commit {
+			t.Fatalf("activation selected %+v, want snapshot %s", report.Result.Selected, commit)
+		}
+		out, err = runIsolatedClient(t, bin, home, "source", "status", "--config", config)
+		var status struct {
+			OK     bool `json:"ok"`
+			Result struct {
+				Selected map[string]any `json:"selected"`
+			} `json:"result"`
+		}
+		if decodeErr := json.Unmarshal(out, &status); decodeErr != nil || err != nil || !status.OK ||
+			!reflect.DeepEqual(status.Result.Selected, report.Result.Selected) {
+			t.Fatalf("status after %s: exit=%v decode=%v selection=%+v", commit, err, decodeErr, status.Result.Selected)
+		}
 	}
 }

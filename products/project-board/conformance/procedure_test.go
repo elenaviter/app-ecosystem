@@ -13,7 +13,12 @@ import (
 
 func runIsolatedClient(t *testing.T, bin, home string, args ...string) ([]byte, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	return runIsolatedClientWithTimeout(t, bin, home, 20*time.Second, args...)
+}
+
+func runIsolatedClientWithTimeout(t *testing.T, bin, home string, timeout time.Duration, args ...string) ([]byte, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = home

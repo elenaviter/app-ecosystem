@@ -42,6 +42,21 @@ remote attachment transfer still need cases. The suite has been run
 against the existing client. A second client implementation has yet to
 be tested.
 
-Successful client source installation, published release activation and relay
-restart are outside the current fixture. They require installable packages and
-an isolated service manager. The procedure case does not cover other agent profiles.
+## Optional source activation
+
+Provide a disposable App Ecosystem checkout and two full, installable commit
+IDs. The client creates its package environments under the test's temporary
+home and must be able to resolve package build and runtime dependencies.
+
+```sh
+PB_CLIENT=/absolute/path/to/pb \
+PB_SOURCE_REPOSITORY=/absolute/path/to/disposable/app-ecosystem \
+PB_SOURCE_FIRST_COMMIT=<full-commit-a> \
+PB_SOURCE_SECOND_COMMIT=<full-commit-b> \
+go test -count=1 -run '^TestSourceActivationAndSwitchBack$' -v
+```
+
+The case selects A, then B, then A again and checks status and the reported
+restart requirement after each selection. The fixture has no installed relay
+service. Published release activation, service-manager calls, relay restart
+and other procedure profiles remain outside coverage.
