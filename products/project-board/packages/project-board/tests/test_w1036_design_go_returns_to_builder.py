@@ -54,7 +54,9 @@ def test_the_coordinator_is_a_handoff_target_only_for_gates_it_clears():
         "merger when none is named"
     ) in handoff
     assert "An approval whose remaining acceptance needs builds is not handed on here" in handoff
-    assert "who routes it on, and reviews it only where the project's facts let the coordinator review." in collaboration
+    # Worker procedure 2026.12.09.9: the coordinator reviews only when no other qualified reviewer is on the team.
+    assert ("who routes it on, and reviews it only when no other qualified reviewer is on the team (a project with one "
+            "agent is the usual case).") in collaboration
 
 
 def test_a_coordinator_that_does_not_review_still_receives_the_merge():
@@ -63,7 +65,7 @@ def test_a_coordinator_that_does_not_review_still_receives_the_merge():
     collaboration = _words(PROCEDURES / "collaboration.md")
     handoff = _handoff(collaboration)
     assert (
-        "Where the project's facts say the coordinator does not review, never route a review to it: an "
+        "While another qualified reviewer is on the team, never route a review to the coordinator: an "
         "unfinished verification, a returned change or a second opinion goes to a qualified worker. An approved "
         "item it merges is still handed to it."
     ) in handoff
@@ -79,8 +81,10 @@ def test_a_coordinator_that_does_not_review_still_receives_the_merge():
 
 def test_the_coordinator_module_states_the_same_limits():
     module = _words(PROCEDURES / "coordinator" / "accept-return-cancel.md")
-    assert "the project's facts let the coordinator review, with `review.assign` naming yourself" in module
-    assert "Where the facts say the coordinator does not review, route every review to a qualified worker; never name yourself" in module
+    assert ("only when no other qualified reviewer is on the team (a project with one agent, or none other who can "
+            "check what the item asks) and you can check everything it asks, with `review.assign` naming yourself") in module
+    assert ("While another qualified reviewer is on the team, route every review to one and never name yourself: the "
+            "coordinator does not review by default") in module
     assert "A reviewer may hand you an item with `review.assign` only for an approval whose next gate is a merge, a deploy or an operator action" in module
     assert "the reviewer returns it to the builder with `review.return`" in module
 
