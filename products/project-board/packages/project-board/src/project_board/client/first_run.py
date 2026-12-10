@@ -310,10 +310,7 @@ def _claude_unattended(loaded: HostRelayConfig | None, home: Path | None = None)
 
 def _broken_workspace_hooks(root: Path) -> list[dict[str, str]]:
     """Inspect installed PM Center wrappers in agent and project workspace clones."""
-    import re
-    import shlex
-
-    from .project_connect import HOOK_MARK
+    from .project_connect import PM_CENTER_HOOK_NAMES, missing_pm_center_hook_target
 
     def clones(folder: Path, depth: int):
         if (folder / ".git").is_dir():
@@ -332,24 +329,15 @@ def _broken_workspace_hooks(root: Path) -> list[dict[str, str]]:
 
     issues = []
     for clone in clones(root, 3):
-        for name in ("pre-commit", "post-merge", "post-rewrite"):
+        for name in PM_CENTER_HOOK_NAMES:
             hook = clone / ".git" / "hooks" / name
-            try:
-                body = hook.read_text(encoding="utf-8")
-            except (OSError, UnicodeError):
-                continue
-            if not any(line.startswith(HOOK_MARK) for line in body.splitlines()):
-                continue
-            match = re.search(r'^exec sh "([^"\n]+/knowledge/hooks/(?:pre-commit|post-pull))" "\$@"$', body, re.M)
-            if match is None:
-                continue
-            target = Path(match.group(1))
-            if not target.is_absolute() or target.is_file():
+            target = missing_pm_center_hook_target(hook)
+            if target is None:
                 continue
             issues.append({
                 "hook": str(hook),
                 "target": str(target),
-                "fix": f"cd {shlex.quote(str(clone))} && sh src/project-mgmt@1-0/knowledge/hooks/install",
+                "fix": "pb worker connect-project",
             })
     return issues
 

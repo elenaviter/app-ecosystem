@@ -121,7 +121,7 @@ def test_status_finds_missing_pm_center_targets_in_workspace_clones(tmp_path):
     assert issues == [{
         "hook": str(hooks / "pre-commit"),
         "target": str(missing),
-        "fix": f"cd '{clone}' && sh src/project-mgmt@1-0/knowledge/hooks/install",
+        "fix": "pb worker connect-project",
     }]
     status = _status()
     status["machine"]["broken_pm_center_hooks"] = issues

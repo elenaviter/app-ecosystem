@@ -425,5 +425,5 @@ which then removes the key file and its SSH block. Nothing else changes.
 ### Repair a PM Center hook with a missing target
 
 If `pb status` reports a PM Center hook with a missing script, run the
-reinstall command it prints from the checkout. The installer writes the
-repository's hook wrappers so they can use the checkout's copy of PM Center.
+reinstall command it prints from the worker's project workspace. The
+command repairs broken PM Center wrappers using the installed package.
