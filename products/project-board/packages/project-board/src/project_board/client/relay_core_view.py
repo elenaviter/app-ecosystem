@@ -827,7 +827,14 @@ class CoreContext:
 def host_context_snapshot(*, folder: Path, allowed_roots: Iterable[str], state_root: Path,
                           project_id: str) -> CoreContext:
     """Copy the project context from a folder approved by the local host."""
-    folder = folder.expanduser().resolve(strict=True)
+    try:
+        folder = folder.expanduser().resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        raise CoreViewError("core_view_location_missing",
+                            "The project's folder isn't on this machine yet.", step="location") from None
+    if not folder.is_dir():
+        raise CoreViewError("core_view_location_missing",
+                            "The project's folder isn't on this machine yet.", step="location")
     roots = [Path(root).expanduser().resolve() for root in allowed_roots if root]
     if not any(folder.is_relative_to(root) for root in roots):
         raise CoreViewError("core_view_location_outside_roots",
@@ -1047,6 +1054,8 @@ def context_behind(state_root: Path, project_id: str) -> tuple[str, str] | None:
         key = (project_state / "current").read_text(encoding="utf-8").strip()
         newest = (project_state / NEWEST_FILE).read_text(encoding="utf-8").strip()
     except OSError:
+        return None
+    if key.startswith("host-"):
         return None
     seen = key.rpartition("-")[2]
     if not _COMMIT.fullmatch(seen) or not _COMMIT.fullmatch(newest) or seen == newest:

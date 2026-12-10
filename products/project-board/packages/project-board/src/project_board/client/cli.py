@@ -10389,8 +10389,10 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                 core_context=core_context, builtins_root=builtins_root, seen=seen)
             catalog = _catalog_rows(seen.get("view"), location)
             rows = _card_rows(workspace, listed if catalog is None else catalog, location=location, seen=seen)
-            if skills_view is None and seen.get("view") is not None and any(row.get("import_path") for row in rows):
-                skills_view = seen["view"]
+            view = seen.get("view")
+            if skills_view is None and view is not None and (
+                    location.startswith("host:") or any(row.get("import_path") for row in rows)):
+                skills_view = view
             if not skills_linked:
                 remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
                 # W1219 step 3: no project skills were read here, so the board's skills go into the account profile
