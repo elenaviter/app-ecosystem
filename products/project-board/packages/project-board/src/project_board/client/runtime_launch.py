@@ -40,7 +40,10 @@ CODEX_SERVER_COMMANDS = frozenset({"app-server", "mcp-server", "exec", "daemon"}
 def is_codex_server(argv: Sequence[str]) -> bool:
     """Whether a Codex command line is one of Codex's servers rather than a person's session."""
 
-    return any(str(arg) in CODEX_SERVER_COMMANDS for arg in list(argv)[1:])
+    # only the subcommand, the first word after the program that isn't an option: a prompt word such as "exec" after
+    # "codex resume <id>" never makes a person's session read as a server
+    command = next((str(arg) for arg in list(argv)[1:] if not str(arg).startswith("-")), "")
+    return command in CODEX_SERVER_COMMANDS
 _SECRET_NAME = re.compile(r"(token|secret|key|password|passwd|credential)", re.IGNORECASE)
 # A bare credential: 32+ base64/hex-like characters with letters and digits,
 # no dot (paths, hosts and config keys carry one), optional "=" padding.
