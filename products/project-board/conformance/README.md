@@ -36,6 +36,13 @@ uses a temporary home and a loopback fake board.
 - Backups: listing without a host backup root, and taking one as anyone but the
   coordinator, are refused by name.
 
+- The LOCAL journal commands work on a disposable Git repository with no
+  board: workspace init, bind with a new journal home, refresh, search (a
+  hit and a miss), read by repository journal reference, and project
+  context. A committed edit changes the read content hash and the search
+  result. A reference that leaves the repository and a source repository
+  without `NAME=` are refused with their error codes.
+
 ## Fixture compatibility and coverage gaps
 
 The worker and workspace cases seed the current client's local storage directly,
