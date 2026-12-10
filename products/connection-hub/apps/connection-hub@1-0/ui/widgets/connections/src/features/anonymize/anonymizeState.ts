@@ -57,6 +57,7 @@ export function startAnonymize(target: Element): void {
     setting = readAnonymize()
     apply()
   })
+  // Any origin on purpose: this only learns values to hide from the screen; it never acts on, answers or stores a message.
   globalThis.addEventListener?.('message', (event: MessageEvent) => { collectShown(event.data) })
   apply()
 }

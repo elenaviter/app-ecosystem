@@ -87,7 +87,14 @@ export function attachAnonymizer(root: Element, registry: Registry): Anonymizer 
     for (let child = element.firstChild; child; child = child.nextSibling) visit(child)
   }
 
-  const sweepFields = () => { root.querySelectorAll('input, textarea').forEach((element) => { if (isField(element)) field(element) }) }
+  const sweepFields = () => {
+    root.querySelectorAll('input, textarea').forEach((element) => {
+      if (!isField(element)) return
+      const held = fields.get(element)
+      if (held && element.value === held.shown) return
+      field(element)
+    })
+  }
 
   const observer = new MutationObserver((records) => {
     for (const record of records) {
@@ -104,10 +111,19 @@ export function attachAnonymizer(root: Element, registry: Registry): Anonymizer 
   observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: [...ATTRIBUTES] })
   const onFocus = (event: Event) => { if (event.target && isField(event.target as Node)) field(event.target as HTMLInputElement) }
   root.addEventListener('focusin', onFocus)
+  // The review (10 Dec): React writes a controlled field's value property on every update whose
+  // DOM value differs from its prop (ours always does while on), and a property write makes no mutation record. A
+  // frame loop reads the fields again before each paint, so the real value is never painted. While on only; detach stops it.
+  const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : undefined
+  let frame = 0
+  const everyFrame = () => { sweepFields(); frame = raf ? raf(everyFrame) : 0 }
+  if (raf) frame = raf(everyFrame)
 
   const detach = () => {
     observer.disconnect()
     root.removeEventListener('focusin', onFocus)
+    if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+    frame = 0
     for (const [node, written] of texts) if (node.nodeValue === written.shown) node.nodeValue = written.original
     for (const [element, held] of attributes) {
       for (const [name, written] of held) if (element.getAttribute(name) === written.shown) element.setAttribute(name, written.original)

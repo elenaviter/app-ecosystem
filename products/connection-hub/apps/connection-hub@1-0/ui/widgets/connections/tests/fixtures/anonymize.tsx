@@ -4,7 +4,7 @@ import React, { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { collectShown, setAnonymize, startAnonymize } from '../../src/features/anonymize/anonymizeState'
 
-type Panel = { email: string; login: string; repo: string; note: string; typed: string }
+type Panel = { email: string; login: string; repo: string; note: string; typed: string; unrelated?: number }
 declare global { interface Window { __rerender: (next: Partial<Panel>) => void; __anonymize: (on: boolean) => void; __collect: (value: unknown) => void; __typed: () => string } }
 
 let typedValue = ''

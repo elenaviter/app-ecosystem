@@ -53,6 +53,19 @@ test('W1347: on, off, re-render, read-only fields, every entry point, and the sw
     assert.doesNotMatch(rerendered.text, /other\.person@corp\.io|octo-dev/)
     assert.match(rerendered.text, /person-[0-9a-f]{6}@example\.com/)
 
+    // The review's probe (10 Dec): a state change that renders identical props makes React write the
+    // controlled field's real value back as a property (no mutation record). It must never be painted: read it in a frame
+    // callback (before paint) and at 0 and 500 ms.
+    const seen = await page.evaluate(async () => {
+      const field = () => document.querySelector('.typed').value
+      window.__rerender({ unrelated: Date.now() })
+      const inFrame = await new Promise((resolve) => requestAnimationFrame(() => resolve(field())))
+      const at0 = field()
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      return [inFrame, at0, field()]
+    })
+    for (const value of seen) assert.doesNotMatch(value, /ana\.dev@corp\.example/, `the real value was on screen: ${JSON.stringify(seen)}`)
+
     // the same switch in another tab of the same origin (Connection Hub's frame shares it the same way)
     const other = await context.newPage()
     await other.goto(`${server.resolvedUrls.local[0]}tests/fixtures/anonymize.html`)

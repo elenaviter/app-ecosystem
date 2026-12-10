@@ -234,6 +234,8 @@ A person's own switch, at the bottom of their GitHub section on their card, for 
   - The same real value always gives the same stand-in, in this app, on the Project Board and after a reload.
 - **Only the screen changes.** Editable fields show the stand-in read-only, and nothing is saved.
 - **Turning it off** restores the screen exactly as it was.
+- **A field's value** is a property that React writes on every update, without a mutation record. So while the switch is on, a frame loop reads the fields again before each paint, and the real value is never painted.
+- **The terminal:** an email split across two colour spans, or wrapped onto the next row, is not matched.
 
 **Where the state is kept:** in the browser's storage, under one key on the KDCube frame origin, `kdcube.display.anonymize` (`{"on", "salt"}`). The board reads the same key. The salt is random per browser.
 
