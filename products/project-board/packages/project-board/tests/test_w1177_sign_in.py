@@ -469,3 +469,46 @@ def test_a_cancel_names_a_valid_run(raw):
         machine_agents.request_from(raw)
     assert caught.value.code == "work_agent_request_invalid"
     assert machine_agents.request_from({"request_id": "s1", "action": "stop", "run_request_id": "r1"}).run_request_id == ""
+
+
+# The operator's Run at 08:14Z on 10 Dec 2026 was refused with work_agent_run_folder_taken: the 07:42Z Run's sign-in had
+# lapsed and left the folder Run made for it. A Run that ends in its sign-in removes that folder when it holds only its
+# own join file, and the same name runs again.
+def _folder(alias="ana@mint"):
+    return Path.home() / ".kdcube" / "pb" / "workspaces" / alias
+
+
+def test_a_lapsed_sign_in_removes_its_own_folder_and_the_name_runs_again(tmp_path, _home_and_stub_tmux):
+    host, _channel, program = _host(tmp_path, runtime="claude-code")
+    tmux = FakeTmux()
+    now = [1000.0]
+    runner = _runner_with(host, tmux, program, wall=lambda: now[0])
+    _run(runner, "claude-code", "ana@mint", sign_in=True)
+    [(sid, session)] = tmux.sessions.items()
+    session["options"] = {machine_agents.SIGNING_OPTION: "1"}
+    assert sorted(p.name for p in _folder().iterdir()) == [machine_agents.JOIN_FILE]
+    now[0] += machine_agents.SIGN_IN_SECONDS + 1
+    assert runner.lapse_sign_ins() == 1 and not _folder().exists()
+    again = runner.handle({"request_id": "r2", "action": "run", "alias": "ana@mint", "kind": "claude-code",
+                           "account": EMAIL, "join_id": JOIN, "sign_in": True})
+    assert again == {"request_id": "r2", "state": "running"}
+
+
+def test_a_cancelled_sign_in_removes_its_own_folder(tmp_path, _home_and_stub_tmux):
+    _host_, _tmux, runner, _sid = _signing(tmp_path)
+    assert _cancel(runner)["state"] == "stopped" and not _folder().exists()
+
+
+def test_a_folder_with_anything_else_in_it_is_kept(tmp_path, _home_and_stub_tmux):
+    _host_, _tmux, runner, _sid = _signing(tmp_path)
+    (_folder() / "notes.md").write_text("mine", encoding="utf-8")
+    assert _cancel(runner)["state"] == "stopped"
+    assert sorted(p.name for p in _folder().iterdir()) == [machine_agents.JOIN_FILE, "notes.md"]
+
+
+def test_only_a_direct_child_of_the_agent_folder_is_ever_removed(tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / machine_agents.JOIN_FILE).write_text("x", encoding="utf-8")
+    machine_agents.AgentRunner._drop_unused_folder({"folder": str(outside)})
+    assert (outside / machine_agents.JOIN_FILE).exists()

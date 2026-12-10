@@ -957,6 +957,7 @@ class AgentRunner:
                 killed += 1
                 code = "work_agent_sign_in_other_account" if mark == OTHER_ACCOUNT else "work_agent_sign_in_lapsed"
                 _log("lapsed", code, request=row.get("request_id") or "-", session=session_id)
+                self._drop_unused_folder(row)
                 self.record.put(key, None)
                 continue
             self.record.put(key, {k: v for k, v in row.items() if k != "sign_in_until"})
@@ -979,10 +980,36 @@ class AgentRunner:
             self.tmux.kill(session_id)
             if self.tmux.has_session(session_id):
                 raise _refuse("work_agent_stop_timed_out", "The sign-in didn't stop.")
+            self._drop_unused_folder(row)
             self.record.put(key, None)
             _log("cancelled", "", request=request.request_id, run=request.run_request_id, session=session_id)
             return {"state": "stopped"}
         raise _refuse("work_agent_cancel_not_signing", "That Run isn't signing in on this machine any more.")
+
+    @staticmethod
+    def _drop_unused_folder(row: Mapping[str, Any]) -> None:
+        """A Run that ended in its sign-in never started its agent: the folder Run made for it, holding nothing but its own
+        join file, is removed, so the same name can run again (the operator's Run at 08:14Z on 10 Dec 2026 was refused
+        with work_agent_run_folder_taken). Only a direct child of the agent folder, never a link, never a folder with
+        anything else in it; a folder that is not removable is left as it is."""
+
+        from .host_config import is_inside
+
+        folder = Path(str(row.get("folder") or ""))
+        workspaces = Path.home() / ".kdcube" / "pb" / "workspaces"
+        try:
+            if (not folder.name or folder.parent != workspaces or folder.is_symlink() or not folder.is_dir()
+                    or not is_inside(folder, str(workspaces))):
+                return
+            join = folder / JOIN_FILE
+            if os.listdir(folder) != [JOIN_FILE] or join.is_symlink() or not join.is_file():
+                return
+            join.unlink()
+            folder.rmdir()
+        except OSError as exc:
+            _log("noted", "work_agent_run_folder_kept", error=type(exc).__name__)
+            return
+        _log("removed", "", folder=folder.name)
 
     def _known(self, channel: Any) -> tuple[str, dict[str, Any]]:
         """The session this relay recorded for an agent: by its name, or, for an agent Run started, by its folder."""
