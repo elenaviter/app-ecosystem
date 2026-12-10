@@ -5,7 +5,7 @@ processes.
 
 ## Current Status
 
-`2026.12.09.0425` is released together with app-foundation, connection-hub and
+`2026.12.10.0431` is released together with app-foundation, connection-hub and
 project-board at one version (W322). It includes a generic
 host-relay lifecycle under `service_foundation.host_relay`:
 
