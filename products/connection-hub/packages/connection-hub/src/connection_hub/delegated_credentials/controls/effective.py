@@ -66,6 +66,7 @@ from connection_hub.delegated_credentials.conversation_target_policy import (
     compose_conversation_targets,
 )
 from connection_hub.delegated_credentials.resource_operations import operation_union
+from connection_hub.delegated_credentials.user_owned_resources import is_user_connector_resource
 
 
 class ControlCardMismatch(RuntimeError):
@@ -553,7 +554,14 @@ def compose_card_authority_selection(
         raise ControlCardMismatch(exc.reason) from exc
     resource_grants = {}
     resource_operations = {}
+    # Two classes of authority (delegated-cards.md): a descriptor Control bounds
+    # application capability; a user-owned resource (an exact custom MCP or A2A
+    # connector) is bounded only by the descriptor's resource family below,
+    # never by the Control's grant list, which never contributes one.
+    user_owned = is_user_connector_resource if agent_descriptor is not None else (lambda _resource: False)
     for resource in set(card.resource_grants) | set(control.resource_grants):
+        if user_owned(resource):
+            continue
         resource_mode = service_composition_mode(control, resource)
         if resource_mode == CONTROL_COMPOSITION_OR:
             combine = _union_values
@@ -577,7 +585,8 @@ def compose_card_authority_selection(
             family_grants, family_operations = _family_resource_authority(
                 card,
                 _active_resource_families(control, projection),
-                exact_control_resources=set(control.resource_grants),
+                exact_control_resources={
+                    resource for resource in control.resource_grants if not user_owned(resource)},
             )
             resource_grants.update(family_grants)
             resource_operations.update(family_operations)

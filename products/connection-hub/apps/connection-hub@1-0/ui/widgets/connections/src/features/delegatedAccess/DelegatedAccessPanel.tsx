@@ -2,6 +2,13 @@ import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState 
 import { controlNarrowingRows, controlNarrowingWording, outsideRowKey, outsideRowRemovable, removedOutsideControl, outsideOperationKey, outsideRowOfKey } from './controlNarrowing';
 import { bridgeToAdd, bridgeToRemove } from './bridgeTools';
 import { CONNECTORS_OWNER_ONLY_NOTE, connectorsOwnerOnly, isConnectorResource } from './connectorOwnership';
+import {
+  DESCRIPTOR_CONTROL_ACCOUNTS_NOTE,
+  cardTakesAccountBinding,
+  familyRouteResources,
+  isDescriptorControlCard,
+  withoutFamilyRoutes,
+} from './userOwnedResources';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { PaneGroup } from '../../components/Pane';
 import { CopyButton, DoorRef } from '../../components/CopyControls';
@@ -3516,6 +3523,25 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     });
     return out;
   };
+  // A resource family's discovery container ("My MCP connectors") is shown, never submitted, on a hosted Agent
+  // Card and on an application's descriptor Control: the exact connectors are the authority (delegated-cards.md,
+  // "Two classes of authority"). Every other Card keeps its routes.
+  const familyRoutesFor = (item: DelegatedAccessRecord): Set<string> => familyRouteResources({
+    item,
+    candidates: [
+      ...Object.keys(item.resource_grants || {}),
+      ...editAddedResources,
+      ...(item.resource_offers || []).map((offer) => offer.resource),
+    ],
+    isSelectionRoute: (resource) => Boolean(catalogRowFor(
+      resources, resource, (key) => (item.catalog_row_by_resource || {})[key] || editRowFor(key),
+    )?.resource_selection),
+  });
+  const editSubmittedRoutes = (
+    item: DelegatedAccessRecord, routed: Record<string, string[]>,
+  ): Record<string, string[]> => withoutFamilyRoutes(
+    routed, familyRoutesFor(item), (resource) => (item.catalog_row_by_resource || {})[resource] || editRowFor(resource),
+  );
   const editKeptClaimsSelected = (item: DelegatedAccessRecord, resource: string): string[] => {
     if (resource === APPLICATION_API_RESOURCE) {
       return editApplicationRolePolicy.defaultRole
@@ -3544,13 +3570,13 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         .filter((resource) => editResourceHasAuthority(item, resource))
         .map((resource) => [resource, editKeptClaims(item, resource)]),
     );
-    const routed = withHeldRoutes(item, materializeSelectionRouteGrants(
+    const routed = editSubmittedRoutes(item, withHeldRoutes(item, materializeSelectionRouteGrants(
       resources,
       editSelectionIndex,
       kept,
       editRowFor,
       Object.keys(kept),
-    ), kept);
+    ), kept));
     const named = Object.fromEntries(
       Object.entries(editNamedServiceOperations)
         .filter(([resource]) => resource in routed)
@@ -3572,7 +3598,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       ),
       named_service_operations: named,
       effective_named_service_operations: named,
-      account_scope: editAccountScope,
+      account_scope: cardTakesAccountBinding(item) ? editAccountScope : {},
       properties,
     };
   };
@@ -3693,13 +3719,14 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     // and the edit replaces the authority the operator reviewed. The credential
     // is untouched — a copied manual token, an agent's reusable bearer and an
     // OAuth client's handles all keep working, on their very next call.
-    const routedKept = withHeldRoutes(item, materializeSelectionRouteGrants(
+    // The discovery container is never submitted where it is not authority (familyRoutesFor).
+    const routedKept = editSubmittedRoutes(item, withHeldRoutes(item, materializeSelectionRouteGrants(
       resources,
       editSelectionIndex,
       kept,
       editRowFor,
       Object.keys(kept),
-    ), kept);
+    ), kept));
     // The edited selection, minus resources fully unchecked above.
     const keptNamedServiceOperations = Object.fromEntries(
       Object.entries(editNamedServiceOperations)
@@ -3818,7 +3845,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             ? keptNamedServiceOperations
             : encodeNamedServiceSelection(keptNamedServiceOperations, offered))
         : undefined,
-      accountScope: editAccountScope,
+      // An application's descriptor Control takes no connected accounts; the Hub refuses them.
+      accountScope: cardTakesAccountBinding(item) ? editAccountScope : {},
       expectedCatalogVersion: editBaseCatalog.current ?? catalogPinAtStart(item) ?? undefined,
       // Changed descriptors the grantor reviewed and accepts with this save;
       // every other changed selected operation stays as it was: suspended
@@ -4778,6 +4806,12 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           className="resource-edit-section__body"
           disabled={isConnectorResource(resource) && connectorsOwnerOnly(item.grantor_subject, platformUserId)}
         >
+          {resourceFamilyRoot && isDescriptorControlCard(item) ? (
+            <p className="muted resource-family-switch-note" role="note">
+              The users' own MCP servers. This Control lists none of them: each user chooses theirs on their Agent
+              Card, and Resource families in the administrator preset switches the family on or off.
+            </p>
+          ) : null}
           {resource !== '*' && !isSelectionRoute ? (
             <div className="edit-section__head resource-address-head">
               <span className="edit-section__name">
@@ -5177,12 +5211,12 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     const ordinaryOffers = (item.resource_offers || []).filter(
       (offer) => offer.resource !== secretSelectorOption?.resource,
     );
-    const resourceFamilyRoots = new Set(item.resource_family_roots || []);
+    const resourceFamilyRoots = familyRoutesFor(item);
     const rawResourceKeys = Array.from(new Set([
       ...Object.keys(item.resource_grants || {}),
       ...editAddedResources,
       ...(composition?.mode === 'or' ? authorityResourceKeys(composition.control) : []),
-      ...resourceFamilyRoots,
+      ...(item.resource_family_roots || []),
     ]));
     const activeResourceKeys = rawResourceKeys.filter(
       (resource) => !editRemovedResources.includes(resource),
@@ -6132,7 +6166,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             || Object.keys(record.resource_grants || {}).length)
             ? renderEditResourceSections(record, effectiveComposition, controlBound)
             : null}
-          {renderAccountScopePicker(
+          {cardTakesAccountBinding(record) ? renderAccountScopePicker(
               editAccountScope,
               toggleEditAccount,
               roleLabel,
@@ -6140,6 +6174,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                 existingScope: seedAccountScopeFromRecord(record),
                 composition: effectiveComposition,
               },
+            ) : (
+              <p className="muted descriptor-control-accounts" role="note">{DESCRIPTOR_CONTROL_ACCOUNTS_NOTE}</p>
             )}
           {residentCapabilityCard && residentCapabilityAuthority ? (
             <AgentCapabilityPolicyView
@@ -6599,7 +6635,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                         </div>
                       ) : null}
                       {!editing ? <ClientMetadataDetails metadata={item.client_metadata} /> : null}
-                      {editing
+                      {editing && cardTakesAccountBinding(item)
                         ? renderAccountScopePicker(
                             editAccountScope,
                             toggleEditAccount,

@@ -1004,8 +1004,16 @@ def _descriptor_agent_resource_options(
         )
     ]
 
+    from connection_hub.delegated_credentials.user_owned_resources import is_user_connector_resource
+
+    # A user-owned connector is offered through its family only: a Control's
+    # grant list never contributes one (delegated-cards.md, two classes of authority).
+    exact_resources = {resource for resource in exact_resources if not is_user_connector_resource(resource)}
+
     def exact_control_row(row: Mapping[str, Any]) -> bool:
         resource = _clean(row.get("resource"))
+        if is_user_connector_resource(resource):
+            return False
         return bool(resource and resource != APPLICATION_API_RESOURCE) and (
             resource in exact_resources
             or any(fnmatchcase(resource, grant) for grant in exact_resources)
@@ -7220,6 +7228,19 @@ class AutomationAccessService:
         if administrator_preset and not is_application_authority_subject(existing.grantor_subject):
             # A per-user copy is migrated and revoked, never edited.
             return {"ok": False, "error": "agent_descriptor_control_legacy_copy", "status": 409}
+        if administrator_preset and normalize_account_scope(
+                account_scope if account_scope is not None else existing.account_scope):
+            # Connected accounts are user-owned: each user binds them on their own
+            # Agent Card, and composition ignores a descriptor Control's
+            # account_scope (controls/effective.py). A Save that would leave one
+            # on the Control is refused, never stored as if it bounded anything.
+            return {
+                "ok": False,
+                "error": "agent_descriptor_control_account_scope_not_allowed",
+                "status": 400,
+                "message": ("An application's descriptor Control takes no connected accounts: each user binds "
+                            "their own accounts on their Agent Card. Clear the accounts and save again."),
+            }
         if self._issuer_managed(existing) and not control_snapshot_is_exact(
             card_authority_from_record(existing)
         ):
@@ -7288,6 +7309,24 @@ class AutomationAccessService:
             active,
             owner_subject=grantor_subject,
         )
+        from .descriptor_agent_card import is_hosted_descriptor_agent_card, without_selection_routes
+
+        hosted_agent_card = is_hosted_descriptor_agent_card(existing)
+
+        def drop_selection_routes(selection: Any) -> Any:
+            # A hosted Agent Card never holds a discovery container (a selection
+            # route such as "My MCP connectors"): its exact connectors are the
+            # authority. Dropped before validation, as defence in depth for an
+            # editor that still sends it, rather than refused or admitted.
+            if not hosted_agent_card:
+                return selection
+            return without_selection_routes(selection, lambda resource: bool(getattr(
+                self._configured_resource(resource, config=catalog_config), "resource_selection", False)))
+
+        resource_grants = drop_selection_routes(resource_grants)
+        resource_operations = drop_selection_routes(resource_operations)
+        named_service_operations = drop_selection_routes(named_service_operations)
+        accepted_operations = drop_selection_routes(accepted_operations)
         if not _application_write:
             # A Card write keeps every application-managed grant exactly as the Card holds it, unless it is
             # the application's own write (explicit opt-out; every client route is guarded by default).
@@ -7550,10 +7589,13 @@ class AutomationAccessService:
                                                             named_union, selected_resource_grants,
                                                             config=catalog_config)
                                if isinstance(removed_outside_control, Mapping) else existing.resource_grants)
+                # A discovery container an older write left on the Card is not
+                # kept by the union either.
+                held_grants = drop_selection_routes(held_grants)
                 kept = await self._resolve_card_authority(
                     user=user, existing=existing, active=active,
                     resource_grants=_ordered_union(held_grants, selected_resource_grants),
-                    resource_operations=_ordered_union(existing.resource_operations,
+                    resource_operations=_ordered_union(drop_selection_routes(existing.resource_operations),
                                                        selected_resource_operations or {}),
                     operations=selected_operations, named_service_operations=named_union,
                     account_scope=selected_account_scope, properties=selected_properties,

@@ -48,6 +48,7 @@ from connection_hub.remote_a2a.models import (
     RESOURCE_PREFIX as REMOTE_A2A_PREFIX, connector_id_from_resource as a2a_connector_id_from_resource,
 )
 from connection_hub.remote_mcp.models import RESOURCE_PREFIX as REMOTE_MCP_PREFIX, connector_id_from_resource
+from connection_hub.delegated_credentials.user_owned_resources import is_user_connector_resource
 
 EXTERNAL_MCP_FAMILY_ID = "user_external_mcp"
 EXTERNAL_A2A_FAMILY_ID = "user_external_a2a"
@@ -245,9 +246,8 @@ def project_family_gate(card: CardAuthority, dependencies: tuple[CardAuthority, 
     return True
 
 
-def _is_connector(resource: str) -> bool:
-    """Any of the caller's own connector kinds (remote MCP or remote A2A)."""
-    return any(bool(predicate(resource)) for _prefix, predicate, _property in FAMILY_KINDS.values())
+# Any of the caller's own connector kinds (remote MCP or remote A2A): the Hub's one predicate.
+_is_connector = is_user_connector_resource
 
 
 def strip_connectors(card: CardAuthority) -> CardAuthority:

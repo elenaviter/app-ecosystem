@@ -105,10 +105,10 @@ read every card.
   owns its exact tools and permissions. The hierarchy explains reachability.
   What the save stores depends on the card kind: a connected app or client
   card keeps the route and every selected server as separate authority rows,
-  because its caller enters through the route; a hosted Agent Card keeps only
-  the selected servers, and the route is the discovery container its
-  resource family contributes (see
-  [Delegated Cards](../../package/delegated-cards.md)).
+  because its caller enters through the route; a hosted Agent Card and an
+  application's descriptor Control never submit the route, which is the
+  discovery container its resource family contributes (see
+  [Two classes of authority](../../package/delegated-cards.md#two-classes-of-authority)).
 - **A Card's personal MCP servers change only by its owner.** The Hub refuses
   a non-owner's addition or change of a connector on any Save and allows
   removing one whole (`owner_only_connectors.py`). So for a viewer whose

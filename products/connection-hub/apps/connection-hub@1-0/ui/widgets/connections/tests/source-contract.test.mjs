@@ -97,8 +97,9 @@ test('access-card tools are visible and selection doors group their services', (
   assert.match(panel, /const providerOpen = event\.currentTarget\.open;/)
   assert.match(panel, /data-section="tools"[\s\S]*open=\{editOpenTools\[resource\]/)
   assert.match(panel, /open=\{editOpenResources\[resource\] \?\? \(isNew \|\| resourceFamilyRoot\)\}/)
-  assert.match(panel, /const resourceFamilyRoots = new Set\(item\.resource_family_roots \|\| \[\]\)/)
-  assert.match(panel, /\.\.\.resourceFamilyRoots/)
+  // A hosted Agent Card's family roots, and a descriptor Control's routes, are shown and never submitted.
+  assert.match(panel, /const resourceFamilyRoots = familyRoutesFor\(item\)/)
+  assert.match(panel, /\.\.\.\(item\.resource_family_roots \|\| \[\]\)/)
   assert.match(panel, /resourceFamilyRoot \|\| selectedSelectionChild/)
   assert.match(panel, /const isSelectionRoute = resourceFamilyRoot \|\| Boolean\(/)
   assert.match(panel, /Object\.keys\(item\.resource_grants \|\| \{\}\)\.map\(\(resource\) => \[resource, false\]\)/)
