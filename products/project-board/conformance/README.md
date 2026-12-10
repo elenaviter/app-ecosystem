@@ -7,11 +7,32 @@ PB_CLIENT=/absolute/path/to/pb go test -count=1 -v ./...
 ```
 
 The runner invokes the executable without importing client code. Each case
-uses a temporary home and a loopback fake board. The current cases verify
-setup against the board's MCP discovery responses, the file written on
-success, and the named refusal and absence of that file when the endpoint
-does not identify itself as the board.
+uses a temporary home and a loopback fake board.
 
-The suite currently covers setup. Worker commands, mail delivery and
-settlement, relay reconnects, and longer-running relay observations still
-need cases.
+## What the suite checks
+
+- Setup discovers the board through MCP and writes the expected configuration.
+  It refuses an endpoint that does not identify itself as the board.
+- The worker receives a synthetic message and acquires one lease. Lease
+  inventory and lease-read expose the same message. After settlement, the
+  lease is gone, lease-read returns the settled-lease error, and receive
+  does not deliver the message again.
+- Send queues a board mail operation. Retrying with the same idempotency
+  key returns the original outbox ID.
+- Attachment-read resolves the leased file and returns its verified bytes.
+  A same-size edit to the file triggers the integrity refusal.
+
+## Fixture compatibility and coverage gaps
+
+The worker case seeds the current client's local storage directly. It
+writes `problem-board.shared-field.v1` and `problem-board.local-mail.v1`
+records under `.problem-board/`. The runner is independent of the client's
+implementation language, but this fixture depends on that storage layout.
+A client with different local storage needs the fake board to seed mail
+through its public delivery interface.
+
+The fake board observes setup discovery only. Remote relay dispatch and
+delivery, a send leaving the outbox, the board's settlement receipt, and
+remote attachment transfer still need cases. The suite has been run
+against the existing client. A second client implementation has yet to
+be tested.
