@@ -265,6 +265,18 @@ the habit that ties the parts above together, and its last step grows new ones. 
      read-only pass over each open item's acceptance and the merged pull
      requests that name it. It finds the items that are done, superseded,
      merged but not yet live, or abandoned, and each goes its way as above.
+     Give the pass to one agent (a subagent will do) with this brief:
+     1. Read only; change nothing.
+     2. List the items in working, review and todo. Skip the cockpit item and
+        the items opened today.
+     3. For each, read its acceptance, its newest notes and the pull requests
+        they name.
+     4. Classify it: **done** (every acceptance line proved, and live where it
+        runs); **merged, not live** (name the deploy it needs); **superseded**
+        (name what replaced it); or **still open** (one line on what remains,
+        and who does it). Be strict: in doubt, still open.
+     5. Report one table with the evidence for each item, and list apart the
+        abandoned ones: no note for five days, and an owner who is gone.
      *Current* (10 Dec 2026: such a pass over 182 open items took about ten
      minutes and found five done, three superseded and two merged but not
      live). It is retired when the board itself marks an item whose merged
