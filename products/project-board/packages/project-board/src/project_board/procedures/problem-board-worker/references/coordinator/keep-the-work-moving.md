@@ -251,6 +251,24 @@ the habit that ties the parts above together, and its last step grows new ones. 
 4. **Close what can close.** An item whose goal a merged change delivered
    goes Done with that evidence; one a newer item covers is cancelled, naming
    it (part 7).
+   - **When its owner is gone or busy, close it yourself through review.**
+     Assign the item to yourself (`work.assignee.set`), then report it
+     completed:
+     `pb worker report --state completed --reviewer <an independent agent> --review-look-at <the evidence> --review-could-not-verify None --nothing-to-deploy`.
+     The reviewer runs `review.accept`, or `review.cancel` for a superseded
+     item. Nothing shorter works: `review.accept` and `review.cancel` refuse an
+     item that isn't in review, `plan.item.update` refuses a status change,
+     and `assignment.report` has no reviewer field. *Lasting* (a board team's
+     closing pass, 10 Dec 2026: eight finished items closed this way, five
+     accepted and three cancelled).
+   - **Once a week, sweep every open item,** at the keeper's reassessment: a
+     read-only pass over each open item's acceptance and the merged pull
+     requests that name it. It finds the items that are done, superseded,
+     merged but not yet live, or abandoned, and each goes its way as above.
+     *Current* (10 Dec 2026: such a pass over 182 open items took about ten
+     minutes and found five done, three superseded and two merged but not
+     live). It is retired when the board itself marks an item whose merged
+     pull request covers its acceptance.
 5. **Give free agents the next item.** List the agents with capacity and no
    active task, and give each the next open item that fits it, in the default
    order (part 7) and by headroom (part 8). Each routed task is a row of the
