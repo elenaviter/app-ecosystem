@@ -242,3 +242,18 @@ def test_codex_s_shared_app_server_daemon_is_never_captured_as_an_agent_s_line()
     assert capture("codex", probes=FakeProbes(tree, tmux="other@machine"), start_pid=300) == {}
     tui = {300: (200, ["bash"], "/w/one"), 200: (1, ["codex", "resume", "abc"], "/w/one")}
     assert capture("codex", probes=FakeProbes(tui), start_pid=300)["cwd"] == "/w/one"   # a person's session still is
+
+
+def test_only_codex_s_subcommand_makes_a_line_a_server():
+    from project_board.client.runtime_launch import is_codex_server
+
+    assert is_codex_server(["codex", "app-server", "--listen", "unix://"])
+    assert is_codex_server(["codex", "--search", "exec", "x"])
+    assert not is_codex_server(["codex", "resume", "abc", "--search", "exec"])   # a prompt word, not a server
+    # an option's value before the subcommand is skipped (review of the follow-up, 10 Dec)
+    assert is_codex_server(["codex", "-m", "gpt-5", "exec", "x"])
+    assert is_codex_server(["codex", "-c", "model=x", "app-server"])
+    assert is_codex_server(["codex", "--profile", "p", "mcp-server"])
+    assert is_codex_server(["codex", "--model=gpt-5", "exec"])
+    assert not is_codex_server(["codex", "-m", "exec"])   # "exec" is the model's name here, and nothing follows
+    assert not is_codex_server(["codex", "-C", "/w", "resume", "abc", "exec"])

@@ -106,6 +106,9 @@ class _Field:
     def worker_board_record(self, name):
         return {}
 
+    def read_worker(self, name):
+        return {}   # no binding recorded: the sessions folder comes from the host's own home, as before #1440
+
     def worker_listener_session(self, name):
         return {"session_id": SESSION, "state": "listening"}
 
