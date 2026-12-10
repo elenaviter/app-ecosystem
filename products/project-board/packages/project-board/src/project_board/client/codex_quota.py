@@ -165,7 +165,7 @@ async def read_codex_quota(*, expected_email: str, runtime_session_id: str,
         nonlocal process
         process = await asyncio.create_subprocess_exec(str(binary), "app-server", "--stdio",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, env=_command_environment(binary),
+            stderr=asyncio.subprocess.DEVNULL, env=_command_environment(binary, runtime_session_id),
             limit=256 * 1024, start_new_session=True)
         async def send(value):
             process.stdin.write((json.dumps(value) + "\n").encode())
