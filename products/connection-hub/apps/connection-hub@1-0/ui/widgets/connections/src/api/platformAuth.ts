@@ -1,6 +1,7 @@
 import { UserManager, type UserManagerSettings } from 'oidc-client-ts';
 import { connectSession, type SessionClient } from '@kdcube/components-core/session';
 import { settings } from './settings';
+import { collectShown } from '../features/anonymize/anonymizeState';
 import { accountLabel } from '../components/signedInAccount';
 
 type FrontendAuthConfig = {
@@ -90,7 +91,9 @@ async function loadFrontendConfig(): Promise<FrontendConfig | null> {
         headers: { Accept: 'application/json' },
       });
       if (!response.ok) return null;
-      return await response.json() as FrontendConfig;
+      const config = await response.json() as FrontendConfig;
+      collectShown(config);
+      return config;
     })().catch(() => null);
   }
   return configPromise;
