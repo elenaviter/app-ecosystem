@@ -420,3 +420,95 @@ def test_a_held_sign_ins_routes_go_when_the_machines_connection_ends(tmp_path, m
         assert ended, "the held sign-ins end with the connection"
 
     asyncio.run(go())
+
+
+# A Run still signing in is ended from the board by that Run's request id (the operator, 10 Dec 2026 07:56Z: "this row
+# is frozen. i cannot change nothing in it and i cannot stop it."), under the lapse's own checks.
+def _cancel(runner, run_request_id="r1"):
+    return runner.handle({"request_id": "c1", "action": "cancel", "run_request_id": run_request_id})
+
+
+def _signing(tmp_path, mark="1"):
+    host, _channel, program = _host(tmp_path, runtime="claude-code")
+    tmux = FakeTmux()
+    runner = _runner_with(host, tmux, program)
+    _run(runner, "claude-code", "ana@mint", sign_in=True)
+    [(sid, session)] = tmux.sessions.items()
+    session["options"] = {machine_agents.SIGNING_OPTION: mark}
+    return host, tmux, runner, sid
+
+
+@pytest.mark.parametrize("mark", ["1", machine_agents.OTHER_ACCOUNT])
+def test_cancel_kills_a_run_still_signing_in_by_its_id_at_once(tmp_path, _home_and_stub_tmux, mark):
+    host, tmux, runner, sid = _signing(tmp_path, mark)
+    assert _cancel(runner) == {"request_id": "c1", "state": "stopped"}
+    assert sid not in tmux.sessions and ["tmux", "kill-session", "-t", sid] in tmux.calls
+    assert machine_agents.Record(Path(host.field_root) / "machine-agents.json").read() == {}
+
+
+def test_cancel_leaves_a_run_past_its_sign_in_to_stop(tmp_path, _home_and_stub_tmux):
+    _host_, tmux, runner, sid = _signing(tmp_path, "0")                  # the account check passed: the agent runs
+    assert _cancel(runner) == {"request_id": "c1", "state": "refused", "code": "work_agent_cancel_not_signing"}
+    assert sid in tmux.sessions and not any(call[:2] == ["tmux", "kill-session"] for call in tmux.calls)
+
+
+def test_cancel_touches_nothing_for_another_run_or_a_reused_id(tmp_path, _home_and_stub_tmux):
+    host, tmux, runner, sid = _signing(tmp_path)
+    assert _cancel(runner, "r2")["code"] == "work_agent_cancel_not_signing"
+    record = machine_agents.Record(Path(host.field_root) / "machine-agents.json")
+    [(key, row)] = record.read().items()
+    record.put(key, {**row, "name": "someone-else"})                       # the id names another session now
+    assert _cancel(runner)["code"] == "work_agent_cancel_not_signing"
+    assert sid in tmux.sessions and not any(call[:2] == ["tmux", "kill-session"] for call in tmux.calls)
+
+
+@pytest.mark.parametrize("raw", [{"request_id": "c1", "action": "cancel"},
+                                 {"request_id": "c1", "action": "cancel", "run_request_id": "bad id; rm"}])
+def test_a_cancel_names_a_valid_run(raw):
+    with pytest.raises(machine_agents.DomainError) as caught:
+        machine_agents.request_from(raw)
+    assert caught.value.code == "work_agent_request_invalid"
+    assert machine_agents.request_from({"request_id": "s1", "action": "stop", "run_request_id": "r1"}).run_request_id == ""
+
+
+# The operator's Run at 08:14Z on 10 Dec 2026 was refused with work_agent_run_folder_taken: the 07:42Z Run's sign-in had
+# lapsed and left the folder Run made for it. A Run that ends in its sign-in removes that folder when it holds only its
+# own join file, and the same name runs again.
+def _folder(alias="ana@mint"):
+    return Path.home() / ".kdcube" / "pb" / "workspaces" / alias
+
+
+def test_a_lapsed_sign_in_removes_its_own_folder_and_the_name_runs_again(tmp_path, _home_and_stub_tmux):
+    host, _channel, program = _host(tmp_path, runtime="claude-code")
+    tmux = FakeTmux()
+    now = [1000.0]
+    runner = _runner_with(host, tmux, program, wall=lambda: now[0])
+    _run(runner, "claude-code", "ana@mint", sign_in=True)
+    [(sid, session)] = tmux.sessions.items()
+    session["options"] = {machine_agents.SIGNING_OPTION: "1"}
+    assert sorted(p.name for p in _folder().iterdir()) == [machine_agents.JOIN_FILE]
+    now[0] += machine_agents.SIGN_IN_SECONDS + 1
+    assert runner.lapse_sign_ins() == 1 and not _folder().exists()
+    again = runner.handle({"request_id": "r2", "action": "run", "alias": "ana@mint", "kind": "claude-code",
+                           "account": EMAIL, "join_id": JOIN, "sign_in": True})
+    assert again == {"request_id": "r2", "state": "running"}
+
+
+def test_a_cancelled_sign_in_removes_its_own_folder(tmp_path, _home_and_stub_tmux):
+    _host_, _tmux, runner, _sid = _signing(tmp_path)
+    assert _cancel(runner)["state"] == "stopped" and not _folder().exists()
+
+
+def test_a_folder_with_anything_else_in_it_is_kept(tmp_path, _home_and_stub_tmux):
+    _host_, _tmux, runner, _sid = _signing(tmp_path)
+    (_folder() / "notes.md").write_text("mine", encoding="utf-8")
+    assert _cancel(runner)["state"] == "stopped"
+    assert sorted(p.name for p in _folder().iterdir()) == [machine_agents.JOIN_FILE, "notes.md"]
+
+
+def test_only_a_direct_child_of_the_agent_folder_is_ever_removed(tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / machine_agents.JOIN_FILE).write_text("x", encoding="utf-8")
+    machine_agents.AgentRunner._drop_unused_folder({"folder": str(outside)})
+    assert (outside / machine_agents.JOIN_FILE).exists()

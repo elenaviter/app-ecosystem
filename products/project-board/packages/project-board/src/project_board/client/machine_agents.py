@@ -59,7 +59,8 @@ from .person_path import merge, person_path, subprocess_env
 logger = logging.getLogger(__name__)
 
 REPORT_ACTION = "machine.agent.report"
-ACTIONS = ("run", "resume", "stop")
+# "cancel" ends a Run whose sign-in is still open, named by that Run's request id (``run_request_id``).
+ACTIONS = ("run", "resume", "stop", "cancel")
 PROGRAMS = {"claude-code": "claude", "codex": "codex"}
 # What each runtime is told to end its session with; the session is ended by id only after STOP_SECONDS.
 EXIT_INPUT = {"claude-code": "/exit", "codex": "/quit"}
@@ -189,6 +190,7 @@ class AgentRequest:
     account: str = ""
     sign_in: bool = False
     alias: str = ""
+    run_request_id: str = ""
 
 
 def request_from(raw: Mapping[str, Any]) -> AgentRequest:
@@ -199,12 +201,16 @@ def request_from(raw: Mapping[str, Any]) -> AgentRequest:
     if not _REQUEST_ID.match(request_id):
         raise _refuse("work_agent_request_invalid", "The request names no valid id.")
     if action not in ACTIONS:
-        raise _refuse("work_agent_request_invalid", "The request's action is run, resume or stop.")
+        raise _refuse("work_agent_request_invalid", "The request's action is run, resume, stop or cancel.")
+    run_request_id = str(raw.get("run_request_id") or "")
+    if action == "cancel" and not _REQUEST_ID.match(run_request_id):
+        raise _refuse("work_agent_request_invalid", "A cancel names the Run it ends.")
     return AgentRequest(request_id=request_id, action=action, worker_name=str(raw.get("worker_name") or ""),
                         kind=str(raw.get("kind") or ""), project_ref=str(raw.get("project_ref") or ""),
                         join_id=str(raw.get("join_id") or ""), account=str(raw.get("account") or ""),
                         sign_in=raw.get("sign_in") is True,
-                        alias=str(raw.get("alias") or ""))
+                        alias=str(raw.get("alias") or ""),
+                        run_request_id=run_request_id if action == "cancel" else "")
 
 
 # W1177, the operator (7 Dec 2026 about 00:00Z, relayed by the coordinator): "this wont work. the command to start the
@@ -951,10 +957,59 @@ class AgentRunner:
                 killed += 1
                 code = "work_agent_sign_in_other_account" if mark == OTHER_ACCOUNT else "work_agent_sign_in_lapsed"
                 _log("lapsed", code, request=row.get("request_id") or "-", session=session_id)
+                self._drop_unused_folder(row)
                 self.record.put(key, None)
                 continue
             self.record.put(key, {k: v for k, v in row.items() if k != "sign_in_until"})
         return killed
+
+    def cancel(self, request: AgentRequest) -> dict[str, Any]:
+        """End a Run whose sign-in is still open, when its person presses Cancel on the board. The Run is found by its
+        own request id, and its session is killed by its recorded id only under the lapse's checks: the id still
+        names the recorded session and its sign-in mark still reads 1 or another account. A Run past its sign-in runs
+        the agent, which Stop ends; anything else is refused and nothing is touched."""
+
+        for key, row in self.record.read().items():
+            if not key.startswith("run:") or str(row.get("request_id") or "") != request.run_request_id:
+                continue
+            session_id = str(row.get("session_id") or "")
+            still = (_SESSION_ID.match(session_id) and self.tmux.has_session(session_id)
+                     and self.tmux.name_of(session_id) == str(row.get("name") or ""))
+            if not still or self.tmux.option(session_id, SIGNING_OPTION) not in ("1", OTHER_ACCOUNT):
+                break
+            self.tmux.kill(session_id)
+            if self.tmux.has_session(session_id):
+                raise _refuse("work_agent_stop_timed_out", "The sign-in didn't stop.")
+            self._drop_unused_folder(row)
+            self.record.put(key, None)
+            _log("cancelled", "", request=request.request_id, run=request.run_request_id, session=session_id)
+            return {"state": "stopped"}
+        raise _refuse("work_agent_cancel_not_signing", "That Run isn't signing in on this machine any more.")
+
+    @staticmethod
+    def _drop_unused_folder(row: Mapping[str, Any]) -> None:
+        """A Run that ended in its sign-in never started its agent: the folder Run made for it, holding nothing but its own
+        join file, is removed, so the same name can run again (the operator's Run at 08:14Z on 10 Dec 2026 was refused
+        with work_agent_run_folder_taken). Only a direct child of the agent folder, never a link, never a folder with
+        anything else in it; a folder that is not removable is left as it is."""
+
+        from .host_config import is_inside
+
+        folder = Path(str(row.get("folder") or ""))
+        workspaces = Path.home() / ".kdcube" / "pb" / "workspaces"
+        try:
+            if (not folder.name or folder.parent != workspaces or folder.is_symlink() or not folder.is_dir()
+                    or not is_inside(folder, str(workspaces))):
+                return
+            join = folder / JOIN_FILE
+            if os.listdir(folder) != [JOIN_FILE] or join.is_symlink() or not join.is_file():
+                return
+            join.unlink()
+            folder.rmdir()
+        except OSError as exc:
+            _log("noted", "work_agent_run_folder_kept", error=type(exc).__name__)
+            return
+        _log("removed", "", folder=folder.name)
 
     def _known(self, channel: Any) -> tuple[str, dict[str, Any]]:
         """The session this relay recorded for an agent: by its name, or, for an agent Run started, by its folder."""
@@ -1009,6 +1064,8 @@ class AgentRunner:
                 outcome = self.resume(request)
             elif request.action == "stop":
                 outcome = self.stop(request)
+            elif request.action == "cancel":
+                outcome = self.cancel(request)
             else:
                 outcome = self.run(request)
         except DomainError as exc:
