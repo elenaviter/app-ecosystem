@@ -92,11 +92,30 @@ def test_the_relay_paces_the_channel_by_the_wait_and_pulls_the_cycle_to_it(tmp_p
     assert supervisor._cycle_next_poll([30], [], pacing) == 30
 
 
-def _longest_gap(breaker_opens: float, *, rng: float, waits: bool) -> float:
+def test_a_long_named_wait_on_one_channel_never_slows_the_others(tmp_path):
+    """A retry only brings the cycle forward. One session's publish limit naming 60 s must not hold a healthy channel
+    that asks for 30 s, nor stretch a failed cycle past the base interval (the review of W1341)."""
+
+    host, _identity, channel = make_host(tmp_path)
+    supervisor = make_supervisor(host)
+    clock = Clock()
+    pacing = relay_pacing.RelayPacing(None, clock=clock, rng=lambda: 1.0)
+    limited = _publish_limit(60)
+    supervisor._record_channel_failure(pacing, "other-channel", limited)
+    assert pacing.soonest_runtime_retry_seconds() == 70.0
+    # The failed cycle keeps the base interval (None), the healthy channel's 30 s, not the 70 s retry.
+    assert supervisor._cycle_next_poll([30], [limited], pacing, 30) is None
+    assert supervisor._cycle_next_poll([30], [], pacing, 30) == 30
+    # A shorter retry still pulls the cycle forward.
+    supervisor._record_channel_failure(pacing, channel.worker_name, _breaker(4))
+    assert supervisor._cycle_next_poll([30], [_breaker(4)], pacing, 30) == 5
+
+
+def _longest_gap(breaker_opens: float, *, rng: float, waits: bool, supervisor) -> float:
     """The longest time between two good reports when a 60 s breaker opens at ``breaker_opens``.
 
-    The relay's loop in miniature: a cycle runs when it's due (the base cadence, or sooner when the cycle is pulled to
-    a retry) and reports only when the host is not quiet and the channel is due. ``waits`` says whether the refusal
+    The relay's loop in miniature: a cycle runs after the relay's own hint (``_cycle_next_poll``, or the base cadence
+    when it gives none) and reports only when the host is not quiet and the channel is due. ``waits`` says whether the refusal
     carries its wait, as the Data Bus client now keeps it.
     """
 
@@ -106,6 +125,7 @@ def _longest_gap(breaker_opens: float, *, rng: float, waits: bool) -> float:
     last_good, longest, now = 0.0, 0.0, 0.0
     while now < 400.0:
         clock.now = now
+        failures: list[BaseException] = []
         if pacing.host_quiet_seconds() <= 0 and pacing.channel_due("a"):
             if breaker_opens <= now < closes:
                 left = closes - now
@@ -113,28 +133,28 @@ def _longest_gap(breaker_opens: float, *, rng: float, waits: bool) -> float:
                     "circuit_breaker", "x", status=503, details={"status": 503})
                 pacing.observe(error)
                 pacing.record_failure("a", "circuit_breaker", wait=relay_pacing.named_wait(error))
+                failures.append(error)
             else:
                 longest = max(longest, now - last_good)
                 last_good = now
                 pacing.record_success("a")
-        soonest = pacing.soonest_runtime_retry_seconds()
-        step = CADENCE
-        if soonest is not None:
-            step = min(step, max(1.0, soonest))
-        now += step
+        hint = supervisor._cycle_next_poll([] if failures else [int(CADENCE)], failures, pacing, int(CADENCE))
+        now += max(1.0, float(hint)) if hint else CADENCE
     return longest
 
 
-def test_a_60_second_breaker_trip_never_makes_an_agent_look_gone():
+def test_a_60_second_breaker_trip_never_makes_an_agent_look_gone(tmp_path):
+    supervisor = make_supervisor(make_host(tmp_path)[0])
     for opens in (1.0, 15.0, 29.0, 31.0, 59.0):
         for rng in (0.0, 0.5, 1.0):
-            gap = _longest_gap(opens, rng=rng, waits=True)
+            gap = _longest_gap(opens, rng=rng, waits=True, supervisor=supervisor)
             assert gap <= WORST_GAP + 1, f"breaker at {opens} s, jitter {rng}: {gap} s between reports"
             assert gap < STALE_AFTER
 
 
-def test_without_the_wait_the_same_trip_left_reports_past_the_stale_limit():
+def test_without_the_wait_the_same_trip_left_reports_past_the_stale_limit(tmp_path):
     """The defect this item fixes, kept so the simulation above is known to measure something."""
 
-    assert max(_longest_gap(opens, rng=rng, waits=False)
+    supervisor = make_supervisor(make_host(tmp_path)[0])
+    assert max(_longest_gap(opens, rng=rng, waits=False, supervisor=supervisor)
                for opens in (1.0, 15.0, 29.0) for rng in (0.0, 1.0)) >= STALE_AFTER
