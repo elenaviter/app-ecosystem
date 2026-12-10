@@ -303,9 +303,16 @@ def test_the_machines_connection_carries_a_sign_in_only_while_one_is_held_and_st
     hooks: dict = {}
     ended: list[bool] = []
 
+    sent: list[tuple] = []
+
     class Client:
+        connected = True
+
         def set_event_hook(self, key, hook):
             hooks[key] = hook
+
+        async def action(self, *, object_ref, action, payload):
+            sent.append((object_ref, action, payload))
 
     @contextlib.asynccontextmanager
     async def connector(host, channel, *, replacement_epoch):
@@ -323,7 +330,8 @@ def test_the_machines_connection_carries_a_sign_in_only_while_one_is_held_and_st
     async def direct(host, channel, action, object_ref, payload):
         calls.append((channel.profile, action, object_ref))
 
-    owner = SimpleNamespace(connector=connector, _terminal_routes={}, _terminal_host=lambda host: terminals,
+    owner = SimpleNamespace(connector=connector, _terminal_routes={}, _terminal_streams={},
+                            _terminal_host=lambda host: terminals,
                             _machine_direct_call=direct, _machine_stream_retry={}, _sign_in_poke=None,
                             _on_machine_wake=lambda event: False, _on_builtins=lambda event: False,
                             MACHINE_STREAM_HEALTH_SECONDS=0.01,
@@ -340,11 +348,16 @@ def test_the_machines_connection_carries_a_sign_in_only_while_one_is_held_and_st
         await owner._terminal_routes[machine_terminal.SIGN_IN_KEY]("work:project:p1", machine_terminal.SCREEN_ACTION,
                                                                      {})
         assert calls == [("machine-profile", machine_terminal.SCREEN_ACTION, "work:project:p1")]
+        # the sign-in's terminal opens in stream mode like every terminal: its output rides this same connection
+        await owner._terminal_streams[machine_terminal.SIGN_IN_KEY](
+            "work:project:p1", machine_terminal.SCREEN_ACTION, {"terminal_id": "t1", "stream": "s1"})
+        assert sent == [("work:project:p1", machine_terminal.SCREEN_ACTION, {"terminal_id": "t1", "stream": "s1"})]
         held[0] = {}                                       # the login is done
         await asyncio.sleep(0.05)
         assert not task.done(), "the connection stays open for the wake"
         assert hooks[machine_terminal.SIGN_IN_KEY] is None
         assert machine_terminal.SIGN_IN_KEY not in owner._terminal_routes and ended == [True]
+        assert machine_terminal.SIGN_IN_KEY not in owner._terminal_streams
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task

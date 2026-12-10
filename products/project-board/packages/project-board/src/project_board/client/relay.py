@@ -9597,12 +9597,24 @@ class ProblemBoardRelaySupervisor:
                 client.set_event_hook(f"machine:builtins:{digest}", self._on_builtins)
                 logger.info("Problem Board machine stream outcome=opened code= step=stream relay=%s first=%s",
                             channel.worker_name, first)
+
+                async def stream(project_ref: str, action: str, payload: Mapping[str, Any]) -> Any:
+                    # A held sign-in's terminal is opened in stream mode like every terminal (the page asks for it),
+                    # so its output messages ride this same live connection with the machine's own Card, as an
+                    # agent's ride its own socket. Without this route the sign-in's screen never left the machine
+                    # (work_agent_terminal_stream_no_socket, retried forever).
+                    if not getattr(client, "connected", False) or not callable(getattr(client, "action", None)):
+                        raise DomainError("work_agent_terminal_stream_no_socket",
+                                          "The machine's live connection isn't up.", status=503)
+                    return await client.action(object_ref=project_ref, action=action, payload=dict(payload))
+
                 try:
                     while True:
                         if terminals is not None:
                             held = await asyncio.to_thread(lambda: bool(machine_agents.AgentRunner(host).held_sign_ins()))
                             if held and not signing:
                                 self._terminal_routes[machine_terminal.SIGN_IN_KEY] = screen
+                                self._terminal_streams[machine_terminal.SIGN_IN_KEY] = stream
                                 client.set_event_hook(machine_terminal.SIGN_IN_KEY, terminals.on_sign_in_input)
                                 signing = True
                                 logger.info("Problem Board machine sign-in outcome=opened code= step=stream relay=%s",
@@ -9610,6 +9622,7 @@ class ProblemBoardRelaySupervisor:
                             elif signing and not held:
                                 client.set_event_hook(machine_terminal.SIGN_IN_KEY, None)
                                 self._terminal_routes.pop(machine_terminal.SIGN_IN_KEY, None)
+                                self._terminal_streams.pop(machine_terminal.SIGN_IN_KEY, None)
                                 signing = False
                                 with contextlib.suppress(Exception):
                                     await terminals.end_sign_ins()
@@ -9649,6 +9662,7 @@ class ProblemBoardRelaySupervisor:
         finally:
             if signing:
                 self._terminal_routes.pop(machine_terminal.SIGN_IN_KEY, None)
+                self._terminal_streams.pop(machine_terminal.SIGN_IN_KEY, None)
                 with contextlib.suppress(Exception):
                     await terminals.end_sign_ins()
             logger.info("Problem Board machine stream outcome=closed code=%s step=stream relay=%s", reason,
