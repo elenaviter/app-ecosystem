@@ -42,6 +42,12 @@ twice. Say which of two cases it was, because the fix differs:
 
 - **Everything belongs to the project, nothing to one agent.** Your scratch folder and your agent folder are
   disposable. A script, a finding or a procedure that lives only there is lost with your session.
+- **A material is in the project the day it's made.** A design, a mock, a draft, research for a decision, or the
+  record of a decision is made in the project's materials, or moved there the same day, on its product-tree node
+  (`materials/<tree path>/<yyyy>/<mm>/`, [PM Center](pm-center.md)). An attachment, a mail, a scratch file, a shared
+  document or an open change request holds only a copy. A receipt (a walk screenshot, a log, a run result) isn't a
+  material: it stays one note on its item. The operator, 10 Dec 2026: "also the materials must settle in the project
+  storage. THIS project storage. and i think that this is not whnat happens."
 - **Save only what adds to the essentials:** knowledge, skills, utilities, procedures, tests and rulings, each on its
   product-tree node in PM Center, the project's data package (embedded, or linked by `repo:` or `machine:`)
   ([PM Center](pm-center.md)). A script that isn't one-time goes into the project's utilities with a Utility record that

@@ -55,6 +55,16 @@ Part of [coordinator](../coordinator.md).
    2026-09-25 six items (W318 to W323) went out with none, and the order
    (W322 needs W323, W318 needs W313) lived only in one coordinator's head,
    which a context reset or a hand-over loses.
+6. **A Codex agent's brief asks for the work in the same turn.** A Codex session
+   stops when its turn ends and starts again only at the next wake. So the
+   brief says: implement, test and push in this turn. The turn ends only with an
+   open change request sent to its reviewer, or with a real blocker that names
+   who can clear it. Never ask a Codex agent to "reply with your plan, then
+   push", and never ask it for a progress-only reply: it replies, and then sits
+   idle until the next mail. A plan you need to see first is a separate item,
+   or a design note it writes in that same turn. Why: on 10 Dec 2026 three Codex
+   agents each replied with a plan and went idle (the operator: "codexes are
+   idle. i looked in their termunals, tehey do nothing").
 
 ### Record each dispatch on the item
 
