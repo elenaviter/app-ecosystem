@@ -9,7 +9,10 @@ import (
 
 func TestLocalWatchDoesNotLeasePendingInput(t *testing.T) {
 	bin := client(t)
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	config := setupSourceFixture(t, bin, home)
 	data, err := os.ReadFile(config)
 	if err != nil {
@@ -39,4 +42,14 @@ func TestLocalWatchDoesNotLeasePendingInput(t *testing.T) {
 	}
 	watch(1)
 	watch(1)
+	received := runMailCommand(t, bin, home, config, 0, "receive")
+	items, ok := received["items"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("expected one received message after watching: %+v", received["items"])
+	}
+	item, _ := items[0].(map[string]any)
+	message, _ := item["message"].(map[string]any)
+	if message["message_ref"] != mailRef || message["body"] != "Synthetic body." || message["sender"] != mailPeer {
+		t.Fatalf("watch did not preserve the complete message: %+v", message)
+	}
 }
