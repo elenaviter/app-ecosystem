@@ -82,3 +82,15 @@ def test_a_thread_id_is_never_a_pattern_and_a_linked_account_is_never_searched(t
     assert "CODEX_HOME" not in session_delivery._command_environment(executable, THREAD)
     assert "CODEX_HOME" not in session_delivery._command_environment(executable, "*")
     assert "CODEX_HOME" not in session_delivery._command_environment(executable, "../*/x")
+
+
+def test_a_linked_account_root_is_never_searched(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    elsewhere = tmp_path / "elsewhere"
+    _rollout(elsewhere / "ana@example.com")
+    home.mkdir()
+    (home / ".codex-accounts").symlink_to(elsewhere)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+
+    assert "CODEX_HOME" not in session_delivery._command_environment(tmp_path / "codex", THREAD)

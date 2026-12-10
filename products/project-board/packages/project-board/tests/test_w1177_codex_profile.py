@@ -131,3 +131,15 @@ def test_no_token_string_in_any_refusal(tmp_path):
     assert SECRET not in repr(refused.value) + repr(getattr(refused.value, "details", {}))
     folder = _login(tmp_path / ".codex-accounts" / "ana@example.com", "ana@example.com")
     assert SECRET not in repr(codex_profile.account(folder))
+
+
+def test_a_linked_account_root_is_never_followed(tmp_path):
+    """``_inside`` compares resolved paths, so through a linked root both sides land in its target: the root itself is
+    refused, as the relay's wake refuses it, so a Run never starts an agent in a home its wake can't reach."""
+
+    elsewhere = tmp_path / "elsewhere"
+    _login(elsewhere / "ana@example.com", "ana@example.com")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / codex_profile.PROFILE_ROOT_NAME).symlink_to(elsewhere)
+    assert codex_profile.known_home("ana@example.com", home=home) is None
