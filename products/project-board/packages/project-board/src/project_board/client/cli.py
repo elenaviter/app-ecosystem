@@ -4168,9 +4168,23 @@ def _await_coordinate_response(
                 )
                 if withdrawn is not None:
                     raise _channel_reconnecting_error(worker_name, reconnect)
+            hold = host_relay_hold(path)
+            if hold is not None:
+                # The host relay is paused by a rate limit: it claims
+                # nothing until then. Say so now, with the time, instead of
+                # waiting out the deadline for "unknown" (overload map, gap 4).
+                withdrawn = queue.cancel_pending_if_unclaimed(
+                    worker_name=worker_name,
+                    request_id=request_id,
+                )
+                if withdrawn is not None:
+                    raise _coordinate_rate_limited_error(worker_name, request_id, hold)
         time.sleep(0.05)
+    hold = host_relay_hold(path)
     cancelled = queue.cancel_pending(worker_name=worker_name, request_id=request_id)
     if cancelled is not None and not bool(cancelled.get("claimed_once")):
+        if hold is not None:
+            raise _coordinate_rate_limited_error(worker_name, request_id, hold)
         raise DomainError(
             "work_coordinate_relay_unavailable",
             "The worker relay did not claim the governed operation before its deadline.",
@@ -4182,25 +4196,58 @@ def _await_coordinate_response(
             },
         )
     if cancelled is not None:
-        raise DomainError(
-            "work_coordinate_outcome_unknown",
-            "The relay claimed the governed operation but no result arrived before the deadline.",
-            status=504,
-            details={
-                "worker_name": worker_name,
-                "request_id": request_id,
-                "transport_attempts": int(cancelled.get("transport_attempts") or 0),
-            },
+        raise _coordinate_outcome_unknown_error(
+            worker_name,
+            request_id,
+            hold,
+            transport_attempts=int(cancelled.get("transport_attempts") or 0),
         )
     response = queue.take_response(worker_name=worker_name, request_id=request_id)
     if response is not None:
         return response
-    raise DomainError(
-        "work_coordinate_outcome_unknown",
-        "The relay claimed the governed operation but no result arrived before the deadline.",
-        status=504,
-        details={"worker_name": worker_name, "request_id": request_id},
+    raise _coordinate_outcome_unknown_error(worker_name, request_id, hold)
+
+
+def _coordinate_rate_limited_error(worker_name: str, request_id: str, hold: Mapping[str, Any]) -> DomainError:
+    """Nothing was sent: the host relay is paused by a rate limit until ``held_until``."""
+
+    return DomainError(
+        "work_coordinate_rate_limited",
+        (
+            f"Not sent: this machine's relay is paused by a rate limit (the board's or a governed endpoint's) until {hold['held_until']}. "
+            "Run the same command again after that time."
+        ),
+        status=429,
+        details={
+            "worker_name": worker_name,
+            "request_id": request_id,
+            "sent": False,
+            "held_until": hold["held_until"],
+            "retry_after_seconds": hold["retry_after_seconds"],
+        },
     )
+
+
+def _coordinate_outcome_unknown_error(
+    worker_name: str,
+    request_id: str,
+    hold: Mapping[str, Any] | None,
+    *,
+    transport_attempts: int | None = None,
+) -> DomainError:
+    """The relay claimed the operation and no result came; under a rate limit, say so and when it lifts."""
+
+    details: dict[str, Any] = {"worker_name": worker_name, "request_id": request_id}
+    if transport_attempts is not None:
+        details["transport_attempts"] = transport_attempts
+    message = "The relay claimed the governed operation but no result arrived before the deadline."
+    if hold is not None:
+        details.update(held_until=hold["held_until"], retry_after_seconds=hold["retry_after_seconds"])
+        message += (
+            f" This machine's relay is paused by a rate limit until {hold['held_until']}, which is likely why. "
+            "It may still finish: after that time, read its state before you repeat it."
+        )
+    return DomainError("work_coordinate_outcome_unknown", message, status=504, details=details)
 
 
 def _finish_coordinate_response(
@@ -8923,7 +8970,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 **result,
                 **hold,
                 "held": (
-                    f"Queued and held: the host relay is paused by the board's rate limit until "
+                    f"Queued and held: the host relay is paused by a rate limit until "
                     f"{hold['held_until']} (in {hold['retry_after_seconds']} s). It is sent then by itself; "
                     "do not send it again."
                 ),
