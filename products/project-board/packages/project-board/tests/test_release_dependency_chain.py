@@ -102,6 +102,11 @@ def test_published_route_has_one_resolvable_version_chain() -> None:
     # One resolvable chain: every first-party floor is met by this snapshot.
     for name in ("app-foundation", "service-foundation", "connection-hub"):
         _resolves(project_board_requirements[name], versions[name])
+    # pb moves with Connection Hub (the operator, 11 Dec 2026: "we must alwyas
+    # update with connection hub if we use it"): its floors name the versions it
+    # was tested with, never an older one it would float above.
+    for name in ("app-foundation", "connection-hub"):
+        assert _floor(project_board_requirements[name]) == versions[name], name
     for name, requirement in _requirements(connection_hub).items():
         if name in versions:
             _resolves(requirement, versions[name])
