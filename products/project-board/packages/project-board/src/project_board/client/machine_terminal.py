@@ -39,7 +39,10 @@ A terminal's Data Bus room: when the board offers one (its open push names ``roo
 page's token), this relay joins it as the room's card member with the same live client its stream uses, and the
 screen's pieces go over it (``{t: "piece", ...}``, exactly the item the board would forward) instead of through the
 board, and the page's keys come over it (``{t: "input", n, kind: "keys"}``), typed in the room's own order ``n``: a
-missing one is asked for once (``{t: "nack", n}``) after ``GAP_SECONDS`` and skipped after twice that. The room keeps
+missing one is asked for once (``{t: "nack", n}``) after ``GAP_SECONDS`` and skipped after twice that. A paste's parts
+come the same way (``paste: true`` with ``paste_id``, ``part``, ``parts``) and are pasted as the durable lane pastes them,
+one bracketed paste once all parts are in. An input the relay refuses is answered to its sender (``{t: "refused", n,
+code}``), so the page can say so. The room keeps
 nothing; the platform forwards each message to the one other member. A refused join, or a piece the room refuses, goes
 the board's way as before; a room that ended is left, and the board's next renewal offers a new one or none. The relay
 advertises ``terminal-room`` so the board offers rooms only to relays that take them. Once the screen has been quiet a
@@ -449,6 +452,8 @@ class TerminalInput:
     room_id: str = ""        # the terminal's Data Bus room the board opened, when it offered one
     room_generation: int = 0
     lane: str = ""           # "room" for keys that came over the room (ordered by the room's own n, not seq)
+    room_n: int = 0          # over the room: its n and its sending member, so a refusal answers that browser
+    room_member: str = ""
 
 
 def pushed_project(event: Mapping[str, Any]) -> str:
@@ -947,13 +952,13 @@ class TerminalHost:
         held = terminal.pastes.setdefault(item.part_id, _Parts(parts=item.parts, started=self.clock()))
         if held.parts != item.parts:
             terminal.pastes.pop(item.part_id, None)
-            _log("refused", "work_agent_terminal_paste_incomplete", terminal=_short(terminal.terminal_id))
+            self._paste_refused(terminal, item, "work_agent_terminal_paste_incomplete")
             return True
         held.chunks[item.part] = item.text
         held.size += len(item.text.encode("utf-8"))
         if held.size > PASTE_MAX:
             terminal.pastes.pop(item.part_id, None)
-            _log("refused", "work_agent_terminal_paste_too_large", terminal=_short(terminal.terminal_id))
+            self._paste_refused(terminal, item, "work_agent_terminal_paste_too_large")
             return True
         if len(held.chunks) < held.parts:
             return True
@@ -964,9 +969,16 @@ class TerminalHost:
         buffer = f"pb-paste-{secrets.token_hex(4)}"
         if not await asyncio.to_thread(self.tmux.paste, terminal.session_id, buffer, text):
             _log("failed", "work_agent_terminal_paste_failed", terminal=_short(terminal.terminal_id))
+            if item.lane == "room":
+                self._room_refuse(terminal, item.room_member, item.room_n, "work_agent_terminal_paste_failed")
         else:
             _log("pasted", "", terminal=_short(terminal.terminal_id), bytes=len(text.encode("utf-8")))
         return True
+
+    def _paste_refused(self, terminal: Terminal, item: TerminalInput, code: str) -> None:
+        _log("refused", code, terminal=_short(terminal.terminal_id), **({"step": "room"} if item.lane == "room" else {}))
+        if item.lane == "room":
+            self._room_refuse(terminal, item.room_member, item.room_n, code)
 
     # --- files ------------------------------------------------------------------------------------------------------
     async def _file_part(self, terminal: Terminal, item: TerminalInput) -> bool:
@@ -1547,16 +1559,37 @@ class TerminalHost:
                 or not 1 <= n <= 2**31:
             _log("refused", "work_agent_terminal_input_invalid", terminal=_short(terminal.terminal_id), step="room")
             return
+        member, generation = data.get("member_id"), data.get("member_generation")
+        member = member if isinstance(member, str) else ""
+        # W1183, the operator 11 Dec 2026 about 13:55Z: "the big text buffeer must be solved now", and earlier that day
+        # "we do not want old path": a paste's parts come over the room too, and are pasted the durable lane's way
+        # (joined, then one bracketed paste), in the room's order between the keys around them.
+        fields = {"action": "paste", "paste_id": body.get("paste_id"), "part": body.get("part"),
+                  "parts": body.get("parts"), "text": body.get("text")} if body.get("paste") is True \
+            else {"action": "keys", "text": body.get("text"), "key": body.get("key")}
         try:
             item: TerminalInput | None = replace(input_from({
-                "action": "keys", "terminal_id": terminal.terminal_id, "seq": 1,
-                "text": body.get("text"), "key": body.get("key")}), lane="room")
+                **fields, "terminal_id": terminal.terminal_id, "seq": 1}), lane="room", room_n=n, room_member=member)
         except DomainError as exc:
             _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="room")
+            self._room_refuse(terminal, member, n, exc.code)
             item = None      # its number is still used up, so later keys aren't held behind it
-        member, generation = data.get("member_id"), data.get("member_generation")
-        sender = f"{member}:{generation}" if isinstance(member, str) and member else ""
+        sender = f"{member}:{generation}" if member else ""
         self._room_take(terminal, sender, n, item)
+
+    def _room_refuse(self, terminal: Terminal, member: str, n: int, code: str) -> None:
+        """A room input the relay refused is answered over the room (``{t: "refused", n, code}``), so the page says so:
+        the room send itself succeeded, and without this the person was never told (W1183, a pasted table that
+        vanished, 11 Dec 2026). Like a nack it names its member, and only that browser shows it."""
+
+        client, room_id = terminal.room_client, terminal.room_id
+        if client is None or not terminal.room_joined or not n:
+            return
+        terminal.room_out += 1   # every Card send carries its n (the platform refuses one without)
+        answer = {"t": "refused", "terminal_id": terminal.terminal_id, "n": n, "code": code}
+        if member:
+            answer["member_id"] = member
+        self._spawn(client.room_send(room_id, answer, n=terminal.room_out))
 
     def _room_take(self, terminal: Terminal, sender_key: str, n: int, item: TerminalInput | None) -> None:
         sender = terminal.room_senders.get(sender_key)
