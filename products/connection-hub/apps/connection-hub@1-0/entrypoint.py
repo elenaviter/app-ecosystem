@@ -4226,6 +4226,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "control_card_get": {"visibility": {"user_types": []}},
                             "control_card_create": {"visibility": {"user_types": []}},
                             "descriptor_controls_migrate": {"visibility": {"user_types": []}},
+                            "control_cards_list": {"visibility": {"user_types": []}},
                             "control_card_update": {"visibility": {"user_types": []}},
                             "project_control_card_get": {"visibility": {"user_types": []}},
                             "project_control_card_update": {"visibility": {"user_types": []}},
@@ -6428,8 +6429,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         """List, and with ``apply`` migrate, per-user descriptor Control copies.
 
         A platform administrator runs it in the deployment window: first a dry
-        run (the default) whose report is reviewed, then ``{"apply": true}``.
-        Cards are written only in chat-proc.
+        run (the default) whose report is reviewed, then ``{"apply": true,
+        "expected_digest": <the dry run's report_digest>}``. The apply acts only
+        on the reviewed state: without the digest it is refused
+        (``migration_digest_required``), and when the state changed since the
+        dry run it is refused too (``migration_state_changed``); neither
+        writes anything. Cards are written only in chat-proc.
         """
 
         del fingerprint
@@ -6445,13 +6450,55 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
         if apply and current_process_role() != CARD_WRITER_ROLE:
             return {"ok": False, "error": "card_writer_process_required", "status": 409}
+        expected_digest = str(payload.get("expected_digest") or "").strip()
+        if apply and not expected_digest:
+            return {"ok": False, "error": "migration_digest_required", "status": 400}
         storage_root = self.bundle_storage_root()
         if storage_root is None:
             return {"ok": False, "error": "card_store_unavailable", "status": 503}
         store = _guarded_card_store(storage_root, entrypoint=self, lifecycle_lock_scope=_lifecycle_lock_scope(self))
         host = await _automation_access_service(self, request)
-        return await migrate_descriptor_controls(host, store, apply=apply,
-                                                 publish_shared=_shared_control_publisher(self))
+        if not apply:
+            return await migrate_descriptor_controls(host, store, apply=False,
+                                                     publish_shared=_shared_control_publisher(self))
+        answer = await migrate_descriptor_controls(host, store, apply=True,
+                                                   publish_shared=_shared_control_publisher(self),
+                                                   expected_digest=expected_digest)
+        # The decision, recorded: who applied which reviewed report, and what it did.
+        LOGGER.info(
+            "[connection-hub.descriptor_controls_migrate] actor=%s digest=%s outcome=%s copies=%s counts=%s",
+            user.get("user_id"), expected_digest,
+            "applied" if answer.get("ok") is True else str(answer.get("error") or "refused"),
+            answer.get("per_user_copies"), answer.get("counts"),
+        )
+        return answer
+
+    @api(method="GET", alias="control_cards_list", route="operations", **_api_visibility("control_cards_list"))
+    async def control_cards_list(
+        self,
+        request: Any = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """The Control cards tab: KDCube native Control Cards (platform administrators only) and the
+        Control Cards managed by apps that this viewer may read. Ids, labels and counts only."""
+
+        del fingerprint, kwargs
+        user = _platform_user_payload(self, user_id=user_id)
+        if not user:
+            return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
+        storage_root = self.bundle_storage_root()
+        if storage_root is None:
+            return {"ok": False, "error": "card_store_unavailable", "status": 503}
+        from connection_hub.delegated_credentials.control_cards_overview import list_control_cards
+
+        store = _guarded_card_store(storage_root, entrypoint=self, lifecycle_lock_scope=_lifecycle_lock_scope(self))
+        return await list_control_cards(
+            store,
+            viewer_subject=str(user.get("user_id") or ""),
+            platform_admin=authority_has_platform_privilege(user.get("roles") or []),
+        )
 
     async def _project_control_card_access(self, request: Any) -> ProjectControlCardAccess:
         """The project path to a project's Control Card (W260): the project host authorizes."""

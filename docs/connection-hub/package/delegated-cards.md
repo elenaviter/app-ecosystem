@@ -294,6 +294,20 @@ step for an application whose source and props did not change. An agent whose
 application cannot publish (`unavailable`, `busy`, a refusal) keeps its copy;
 its report row says why, and a later apply publishes and rebinds it. Copies are listed, never carried over. A Card the
 migration misses moves on its owner's next sync.
+
+Each dry-run row also says what the move changes for that owner, field by field
+(`changes`): the resources, operations and named-service actions they `gains` and
+`loses`, and the names of the properties that differ (never their values). The dry
+run carries `report_digest`, a hash of everything the apply acts on (each row, and
+the revision of every Control and bound Agent Card). The apply must send it back as
+`expected_digest`: it reads the same state again first and, when it no longer
+matches, refuses with `migration_state_changed` (status 409) and writes nothing; an
+apply without the digest is refused with `migration_digest_required` (status 400).
+The check binds the apply to what was reviewed; a Card edited during the apply
+itself is still guarded by each Card transaction's own revision check. Each apply,
+refused or not, is logged with the administrator, the digest and the counts.
+The Connection Hub page's **Control cards** tab runs the same dry run and apply,
+showing each row's changes before Apply is offered.
 The maintainer steps for a runtime upgraded in place, before, during and after
 the window, are in
 [Upgrade a runtime to the shared descriptor Control](../../../products/kdcube/procedures/upgrade-shared-descriptor-control.md).

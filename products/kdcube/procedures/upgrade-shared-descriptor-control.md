@@ -4,7 +4,7 @@ title: "Upgrade a Runtime to the Shared Descriptor Control"
 summary: "The steps for the agents who bring a KDCube runtime up on the release that moves Connection Hub from per-user descriptor Control copies to one shared Control per agent: read-only checks before the window, the refresh and reload, the conversation-state index the platform creates, the descriptor_controls_migrate dry run and apply, what to check after, and why a rollback after the apply needs a decision."
 status: current
 tags: [procedure, kdcube, maintainer, runtime, upgrade, migration, connection-hub, descriptor-control]
-keywords: [descriptor_controls_migrate, card_writer_process_required, chat-proc, shared descriptor Control, per-user copies, shared_to_publish, own_connectors_lost, administrator_edited, agent_cards_rebound, copies_revoked, agent_cards_left_expired, conversation state, conv_messages, idx_conv_state_one, conv_artifact_edges, duplicate state rows, named_services:use, conv:read, lg-react, platform administrator, dry run, apply, rollback]
+keywords: [descriptor_controls_migrate, card_writer_process_required, report_digest, expected_digest, migration_state_changed, Control cards tab, chat-proc, shared descriptor Control, per-user copies, shared_to_publish, own_connectors_lost, administrator_edited, agent_cards_rebound, copies_revoked, agent_cards_left_expired, conversation state, conv_messages, idx_conv_state_one, conv_artifact_edges, duplicate state rows, named_services:use, conv:read, lg-react, platform administrator, dry run, apply, rollback]
 see_also:
   - ./runtime-profile-maintainer.md
   - ./maintainer-rebuild.md
@@ -207,7 +207,9 @@ Use the runtime's public address, which the web proxy sends to chat-proc (the
 same route the apply in step 6 needs).
 
 The dry run **reads only**. Record the whole report on the window's item. It
-carries ids, counts and field names, never a credential.
+carries ids, counts and field names, never a credential. Keep its
+`report_digest`: the apply in step 6 sends it back. The Connection Hub page's
+**Control cards** tab runs the same dry run and shows each row's `changes`.
 
 | Field | What it means | What to do |
 | --- | --- | --- |
@@ -217,6 +219,8 @@ carries ids, counts and field names, never a credential.
 | `copies[].administrator_edited` | an administrator narrowed their own copy | **the narrowing is not kept.** Tell that administrator; they set it again on the shared Control if they still want it |
 | `copies[].own_connectors_lost` | the owner's own remote MCP or A2A connectors on the copy, which the agent loses after the move because its descriptor declares no resource families | **stop for a decision** if not empty: declare the resource families in the agent's descriptor first, or accept the loss and tell the owner |
 | `copies[].bound_agent_cards`, `expired_agent_cards` | Agent Cards on the copy, and how many of them have expired | expired Cards stay as they are (step 7) |
+| `copies[].changes` | per differing field, what the owner `gains` and `loses` (properties: the names that differ) | information for the owners and the decisions above |
+| `report_digest` | a hash of everything the apply acts on | send it as `expected_digest` in step 6 |
 
 ## 6. Migration: the apply
 
@@ -230,8 +234,15 @@ chat-ingress's port, or any other service's, directly.
 
 ```
 POST https://<runtime public host>/api/integrations/bundles/<tenant>/<project>/connection-hub@1-0/operations/descriptor_controls_migrate
-{"apply": true}
+{"apply": true, "expected_digest": "<the dry run's report_digest>"}
 ```
+
+The apply acts only on the dry run you reviewed. It reads the same state again
+first; if any Control or bound Agent Card changed since, it refuses with
+`migration_state_changed` (status 409) and writes nothing: run step 5 again and
+review the new report. Without `expected_digest` it refuses with
+`migration_digest_required` (status 400). The Control cards tab sends the digest
+of the dry run on screen.
 
 **A `card_writer_process_required` answer** means the call reached the wrong
 process. Nothing was written: correct the address and call again.

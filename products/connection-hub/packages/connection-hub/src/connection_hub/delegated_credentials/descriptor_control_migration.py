@@ -31,11 +31,21 @@ copy's bound Agent Cards and, of those, the expired ones. The report carries ids
 counts and field names only, never a credential; a copy whose Agent Card
 could not be rebound, or which could not be revoked, names that Card or the
 error code in its report row.
+
+Each row also says, field by field, what the move changes for the copy's owner
+(``changes``: the operations, resources and named-service actions the owner
+gains or loses, and the names of the properties that differ). A dry run carries
+``report_digest``, a hash of everything the apply would act on; an apply given
+``expected_digest`` first takes the same read and refuses with
+``migration_state_changed``, writing nothing, when the state is no longer the one
+that was reviewed.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
 import logging
 from collections import Counter
 from typing import Any, Awaitable, Callable, Optional
@@ -79,6 +89,76 @@ def _connectors_lost(copy: Any, shared: Any | None) -> list[str]:
     return [] if families else connectors
 
 
+def _flatten(value: Any, prefix: str = "") -> set[str]:
+    """A grant value as readable paths: ``resource``, ``resource/operation``, ``service/object/action``."""
+    if isinstance(value, dict) or (hasattr(value, "items") and not isinstance(value, (str, bytes))):
+        out: set[str] = set()
+        for key, inner in value.items():
+            path = f"{prefix}/{key}" if prefix else str(key)
+            nested = _flatten(inner, path)
+            out |= nested or {path}
+        return out
+    if isinstance(value, (list, tuple, set, frozenset)):
+        out = set()
+        for inner in value:
+            out |= _flatten(inner, prefix) if isinstance(inner, (dict, list, tuple, set, frozenset)) else {
+                f"{prefix}/{inner}" if prefix else str(inner)}
+        return out
+    if value is None or value == "" or value == {}:
+        return set()
+    return {f"{prefix}/{value}" if prefix else str(value)}
+
+
+def _changes(copy: Any, shared: Any | None, fields: list[str]) -> dict[str, Any]:
+    """What the move to the shared Control changes for the copy's owner, per differing field.
+
+    ``gains`` are in the shared Control and not in the copy; ``loses`` the other way round. Properties
+    are named, never shown: a value can be a policy document.
+    """
+    if shared is None:
+        return {}
+    out: dict[str, Any] = {}
+    for name in fields:
+        if name == "properties":
+            before = dict(getattr(copy, name, None) or {})
+            after = dict(getattr(shared, name, None) or {})
+            changed = sorted(key for key in set(before) | set(after) if before.get(key) != after.get(key))
+            if changed:
+                out[name] = {"changed": changed}
+            continue
+        before = _flatten(getattr(copy, name, None))
+        after = _flatten(getattr(shared, name, None))
+        out[name] = {"gains": sorted(after - before), "loses": sorted(before - after)}
+    return out
+
+
+def _canonical(value: Any) -> Any:
+    if isinstance(value, dict) or (hasattr(value, "items") and not isinstance(value, (str, bytes))):
+        return {str(key): _canonical(inner) for key, inner in sorted(value.items(), key=lambda kv: str(kv[0]))}
+    if isinstance(value, (list, tuple)):
+        return [_canonical(inner) for inner in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted(_canonical(inner) for inner in value)
+    return value
+
+
+def _report_digest(report: list[dict[str, Any]], *, shared: dict[str, Any], copies: list[Any],
+                   bound: dict[str, list[Any]], expired: set[str], unpublished: list[str],
+                   counts: Counter) -> str:
+    """One hash over what an apply acts on: the rows, every Control's and bound Card's revision, expiry."""
+    state = {
+        "rows": report,
+        "shared": sorted((ref, card.access_id, card.card_revision) for ref, card in shared.items()),
+        "copies": sorted((card.access_id, card.card_revision) for card in copies),
+        "bound": sorted((control_id, card.access_id, card.card_revision, card.access_id in expired)
+                        for control_id, cards in bound.items() for card in cards),
+        "shared_to_publish": list(unpublished),
+        "read_errors": sorted((key, value) for key, value in counts.items()),
+    }
+    text = json.dumps(_canonical(state), sort_keys=True, separators=(",", ":"), default=str)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _differs(copy: Any, shared: Any | None) -> list[str]:
     if shared is None:
         return ["shared_control_not_published"]
@@ -104,10 +184,23 @@ def _split(cards: list[Any]) -> tuple[dict[str, Any], list[Any]]:
 
 
 async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
-                                      publish_shared: Optional[PublishShared] = None) -> dict[str, Any]:
-    """Report (and with ``apply`` publish, rebind and revoke) the per-user descriptor Control copies."""
+                                      publish_shared: Optional[PublishShared] = None,
+                                      expected_digest: Optional[str] = None) -> dict[str, Any]:
+    """Report (and with ``apply`` publish, rebind and revoke) the per-user descriptor Control copies.
+
+    With ``expected_digest`` the apply acts only on the state a dry run reported under that digest:
+    it reads that state again first and refuses, writing nothing, when the digest differs.
+    """
 
     from connection_hub.delegated_credentials.automation_access import record_from_card
+
+    reviewed_digest = ""
+    if apply and expected_digest is not None:
+        reviewed = await migrate_descriptor_controls(host, store, apply=False)
+        reviewed_digest = str(reviewed.get("report_digest") or "")
+        if not reviewed_digest or reviewed_digest != str(expected_digest):
+            return {"ok": False, "error": "migration_state_changed", "status": 409, "applied": False,
+                    "expected_digest": str(expected_digest), "report_digest": reviewed_digest}
 
     counts: Counter = Counter()
     cards = await _active_cards(store, counts)
@@ -155,6 +248,8 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
             "control_id": copy.access_id,
             "administrator_edited": dict(copy.provenance or {}).get(AGENT_DESCRIPTOR_CARD_EDIT_PROVENANCE_KEY) is True,
             "differs_from_shared": _differs(copy, target),
+            # Field by field, what the owner gains or loses with the move.
+            "changes": _changes(copy, target, _differs(copy, target)),
             "bound_agent_cards": len(bound.get(copy.access_id, ())),
             # Of those, the expired ones: they keep naming the copy until
             # their owner's next sync, and do not hold the copy back.
@@ -225,7 +320,7 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
         if not revoked:
             row["revoke_failed"] = str(answer.get("error") or "revoke_refused")
 
-    return {
+    answer = {
         "ok": True,
         "applied": bool(apply),
         "shared_controls": len(shared),
@@ -236,6 +331,12 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
         "copies": report,
         "counts": dict(sorted(counts.items())),
     }
+    if not apply:
+        answer["report_digest"] = _report_digest(report, shared=shared, copies=copies, bound=bound,
+                                                 expired=expired, unpublished=unpublished, counts=counts)
+    elif reviewed_digest:
+        answer["reviewed_digest"] = reviewed_digest
+    return answer
 
 
 __all__ = ["migrate_descriptor_controls"]
