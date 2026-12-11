@@ -694,9 +694,13 @@ class TerminalHost:
             await self._send(worker_name, project_ref, {"terminal_id": item.terminal_id, "state": "refused",
                                                         "code": exc.code})
             return
-        # One agent session, one terminal: the board keeps one terminal per agent session, and every view of it is
-        # the browser's (it holds the screen once and draws it in every window). A second terminal for a session this
-        # relay already shows is refused, and the one already open is never ended for it.
+        # One agent session, one terminal. The operator, 11 Dec 2026: "one agent - one \"channel\", shard in that bus";
+        # "for client, even if 20 windoes of the same agent is opened. its the same \"event stream\"."; "nothing should
+        # fun out"; and on a second client: "if we have client 1 - server - host than what should prevent the client 1
+        # from listening?". So the board keeps one terminal per agent session and every client of its owner joins it;
+        # the relay captures the pane once and sends each piece once. No view replaces another (the operator, 7 Dec
+        # 2026: "nothing must replace"): a second terminal for a session this relay already shows can only be a race,
+        # and is refused, and the one already open is never ended for it.
         if any(other.session_id == terminal.session_id for other in self.terminals.values()):
             _log("refused", "work_agent_terminal_already_open", terminal=_short(item.terminal_id), agent=worker_name)
             await self._send(worker_name, project_ref, {"terminal_id": item.terminal_id, "state": "refused",
