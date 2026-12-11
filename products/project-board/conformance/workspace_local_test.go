@@ -211,3 +211,50 @@ func TestBackupNeedsARootAndTheCoordinator(t *testing.T) {
 		t.Fatalf("only the coordinator takes a backup: %+v", refused)
 	}
 }
+
+func TestBackupPruneKeepsEntriesThatAreNotFilenames(t *testing.T) {
+	w := newLocalWorker(t, true)
+	configPath := filepath.Join(w.home, "relay.json")
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config mailObject
+	if err := json.Unmarshal(raw, &config); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(w.home, "backups")
+	config["backups"] = mailObject{"root": root}
+	seedMailJSON(t, w.home, "relay.json", config)
+	project := filepath.Join(w.field, ".problem-board", "projects", "mail-example")
+	seedMailJSON(t, project, "coordinator.json", mailObject{
+		"holder": mailObject{"worker_name": "codex-" + mailSession},
+	})
+
+	dir := filepath.Join(root, "mail-example")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("fixture backup")
+	digest := sha256.Sum256(content)
+	for _, name := range []string{"newest.dump", "old.dump", "kept.dump"} {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	absolute := filepath.Join(dir, "kept.dump")
+	seedMailJSON(t, dir, "manifest.json", mailObject{"backups": []mailObject{
+		{"file": "newest.dump", "created_at": "2026-01-03T00:00:00Z",
+			"verification": mailObject{"ok": true}, "sha256": hex.EncodeToString(digest[:])},
+		{"file": "old.dump", "created_at": "2026-01-02T00:00:00Z"},
+		{"file": absolute, "created_at": "2026-01-01T00:00:00Z"},
+	}})
+	result := w.call(0, "backup", "--project-ref", mailProject, "--prune", "--all-clear", "fixture receipt", "--apply")
+	if !reflect.DeepEqual(result["deleted"], []any{"old.dump"}) ||
+		!reflect.DeepEqual(result["failed"], []any{map[string]any{"file": absolute, "reason": "not a file name in the backup folder"}}) {
+		t.Fatalf("unexpected prune result: %+v", result)
+	}
+	if _, err := os.Stat(absolute); err != nil {
+		t.Fatal(err)
+	}
+}
