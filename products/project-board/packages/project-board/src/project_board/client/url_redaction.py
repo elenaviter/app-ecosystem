@@ -20,6 +20,11 @@ def redact(text: str) -> str:
     The host is the authority without its userinfo: ``https://user:secret@proxy:8080/x`` becomes
     ``https://proxy:8080/…``. The authority ends at the first ``/`` or ``?``, and its userinfo is everything up to
     and including its last ``@``, so an ``@`` in the path is never read as one.
+
+    Residual, by choice: a malformed URL whose password holds a raw ``/``, ``?`` or ``#`` (``https://u:p/x@host/a``)
+    is cut at that character before its ``@`` is seen, so the user and the start of the password stay. Reading
+    userinfo up to the match's last ``@`` would close that, but would show the wrong host for every well-formed URL
+    with an ``@`` in its path (``https://registry.example/@scope/pkg``).
     """
 
     def short(match: re.Match[str]) -> str:
