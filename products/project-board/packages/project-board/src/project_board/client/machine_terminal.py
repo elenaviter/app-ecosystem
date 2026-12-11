@@ -121,7 +121,7 @@ _ROOM_ID = re.compile(r"[A-Za-z0-9_-]{8,128}\Z")
 TERMINAL_ROOM_CAPABILITY = "terminal-room"
 ROOM_HOOK_KEY = "agent-terminal-room"
 # Refusals after which the room is gone for this terminal (the board offers a new one at its next renewal, within 20 s);
-# any other refusal keeps the room and sends that one message the board's way.
+# any other refusal keeps the room and drops that one piece.
 ROOM_GONE = frozenset({"room_closed", "room_not_joined", "room_disabled", "room_member_mismatch", "room_unsupported",
                        "room_not_connected"})
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -551,6 +551,9 @@ class Terminal:
     room_waiting: dict[int, tuple[float, Any]] = field(default_factory=dict)
     room_nacked: set[int] = field(default_factory=set)
     room_refusal: str = ""               # the last refusal logged, so a run of the same one logs once
+    # The board offered this terminal a room: its screen goes only over a room from now on, never the board's way,
+    # until the board's own offer names no room.
+    room_lane: bool = False
 
 
 class TerminalHost:
@@ -1172,11 +1175,14 @@ class TerminalHost:
         is unavailable, and the stream tries again after a backoff (1 s, doubling, at most 15 s) with a full screen;
         nothing is sent by HTTPS per chunk."""
 
-        if terminal.room_joined and payload.get("state") in {"output", "screen"} \
-                and await self._room_send_piece(terminal, payload):
-            if terminal.stream_down:
-                _log("resumed", "", terminal=_short(terminal.terminal_id), step="room")
-            terminal.stream_down, terminal.stream_delay, terminal.stream_retry_at = False, 0.0, 0.0
+        if terminal.room_lane and payload.get("state") in {"output", "screen"}:
+            if terminal.room_joined and await self._room_send_piece(terminal, payload):
+                if terminal.stream_down:
+                    _log("resumed", "", terminal=_short(terminal.terminal_id), step="room")
+                terminal.stream_down, terminal.stream_delay, terminal.stream_retry_at = False, 0.0, 0.0
+            # A piece the room didn't carry is dropped, never sent the board's way: the next join (the same room again,
+            # or the board's next offer at its renewal) sends a whole screen first (_room_join), and a terminal the
+            # board ended is ended by the board.
             return True
         route = self.stream_for(terminal.worker_name)
         try:
@@ -1298,8 +1304,10 @@ class TerminalHost:
             return
         self._room_leave(terminal)
         if not wanted:
+            terminal.room_lane = False
             _log("durable", "terminal_room_none", terminal=_short(terminal.terminal_id))
             return
+        terminal.room_lane = True
         terminal.room_id, terminal.room_generation = wanted, item.room_generation
         self._rooms[wanted] = terminal.terminal_id
         self._spawn(self._room_join(terminal, wanted))
@@ -1341,8 +1349,8 @@ class TerminalHost:
         terminal.room_nacked.clear()
 
     async def _room_send_piece(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
-        """One piece of the screen over the room. False sends it the board's way instead (a repeat is harmless: the page
-        orders pieces by their seq and drops a repeat)."""
+        """One piece of the screen over the room; False when the room didn't carry it (the piece is then dropped, and a
+        refusal that ends the room leaves it until the board offers one again)."""
 
         client, room_id = terminal.room_client, terminal.room_id
         terminal.room_out += 1

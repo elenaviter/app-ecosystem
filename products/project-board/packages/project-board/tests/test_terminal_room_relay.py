@@ -2,7 +2,8 @@
 
 The board opens the room and names it in its open push (``room: {room_id, generation}``, never the token). The relay
 joins it as the card member with the agent's live client, sends the screen's pieces over it, and types the page's
-keys in the room's own order (``n``). Anything the room refuses goes the board's way, as today."""
+keys in the room's own order (``n``). A terminal the board gave a room never sends its screen the board's way: a piece
+the room doesn't carry is dropped, and the next join sends a whole screen."""
 
 from __future__ import annotations
 
@@ -140,7 +141,7 @@ def test_a_missing_key_is_asked_for_once_then_skipped(tmp_path, monkeypatch, cap
     assert "work_agent_terminal_keys_out_of_order" in caplog.text
 
 
-def test_a_refused_join_or_a_closed_room_leaves_todays_path(tmp_path, caplog):
+def test_a_refused_join_sends_nothing_the_boards_way_and_the_next_offer_joins_with_a_whole_screen(tmp_path, caplog):
     from test_w1183_machine_terminal import TID, push, run, settle
 
     caplog.set_level(logging.INFO, logger=mt.logger.name)
@@ -151,15 +152,21 @@ def test_a_refused_join_or_a_closed_room_leaves_todays_path(tmp_path, caplog):
         world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
         await settle(0.2)
         assert client.joined and not client.pieces()
-        assert [p for p in world.board if p.get("state") == "screen"], "the screen went the board's way"
-        assert not world.host.terminals[TID].room_joined
+        assert not [p for p in world.board if p.get("state") in {"screen", "output"}], "nothing the board's way"
+        terminal = world.host.terminals[TID]
+        assert not terminal.room_joined and terminal.room_lane
+        client.join_answer = {"ok": True, "role": "card", "generation": 1}
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))   # the renewal
+        await settle(0.2)
+        assert terminal.room_joined and client.pieces()[0]["state"] == "screen", "a whole screen first"
+        assert not [p for p in world.board if p.get("state") in {"screen", "output"}]
         await world.host.aclose()
 
     run(go())
     assert "terminal_room_member_mismatch" in caplog.text
 
 
-def test_a_piece_the_room_refuses_goes_the_boards_way_and_a_gone_room_is_left(tmp_path):
+def test_a_piece_the_room_refuses_is_dropped_and_a_gone_room_sends_nothing_the_boards_way(tmp_path):
     from test_w1183_machine_terminal import TID, push, run, settle
 
     client = RoomClient(send={"ok": False, "error": "room_peer_absent"})
@@ -169,12 +176,17 @@ def test_a_piece_the_room_refuses_goes_the_boards_way_and_a_gone_room_is_left(tm
         world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
         await settle(0.2)
         terminal = world.host.terminals[TID]
-        assert client.pieces() and [p for p in world.board if p.get("state") == "screen"]
+        assert client.pieces() and not [p for p in world.board if p.get("state") in {"screen", "output"}]
         assert terminal.room_joined, "the page is reconnecting: the room stays"
-        client.send_answer = {"ok": False, "error": "room_closed"}
+        client.send_answer = {"ok": False, "error": "room_not_joined"}     # another terminal took the socket's room
         terminal.chunks.resync()
         await settle(0.2)
-        assert not terminal.room_joined and terminal.room_id == ""
+        assert not terminal.room_joined and terminal.room_id == "" and terminal.room_lane
+        sent = len(client.sent)
+        terminal.chunks.resync()
+        await settle(0.2)
+        assert len(client.sent) == sent, "no room: nothing is tried until the board offers one"
+        assert not [p for p in world.board if p.get("state") in {"screen", "output"}], "nothing the board's way"
         await world.host.aclose()
 
     run(go())
@@ -206,6 +218,7 @@ def test_a_renewal_keeps_the_room_replaces_it_or_ends_it_and_the_platform_closin
         world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
         await settle(0.05)
         assert terminal.room_id == "" and not terminal.room_joined, "no room in the renewal: today's path"
+        assert not terminal.room_lane, "the board's own choice, not a fallback"
         await world.host.aclose()
 
     run(go())
