@@ -448,23 +448,28 @@ def test_a_repository_the_owners_key_serves_is_cloned_over_https_with_no_deploy_
     assert issued == ["example-org/app-ecosystem"], "asked once per repository per run"
 
 
-def test_a_refused_key_is_named_with_the_grant_step_and_nothing_is_cloned(tmp_path, caplog):
+def test_a_refused_key_names_the_owner_and_the_one_fix_and_nothing_is_cloned(tmp_path, caplog):
+    """W1393 (the operator, 11 Dec 2026: "yes and please fix this"): an owner with no GitHub connected is said so,
+    with the owner's name and where they fix it, never "needs this project's GitHub grant"; the code stays in the
+    row's github_key_code."""
+
     github = KeyedGitHub({"example-org/applications": _remote(tmp_path / "remotes", "applications")})
     github.open.add("example-org/applications")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     connector = Connector(
         _machine(tmp_path), workspace, run=github, github_key=_key(github, []), helper=HELPER, alias_name=ALIAS,
-        project_ref="work:project:beta",
+        project_ref="work:project:beta", owner="Dana Example",
     )
 
     with caplog.at_level("WARNING", logger=project_connect.LOGGER.name):
         row = connector.connect({"alias": "applications", "url": "git@github.com:example-org/applications.git"})
 
-    assert row["state"] == "needs_github_grant" and row["report_reason"] == NEEDS_GRANT_REASON
-    assert row["github_key"] == "Your owner has not connected GitHub on this project."
-    assert "Your owner has not connected GitHub on this project." in row["reason"]
-    assert "work:project:beta" in row["reason"]
+    sentence = "This agent belongs to Dana Example, who hasn't connected GitHub. Dana Example connects it in their account."
+    assert row["state"] == "needs_github_grant" and row["report_reason"] == sentence
+    assert row["reason"] == f"{sentence} Then run `pb worker connect-project` again."
+    assert row["github_key_code"] == "github_not_linked"
+    assert "github_not_linked" not in row["reason"] and NEEDS_GRANT_REASON not in row["reason"]
     assert not (workspace / "applications").exists() and connector.commit_email == ""
     assert any("code=needs_github_grant" in r.getMessage() for r in caplog.records)
 

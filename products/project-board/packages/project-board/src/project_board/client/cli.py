@@ -125,6 +125,7 @@ from .github_key import (
     issue_url,
     parse_credential_request,
 )
+from .github_refusal import owner_name, refusal_lines, refusal_sentence
 from .project_connect import Connector, Machine, connect_repositories, next_step
 from .runtime_launch import capture as capture_runtime_launch, capture_session_binding
 from .project_files import changed_files, files_context, files_fingerprint, missing_files
@@ -7152,7 +7153,7 @@ def _git_credential_command(args: Any, *, stdin: Any = None, stdout: Any = None)
                 file=sys.stderr,
             )
         elif isinstance(exc, GitHubKeyRefused):
-            print(f"pb GitHub key: {exc.message} ({exc.code})", file=sys.stderr)
+            print(f"pb GitHub key: {refusal_lines(exc.code, _refusal_owner(args), exc.message)}", file=sys.stderr)
         else:
             print(f"pb GitHub key: {_key_failure(exc)}", file=sys.stderr)
     return 0
@@ -7349,7 +7350,7 @@ def _gh_command(args: Any) -> int:
                 file=sys.stderr,
             )
         elif isinstance(exc, GitHubKeyRefused):
-            print(f"pb GitHub key: {exc.message} ({exc.code})", file=sys.stderr)
+            print(f"pb GitHub key: {refusal_lines(exc.code, _refusal_owner(args), exc.message)}", file=sys.stderr)
         else:
             print(f"pb GitHub key: {_key_failure(exc)}", file=sys.stderr)
         return 1
@@ -7376,6 +7377,25 @@ def _gh_command(args: Any) -> int:
         return 127
 
 
+def _refusal_owner(args: Any) -> str:
+    """The agent owner's name for a refusal sentence (W1393), or "" when this host cannot read it."""
+
+    try:
+        config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
+        return owner_name(SharedFieldStore(config.field_root), _identity(args).worker_name)
+    except Exception:  # noqa: BLE001 - the sentence then says "this agent's owner"
+        return ""
+
+
+def _push_refusal_text(args: Any, exc: BaseException, code: str) -> str:
+    """Why the push did not run: the owner-named sentence for a GitHub key refusal, the code under details."""
+
+    message = str(getattr(exc, "message", "") or code)
+    if isinstance(exc, GitHubKeyRefused):
+        return f"{refusal_sentence(code, _refusal_owner(args), message)} (details: {code})"
+    return f"{message} ({code})"
+
+
 def _card_push_refusal(
     args: Any, remote: str, url: str, push_args: list[str], git_out: Callable[..., str]
 ) -> str:
@@ -7393,7 +7413,7 @@ def _card_push_refusal(
         session = _GitHubKeySession(args)
     except Exception as exc:  # noqa: BLE001 - refused by name
         code, _availability = classify_failure(exc)
-        return f"{str(getattr(exc, 'message', '') or code)} ({code})"
+        return _push_refusal_text(args, exc, code)
     # Exactly this session's helper, so the key proven here is the one git uses.
     extra = git_out("config", "--get-regexp", r"^http\..*extraheader$")
     if _active_github_helpers(".") != [session.helper()] or extra:
@@ -7404,7 +7424,7 @@ def _card_push_refusal(
         asyncio.run(verified_login(token))
     except Exception as exc:  # noqa: BLE001 - refused by name, never the token
         code, _availability = classify_failure(exc)
-        return f"{str(getattr(exc, 'message', '') or code)} ({code})"
+        return _push_refusal_text(args, exc, code)
     stamp, email = git_out("config", "--get", STAMP_ACCOUNT_KEY), git_out("config", "--get", "user.email")
     if stamp.lower() != token.login.lower() or email != token.commit_email:
         return (f"this clone acts as {stamp or '-'} <{email or '-'}> but the Card names "
@@ -7603,9 +7623,16 @@ def _push_command(args: Any) -> int:
         recent = False
     if not recent or not outcome.get("code"):
         return first
-    state = "unavailable" if outcome.get("availability") else "refused"
+    if not outcome.get("availability"):
+        # W1393: a refusal says whose GitHub is missing and the one fix; the code under details.
+        print(
+            f"pb GitHub key: {refusal_lines(str(outcome['code']), owner_name(session.field, session.identity.worker_name))}"
+            "\n  Nothing was pushed through the deploy key or another credential.",
+            file=sys.stderr,
+        )
+        return first
     print(
-        f"pb GitHub key: owner key {state} ({outcome['code']}): nothing was pushed through the deploy key "
+        f"pb GitHub key: owner key unavailable ({outcome['code']}): nothing was pushed through the deploy key "
         "or another credential; retry when the key answers, or report it",
         file=sys.stderr,
     )
@@ -7632,6 +7659,7 @@ def _connect_project_command(args: Any, config: Any, field: Any, identity: Any) 
         helper=key_session.helper() if key_session is not None else "",
         alias_name=alias,
         project_ref=project_ref,
+        owner=owner_name(field, identity.worker_name),
     )
     rows = connect_repositories(connector, record.get("repositories") or [])
     # W371: the owner's commit email on My Card, when the key was issued, is the one commits carry.

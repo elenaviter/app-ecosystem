@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .github_key import GITHUB_HOST, SSH_SCHEMES, _github_host, clone_config
+from .github_refusal import WORDED_CODES, refusal_sentence
 from .workspace_report import comparable_url
 
 # The start of the helper line pb writes in a clone (github_key.helper_command); any other helper is the person's.
@@ -205,6 +206,7 @@ class Connector:
         helper: str = "",
         alias_name: str = "",
         project_ref: str = "",
+        owner: str = "",
     ) -> None:
         self.machine = machine
         self.workspace = workspace
@@ -225,6 +227,8 @@ class Connector:
         # W762: the Card's GitHub account, stamped with the project in each clone.
         self.account = ""
         self.project_ref = project_ref
+        # W1393: the agent owner's name as the board knows it, so a refusal says whose GitHub is missing.
+        self.owner = owner
 
     # -- the GitHub key (W371) -------------------------------------------
 
@@ -436,6 +440,12 @@ class Connector:
             # The operator's 20:46Z rule: codes and ids only, never the key's free text.
             LOGGER.warning("connect-project refused step=connect_project code=needs_github_grant key_code=%s alias=%s "
                            "repository=%s project=%s", key_code or "-", alias, repo, self.project_ref or "-")
+            if key_code in WORDED_CODES:
+                # W1393 (the operator, 11 Dec: "yes and please fix this"): who owns the agent, what is missing and
+                # the one place to fix it; the board shows the same sentence, and the code stays in github_key_code.
+                sentence = refusal_sentence(key_code, self.owner, key)
+                return row("needs_github_grant", f"{sentence} Then run `pb worker connect-project` again.",
+                           report_reason=sentence, github_key_code=key_code, **extra)
             return row("needs_github_grant", grant_step(self.project_ref, key), report_reason=NEEDS_GRANT_REASON,
                        github_key_code=key_code, **extra)
         if key == "ready" and not exists:
