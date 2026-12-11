@@ -403,6 +403,15 @@ Nothing on the agent's machine needs cleaning: it never stored a GitHub token.
 | `identity_refresh_unavailable` | `--set-identity` could not read the Card's identity fresh; nothing was written. | Retry when Connection Hub answers. |
 | `card_account_mismatch` | The token, the clone's stamp or its email is not the Card's. | Rerun once, since the clone is brought up to the Card; if it repeats, the operator reconnects GitHub on the Card. |
 | `card_account_unverified` | GitHub did not confirm which account the token acts as. | Retry; nothing ran. |
+
+What a person reads is one sentence naming the agent's owner, what is missing and the one place to fix it, for
+example "This agent belongs to Dana, who hasn't linked a GitHub account for this project. Dana links or connects
+GitHub on My Card for this project." (`github_not_linked` also means GitHub is connected elsewhere but not linked
+on this project's My Card, so the fix names My Card, not the account.) The code
+stays in the details: `github_key_code` on a connect-project row, and a `details:` line under the sentence from
+`pb worker push`, `pb worker gh` and git's credential helper. The board shows the same sentence on the machine's
+repository row. One module words every code, `project_board/client/github_refusal.py`; a code it does not word
+keeps Connection Hub's own message.
 | `clone_unstamped` | A Card-managed clone has no `pb.githubAccount`. | `pb worker workspace-report --set-identity`. |
 | `clone_credential_override` | Another credential helper or an `extraheader` could answer for github.com. | Remove it from the clone's config. |
 | `clone_identity_overridden` | A worktree sets its own `user.email`. | Remove the worktree override. |
