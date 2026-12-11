@@ -45,7 +45,7 @@ func TestContextReadsProjectFilesFromNamedHost(t *testing.T) {
 			t.Fatalf("read workspace instructions: %v, context: %+v", err, context)
 		}
 		hasInstructions := strings.Contains(string(block), "data/wiki/project/instructions.md")
-		waiting := strings.Contains(string(block), "The storage machine another-host must be switched on or connected to the board.")
+		waiting := strings.Contains(string(block), "Project context is read only on another-host. If another-host is offline, it must be switched on or connected to the board.")
 		if hasInstructions != (host == "fixture-host") || waiting != (host != "fixture-host") {
 			t.Fatalf("unexpected context for %s: %s", host, block)
 		}
