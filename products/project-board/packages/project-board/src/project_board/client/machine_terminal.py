@@ -592,6 +592,7 @@ class Terminal:
     # The board offered this terminal a room: its screen goes only over a room from now on, never the board's way,
     # until the board's own offer names no room.
     room_lane: bool = False
+    ask_board: bool = False         # _ask_board: the next whole screen goes the board's way once, past any room
 
 
 class TerminalHost:
@@ -743,14 +744,12 @@ class TerminalHost:
         if holders:
             _log("refused", "work_agent_terminal_already_open", terminal=_short(item.terminal_id), agent=worker_name)
             # The one held may be one the board no longer has (its close was lost while the channel reconnected). A
-            # quiet pane sends nothing for it, so nothing would ever find out: ask it for a whole screen now. If the
-            # board answers not_found, it ends (_send_stream, _send_terminal) and the board's next renewal of this
-            # open, within 20 s, opens it; if the board still has it, it stays and only its views redraw.
+            # quiet pane sends nothing for it, a paused one only said so once, and one on a room sends nothing the
+            # board's way, so nothing would ever find out: ask the board about it now, the board's way. If the board
+            # answers not_found, it ends (_send_stream, _send_terminal) and the board's next renewal of this open,
+            # within 20 s, opens it; if the board still has it, it stays and only its views redraw.
             for other in holders:
-                if other.chunks is not None:
-                    other.chunks.resync()
-                else:
-                    other.last_sent = 0.0   # the next look sends a frame even when nothing changed
+                await self._ask_board(other)
             await self._send(worker_name, project_ref, {"terminal_id": item.terminal_id, "state": "refused",
                                                         "code": "work_agent_terminal_already_open"})
             return
@@ -1091,6 +1090,20 @@ class TerminalHost:
             terminal.state, terminal.last_frame, terminal.last_sent = "frame", shown, self.clock()
         return terminal.terminal_id in self.terminals
 
+    async def _ask_board(self, terminal: Terminal) -> None:
+        """Make the held terminal send the board its next message the board's way, whatever its lane or pause: a frame
+        terminal its next frame even when nothing changed; a paused stream its paused state again (what its views
+        already show); any other stream its next whole screen, routed once past its room (both lanes feed the page's
+        one assembler, and the piece keeps its seq). A board that no longer has it answers not_found, which ends it."""
+
+        if terminal.chunks is None:
+            terminal.last_sent = 0.0
+        elif terminal.chunks.paused:
+            await self._send_stream(terminal, {"state": "paused", "code": "work_agent_terminal_paused"})
+        else:
+            terminal.ask_board = True
+            terminal.chunks.resync()
+
     # --- W1183: the program's output as a stream ----------------------------------------------------------------------
     def _start_stream(self, terminal: Terminal) -> str:
         """Start the pane's stream for its one terminal: "" when streaming, else the refusal code for the panel."""
@@ -1252,7 +1265,9 @@ class TerminalHost:
             if terminal.room_lane and terminal.room_joined:
                 await self._room_send_piece(terminal, payload)
             return True
-        if terminal.room_lane and payload.get("state") in {"output", "screen"}:
+        if terminal.ask_board and payload.get("state") == "screen":
+            terminal.ask_board = False    # _ask_board: this whole screen goes the board's way, past the room, once
+        elif terminal.room_lane and payload.get("state") in {"output", "screen"}:
             if terminal.room_joined and await self._room_send_piece(terminal, payload):
                 if terminal.stream_down:
                     _log("resumed", "", terminal=_short(terminal.terminal_id), step="room")
