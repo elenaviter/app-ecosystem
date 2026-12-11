@@ -144,6 +144,28 @@ def render_envelope(envelope: Mapping[str, Any], *, worker_flags: Sequence[str] 
 # --------------------------------------------------------------------------- errors
 
 
+def _retry_at(error: Mapping[str, Any], details: Any) -> str:
+    """A refusal that carries a wait (a rate limit, the platform under load) says, on its own line, when to try again,
+    as a UTC clock time an agent can act on; the seconds stay in the details. "" when it carries none, or one that can't
+    be a wait (not a finite number, negative, or past a week): the refusal itself always stays readable."""
+    import math
+    import time as _time
+
+    for source in (details if isinstance(details, Mapping) else {}, error):
+        value = source.get("retry_after_seconds")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        try:
+            seconds = float(value)
+            if not math.isfinite(seconds) or seconds < 0 or seconds > 7 * 24 * 3600:
+                continue
+            at = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(_time.time() + seconds))
+        except (OverflowError, ValueError, OSError):
+            continue
+        return f"retry_at: {at} (in {int(round(seconds))} s; wait until then, then run the same command again)"
+    return ""
+
+
 def _render_error(error: Any) -> str:
     if not isinstance(error, Mapping):
         return f"ERROR: {error!r}\n"
@@ -153,6 +175,9 @@ def _render_error(error: Any) -> str:
     if message:
         lines.append(f"message: {message}")
     details = error.get("details")
+    retry_at = _retry_at(error, details)
+    if retry_at:
+        lines.append(retry_at)
     if details:
         lines.append("details:")
         lines.extend(_flatten(details, prefix="  "))
