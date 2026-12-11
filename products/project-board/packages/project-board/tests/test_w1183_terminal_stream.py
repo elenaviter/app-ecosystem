@@ -303,7 +303,9 @@ def test_a_busy_pane_refuses_the_terminal_with_its_reason(tmp_path):
     assert not world.frames()
 
 
-def test_two_terminals_of_one_pane_share_its_pipe_and_the_last_one_closes_it(tmp_path):
+def test_one_pane_has_one_terminal_its_pipe_starts_once_and_ends_with_it(tmp_path):
+    """One agent session, one terminal: the pane's output is captured once and goes to that terminal only; leaving the
+    stream closes the pipe."""
     world = _world(tmp_path)
     started, closed = [], []
     world.tmux.pipe = lambda session_id, command: (started if command else closed).append(session_id) or True
@@ -316,14 +318,11 @@ def test_two_terminals_of_one_pane_share_its_pipe_and_the_last_one_closes_it(tmp
     host = world.host
 
     async def go():
-        a, b = Viewer("term_aaaaaaaaaaaa"), Viewer("term_bbbbbbbbbbbb")
-        for viewer in (a, b):
-            host.terminals[viewer.terminal_id] = viewer
-            assert host._start_stream(viewer) == ""
-        assert started == ["$9"]                      # one pipe for both
+        a = Viewer("term_aaaaaaaaaaaa")
+        host.terminals[a.terminal_id] = a
+        assert host._start_stream(a) == ""
+        assert started == ["$9"] and host._streams["$9"]["terminals"] == {a.terminal_id}
         host._leave_stream(a)
-        assert closed == []                           # b still follows it
-        host._leave_stream(b)
         assert closed == ["$9"]
 
     asyncio.run(go())

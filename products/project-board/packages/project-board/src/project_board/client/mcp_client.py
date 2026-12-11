@@ -505,9 +505,14 @@ class ProblemBoardDataBusClient:
         join = getattr(self.client, "room_join", None)
         return await join(room_id) if callable(join) else {"ok": False, "error": "room_unsupported"}
 
-    async def room_send(self, room_id: str, data: Mapping[str, Any], *, n: int | None = None) -> dict[str, Any]:
+    async def room_send(self, room_id: str, data: Mapping[str, Any], *, n: int | None = None,
+                        snapshot_member: str | None = None, snapshot_generation: str | None = None) -> dict[str, Any]:
         send = getattr(self.client, "room_send", None)
-        return await send(room_id, data, n=n) if callable(send) else {"ok": False, "error": "room_unsupported"}
+        if not callable(send):
+            return {"ok": False, "error": "room_unsupported"}
+        if snapshot_member is None:
+            return await send(room_id, data, n=n)
+        return await send(room_id, data, n=n, snapshot_member=snapshot_member, snapshot_generation=snapshot_generation)
 
 
 __all__ = [

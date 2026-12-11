@@ -1237,13 +1237,20 @@ class FederatedDataBusClient:
 
         return await self._room_call(ROOM_JOIN_EVENT, {"room_id": str(room_id)})
 
-    async def room_send(self, room_id: str, data: Mapping[str, Any], *, n: int | None = None) -> dict[str, Any]:
+    async def room_send(self, room_id: str, data: Mapping[str, Any], *, n: int | None = None,
+                        snapshot_member: str | None = None, snapshot_generation: str | None = None) -> dict[str, Any]:
         """Send one message (at most 16 KiB of JSON) to the room's other member: delivery is at most once, and
-        ``room_peer_absent`` means nobody holds it now. The answer as for ``room_join``."""
+        ``room_peer_absent`` means nobody holds it now. The answer as for ``room_join``.
+
+        In a room open to the owner's browsers, ``snapshot_member`` and ``snapshot_generation`` address a whole screen
+        to the one browser that asked for it (its ``snapshot_request``); ``n`` is then that snapshot's boundary."""
 
         body: dict[str, Any] = {"room_id": str(room_id), "data": dict(data)}
         if n is not None:
             body["n"] = int(n)
+        if snapshot_member is not None:
+            body["snapshot_member"] = str(snapshot_member)
+            body["snapshot_generation"] = str(snapshot_generation or "")
         return await self._room_call(ROOM_SEND_EVENT, body)
 
     async def _room_call(self, event: str, body: Mapping[str, Any]) -> dict[str, Any]:

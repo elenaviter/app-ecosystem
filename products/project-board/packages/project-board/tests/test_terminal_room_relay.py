@@ -2,7 +2,8 @@
 
 The board opens the room and names it in its open push (``room: {room_id, generation}``, never the token). The relay
 joins it as the card member with the agent's live client, sends the screen's pieces over it, and types the page's
-keys in the room's own order (``n``). Anything the room refuses goes the board's way, as today."""
+keys in the room's own order (``n``). A terminal the board gave a room never sends its screen the board's way: a piece
+the room doesn't carry is dropped, and the next join sends a whole screen."""
 
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ class RoomClient:
         self.joined: list[str] = []
         self.sent: list[tuple[str, dict, int | None]] = []
         self.hooks: dict = {}
+        self.snapshots: list[tuple[str, str, int | None, dict]] = []
 
     def set_room_hook(self, key, hook):
         self.hooks[key] = hook
@@ -33,8 +35,10 @@ class RoomClient:
         self.joined.append(room_id)
         return dict(self.join_answer)
 
-    async def room_send(self, room_id, data, *, n=None):
+    async def room_send(self, room_id, data, *, n=None, snapshot_member=None, snapshot_generation=None):
         self.sent.append((room_id, dict(data), n))
+        if snapshot_member is not None:
+            self.snapshots.append((snapshot_member, snapshot_generation, n, dict(data)))
         return dict(self.send_answer)
 
     def hear(self, kind, data):
@@ -64,11 +68,14 @@ def _world(tmp_path, client):
     return world
 
 
-def _key(n, text, terminal_id=None):
+def _key(n, text, terminal_id=None, member=None, generation="g1"):
     from test_w1183_machine_terminal import TID
 
-    return {"room_id": ROOM["room_id"], "generation": 1, "from": "page", "n": n,
-            "data": {"t": "input", "terminal_id": terminal_id or TID, "n": n, "kind": "keys", "text": text}}
+    message = {"room_id": ROOM["room_id"], "generation": 1, "from": "page", "n": n,
+               "data": {"t": "input", "terminal_id": terminal_id or TID, "n": n, "kind": "keys", "text": text}}
+    if member:   # a room open to the owner's browsers: the platform names the sending member on every message
+        message.update(member_id=member, member_generation=generation)
+    return message
 
 
 def test_it_joins_the_offered_room_and_the_screen_goes_over_it_not_the_board(tmp_path):
@@ -140,7 +147,7 @@ def test_a_missing_key_is_asked_for_once_then_skipped(tmp_path, monkeypatch, cap
     assert "work_agent_terminal_keys_out_of_order" in caplog.text
 
 
-def test_a_refused_join_or_a_closed_room_leaves_todays_path(tmp_path, caplog):
+def test_a_refused_join_sends_nothing_the_boards_way_and_the_next_offer_joins_with_a_whole_screen(tmp_path, caplog):
     from test_w1183_machine_terminal import TID, push, run, settle
 
     caplog.set_level(logging.INFO, logger=mt.logger.name)
@@ -151,15 +158,21 @@ def test_a_refused_join_or_a_closed_room_leaves_todays_path(tmp_path, caplog):
         world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
         await settle(0.2)
         assert client.joined and not client.pieces()
-        assert [p for p in world.board if p.get("state") == "screen"], "the screen went the board's way"
-        assert not world.host.terminals[TID].room_joined
+        assert not [p for p in world.board if p.get("state") in {"screen", "output"}], "nothing the board's way"
+        terminal = world.host.terminals[TID]
+        assert not terminal.room_joined and terminal.room_lane
+        client.join_answer = {"ok": True, "role": "card", "generation": 1}
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))   # the renewal
+        await settle(0.2)
+        assert terminal.room_joined and client.pieces()[0]["state"] == "screen", "a whole screen first"
+        assert not [p for p in world.board if p.get("state") in {"screen", "output"}]
         await world.host.aclose()
 
     run(go())
     assert "terminal_room_member_mismatch" in caplog.text
 
 
-def test_a_piece_the_room_refuses_goes_the_boards_way_and_a_gone_room_is_left(tmp_path):
+def test_a_piece_the_room_refuses_is_dropped_and_a_gone_room_sends_nothing_the_boards_way(tmp_path):
     from test_w1183_machine_terminal import TID, push, run, settle
 
     client = RoomClient(send={"ok": False, "error": "room_peer_absent"})
@@ -169,12 +182,17 @@ def test_a_piece_the_room_refuses_goes_the_boards_way_and_a_gone_room_is_left(tm
         world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
         await settle(0.2)
         terminal = world.host.terminals[TID]
-        assert client.pieces() and [p for p in world.board if p.get("state") == "screen"]
+        assert client.pieces() and not [p for p in world.board if p.get("state") in {"screen", "output"}]
         assert terminal.room_joined, "the page is reconnecting: the room stays"
-        client.send_answer = {"ok": False, "error": "room_closed"}
+        client.send_answer = {"ok": False, "error": "room_not_joined"}     # another terminal took the socket's room
         terminal.chunks.resync()
         await settle(0.2)
-        assert not terminal.room_joined and terminal.room_id == ""
+        assert not terminal.room_joined and terminal.room_id == "" and terminal.room_lane
+        sent = len(client.sent)
+        terminal.chunks.resync()
+        await settle(0.2)
+        assert len(client.sent) == sent, "no room: nothing is tried until the board offers one"
+        assert not [p for p in world.board if p.get("state") in {"screen", "output"}], "nothing the board's way"
         await world.host.aclose()
 
     run(go())
@@ -206,6 +224,7 @@ def test_a_renewal_keeps_the_room_replaces_it_or_ends_it_and_the_platform_closin
         world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
         await settle(0.05)
         assert terminal.room_id == "" and not terminal.room_joined, "no room in the renewal: today's path"
+        assert not terminal.room_lane, "the board's own choice, not a fallback"
         await world.host.aclose()
 
     run(go())
@@ -250,3 +269,95 @@ def test_a_malformed_room_offer_is_no_room_and_the_terminal_still_opens(tmp_path
 def test_the_relay_publishes_the_terminal_room_capability():
     assert mt.TERMINAL_ROOM_CAPABILITY == "terminal-room"     # what the board's terminal_room.py reads
     assert "TERMINAL_ROOM_CAPABILITY" in inspect.getsource(ProblemBoardHostRelayAdapter._publish_worker)
+
+
+def test_a_second_terminal_for_a_session_already_shown_is_refused_and_the_first_keeps_its_stream(tmp_path):
+    """One agent session, one terminal, one capture: every view of it is the browser's. A second terminal id for the same
+    session (a race, or a bug) is refused with its code; the open one is never ended or copied for it."""
+    from test_w1183_machine_terminal import TID, push, run, settle
+
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        await settle(0.2)
+        first = world.host.terminals[TID]
+        other = push("open", 1, worker_name="claude-w1183", mode="stream", room=NEW_ROOM)
+        other["data"]["payload"]["terminal_id"] = "term_zzzzzzzzzzzz"
+        world.send(other)
+        await settle(0.2)
+        assert "term_zzzzzzzzzzzz" not in world.host.terminals
+        refused = [p.get("code") for p in world.published if p.get("state") == "refused"]
+        assert refused == ["work_agent_terminal_already_open"]
+        assert world.host.terminals[TID] is first and first.room_joined and client.joined == [ROOM["room_id"]]
+        sent = len(client.pieces())
+        first.chunks.resync()
+        await settle(0.2)
+        assert len(client.pieces()) > sent, "the first terminal still streams"
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_each_browser_that_asks_gets_its_own_whole_screen_at_its_own_n_and_the_nack_carries_n(tmp_path, monkeypatch):
+    """In a room open to the owner's browsers (kdcube data_bus rooms), a browser's member becomes ready only after a whole
+    screen addressed to it (snapshot_member and snapshot_generation, at its n): each asking browser gets one copy, the
+    others none; every Card send, a nack too, carries its n."""
+    from test_w1183_machine_terminal import TID, push, run, settle
+
+    monkeypatch.setattr(mt, "GAP_SECONDS", 0.05)
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    def ask(member, generation):
+        return {"room_id": ROOM["room_id"], "generation": 1, "from": "page", "member_id": member,
+                "member_generation": generation, "owner_client_control": "snapshot_request",
+                "data": {"t": "resync", "terminal_id": TID}}
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        await settle(0.15)
+        client.hear("message", ask("m-laptop", "g1"))
+        client.hear("message", ask("m-phone", "g7"))
+        await settle(0.15)
+        targeted = [(member, generation) for member, generation, _, data in client.snapshots]
+        assert sorted(targeted) == [("m-laptop", "g1"), ("m-phone", "g7")], targeted
+        assert all(data["state"] == "screen" and data["terminal_id"] == TID for *_, data in client.snapshots)
+        ns = [n for _, _, n, _ in client.snapshots]
+        assert len(set(ns)) == 2 and all(isinstance(n, int) for n in ns)
+        later = [n for _, data, n in client.sent if data.get("t") == "piece"]
+        assert later == sorted(later), "one n per Card send, increasing"
+        client.hear("message", _key(2, "late", member="m-laptop"))
+        await settle(0.08)
+        nacks = [(data, n) for _, data, n in client.sent if data.get("t") == "nack"]
+        assert nacks and nacks[0][0]["n"] == 1 and nacks[0][0]["member_id"] == "m-laptop"
+        assert isinstance(nacks[0][1], int) and nacks[0][1] > max(ns)
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_each_browser_numbers_its_own_keys_and_a_new_generation_starts_again(tmp_path):
+    """Keys from any window arrive: two browsers each send n=1, 2 and all four are typed once; a browser's new leader tab
+    (a new member generation) numbers from 1 again and is typed, never dropped as a repeat."""
+    from test_w1183_machine_terminal import push, run, settle
+
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        await settle(0.1)
+        client.hear("message", _key(1, "a1", member="m-laptop"))
+        client.hear("message", _key(1, "b1", member="m-phone"))
+        client.hear("message", _key(2, "b2", member="m-phone"))
+        client.hear("message", _key(2, "a2", member="m-laptop"))
+        client.hear("message", _key(2, "a2", member="m-laptop"))            # a repeat of the laptop's 2
+        client.hear("message", _key(1, "new-tab", member="m-laptop", generation="g2"))
+        await settle(0.1)
+        typed = [text for kind, text in world.tmux.sent if kind == "text"]
+        assert typed == ["a1", "b1", "b2", "a2", "new-tab"], typed
+        await world.host.aclose()
+
+    run(go())

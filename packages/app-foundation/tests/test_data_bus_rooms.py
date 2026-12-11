@@ -51,6 +51,12 @@ def test_join_and_send_carry_the_room_and_the_ingress_answer():
         assert await client.room_send("r1", {"t": "piece"}, n=3) == {"ok": True}
         assert socket.calls == [(module.ROOM_JOIN_EVENT, {"room_id": "r1"}),
                                 (module.ROOM_SEND_EVENT, {"room_id": "r1", "data": {"t": "piece"}, "n": 3})]
+        # a whole screen addressed to one of the owner's browsers (its snapshot request): its member and generation ride
+        # beside n, where the platform reads them
+        assert await client.room_send("r1", {"t": "piece"}, n=4, snapshot_member="m-1", snapshot_generation="g1") \
+            == {"ok": True}
+        assert socket.calls[-1] == (module.ROOM_SEND_EVENT, {"room_id": "r1", "data": {"t": "piece"}, "n": 4,
+                                                             "snapshot_member": "m-1", "snapshot_generation": "g1"})
 
     asyncio.run(scenario())
 
