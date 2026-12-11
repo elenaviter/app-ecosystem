@@ -42,7 +42,10 @@ board, and the page's keys come over it (``{t: "input", n, kind: "keys"}``), typ
 missing one is asked for once (``{t: "nack", n}``) after ``GAP_SECONDS`` and skipped after twice that. The room keeps
 nothing; the platform forwards each message to the one other member. A refused join, or a piece the room refuses, goes
 the board's way as before; a room that ended is left, and the board's next renewal offers a new one or none. The relay
-advertises ``terminal-room`` so the board offers rooms only to relays that take them.
+advertises ``terminal-room`` so the board offers rooms only to relays that take them. Once the screen has been quiet a
+second, the relay says the last seq it sent (``{t: "piece", state: "tail", seq}``, no bytes, no seq of its own; again
+every 15 s while quiet), over the room only: a page behind it missed the last pieces and asks for a whole screen
+(terminal_stream.py, ``tail``).
 """
 
 from __future__ import annotations
@@ -1103,6 +1106,9 @@ class TerminalHost:
             wait = min(wait, GAP_SECONDS / 4)
         if chunks.pending or chunks.need_screen or chunks.need_targeted:
             wait = min(wait, STREAM_FRONT_SECONDS)   # something not sent yet (a screen that failed): try again soon
+        tail_in = chunks.tail_in() if terminal.room_joined else None
+        if tail_in is not None:
+            wait = min(wait, max(0.05, tail_in))     # W1183 S5: the stream's last seq, once it has been quiet
         retry_in = terminal.stream_retry_at - self.clock()
         if retry_in > 0:
             return max(0.05, retry_in)                # backing off: nothing goes out before the retry time
@@ -1189,6 +1195,12 @@ class TerminalHost:
         is unavailable, and the stream tries again after a backoff (1 s, doubling, at most 15 s) with a full screen;
         nothing is sent by HTTPS per chunk."""
 
+        if payload.get("state") == "tail":
+            # W1183 S5: the last seq, said only over a joined room (a page behind it asks for a whole screen). Never
+            # the board's way: a board that predates it would refuse it, and nothing is lost when it isn't said.
+            if terminal.room_lane and terminal.room_joined:
+                await self._room_send_piece(terminal, payload)
+            return True
         if terminal.room_lane and payload.get("state") in {"output", "screen"}:
             if terminal.room_joined and await self._room_send_piece(terminal, payload):
                 if terminal.stream_down:
