@@ -118,6 +118,8 @@ runs.
    the whole set at that version. Then it prints the line hosts run:
    `pb source use-release --expect-version <version>`.
 
+**A `connection-hub` or `app-foundation` release on its own moves project-board with it.** In the same window, project-board's floors on `connection-hub[client]` and `app-foundation[data-bus]` are raised on `main` to the new version, and project-board's tests and clean-wheel smoke run against the new wheels before publishing. Machines install pb from `main`, so pb never floats onto a Connection Hub version it was not tested with.
+
 If a run fails, correct it with a new version: PyPI versions are immutable,
 and a failed run has published only the packages before the failure.
 
