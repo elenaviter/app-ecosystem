@@ -65,26 +65,49 @@ func workerPartition(accessID string) string {
 }
 
 // admissionProblem is why KDCube's ingress refuses a Card's connect, or "":
-// one delegated bearer with nothing ambiguous beside it, this bundle's tenant,
-// project and bundle id, and a delegated_resource that is this bundle's URL
-// (delegated_data_bus_auth.py, chat.py _handle_connect).
+// one delegated bearer with no other credential beside it (an empty value is
+// absent), this bundle's tenant, project and bundle id, and a
+// delegated_resource whose decoded path names this bundle
+// (delegated_data_bus_auth.py, chat.py _handle_connect). The server stores
+// client_role and never refuses on it.
 func admissionProblem(auth map[string]any, bearer string) string {
+	present := func(name string) bool {
+		value, ok := auth[name]
+		if !ok || value == nil {
+			return false
+		}
+		text, isText := value.(string)
+		return !isText || text != ""
+	}
 	given, _ := auth["delegated_bearer_token"].(string)
 	switch {
 	case given == "" || bearer == "" || given != bearer:
 		return "bearer"
-	case auth["federated_token"] != nil || auth["user_session_id"] != nil:
+	case present("federated_token") || present("federated_data_bus_token") || present("data_bus_token") ||
+		present("user_session_id"):
 		return "ambiguous_credentials"
-	case auth["client_role"] != "service":
-		return "client_role"
 	case auth["tenant"] != busTenant || auth["project"] != busProject || auth["bundle_id"] != busBundle:
 		return "bundle_scope"
 	}
 	resource, _ := auth["delegated_resource"].(string)
 	parsed, err := url.Parse(resource)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
-		parsed.RawQuery != "" || parsed.Fragment != "" ||
-		!strings.HasPrefix(parsed.Path, "/api/integrations/bundles/"+busTenant+"/"+busProject+"/"+busBundle+"/") {
+		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "delegated_resource"
+	}
+	var segments []string
+	for _, part := range strings.Split(parsed.EscapedPath(), "/") {
+		if part == "" {
+			continue
+		}
+		decoded, err := url.PathUnescape(part)
+		if err != nil {
+			return "delegated_resource"
+		}
+		segments = append(segments, decoded)
+	}
+	if len(segments) < 6 || segments[0] != "api" || segments[1] != "integrations" || segments[2] != "bundles" ||
+		segments[3] != busTenant || segments[4] != busProject || segments[5] != busBundle {
 		return "delegated_resource"
 	}
 	return ""

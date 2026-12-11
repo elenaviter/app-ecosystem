@@ -98,21 +98,27 @@ func newFakeBoard(t *testing.T, boardRoutes http.Handler) *fakeBoard {
 				"interval":                  1,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/oauth/token":
-			// as an OAuth token endpoint: a known client, the grant it names, and that grant's own value
+			// as the platform's token endpoint (oauth/http/routes.py): the grant type first; a device
+			// code needs its client, a refresh compares the client only when one is sent
 			_ = r.ParseForm()
 			problem := ""
-			switch grant := r.PostForm.Get("grant_type"); {
-			case r.PostForm.Get("client_id") != "conformance-client":
-				problem = "invalid_client"
-			case grant == "urn:ietf:params:oauth:grant-type:device_code":
-				if r.PostForm.Get("device_code") != "conformance-device-code" {
+			clientID := r.PostForm.Get("client_id")
+			switch r.PostForm.Get("grant_type") {
+			case "urn:ietf:params:oauth:grant-type:device_code":
+				switch {
+				case clientID == "":
+					problem = "invalid_request"
+				case r.PostForm.Get("device_code") != "conformance-device-code":
 					problem = "invalid_grant"
+				case clientID != "conformance-client":
+					problem = "device_client_mismatch"
 				}
-			case grant == "refresh_token":
+			case "refresh_token":
 				board.mu.Lock()
 				revoked := board.cardRevoked
 				board.mu.Unlock()
-				if r.PostForm.Get("refresh_token") != "conformance-refresh" || revoked {
+				if r.PostForm.Get("refresh_token") != "conformance-refresh" || revoked ||
+					(clientID != "" && clientID != "conformance-client") {
 					problem = "invalid_grant"
 				}
 			default:

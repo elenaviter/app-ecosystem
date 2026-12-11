@@ -172,15 +172,29 @@ func TestTheFakeBoardAdmitsOnlyWhatKDCubeAdmits(t *testing.T) {
 	}{
 		{func(a map[string]any) { a["delegated_bearer_token"] = "other" }, "bearer"},
 		{func(a map[string]any) { a["federated_token"] = "f" }, "ambiguous_credentials"},
+		{func(a map[string]any) { a["federated_data_bus_token"] = "f" }, "ambiguous_credentials"},
+		{func(a map[string]any) { a["data_bus_token"] = "f" }, "ambiguous_credentials"},
 		{func(a map[string]any) { a["user_session_id"] = "s" }, "ambiguous_credentials"},
-		{func(a map[string]any) { a["client_role"] = "user" }, "client_role"},
 		{func(a map[string]any) { a["bundle_id"] = "other@1-0" }, "bundle_scope"},
 		{func(a map[string]any) { delete(a, "tenant") }, "bundle_scope"},
 		{func(a map[string]any) {
 			a["delegated_resource"] = "http://127.0.0.1:1/api/integrations/bundles/example/sample/other@1-0/x"
 		}, "delegated_resource"},
+		{func(a map[string]any) {
+			a["delegated_resource"] = "http://127.0.0.1:1/api/integrations/bundles/example/sample"
+		}, "delegated_resource"},
 		{func(a map[string]any) { a["delegated_resource"] = "http://127.0.0.1:1" + endpointPath + "?x=1" }, "delegated_resource"},
 		{func(a map[string]any) { delete(a, "delegated_resource") }, "delegated_resource"},
+		// what the server admits: empty credentials are absent, client_role is only stored, the resource may end
+		// at the bundle or be percent-encoded
+		{func(a map[string]any) { a["federated_token"] = ""; a["user_session_id"] = "" }, ""},
+		{func(a map[string]any) { a["client_role"] = "user" }, ""},
+		{func(a map[string]any) {
+			a["delegated_resource"] = "http://127.0.0.1:1/api/integrations/bundles/example/sample/problem-board@1-0"
+		}, ""},
+		{func(a map[string]any) {
+			a["delegated_resource"] = "http://127.0.0.1:1/api/integrations/bundles/example/sample/problem-board%401-0/public"
+		}, ""},
 	} {
 		auth := good()
 		tc.change(auth)
