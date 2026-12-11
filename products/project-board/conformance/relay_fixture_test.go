@@ -1,43 +1,289 @@
 package conformance
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 type relayFixture struct {
-	bin, home, config string
+	bin, relayBin, home, config string
+	board                       *fakeBoard
+	env                         []string
+}
+
+// fakeBoard plays the board and its Connection Hub on loopback: setup's MCP
+// discovery, and an authorization server that approves a device login at once
+// and issues one Card bearer. Every other request goes to the case's handler.
+type fakeBoard struct {
+	server   *httptest.Server
+	mu       sync.Mutex
+	bearer   string
+	issued   int
+	revoked  int
+	mcpCalls []string
+	bus      *dataBus
+}
+
+func (b *fakeBoard) origin() string { return b.server.URL }
+
+func writeJSON(t *testing.T, w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		t.Errorf("write %T: %v", value, err)
+	}
+}
+
+func newFakeBoard(t *testing.T, boardRoutes http.Handler) *fakeBoard {
+	t.Helper()
+	board := &fakeBoard{bearer: "conformance-card-bearer"}
+	board.bus = newDataBus(t, board.bearer)
+	board.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := "http://" + r.Host
+		issuer := origin + "/oauth"
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == endpointPath && r.Header.Get("Authorization") == "":
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/metadata"`, origin))
+			w.WriteHeader(http.StatusUnauthorized)
+		case r.Method == http.MethodGet && r.URL.Path == "/metadata":
+			writeJSON(t, w, http.StatusOK, map[string]any{
+				"resource":              origin + endpointPath,
+				"authorization_servers": []string{issuer},
+			})
+		case r.Method == http.MethodGet && (r.URL.Path == "/.well-known/oauth-authorization-server/oauth" ||
+			r.URL.Path == "/oauth/.well-known/oauth-authorization-server"):
+			writeJSON(t, w, http.StatusOK, map[string]any{
+				"issuer":                                issuer,
+				"authorization_endpoint":                issuer + "/authorize",
+				"token_endpoint":                        issuer + "/token",
+				"registration_endpoint":                 issuer + "/register",
+				"device_authorization_endpoint":         issuer + "/device",
+				"revocation_endpoint":                   issuer + "/revoke",
+				"grant_types_supported":                 []string{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"},
+				"response_types_supported":              []string{"code"},
+				"code_challenge_methods_supported":      []string{"S256"},
+				"token_endpoint_auth_methods_supported": []string{"none"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/oauth/register":
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			writeJSON(t, w, http.StatusCreated, map[string]any{
+				"client_id":                  "conformance-client",
+				"redirect_uris":              req["redirect_uris"],
+				"token_endpoint_auth_method": "none",
+				"grant_types":                req["grant_types"],
+				"response_types":             []string{"code"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/oauth/device":
+			writeJSON(t, w, http.StatusOK, map[string]any{
+				"device_code":               "conformance-device-code",
+				"user_code":                 "CONF-0001",
+				"verification_uri":          issuer + "/verify",
+				"verification_uri_complete": issuer + "/verify?user_code=CONF-0001",
+				"expires_in":                600,
+				"interval":                  1,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/oauth/token":
+			board.mu.Lock()
+			board.issued++
+			board.mu.Unlock()
+			writeJSON(t, w, http.StatusOK, map[string]any{
+				"access_token":  board.bearer,
+				"token_type":    "Bearer",
+				"expires_in":    3600,
+				"refresh_token": "conformance-refresh",
+				"access_id":     "conformance-card",
+				"card_kind":     "agent",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/oauth/revoke":
+			board.mu.Lock()
+			board.revoked++
+			board.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == endpointPath:
+			board.serveMCP(t, w, r)
+		case r.URL.Path == "/socket.io/":
+			board.bus.ServeHTTP(w, r)
+		default:
+			boardRoutes.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(board.server.Close)
+	return board
+}
+
+// serveMCP answers the board's MCP endpoint for the Card's bearer: enough of
+// the protocol for the client to confirm that its new Card reaches the board.
+func (b *fakeBoard) serveMCP(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer "+b.bearer {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON-RPC", http.StatusBadRequest)
+		return
+	}
+	b.mu.Lock()
+	b.mcpCalls = append(b.mcpCalls, req.Method)
+	b.mu.Unlock()
+	if len(req.ID) == 0 {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	reply := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+	switch req.Method {
+	case "initialize":
+		reply["result"] = map[string]any{
+			"protocolVersion": "2025-11-25",
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "problem_board", "version": "conformance"},
+		}
+	case "tools/list":
+		reply["result"] = map[string]any{"tools": []any{}}
+	default:
+		reply["error"] = map[string]any{"code": -32601, "message": "Method not found"}
+	}
+	writeJSON(t, w, http.StatusOK, reply)
+}
+
+// relayExecutable is the relay under test: PB_RELAY when set, otherwise the
+// client. A case can then pair one client's commands with another client's
+// relay over the same temporary home, configuration and state.
+func relayExecutable(t *testing.T, bin string) string {
+	t.Helper()
+	name := os.Getenv("PB_RELAY")
+	if name == "" {
+		return bin
+	}
+	relay, err := exec.LookPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay, err = filepath.Abs(relay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return relay
 }
 
 func newRelayFixture(t *testing.T, boardRoutes http.Handler) relayFixture {
 	t.Helper()
 	bin := client(t)
 	home := t.TempDir()
-	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := "http://" + r.Host
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == endpointPath && r.Header.Get("Authorization") == "":
-			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/metadata"`, origin))
-			w.WriteHeader(http.StatusUnauthorized)
-		case r.Method == http.MethodGet && r.URL.Path == "/metadata":
-			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(map[string]string{"resource": origin + endpointPath}); err != nil {
-				t.Errorf("write discovery metadata: %v", err)
-			}
-		default:
-			boardRoutes.ServeHTTP(w, r)
-		}
-	}))
-	t.Cleanup(board.Close)
-
-	out, config, err := setup(t, bin, home, board.URL+endpointPath)
+	board := newFakeBoard(t, boardRoutes)
+	out, config, err := setup(t, bin, home, board.origin()+endpointPath)
 	if err != nil {
 		t.Fatalf("setup: %v\n%s", err, out)
 	}
-	return relayFixture{bin: bin, home: home, config: config}
+	return relayFixture{
+		bin: bin, relayBin: relayExecutable(t, bin), home: home, config: config, board: board,
+		env: []string{
+			"PATH=" + os.Getenv("PATH"), "HOME=" + home,
+			"XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
+			"XDG_STATE_HOME=" + filepath.Join(home, "state"),
+		},
+	}
+}
+
+// admittedWorker is one worker channel whose Card the fake board issued.
+type admittedWorker struct {
+	profile, name string
+}
+
+// newAdmittedRelayFixture enrolls one Codex worker session on a fresh fixture
+// and authorizes its Card by device login, through the client's own commands
+// and its own native store. The relay's next cycle opens that channel.
+func newAdmittedRelayFixture(t *testing.T) (relayFixture, admittedWorker) {
+	t.Helper()
+	fixture := newRelayFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected board request: %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	fixture.env = append(privateSecretService(t, fixture.home),
+		"XDG_CONFIG_HOME="+filepath.Join(fixture.home, "config"),
+		"XDG_STATE_HOME="+filepath.Join(fixture.home, "state"))
+
+	var listen struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Channel struct {
+				Profile    string `json:"profile"`
+				WorkerName string `json:"worker_name"`
+				State      string `json:"state"`
+			} `json:"channel"`
+		} `json:"result"`
+	}
+	out, err := fixture.run(t, fixture.bin, "worker", "listen", "--config", fixture.config,
+		"--runtime-kind", "codex", "--runtime-session-id", "conformance-session", "--alias", "conformance")
+	if err != nil || json.Unmarshal(out, &listen) != nil || !listen.OK || listen.Result.Channel.Profile == "" {
+		t.Fatalf("listen should enroll the session: %v\n%s", err, out)
+	}
+	if listen.Result.Channel.State != "pending_authorization" {
+		t.Fatalf("a new channel waits for its Card, got %q", listen.Result.Channel.State)
+	}
+
+	out, err = fixture.run(t, fixture.bin, "worker", "authorize", "--config", fixture.config,
+		"--device", "--wait-seconds", "10", listen.Result.Channel.Profile)
+	var authorize struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Authorized bool `json:"authorized"`
+		} `json:"result"`
+	}
+	if err != nil || json.Unmarshal(lastJSON(out), &authorize) != nil || !authorize.OK || !authorize.Result.Authorized {
+		t.Fatalf("device login should authorize the Card: %v\n%s", err, out)
+	}
+	return fixture, admittedWorker{profile: listen.Result.Channel.Profile, name: listen.Result.Channel.WorkerName}
+}
+
+// run executes one command of bin in the fixture's home and environment.
+func (f relayFixture) run(t *testing.T, bin string, args ...string) ([]byte, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir, cmd.Env = f.home, f.env
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		t.Fatalf("%s: %v", strings.Join(args[:min(2, len(args))], " "), ctx.Err())
+	}
+	if err != nil {
+		err = fmt.Errorf("%w: %s", err, stderr.String())
+	}
+	return out, err
+}
+
+// relayOnce runs one foreground cycle of the relay under test.
+func (f relayFixture) relayOnce(t *testing.T) ([]byte, error) {
+	t.Helper()
+	return f.run(t, f.relayBin, "relay", "--config", f.config, "--once")
+}
+
+// lastJSON is the last line of out that starts a JSON object, or out itself:
+// a command that prints guidance first ends with its reply.
+func lastJSON(out []byte) []byte {
+	trimmed := bytes.TrimSpace(out)
+	if index := bytes.LastIndex(trimmed, []byte("\n{")); index >= 0 {
+		return trimmed[index+1:]
+	}
+	return trimmed
 }
 
 func TestForegroundRelayWithNoChannels(t *testing.T) {
@@ -45,7 +291,7 @@ func TestForegroundRelayWithNoChannels(t *testing.T) {
 		t.Errorf("unexpected board request: %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 	}))
-	out, err := runIsolatedClient(t, fixture.bin, fixture.home, "relay", "--config", fixture.config, "--once")
+	out, err := fixture.relayOnce(t)
 	if err != nil {
 		t.Fatalf("relay: %v\n%s", err, out)
 	}

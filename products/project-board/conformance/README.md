@@ -36,9 +36,9 @@ implementation language, but this fixture depends on that storage layout.
 A client with different local storage needs the fake board to seed mail
 through its public delivery interface.
 
-The fake board observes setup discovery only. Remote relay dispatch and
-delivery, a send leaving the outbox, the board's settlement receipt, and
-remote attachment transfer still need cases. The suite has been run
+The worker mail case runs no relay. A send leaving the outbox, the board's
+settlement receipt and remote attachment transfer still need cases on the
+relay fixture below. The suite has been run
 against the existing client. A second client implementation has yet to
 be tested.
 
@@ -61,11 +61,54 @@ restart requirement after each selection. The fixture has no installed relay
 service. Published release activation, service-manager calls, relay restart
 and other procedure profiles remain outside coverage.
 
-## Foreground relay fixture
+## Relay fixture
 
 `newRelayFixture` prepares a temporary client home and a loopback board.
-It handles setup's MCP discovery and delegates other HTTP requests to the
-case's handler. The smoke case runs one foreground relay cycle with no
-channels. It does not start a system service. The fixture still needs
-channel admission and the relay event transport before it can serve
-remote worker or board-operation cases.
+The fake board answers setup's MCP discovery, and plays Connection Hub too:
+an authorization server that registers the client, approves a device login at
+once, and issues one Card bearer. It also serves the board's Data Bus as the
+relay meets it, Socket.IO 5 over Engine.IO 4 on a WebSocket at `/socket.io/`.
+The fake is written with the standard library only.
+
+`newAdmittedRelayFixture` adds one Codex worker channel through the client's
+own commands. `worker listen` enrolls the session, and `worker authorize
+--device` stores the Card in the client's native store. On Linux that store
+is a private Secret Service: a session bus and an unlocked keyring daemon
+that live only in the test's home. The cases need `dbus-daemon` and
+`gnome-keyring-daemon`, and skip without them.
+
+The board admits a Card in the namespace handshake when its
+`delegated_bearer_token` is the bearer it issued and `client_role` is
+`service`; otherwise it refuses with a `connect_error` naming a code. Each
+operation arrives as `data_bus.publish` with an acknowledgement, and its
+outcome goes back as a `chat_service` event: `kdcube.data_bus.result` or
+`kdcube.data_bus.error`. A case scripts the answer per operation with
+`answer` or `script`. An operation with no scripted answer is refused as
+`conformance_unscripted`. The board records every admission, refusal and
+publish for the case to check.
+
+`PB_RELAY` names the relay under test and defaults to `PB_CLIENT`. Both run
+against the same home, configuration and state. A case can therefore pair
+one client's commands with the other client's relay.
+
+```sh
+PB_CLIENT=/absolute/path/to/pb PB_RELAY=/absolute/path/to/other/pb \
+go test -count=1 -run '^TestRelay' -v
+```
+
+The relay cases check three things:
+
+- **No channels:** one foreground cycle with no channels.
+- **Admission and transport:** the Card stored by device login is admitted on
+  the Data Bus. The relay publishes the worker, then pulls its controls, each
+  as its own correlated operation, and reports the channel active.
+- **Refusal:** a Card the board refuses is refreshed once and presented again.
+  Nothing is published, and the relay names the refusal. A revoked Card ends
+  the channel; another refusal leaves it pending.
+
+Not yet covered:
+
+- the token refresh before the bearer expires;
+- the transport's reconnect after a drop;
+- the board's pushed events and controls;
+- macOS, whose native store is the Keychain.
