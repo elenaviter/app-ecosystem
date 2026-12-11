@@ -14,6 +14,7 @@ import logging
 
 from project_board.client import machine_terminal as mt
 from project_board.client.relay import ProblemBoardHostRelayAdapter
+from project_board.client.terminal_stream import TAIL_QUIET_SECONDS
 
 ROOM = {"room_id": "a" * 32, "generation": 1}
 NEW_ROOM = {"room_id": "b" * 32, "generation": 1}
@@ -471,3 +472,43 @@ def test_output_during_a_targeted_capture_goes_first_and_the_screen_is_taken_aga
         assert sent[-1]["state"] == "screen" and not sent[-1].get("targeted")
 
     asyncio.run(go())
+
+
+def test_a_quiet_terminal_says_its_last_seq_over_the_room_and_never_the_boards_way(tmp_path):
+    """W1183 S5 (the operator, 11 Dec 2026 about 10:40Z: the second view "frozen" until her next input): a page that
+    missed the last pieces learns the stream went further and asks for a whole screen."""
+    from test_w1183_machine_terminal import TID, push, run, settle
+
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
+        await settle(0.2)
+        pieces = client.pieces()
+        last = max(p["seq"] for p in pieces if p.get("state") in {"screen", "output"})
+        await settle(TAIL_QUIET_SECONDS + 0.6)
+        tails = [p for p in client.pieces() if p.get("state") == "tail"]
+        assert tails and tails[0]["seq"] == last and tails[0]["terminal_id"] == TID
+        assert tails[0]["stream"] == world.host.terminals[TID].stream_id
+        assert len(tails) == 1, "once per quiet stretch"
+        assert not [p for p in world.board if p.get("state") == "tail"], "never the board's way"
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_terminal_without_a_room_says_no_tail_at_all(tmp_path):
+    from test_w1183_machine_terminal import push, run, settle
+
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
+        await settle(TAIL_QUIET_SECONDS + 0.6)
+        assert not [p for p in world.board if p.get("state") == "tail"]
+        assert not client.sent
+        await world.host.aclose()
+
+    run(go())

@@ -326,3 +326,100 @@ def test_one_pane_has_one_terminal_its_pipe_starts_once_and_ends_with_it(tmp_pat
         assert closed == ["$9"]
 
     asyncio.run(go())
+
+
+# ---- W1183 S5: the stream says its last seq once it is quiet ------------------------------------------------------
+
+class _Clock:
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def test_a_quiet_stream_says_its_last_seq_once_after_the_quiet_bound_and_takes_no_seq():
+    clock = _Clock()
+    q, sent = _queue(clock=clock)
+
+    async def go():
+        await q.flush()                        # the screen, seq 1
+        q.add(b"one\r\n")
+        await q.flush()                        # output, seq 2
+        clock.now += ts.TAIL_QUIET_SECONDS - 0.01
+        await q.flush()
+        assert [p["state"] for p in sent] == ["screen", "output"], "not yet quiet long enough"
+        clock.now += 0.02
+        await q.flush()
+        await q.flush()                        # due once: a second flush says nothing more
+        q.add(b"two\r\n")
+        await q.flush()
+
+    asyncio.run(go())
+    assert [p["state"] for p in sent] == ["screen", "output", "tail", "output"]
+    tail = sent[2]
+    assert tail["seq"] == 2 and "data" not in tail and set(tail) == {"state", "seq", "at_ms"}
+    assert sent[3]["seq"] == 3, "the tail took no seq: the next piece follows on"
+
+
+def test_while_output_flows_no_tail_is_said_and_a_quiet_stream_repeats_it_only_after_the_repeat_bound():
+    clock = _Clock()
+    q, sent = _queue(clock=clock)
+
+    async def go():
+        await q.flush()
+        for _ in range(5):                     # a piece every half second: never quiet for the bound
+            clock.now += ts.TAIL_QUIET_SECONDS / 2
+            q.add(b"x")
+            await q.flush()
+        assert not [p for p in sent if p["state"] == "tail"]
+        clock.now += ts.TAIL_QUIET_SECONDS
+        await q.flush()
+        clock.now += ts.TAIL_REPEAT_SECONDS - 0.01
+        await q.flush()
+        clock.now += 0.02
+        await q.flush()
+
+    asyncio.run(go())
+    tails = [p for p in sent if p["state"] == "tail"]
+    assert [p["seq"] for p in tails] == [6, 6], "said once when quiet, again only after the repeat bound"
+    assert q.tail_in() == pytest.approx(ts.TAIL_REPEAT_SECONDS)
+
+
+def test_no_tail_before_anything_was_sent_while_paused_or_while_a_screen_is_due():
+    clock = _Clock()
+    q, sent = _queue(clock=clock)
+    assert q.tail_in() is None                 # nothing sent yet
+
+    async def go():
+        await q.flush()
+        q.pause()
+        clock.now += ts.TAIL_REPEAT_SECONDS * 2
+        await q.flush()
+        assert q.tail_in() is None
+        q.resume()                             # a whole screen is due first
+        assert q.tail_in() is None
+
+    asyncio.run(go())
+    assert [p["state"] for p in sent] == ["screen"]
+
+
+def test_a_tail_the_carrier_refuses_stops_the_flush_like_any_send():
+    clock = _Clock()
+    answers = []
+
+    async def send(payload):
+        answers.append(payload["state"])
+        return payload["state"] != "tail"
+
+    async def full():
+        return {"raw": b"S", "cols": 80, "rows": 24, "cursor_x": 0, "cursor_y": 0}
+
+    q = ts.ChunkQueue(send=send, full_screen=full, clock=clock, wall=lambda: 1.5)
+
+    async def go():
+        await q.flush()
+        clock.now += ts.TAIL_QUIET_SECONDS
+        return await q.flush()
+
+    assert asyncio.run(go()) is False and answers == ["screen", "tail"]
