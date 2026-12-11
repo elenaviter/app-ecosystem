@@ -47,6 +47,15 @@ def test_a_recorded_go_utility_builds_caches_and_rebuilds(tmp_path, monkeypatch)
         record = go_utility.go_record({"go": {"commit": revision, "package": "."}})
         return go_utility.go_program(code, record, clone, with_secrets=False, cache=cache)
 
+    commands = []
+    run = subprocess.run
+
+    def track(argv, *args, **kwargs):
+        if Path(argv[0]).name == "go":
+            commands.append(tuple(argv[1:]))
+        return run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(go_utility.subprocess, "run", track)
     started = time.monotonic()
     executable, digest, hit = resolve(first)
     assert not hit
@@ -66,12 +75,15 @@ def test_a_recorded_go_utility_builds_caches_and_rebuilds(tmp_path, monkeypatch)
           f"binary median: {statistics.median(direct) * 1000:.1f} ms; "
           f"overhead: {(statistics.median(cached) - statistics.median(direct)) * 1000:.1f} ms")
 
+    assert [command[0] for command in commands] == ["env", "build"]
+
     main.write_text('package main\nimport "fmt"\nfunc main(){fmt.Println("second")}\n')
     assert resolve(first) == (executable, digest, True)
     second = commit(clone)
     new_executable, new_digest, hit = resolve(second)
     assert (new_executable, new_digest) != (executable, digest)
     assert not hit
+    assert [command[0] for command in commands] == ["env", "build", "build"]
     assert subprocess.check_output([new_executable], text=True) == "second\n"
     assert resolve(second) == (new_executable, new_digest, True)
 
@@ -91,10 +103,18 @@ def test_a_recorded_go_utility_builds_caches_and_rebuilds(tmp_path, monkeypatch)
     monkeypatch.setattr(go_utility, "GO_DIRS", ())
     with pytest.raises(DomainError) as refused:
         resolve(first)
-    assert refused.value.code == "run_utility_go_toolchain_missing"
+    assert refused.value.code == "run_utility_go_toolchain_unavailable"
 
 
 def test_an_unrecorded_go_package_is_refused():
     with pytest.raises(DomainError) as refused:
         go_utility.go_record({"code": "repo:team/tools/utility"})
     assert refused.value.code == "run_utility_go_unrecorded"
+
+
+@pytest.mark.parametrize("line", ["go 1.24", "go 1.22\ntoolchain go1.24.0"])
+def test_a_module_needing_a_newer_toolchain_has_a_named_refusal(line):
+    with pytest.raises(DomainError) as refused:
+        go_utility._check_toolchain(line, "go1.23.1")
+    assert refused.value.code == "run_utility_go_toolchain_unavailable"
+    assert "installed: go1.23.1" in str(refused.value)

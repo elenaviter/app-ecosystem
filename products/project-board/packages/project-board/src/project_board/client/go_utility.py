@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import platform
 import re
 import shutil
 import stat
@@ -33,6 +34,39 @@ def go_record(record: Mapping[str, Any] | None) -> Mapping[str, Any]:
     return value
 
 
+def _version(value: str) -> tuple[int, ...]:
+    match = re.fullmatch(r"(?:go)?(\d+)\.(\d+)(?:\.(\d+))?", value)
+    if not match:
+        raise _refuse("run_utility_go_toolchain_unavailable", f"Use a stable Go toolchain, found {value!r}.")
+    return tuple(int(part or 0) for part in match.groups())
+
+
+def _check_toolchain(module: str, installed: str) -> None:
+    for directive, requested in re.findall(r"^\s*(go|toolchain)[ \t]+([^\s/]+)", module, re.M):
+        if requested != "default" and _version(installed) < _version(requested):
+            raise _refuse("run_utility_go_toolchain_unavailable",
+                          f"The module requires {requested} ({directive}); installed: {installed}. "
+                          "Install the required Go version before running the utility.")
+
+
+def _compiler_version(go: str, root: Path, identity: str, env: Mapping[str, str]) -> str:
+    stamp = root / f"compiler-{identity}"
+    if stamp.is_file() and not stamp.is_symlink():
+        return stamp.read_text().strip()
+    try:
+        version = subprocess.run([go, "env", "GOVERSION"], env=env, capture_output=True, text=True,
+                                 check=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _refuse("run_utility_go_toolchain_unavailable",
+                      f"Could not inspect the Go installation at {go}; install a working Go toolchain.") from exc
+    _version(version)
+    with tempfile.TemporaryDirectory(dir=root, prefix="compiler-") as directory:
+        staged = Path(directory) / "version"
+        staged.write_text(version + "\n")
+        staged.replace(stamp)
+    return version
+
+
 def go_program(code: str, record: Mapping[str, Any], clone: Path, *,
                with_secrets: bool, cache: Path | None = None) -> tuple[str, str, bool]:
     """Return the executable, approval digest and whether the binary was cached."""
@@ -49,16 +83,18 @@ def go_program(code: str, record: Mapping[str, Any], clone: Path, *,
     origin = _git(clone, "remote", "get-url", "origin").stdout.strip()
     if not re.search(rf"[:/]{re.escape(owner)}/{re.escape(name)}(?:\.git)?/?$", origin, re.I):
         raise _refuse("run_utility_wrong_clone", f"Run it from a clone of {owner}/{name} (or name one with --clone).")
-    if _git(clone, "cat-file", "-t", commit).stdout.strip() != "commit":
-        raise _refuse("run_utility_go_source_missing", "Fetch the recorded Git commit before running this utility.")
-    ref = f"{commit}:{path}"
-    tree = _git(clone, "rev-parse", "--verify", ref)
-    if tree.returncode or _git(clone, "cat-file", "-t", ref).stdout.strip() != "tree":
+    objects = subprocess.run(["git", "-C", str(clone), "cat-file", "--batch-check"],
+                             input=f"{commit}\n{commit}:{path}\n", text=True, capture_output=True,
+                             timeout=30, check=False)
+    rows = [line.split() for line in objects.stdout.splitlines()]
+    if (objects.returncode or len(rows) != 2 or len(rows[0]) != 3 or rows[0][1] != "commit"
+            or len(rows[1]) != 3 or rows[1][1] != "tree"):
         raise _refuse("run_utility_go_source_missing", "Fetch the recorded commit and check its Go module folder.")
+    tree = rows[1][0]
 
     go = shutil.which("go", path=os.pathsep.join(GO_DIRS))
     if not go:
-        raise _refuse("run_utility_go_toolchain_missing", "Install Go in a system bin directory, then run this utility again.")
+        raise _refuse("run_utility_go_toolchain_unavailable", "Install Go in a system bin directory, then run this utility again.")
     compiler = Path(go).resolve()
     if with_secrets and any(os.access(p, os.W_OK) for p in (Path(go).parent, compiler, compiler.parent)):
         raise _refuse("run_utility_go_toolchain_writable",
@@ -74,11 +110,12 @@ def go_program(code: str, record: Mapping[str, Any], clone: Path, *,
             "PATH": os.pathsep.join(("/usr/bin", "/bin")),
             "GOTOOLCHAIN": "local", "GOENV": "off", "GOFLAGS": "", "GOWORK": "off",
             "GOPROXY": "off", "GOSUMDB": "off", "CGO_ENABLED": "0",
-            "GOCACHE": str(root / "objects"),
         }
-        version = subprocess.run([go, "version"], env=env, capture_output=True, check=True, timeout=10)
-        source = _digest("go-utility-v1", tree.stdout.strip(), package)
-        key = _digest(source, str(compiler), version.stdout.decode().strip())
+        compiler_id = _digest(str(compiler), hashlib.sha256(compiler.read_bytes()).hexdigest(),
+                              platform.system(), platform.machine())
+        version = _compiler_version(go, root, compiler_id, env)
+        source = _digest("go-utility-v1", tree, package)
+        key = _digest(source, compiler_id, version, "vendor-if-present:trimpath:cgo-off")
         entry = root / key
         binary = entry / "utility"
         receipt = entry / "sha256"
@@ -97,7 +134,7 @@ def go_program(code: str, record: Mapping[str, Any], clone: Path, *,
                 temp = Path(directory)
                 module = temp / "module"
                 module.mkdir()
-                archived = subprocess.run(["git", "-C", str(clone), "archive", tree.stdout.strip()],
+                archived = subprocess.run(["git", "-C", str(clone), "archive", tree],
                                           capture_output=True, check=True, timeout=30)
                 with tarfile.open(fileobj=io.BytesIO(archived.stdout)) as archive:
                     for member in archive:
@@ -115,15 +152,19 @@ def go_program(code: str, record: Mapping[str, Any], clone: Path, *,
                             raise OSError("archive member missing")
                         with stream, target.open("xb") as output:
                             shutil.copyfileobj(stream, output)
-                if not (module / "go.mod").is_file():
+                manifest = module / "go.mod"
+                if not manifest.is_file():
                     raise _refuse("run_utility_go_source_invalid", "The recorded module folder needs a go.mod.")
+                _check_toolchain(manifest.read_text(), version)
                 result = temp / "result"
                 result.mkdir()
                 output = result / "utility"
                 run = subprocess.run(
-                    [go, "build", "-mod=vendor", "-trimpath", "-buildvcs=false", "-o", str(output),
+                    [go, "build", "-trimpath", "-buildvcs=false", "-o", str(output),
                      "." if package == "." else f"./{package}"],
-                    cwd=module, env={**env, "GOPATH": str(temp / "gopath")},
+                    cwd=module, env={**env, "GOFLAGS": "-mod=vendor" if (module / "vendor").is_dir() else "",
+                                     "GOCACHE": str(temp / "objects"), "GOMODCACHE": str(temp / "modules"),
+                                     "GOPATH": str(temp / "gopath")},
                     capture_output=True, timeout=180,
                 )
                 if run.returncode or not output.is_file() or not os.access(output, os.X_OK):
