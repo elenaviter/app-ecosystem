@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 from typing import Mapping, Sequence
 
@@ -20,9 +21,11 @@ CLIENT_COMMANDS = frozenset({"agents"})
 # The pb worker families the program answers byte for byte with this client. pb hands them over while the
 # Python handlers stay, so a revert is one commit; a line the program declines (help, an unknown option, a prefix)
 # comes back here through PYTHON_CLIENT_ENV, and FALLBACK_ENV, which the program sets then, stops a second handover.
+# A family is handed over only when the program lists it in `project-board-client capabilities`.
 CLIENT_WORKER_COMMANDS = frozenset({"workspace", "scratch", "backup", "claude-profile"})
 PYTHON_CLIENT_ENV = "PB_PYTHON_CLIENT"
 FALLBACK_ENV = "PB_GO_FALLBACK"
+CAPABILITIES_TIMEOUT_SECONDS = 2.0
 
 
 def client_program() -> str:
@@ -97,9 +100,32 @@ def hand_worker_over(argv: Sequence[str]) -> bool:
 
     if os.environ.pop(FALLBACK_ENV, None) is not None:
         return False         # the program declined this line; the marker is dropped so a child starts afresh
-    if worker_subcommand(argv) not in CLIENT_WORKER_COMMANDS:
+    family = worker_subcommand(argv)
+    if family not in CLIENT_WORKER_COMMANDS:
         return False
-    return bool(client_program() and python_client())
+    program = client_program()
+    if not program or not python_client():
+        return False
+    return family in declared_worker_commands(program)
+
+
+def declared_worker_commands(program: str) -> frozenset[str]:
+    """The pb worker subcommands the program says it answers (`project-board-client capabilities`); empty when it
+    can't say: a program from before that command refuses it, and one that fails, hangs or prints something else
+    declares nothing. pb then answers the line itself, so a machine that missed a newer program keeps working."""
+
+    try:
+        done = subprocess.run(
+            [program, "capabilities"], capture_output=True, text=True, timeout=CAPABILITIES_TIMEOUT_SECONDS,
+            check=False,
+        )
+        answer = json.loads(done.stdout) if done.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return frozenset()
+    names = answer.get("worker_commands") if isinstance(answer, dict) and answer.get("ok") is True else None
+    if not isinstance(names, list):
+        return frozenset()
+    return frozenset(name for name in names if isinstance(name, str))
 
 
 def run_worker_client(argv: Sequence[str]) -> int:
@@ -126,5 +152,6 @@ def run_client(argv: Sequence[str]) -> int:
 
 __all__ = [
     "CLIENT_COMMANDS", "CLIENT_WORKER_COMMANDS", "FALLBACK_ENV", "PROGRAM", "PROGRAM_ENV", "PYTHON_CLIENT_ENV",
-    "client_program", "hand_worker_over", "python_client", "run_client", "run_worker_client", "worker_subcommand",
+    "client_program", "declared_worker_commands", "hand_worker_over", "python_client", "run_client",
+    "run_worker_client", "worker_subcommand",
 ]
