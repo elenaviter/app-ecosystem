@@ -63,7 +63,7 @@ async def test_apply_rebinds_the_card_revokes_the_copy_and_is_idempotent(tmp_pat
     service, store, card, copy, shared = await _with_legacy_copy(tmp_path, edited=True)
     revoked = []
 
-    async def revoke(user, *, control_id, expected_card_revision=None):
+    async def revoke(user, *, control_id, expected_card_revision=None, precondition=None):
         # The revocation itself is the ordinary Card lifecycle (tested there);
         # this fixture's persistence does not model it.
         revoked.append((user, control_id))
@@ -105,7 +105,7 @@ async def test_the_report_names_a_card_it_could_not_rebind_and_keeps_the_copy(tm
     service._persist_descriptor_agent_edit = refuse
     revoked = []
 
-    async def revoke(user, *, control_id, expected_card_revision=None):
+    async def revoke(user, *, control_id, expected_card_revision=None, precondition=None):
         revoked.append(control_id)
         return {"ok": True}
 
@@ -123,7 +123,7 @@ async def test_the_report_names_a_card_it_could_not_rebind_and_keeps_the_copy(tm
 async def test_the_report_names_a_copy_it_could_not_revoke(tmp_path):
     service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
 
-    async def refused(user, *, control_id, expected_card_revision=None):
+    async def refused(user, *, control_id, expected_card_revision=None, precondition=None):
         return {"ok": False, "error": "control_card_unavailable", "status": 503}
 
     service.control_card_revoke = refused
@@ -170,7 +170,7 @@ async def test_apply_publishes_a_missing_shared_control_and_the_next_apply_rebin
                                               expected_revision=0, now=int(time.time()))
         return "published"
 
-    async def revoke(user, *, control_id, expected_card_revision=None):
+    async def revoke(user, *, control_id, expected_card_revision=None, precondition=None):
         return {"ok": True}
 
     service.control_card_revoke = revoke
@@ -298,7 +298,7 @@ async def test_an_expired_card_is_left_unrenewed_and_its_copy_is_revoked(tmp_pat
     async def edit(*args, **kwargs):
         edits.append(args)
 
-    async def revoke(user, *, control_id, expected_card_revision=None):
+    async def revoke(user, *, control_id, expected_card_revision=None, precondition=None):
         revoked.append(control_id)
         return {"ok": True}
 
@@ -336,7 +336,7 @@ async def test_a_card_whose_expiry_cannot_be_read_is_still_rebound(tmp_path):
     cards = service._cards
     service._cards = lambda: Unreadable(cards())
 
-    async def revoke(user, *, control_id, expected_card_revision=None):
+    async def revoke(user, *, control_id, expected_card_revision=None, precondition=None):
         return {"ok": True}
 
     service.control_card_revoke = revoke

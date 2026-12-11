@@ -306,11 +306,20 @@ the revision of every Control and bound Agent Card). The apply must send it back
 not the reviewed one it refuses with `migration_state_changed` (status 409) and
 writes nothing; an apply without the digest is refused with
 `migration_digest_required` (status 400). Every write is planned from that same
-read and conditioned on the revision it recorded: a rebind commits only at the
-Agent Card's and the shared Control's reviewed revisions (it is not retried
-against a newer Control), and a revoke only at the copy's reviewed revision. A
-Card that changed is left alone and counted (`rebind_skipped_changed`,
-`revoke_skipped_changed`); a copy that appeared is not in the read. Each apply,
+read and conditioned at commit on what that read recorded:
+- a rebind commits only at the Agent Card's revision, and reserves the source
+  copy and the shared Control at their reviewed revisions in the same Card
+  transaction (prepare refuses with `card_dependency_moved` and fences both until
+  the decision); it is not retried against a newer Control;
+- a revoke commits only at the copy's reviewed revision and only while no
+  unexpired Agent Card is bound to the copy, both checked inside the copy's
+  mutation section before the revoked revision commits. A Hub write that binds a
+  descriptor Agent Card reserves its Control in its own transaction, which needs
+  that section, so none can bind meanwhile.
+
+A Card that changed is left alone and counted (`rebind_skipped_changed`,
+`revoke_skipped_changed`, `revoke_skipped_bound`); its Agent Cards stay on the
+copy. A copy that appeared is not in the read. Each apply,
 refused or not, is logged with the administrator, the digest and the counts.
 The Connection Hub page's **Control cards** tab runs the same dry run and apply,
 showing each row's changes before Apply is offered.

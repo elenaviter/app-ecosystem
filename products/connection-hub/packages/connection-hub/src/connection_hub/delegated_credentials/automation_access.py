@@ -3718,7 +3718,7 @@ class AutomationAccessService:
         control: AutomationAccessRecord, active_catalog: Any, actor_subject: str,
         request_id: str = "", before_commit: Callable[[], Awaitable[None]] | None = None,
         expected_issuer_digest: str = "", effects: Sequence[Mapping[str, Any]] = (),
-        retry_on_control_move: bool = True,
+        retry_on_control_move: bool = True, extra_reads: Sequence[Mapping[str, Any]] = (),
     ) -> AutomationAccessRecord:
         """One owner edit, with the stored Control and catalog held through the Hub decision.
 
@@ -3739,7 +3739,7 @@ class AutomationAccessService:
             return await self._persist_descriptor_agent_edit_once(
                 original, record, control=control, active_catalog=active_catalog, actor_subject=actor_subject,
                 request_id=request_id, before_commit=before_commit, expected_issuer_digest=expected_issuer_digest,
-                effects=effects)
+                effects=effects, extra_reads=extra_reads)
         except (CardConflict, DescriptorAgentCardRefused) as exc:
             if isinstance(exc, DescriptorAgentCardRefused) and not exc.retryable:
                 raise
@@ -3758,14 +3758,17 @@ class AutomationAccessService:
                 raise
             return await self._persist_descriptor_agent_edit_once(
                 original, record, control=current[0], active_catalog=await self._active_catalog(),
-                actor_subject=actor_subject, request_id=request_id, effects=effects)
+                actor_subject=actor_subject, request_id=request_id, effects=effects, extra_reads=extra_reads)
 
     async def _persist_descriptor_agent_edit_once(
         self, original: AutomationAccessRecord, record: AutomationAccessRecord, *,
         control: AutomationAccessRecord, active_catalog: Any, actor_subject: str,
         request_id: str = "", before_commit: Callable[[], Awaitable[None]] | None = None,
         expected_issuer_digest: str = "", effects: Sequence[Mapping[str, Any]] = (),
+        extra_reads: Sequence[Mapping[str, Any]] = (),
     ) -> AutomationAccessRecord:
+        """``extra_reads`` are further Cards reserved at their exact revisions with the Control: the
+        transaction's prepare refuses (``card_dependency_moved``) if one moved, and fences each until decided."""
         from .caller_writer_gate import candidate_shape_refusal
         from .catalog.reservations import catalog_version_digest
         from .descriptor_agent_card import (
@@ -3820,7 +3823,7 @@ class AutomationAccessService:
                 record, candidate, expected_revision=original.card_revision, caller_write=caller,
                 gate=gate, witness=expected_issuer_digest, effects=effects,
                 reads=({"subject_hash": _subject_key(control.grantor_subject), "access_id": control.access_id,
-                        "revision": control.card_revision},),
+                        "revision": control.card_revision}, *(dict(read) for read in extra_reads)),
                 catalog_version_digest=catalog_digest)
             if not coordinated:
                 raise DescriptorAgentCardRefused("agent_capability_transaction_unavailable", retryable=True, status=503)
@@ -3925,6 +3928,7 @@ class AutomationAccessService:
         revoked_record: AutomationAccessRecord | None = None,
         before_commit: Callable[[], Awaitable[None]] | None = None,
         caller_write: CallerWrite | None = None,
+        precondition: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         authority = card_authority_from_record(record)
         subject_hash = _subject_key(record.grantor_subject)
@@ -3936,6 +3940,16 @@ class AutomationAccessService:
                 authority, expected_revision=authority.card_revision, caller_write=caller_write,
                 candidate={"action": "revoke", "access_id": authority.access_id,
                            "card_revision": authority.card_revision})
+        if precondition is not None:
+            # After any gate, inside the Card's mutation section (CardService.revoke runs before_commit there).
+            gate_first = before_commit
+
+            async def guarded() -> None:
+                if gate_first is not None:
+                    await gate_first()
+                await precondition()
+
+            before_commit = guarded
         if caller_request is not None:
             forget = getattr(self._cards(), "forget_guarded", None)
             if not callable(forget) or revoked_record is not None:
@@ -10263,11 +10277,15 @@ class AutomationAccessService:
         *,
         control_id: str,
         expected_card_revision: int | None = None,
+        precondition: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Revoke one Control Card through the regular Card lifecycle.
 
         With ``expected_card_revision`` the revoke is conditioned on that revision
-        (``delegated_card_revision_conflict`` when the Card moved).
+        (``delegated_card_revision_conflict`` when the Card moved). ``precondition``
+        runs inside the Card's mutation section, after that revision check and
+        before the revoked revision commits; a ``CardConflict`` it raises refuses
+        the revoke with its reason as the error.
         """
 
         grantor_subject = _subject_from_user(user)
@@ -10296,7 +10314,8 @@ class AutomationAccessService:
             result = await self.revoke_access(user, access_id=record.access_id)
         else:
             result = await self.revoke_access(user, access_id=record.access_id, expected_access_id=record.access_id,
-                                              expected_card_revision=expected_card_revision)
+                                              expected_card_revision=expected_card_revision,
+                                              _precondition=precondition)
         if result.get("ok") is True:
             result["control_id"] = record.access_id
         return result
@@ -14085,7 +14104,8 @@ class AutomationAccessService:
                             expected_card_revision: int | None = None,
                             _issuer_decision: IssuerDecision | None = None,
                             _issuer_request_id: str = "",
-                            _issuer_context_ref: str = "") -> dict[str, Any]:
+                            _issuer_context_ref: str = "",
+                            _precondition: Callable[[], Awaitable[None]] | None = None) -> dict[str, Any]:
         grantor_subject = _subject_from_user(user)
         if not grantor_subject:
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
@@ -14193,7 +14213,7 @@ class AutomationAccessService:
         serving_error: CardServingUnavailable | None = None
         try:
             guard = {"before_commit": before_commit} if before_commit is not None else {}
-            await self._forget_record(record, **guard)
+            await self._forget_record(record, precondition=_precondition, **guard)
         except (IssuerWriteRefused, CallerWriteRefused) as exc:
             outcome = await self._issuer_outcome(issuer_request, state="refused", card_revision=record.card_revision)
             outcome.update(await caller_write_outcome(getattr(self, "_caller_writers", None), caller_request,
@@ -14211,6 +14231,8 @@ class AutomationAccessService:
             if has_expectations and exc.reason == "card_revision_moved":
                 return {"ok": False, "error": "delegated_card_revision_conflict",
                         "reason": exc.reason, "retryable": False, "status": 409, **outcome}
+            if _precondition is not None and exc.reason == "control_card_still_bound":
+                return {"ok": False, "error": exc.reason, "retryable": False, "status": 409, **outcome}
             return {"ok": False, "error": "delegated_card_not_committed",
                     "reason": exc.reason, "retryable": True, "status": 503, **outcome}
         except (CardUnavailable, CardCommitFailed) as exc:

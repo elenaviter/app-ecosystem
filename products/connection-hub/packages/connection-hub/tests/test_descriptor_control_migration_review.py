@@ -22,13 +22,38 @@ from test_descriptor_agent_card_transaction import _current
 from test_descriptor_control_migration import _with_legacy_copy, card_service_of
 
 
+def _real_revoke(service):
+    """The production persistence's revoke (cards/persistence.py) over this fixture's real CardService,
+    which checks the revision and runs before_commit inside the Card's mutation section."""
+    cards = card_service_of(service)
+
+    async def forget(authority, *, subject_hash, revoked_authority=None, before_commit=None):
+        guard = {"before_commit": before_commit} if before_commit is not None else {}
+        await cards.revoke(subject_hash=subject_hash, access_id=authority.access_id,
+                           expected_revision=authority.card_revision, revoked_authority=revoked_authority, **guard)
+
+    async def forget_guarded(authority, *, subject_hash, before_commit):
+        await forget(authority, subject_hash=subject_hash, before_commit=before_commit)
+
+    service._persistence.forget = forget
+    service._persistence.forget_guarded = forget_guarded
+
+
 def _revoking(service, store, copy, revoked):
     # As revoke_access does: with an expected revision, a Card that moved is refused, not revoked.
-    async def revoke(user, *, control_id, expected_card_revision=None):
+    # The precondition runs as CardService.revoke runs it: after the revision check, before the commit.
+    async def revoke(user, *, control_id, expected_card_revision=None, precondition=None):
+        from connection_hub.delegated_credentials.cards.service import CardConflict
+
         current = await _current(store, copy)
         if expected_card_revision is not None and current.card_revision != expected_card_revision:
             return {"ok": False, "error": "delegated_card_revision_conflict", "reason": "card_revision_moved",
                     "status": 409}
+        if precondition is not None:
+            try:
+                await precondition()
+            except CardConflict as exc:
+                return {"ok": False, "error": exc.reason, "status": 409}
         revoked.append(control_id)
         await card_service_of(service).commit(replace(current, card_revision=current.card_revision + 1,
                                                       state="revoked"),
@@ -130,7 +155,61 @@ async def test_an_agent_card_that_moves_after_validation_is_not_rebound(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_a_copy_that_moves_after_validation_is_not_revoked(tmp_path):
+async def test_a_source_copy_edited_after_validation_keeps_its_bindings(tmp_path):
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+    revoked = []
+    service.control_card_revoke = _revoking(service, store, copy, revoked)
+    digest = (await migrate_descriptor_controls(service, store, apply=False))["report_digest"]
+    load = service._load_record_any_state
+    moved = []
+
+    async def load_after_copy_edit(access_id, *, grantor_subject):
+        # Between the validation and the rebind's commit, the copy's owner edits the copy.
+        if access_id == card.access_id and not moved:
+            moved.append(await _bump(service, store, copy, label="Edited after the review"))
+        return await load(access_id, grantor_subject=grantor_subject)
+
+    service._load_record_any_state = load_after_copy_edit
+
+    report = await migrate_descriptor_controls(service, store, apply=True, expected_digest=digest)
+
+    assert "agent_cards_rebound" not in report["counts"] and report["counts"]["rebind_skipped_changed"] == 1
+    assert report["copies"][0]["rebind_failed"] == [{"access_id": card.access_id, "owner": OWNER,
+                                                     "error": "source_copy_changed_since_review"}]
+    # The Agent Card still names the copy, and the copy is not revoked.
+    assert await _current(store, card) == card and revoked == []
+    assert (await _current(store, moved[0])).state == "active"
+
+
+@pytest.mark.asyncio
+async def test_an_agent_card_bound_to_the_copy_after_validation_stops_its_revoke(tmp_path):
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+    # The real control_card_revoke, down to CardService.revoke's mutation section.
+    _real_revoke(service)
+    digest = (await migrate_descriptor_controls(service, store, apply=False))["report_digest"]
+    persist = service._persist_descriptor_agent_edit
+    late = replace(card, access_id="agent-card-bound-later", card_revision=1)
+
+    async def persist_then_a_new_binding(*args, **kwargs):
+        result = await persist(*args, **kwargs)
+        # After the reviewed Card moved, another Agent Card binds to the copy.
+        await card_service_of(service).commit(late, subject_hash=subject_hash_for(OWNER), expected_revision=0,
+                                              now=int(time.time()))
+        return result
+
+    service._persist_descriptor_agent_edit = persist_then_a_new_binding
+
+    report = await migrate_descriptor_controls(service, store, apply=True, expected_digest=digest)
+
+    assert report["counts"]["agent_cards_rebound"] == 1 and report["counts"]["revoke_skipped_bound"] == 1
+    assert "copies_revoked" not in report["counts"]
+    assert report["copies"][0]["revoke_failed"] == "copy_bound_since_review"
+    assert (await _current(store, copy)).state == "active"
+    assert (await _current(store, late)).control_card.control_id == copy.access_id
+
+
+@pytest.mark.asyncio
+async def test_a_copy_edited_between_its_rebinds_and_its_revoke_is_not_revoked(tmp_path):
     service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
     revoked = []
     service.control_card_revoke = _revoking(service, store, copy, revoked)
@@ -184,20 +263,33 @@ async def test_a_copy_that_appears_after_validation_is_not_acted_on(tmp_path, mo
 
 
 @pytest.mark.asyncio
-async def test_control_card_revoke_passes_the_expected_revision_to_the_revoke(tmp_path):
+async def test_the_real_revoke_runs_the_precondition_under_the_cards_lock_after_its_revision_check(tmp_path):
+    from connection_hub.delegated_credentials.cards.service import CardConflict
+
     service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
-    seen = []
+    _real_revoke(service)
+    calls = []
 
-    async def revoke_access(user, *, access_id, expected_access_id=None, expected_card_revision=None):
-        seen.append((access_id, expected_access_id, expected_card_revision))
-        return {"ok": True}
+    async def still_bound():
+        calls.append("checked")
+        raise CardConflict("control_card_still_bound")
 
-    service.revoke_access = revoke_access
-    await service.control_card_revoke({"user_id": OWNER}, control_id=copy.access_id,
-                                      expected_card_revision=copy.card_revision)
-    await service.control_card_revoke({"user_id": OWNER}, control_id=copy.access_id)
+    stale = await service.control_card_revoke({"user_id": OWNER}, control_id=copy.access_id,
+                                              expected_card_revision=copy.card_revision + 5, precondition=still_bound)
+    assert stale["error"] == "delegated_card_revision_conflict" and calls == []
 
-    assert seen == [(copy.access_id, copy.access_id, copy.card_revision), (copy.access_id, None, None)]
+    refused = await service.control_card_revoke({"user_id": OWNER}, control_id=copy.access_id,
+                                                expected_card_revision=copy.card_revision, precondition=still_bound)
+    assert refused["ok"] is False and refused["error"] == "control_card_still_bound" and calls == ["checked"]
+    assert (await _current(store, copy)) == copy
+
+    async def unbound():
+        calls.append("clear")
+
+    revoked = await service.control_card_revoke({"user_id": OWNER}, control_id=copy.access_id,
+                                                expected_card_revision=copy.card_revision, precondition=unbound)
+    assert revoked["ok"] is True and calls[-1] == "clear"
+    assert (await _current(store, copy)).state != "active"
 
 
 def test_a_rebind_bound_to_a_reviewed_control_is_not_retried_against_a_newer_one():

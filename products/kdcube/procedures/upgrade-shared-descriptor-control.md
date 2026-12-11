@@ -294,11 +294,14 @@ writes nothing: run step 5 again and review the new report. Without
 `expected_digest` it refuses with `migration_digest_required` (status 400). The
 Control cards tab sends the digest of the dry run on screen.
 
-Every write is then planned from that same read and conditioned on the revision
-it recorded. An Agent Card or copy that changes during the apply is left as it
-is, counted (`rebind_skipped_changed`, `revoke_skipped_changed`) and named in
-its row (`card_changed_since_review`, `copy_changed_since_review`). A copy that
-appears during the apply is not in the read and is not touched.
+Every write is then planned from that same read and conditioned at commit on
+what it recorded. A rebind holds the Agent Card, its source copy and the shared
+Control at their reviewed revisions; a revoke holds the copy at its reviewed
+revision and requires that no unexpired Agent Card is bound to it. A write whose
+condition fails is not made, is counted (`rebind_skipped_changed`,
+`revoke_skipped_changed`, `revoke_skipped_bound`) and is named in its row; the
+Agent Cards stay on the copy. A copy that appears during the apply is not in the
+read and is not touched.
 
 **A `card_writer_process_required` answer** means the call reached the wrong
 process. Nothing was written: correct the address and call again.
@@ -322,8 +325,9 @@ process. Nothing was written: correct the address and call again.
   should be absent. A row that names one says why;
 - `skipped_shared_published_this_run`: expected when `shared_to_publish` was not
   empty. Run step 5 and this step again for those agents;
-- `rebind_skipped_changed`, `revoke_skipped_changed`: a Card changed during the
-  apply and was left alone. Run step 5 and this step again;
+- `rebind_skipped_changed`, `revoke_skipped_changed`, `revoke_skipped_bound`: a
+  Card changed, or an Agent Card was bound to a copy, during the apply; that
+  write was not made. Run step 5 and this step again;
 - `shared_publication_<outcome>` per agent: `unavailable`, `busy` or a refusal
   leaves that agent's copies in place.
 

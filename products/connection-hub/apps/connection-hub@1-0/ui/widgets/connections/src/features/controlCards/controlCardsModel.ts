@@ -90,7 +90,10 @@ export interface PreviewRow {
 
 const WRITE_PROBLEMS: Record<string, string> = {
   card_changed_since_review: 'changed after the dry run; left as it is',
+  source_copy_changed_since_review: 'its copy changed after the dry run; left on the copy',
+  shared_control_changed_since_review: 'the shared Control changed after the dry run; left on the copy',
   copy_changed_since_review: 'The copy changed after the dry run, so it was not revoked',
+  copy_bound_since_review: 'An Agent Card was bound to the copy after the dry run, so it was not revoked',
 };
 
 const SKIP_REASONS: Record<string, string> = {
@@ -157,7 +160,7 @@ export function appliedSummary(report: MigrationReport | null | undefined): stri
   const rebound = counts.agent_cards_rebound ?? 0;
   const revoked = counts.copies_revoked ?? 0;
   const kept = Object.entries(counts)
-    .filter(([key]) => key.startsWith('copies_kept') || key.startsWith('skipped_') || key === 'revoke_skipped_changed')
+    .filter(([key]) => key.startsWith('copies_kept') || key.startsWith('skipped_') || key.startsWith('revoke_skipped_'))
     .reduce((sum, [, value]) => sum + value, 0);
   const parts = [`${rebound} Agent Card${rebound === 1 ? '' : 's'} moved to the shared Control`,
     `${revoked} cop${revoked === 1 ? 'y' : 'ies'} revoked`];

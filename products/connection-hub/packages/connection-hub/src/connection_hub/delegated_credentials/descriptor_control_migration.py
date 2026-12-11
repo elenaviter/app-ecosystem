@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import time
 import json
 import logging
 from collections import Counter
@@ -164,6 +165,43 @@ def _differs(copy: Any, shared: Any | None) -> list[str]:
     if shared is None:
         return ["shared_control_not_published"]
     return [name for name in _COMPARED if getattr(copy, name) != getattr(shared, name)]
+
+
+async def _moved_dependency(host: Any, copy: Any, target: Any) -> str:
+    """Which reserved Card a refused rebind found moved: the source copy or the shared Control."""
+    try:
+        current = await host._load_record_any_state(copy.access_id, grantor_subject=copy.grantor_subject)
+    except Exception:  # noqa: BLE001 - unreadable: say only that something moved
+        return "changed_since_review"
+    if current is None or current[0].card_revision != copy.card_revision:
+        return "source_copy_changed_since_review"
+    return "shared_control_changed_since_review"
+
+
+def _still_bound(store: Any, copy: Any) -> Callable[[], Awaitable[None]]:
+    """The revoke's binding precondition, run inside the copy's mutation section.
+
+    The reviewed read expects no unexpired Agent Card on the copy once its Cards are rebound (a copy
+    with one left is never revoked). An Agent Card bound to it since is found here and refuses the
+    revoke; a Hub write that binds a descriptor Agent Card reserves its Control in the same
+    transaction, which needs this section, so none can bind while the check and the commit run.
+    """
+    from connection_hub.delegated_credentials.cards.model import CARD_STATE_ACTIVE
+    from connection_hub.delegated_credentials.cards.service import CardConflict
+
+    async def check() -> None:
+        owner_hash = subject_hash_for(copy.grantor_subject)
+        now = int(time.time())
+        for access_id in await store.list_card_ids(subject_hash=owner_hash):
+            found = await store.read_current_authority(subject_hash=owner_hash, access_id=access_id)
+            card = found[1] if found is not None else None
+            binding = getattr(card, "control_card", None)
+            if (card is not None and card.source == "agent" and card.state == CARD_STATE_ACTIVE
+                    and binding is not None and binding.control_id == copy.access_id
+                    and not (card.expires_at and card.expires_at <= now)):
+                raise CardConflict("control_card_still_bound")
+
+    return check
 
 
 async def _expired(host: Any, card: Any) -> bool:
@@ -308,9 +346,18 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
                 await host._persist_descriptor_agent_edit(
                     original, rebound, control=record_from_card(target),
                     active_catalog=await host._active_catalog(), actor_subject=card.grantor_subject,
-                    request_id=f"w41-migration-{card.access_id}", retry_on_control_move=False)
+                    request_id=f"w41-migration-{card.access_id}", retry_on_control_move=False,
+                    # The source copy is reserved at its reviewed revision in the same transaction.
+                    extra_reads=({"subject_hash": subject_hash_for(copy.grantor_subject),
+                                  "access_id": copy.access_id, "revision": copy.card_revision},))
                 counts["agent_cards_rebound"] += 1
             except Exception as exc:  # noqa: BLE001 - counted; the owner's next sync rebinds it
+                if "card_dependency_moved" in str(getattr(exc, "reason", "") or exc):
+                    moved = await _moved_dependency(host, copy, target)
+                    counts["rebind_skipped_changed"] += 1
+                    failed.append({"access_id": card.access_id, "owner": card.grantor_subject, "error": moved})
+                    remaining += 1
+                    continue
                 counts["rebind_error_" + type(exc).__name__] += 1
                 failed.append({"access_id": card.access_id, "owner": card.grantor_subject,
                                "error": str(getattr(exc, "reason", "") or type(exc).__name__)})
@@ -321,7 +368,8 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
         try:
             # Revoked only at the revision the reviewed snapshot holds.
             answer = await host.control_card_revoke({"user_id": copy.grantor_subject}, control_id=copy.access_id,
-                                                    expected_card_revision=copy.card_revision)
+                                                    expected_card_revision=copy.card_revision,
+                                                    precondition=_still_bound(store, copy))
         except Exception as exc:  # noqa: BLE001
             counts["revoke_error_" + type(exc).__name__] += 1
             row["revoke_failed"] = str(getattr(exc, "reason", "") or type(exc).__name__)
@@ -330,6 +378,10 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
         if not revoked and answer.get("error") == "delegated_card_revision_conflict":
             counts["revoke_skipped_changed"] += 1
             row["revoke_failed"] = "copy_changed_since_review"
+            continue
+        if not revoked and answer.get("error") == "control_card_still_bound":
+            counts["revoke_skipped_bound"] += 1
+            row["revoke_failed"] = "copy_bound_since_review"
             continue
         counts["copies_revoked" if revoked else "revoke_refused"] += 1
         if revoked and row["expired_agent_cards"]:

@@ -42,6 +42,12 @@ test('after an apply, each write that was not made says why', () => {
   assert.deepEqual(row.problems, ['Agent Card card-1: changed after the dry run; left as it is',
     'The copy changed after the dry run, so it was not revoked'])
   assert.match(appliedSummary({ ok: true, applied: true, counts: { revoke_skipped_changed: 1 } }), /1 copy kept/)
+  assert.match(appliedSummary({ ok: true, applied: true, counts: { revoke_skipped_bound: 1 } }), /1 copy kept/)
+  const [source] = previewRows({ ok: true, applied: true, copies: [{ agent: 'a', owner: 'o', control_id: 'c',
+    rebind_failed: [{ access_id: 'card-2', owner: 'o', error: 'source_copy_changed_since_review' }],
+    revoke_failed: 'copy_bound_since_review' }] })
+  assert.deepEqual(source.problems, ['Agent Card card-2: its copy changed after the dry run; left on the copy',
+    'An Agent Card was bound to the copy after the dry run, so it was not revoked'])
 })
 
 test('apply is offered only for a successful dry run that found copies, with its digest', () => {
