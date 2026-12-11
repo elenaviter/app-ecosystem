@@ -378,6 +378,7 @@ NOT_SENT_CODES = frozenset(
         "work_coordinate_transport_identity_unavailable",
         "work_coordinate_relay_unavailable",
         "work_coordinate_channel_reconnecting",
+        "work_coordinate_rate_limited",
     }
 )
 
