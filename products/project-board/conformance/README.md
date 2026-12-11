@@ -65,9 +65,32 @@ through its public delivery interface.
 
 The worker mail case runs no relay. A send leaving the outbox, the board's
 settlement receipt and a sent file's upload are covered on the relay fixture
-below. A file the board delivers is not covered yet. The suite has been run
-against the existing client. A second client implementation has yet to
-be tested.
+below. A file the board delivers is not covered yet.
+
+## Running against a client that hands commands on
+
+A client may answer some commands itself and hand the rest to another
+client. The cases set a minimal environment for each command, so give
+`PB_CLIENT` a small launcher that supplies the hand-off itself. To record
+which client answered, have the launcher and the client it hands to each
+append a line per command to a log:
+
+```sh
+#!/bin/sh
+# launcher, given as PB_CLIENT
+printf 'invoked\t%.70s\n' "$*" >> /abs/answered.log
+HANDOFF_VARIABLE=/abs/handoff exec /abs/new-client "$@"
+```
+
+```sh
+#!/bin/sh
+# handoff: the client the new one hands commands to
+printf 'handed-on\t%.70s\n' "$*" >> /abs/answered.log
+exec /abs/existing-client "$@"
+```
+
+A command logged as invoked with no handed-on line was answered by the new
+client. Give the run with its count of each.
 
 ## Optional source activation
 
