@@ -92,9 +92,11 @@ def go_program(code: str, record: Mapping[str, Any], clone: Path, *,
         raise _refuse("run_utility_go_source_missing", "Fetch the recorded commit and check its Go module folder.")
     tree = rows[1][0]
 
-    go = shutil.which("go", path=os.pathsep.join(GO_DIRS))
+    go = None if with_secrets else shutil.which("go")
+    go = go or shutil.which("go", path=os.pathsep.join(GO_DIRS))
     if not go:
-        raise _refuse("run_utility_go_toolchain_unavailable", "Install Go in a system bin directory, then run this utility again.")
+        location = "a system bin directory" if with_secrets else "your PATH or a system bin directory"
+        raise _refuse("run_utility_go_toolchain_unavailable", f"Install Go in {location}, then run this utility again.")
     compiler = Path(go).resolve()
     if with_secrets and any(os.access(p, os.W_OK) for p in (Path(go).parent, compiler, compiler.parent)):
         raise _refuse("run_utility_go_toolchain_writable",

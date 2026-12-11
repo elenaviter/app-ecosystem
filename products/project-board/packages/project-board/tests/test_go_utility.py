@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import statistics
 import subprocess
@@ -30,7 +31,9 @@ def test_a_recorded_go_utility_builds_caches_and_rebuilds(tmp_path, monkeypatch)
     compiler = shutil.which("go")
     if compiler is None:
         pytest.skip("install Go to exercise real utility compilation")
-    monkeypatch.setattr(go_utility, "GO_DIRS", (str(Path(compiler).parent),))
+    # The user's Go installation is on PATH, outside any system search folder.
+    monkeypatch.setattr(go_utility, "GO_DIRS", ())
+    monkeypatch.setenv("PATH", os.pathsep.join((str(Path(compiler).parent), os.environ["PATH"])))
     clone = tmp_path / "clone"
     module = clone / "utility"
     module.mkdir(parents=True)
@@ -100,7 +103,11 @@ def test_a_recorded_go_utility_builds_caches_and_rebuilds(tmp_path, monkeypatch)
     assert b"cache hit" in stderr.getvalue()
 
     monkeypatch.setattr(go_utility, "go_program", build)
-    monkeypatch.setattr(go_utility, "GO_DIRS", ())
+    with pytest.raises(DomainError) as refused:
+        build(code, {"commit": first}, clone, with_secrets=True, cache=cache)
+    assert refused.value.code == "run_utility_go_toolchain_unavailable"
+
+    monkeypatch.setattr(go_utility.shutil, "which", lambda *_args, **_kwargs: None)
     with pytest.raises(DomainError) as refused:
         resolve(first)
     assert refused.value.code == "run_utility_go_toolchain_unavailable"
