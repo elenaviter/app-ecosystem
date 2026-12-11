@@ -269,12 +269,67 @@ async def _streamable_http_transport(
 
 
 class RemoteMcpConnectionError(RuntimeError):
-    """A safe, classified failure while opening an MCP connection."""
+    """A safe, classified failure while opening an MCP connection.
 
-    def __init__(self, code: str, message: str) -> None:
+    ``details`` keeps the endpoint's own pressure answer, the HTTP ``status`` and
+    the ``retry_after_seconds`` it named, so a caller that paces its retries
+    (the relay) can wait as long as the endpoint asked instead of retrying it
+    as an ordinary transient failure.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.details: dict[str, Any] = dict(details or {})
+
+
+MAX_RETRY_AFTER_SECONDS = 7 * 24 * 3600
+
+
+def _retry_after_seconds(value: Any) -> int | None:
+    """Seconds from a ``Retry-After`` value (delta seconds or an HTTP date), or ``None``.
+
+    Only a plain count of up to nine ASCII digits or a parseable HTTP date is
+    believed, and only up to a week.
+    """
+
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.isascii() and text.isdigit() and len(text) <= 9:
+        seconds = int(text)
+    else:
+        from email.utils import parsedate_to_datetime
+        import time
+
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            # "-0000" parses as a naive time; it is UTC, not the host's zone
+            from datetime import timezone
+
+            when = when.replace(tzinfo=timezone.utc)
+        try:
+            seconds = int(when.timestamp() - time.time() + 0.999)
+        except (OverflowError, ValueError, OSError):
+            return None
+        seconds = max(0, seconds)
+    if seconds > MAX_RETRY_AFTER_SECONDS:
+        return None
+    return seconds
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +410,28 @@ def _safe_connection_error(exc: Exception) -> RemoteMcpConnectionError:
             return RemoteMcpConnectionError(
                 "mcp_authorization_rejected",
                 "The remote MCP endpoint rejected the supplied authorization.",
+            )
+        headers = getattr(response, "headers", None)
+        try:
+            header = headers.get("Retry-After") if headers is not None else None
+        except Exception:  # pragma: no cover - a foreign headers object
+            header = None
+        wait = _retry_after_seconds(header)
+        if status_value == 429:
+            details: dict[str, Any] = {"status": 429}
+            if wait is not None:
+                details["retry_after_seconds"] = wait
+            return RemoteMcpConnectionError(
+                "mcp_rate_limited",
+                "The remote MCP endpoint is rate-limiting this caller"
+                + (f"; it asked to wait {wait} s." if wait is not None else "."),
+                details=details,
+            )
+        if status_value == 503 and wait is not None:
+            return RemoteMcpConnectionError(
+                "mcp_busy",
+                f"The remote MCP endpoint is busy; it asked to wait {wait} s.",
+                details={"status": 503, "retry_after_seconds": wait},
             )
         grouped = getattr(current, "exceptions", ())
         if isinstance(grouped, Sequence):
