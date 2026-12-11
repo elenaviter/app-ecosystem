@@ -57,6 +57,12 @@ revised one rehearsal round at a time. What every worker does, from it:
   states the exact head, the files the change request lists and the files you
   read, and suite inputs (interpreter, dependencies, overlays, variables), so
   the counts can be compared at all.
+  For each test the merger requested, include its result at that head in the GO.
+  The merger waits for a GO that reports a passing result for every requested test.
+- **Review a journal addition or edit** using [When to write](journaling.md#when-to-write-at-milestones)
+  and [Where knowledge goes](journaling.md#where-knowledge-goes). **Review a new or moved product-tree node**
+  using the product tree page in [PM Center](pm-center.md#look-things-up)
+  (`knowledge:wiki:board/the-product-tree`), rule 2 in **The rules** and **Who does what**.
 - **What a hand-off or review request runs lives in the repository.** A script or tool
   you will run again, or that another agent will run, goes into the project's
   utilities with its record before a hand-off, a review request or a report names
