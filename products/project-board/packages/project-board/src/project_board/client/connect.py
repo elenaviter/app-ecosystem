@@ -242,6 +242,7 @@ async def connect(
     steps: Mapping[str, Step],
     say: Callable[[str], None],
     post: PostJson = post_json,
+    machine_only: bool = False,
 ) -> dict[str, Any]:
     """Read what the line is for, then run the step for its kind. The join id never leaves in the result."""
 
@@ -249,6 +250,11 @@ async def connect(
     body = await asyncio.to_thread(public_call, line, JOIN_INFO_ROUTE, {"join_id": line.join_id}, post=post)
     info = join_info(body, join=line.join)
     kind = info.kind
+    if machine_only and kind != "machine":
+        _log("refused", "work_connect_no_service_machine_required", line.join, step="info", kind=kind)
+        raise DomainError("work_connect_no_service_machine_required",
+                          "Run pb connect --no-service with the board address or an Add a machine line.",
+                          status=400)
     if kind not in steps:
         _log("refused", "work_connect_kind_unsupported", line.join, step="info", kind=kind)
         raise DomainError("work_connect_kind_unsupported",
@@ -544,14 +550,15 @@ def approved_sentence(answer: Any) -> str:
     return f"Approved. This machine is on the board and serves {len(projects)} project{'s' if len(projects) != 1 else ''}."
 
 
-def machine_step(machine: Machine, *, post: PostJson = post_json) -> Step:
+def machine_step(machine: Machine, *, post: PostJson = post_json, no_service: bool = False) -> Step:
     """W1174, the ``machine`` kind: this machine takes its own Card on the board (no project, no agent), approved by
     the person from the board, and ``machine.register`` closes the join. Which projects it serves is chosen on the
     board."""
 
     async def step(line: Line, info: Mapping[str, Any], say: Callable[[str], None]) -> Mapping[str, Any]:
         config, label = _config_for(line, machine, say)
-        _relay_running(line, machine, config, say)
+        if not no_service:
+            _relay_running(line, machine, config, say)
         _tmux_ready(machine, say, line.join)
         slot = await _another_person(line, machine, config)
         if not slot:
@@ -724,7 +731,8 @@ def discover_endpoint(address: str, *, fetch: Callable[[str, str], tuple[int, Ma
     return endpoint
 
 
-async def connect_machine(endpoint: str, *, machine: Machine, say: Callable[[str], None]) -> dict[str, Any]:
+async def connect_machine(endpoint: str, *, machine: Machine, say: Callable[[str], None],
+                          no_service: bool = False) -> dict[str, Any]:
     """W1174, terminal first: `pb connect <board>` with no line. Connection Hub's link and code are shown here, the
     person approves on their own device, and the machine registers with its new Card."""
 
@@ -740,7 +748,8 @@ async def connect_machine(endpoint: str, *, machine: Machine, say: Callable[[str
         raise DomainError("work_connect_endpoint_invalid", LINE_INCOMPLETE, status=400)
     line = Line(endpoint=value.rstrip("/"), public_base=match.group("base"), join_id="")
     config, label = _config_for(line, machine, say)
-    _relay_running(line, machine, config, say)
+    if not no_service:
+        _relay_running(line, machine, config, say)
     _tmux_ready(machine, say, "-")
     def announce() -> None:   # only when a link will come: a Card this machine holds is reused without one
         say("Approve this machine on your own device: open the link below and enter the code.")
@@ -953,7 +962,7 @@ def _password_store_ready(machine: Machine) -> None:
 
 
 def connect_command(endpoint: str, join_id: str = "", *, machine: Machine | None = None, out: Any = None,
-                    post: PostJson = post_json, stdin: Any = None) -> int:
+                    post: PostJson = post_json, stdin: Any = None, no_service: bool = False) -> int:
     """`pb connect`: plain progress lines for the person, then one sentence; exit 0 when joined.
 
     With ``endpoint`` "-" the line is read from standard input (``stdin`` in tests) and ``join_id`` must be empty.
@@ -969,7 +978,7 @@ def connect_command(endpoint: str, join_id: str = "", *, machine: Machine | None
     root, level = logging.getLogger(), logging.getLogger().level
     handler = _log_to_file() if out is None else None
     try:
-        return _connect_command(endpoint, join_id, machine=machine, say=say, post=post, stdin=stdin)
+        return _connect_command(endpoint, join_id, machine=machine, say=say, post=post, stdin=stdin, no_service=no_service)
     finally:
         if handler is not None:
             root.removeHandler(handler)
@@ -1006,7 +1015,7 @@ def _log_to_file() -> logging.Handler:
 
 
 def _connect_command(endpoint: str, join_id: str, *, machine: Machine | None, say: Callable[[str], None],
-                     post: PostJson, stdin: Any) -> int:
+                     post: PostJson, stdin: Any, no_service: bool) -> int:
     try:
         if str(endpoint or "").strip() == STDIN:
             if str(join_id or "").strip():
@@ -1019,13 +1028,16 @@ def _connect_command(endpoint: str, join_id: str, *, machine: Machine | None, sa
         place = machine or local_machine()
         _password_store_ready(place)
         if not str(join_id or "").strip():
-            # W1174, terminal first: the board's address alone connects this machine to the board.
-            asyncio.run(connect_machine(endpoint, machine=place, say=say))
-            return 0
-        line = read_line(endpoint, join_id)
-        steps = {"worker": worker_step(place, post=post), "resident": resident_step(place, post=post),
-                 "machine": machine_step(place, post=post)}
-        asyncio.run(connect(line, steps=steps, say=say, post=post))
+            # A board address alone connects this machine on its own Card.
+            result = asyncio.run(connect_machine(endpoint, machine=place, say=say, no_service=no_service))
+        else:
+            line = read_line(endpoint, join_id)
+            steps = {"worker": worker_step(place, post=post), "resident": resident_step(place, post=post),
+                     "machine": machine_step(place, post=post, no_service=no_service)}
+            result = asyncio.run(connect(line, steps=steps, say=say, post=post, machine_only=no_service))
+        if no_service and result.get("joined"):
+            command = shlex.join([*_pb_command(), "relay", "--config", str(result["config"])])
+            say(f"Start the relay in the foreground: {command}")
     except DomainError as exc:
         say(DEVICE_STEP.get(exc.code, str(exc)))
         return 1
