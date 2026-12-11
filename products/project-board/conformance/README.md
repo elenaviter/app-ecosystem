@@ -179,7 +179,9 @@ The relay cases check three things:
   upload slot in the mail's project (`attachment.request_upload`), posts the
   file's bytes to the slot's `upload_url`, and the `mail.route` it publishes
   names the slot's staged ref, never the machine's file path. The fake board
-  takes such posts under `/conformance-upload/<slot>` and records each.
+  takes such posts under `/conformance-upload/<slot>` and records each, and
+  refuses a `mail.route` whose file isn't uploaded yet, so a relay that routes
+  first fails the case; the file is posted exactly once.
 
 Not yet covered:
 

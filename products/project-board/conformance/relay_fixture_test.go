@@ -37,9 +37,9 @@ type fakeBoard struct {
 	cardRevoked bool
 	mcpCalls    []string
 	bus         *dataBus
-	// uploads: what the client posted to an attachment slot the board minted
-	// (uploadPath + the slot's name), by slot
-	uploads map[string]boardUpload
+	// uploads: every post the client made to an attachment slot the board
+	// minted (uploadPath + the slot's name), by slot, in order
+	uploads map[string][]boardUpload
 }
 
 // uploadPath is where the fake board's attachment slots take their upload.
@@ -167,9 +167,10 @@ func newFakeBoard(t *testing.T, boardRoutes http.Handler) *fakeBoard {
 			}
 			board.mu.Lock()
 			if board.uploads == nil {
-				board.uploads = map[string]boardUpload{}
+				board.uploads = map[string][]boardUpload{}
 			}
-			board.uploads[strings.TrimPrefix(r.URL.Path, uploadPath)] = boardUpload{r.Header.Get("Content-Type"), body}
+			slot := strings.TrimPrefix(r.URL.Path, uploadPath)
+			board.uploads[slot] = append(board.uploads[slot], boardUpload{r.Header.Get("Content-Type"), body})
 			board.mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && r.URL.Path == "/oauth/revoke":

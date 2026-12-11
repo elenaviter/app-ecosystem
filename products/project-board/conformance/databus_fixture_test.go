@@ -462,12 +462,18 @@ func (s *webSocket) frame(opcode byte, payload []byte) error {
 // answer scripts the board to apply each named Project Board operation with
 // the given object, and to refuse every other one as unscripted.
 func (b *dataBus) answer(objects map[string]map[string]any) {
-	b.script(func(message busPublish) busOutcome {
+	b.script(answerWith(objects))
+}
+
+// answerWith is answer's handler, for a case that wraps it to check a
+// publish at the moment it arrives.
+func answerWith(objects map[string]map[string]any) func(busPublish) busOutcome {
+	return func(message busPublish) busOutcome {
 		operation, _ := message.Payload["operation"].(string)
 		object, ok := objects[operation]
 		if !ok {
 			return busOutcome{Error: true, Data: map[string]any{"code": "conformance_unscripted", "message": "No answer is scripted for " + operation + "."}}
 		}
 		return busOutcome{Data: map[string]any{"ok": true, "operation": operation, "object": object}}
-	})
+	}
 }

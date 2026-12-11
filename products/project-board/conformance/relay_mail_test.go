@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -269,9 +270,29 @@ func TestRelayUploadsASentAttachmentBeforeItsMail(t *testing.T) {
 		"message_ref": "work:mail:20261211T000000000000Z:mail_conformance:conformance-attachment",
 		"state":       "queued",
 	}
-	fixture.board.bus.answer(answers)
+	// The board checks the order where it would matter: when mail.route
+	// arrives, the staged file it names must already be uploaded, or the
+	// board refuses the mail as naming a missing file.
+	var routedBeforeUpload atomic.Bool
+	answer := answerWith(answers)
+	fixture.board.bus.script(func(message busPublish) busOutcome {
+		if message.Payload["operation"] == "mail.route" {
+			fixture.board.mu.Lock()
+			posted := len(fixture.board.uploads["conformance-slot"])
+			fixture.board.mu.Unlock()
+			if posted == 0 {
+				routedBeforeUpload.Store(true)
+				return busOutcome{Error: true, Data: map[string]any{"code": "conformance_staged_missing",
+					"message": "The mail names a staged file that was not uploaded yet."}}
+			}
+		}
+		return answer(message)
+	})
 	if out, err := fixture.relayOnce(t); err != nil {
 		t.Fatalf("relay: %v\n%s", err, out)
+	}
+	if routedBeforeUpload.Load() {
+		t.Fatalf("the relay routed the mail before its file was uploaded")
 	}
 
 	_, _, publishes, _ := fixture.board.bus.snapshot()
@@ -294,10 +315,10 @@ func TestRelayUploadsASentAttachmentBeforeItsMail(t *testing.T) {
 		t.Errorf("the slot should be asked for the file's name, got %v", slots[0].Payload["payload"])
 	}
 	fixture.board.mu.Lock()
-	upload, posted := fixture.board.uploads["conformance-slot"]
+	posts := append([]boardUpload(nil), fixture.board.uploads["conformance-slot"]...)
 	fixture.board.mu.Unlock()
-	if !posted || !bytes.Equal(upload.body, content) {
-		t.Fatalf("the file's bytes should be posted to the slot, posted=%v body=%q", posted, upload.body)
+	if len(posts) != 1 || !bytes.Equal(posts[0].body, content) {
+		t.Fatalf("the file's bytes should be posted to the slot exactly once, posted %d times", len(posts))
 	}
 	payload, _ := routed[0].Payload["payload"].(map[string]any)
 	refs, _ := payload["attachments"].([]any)
