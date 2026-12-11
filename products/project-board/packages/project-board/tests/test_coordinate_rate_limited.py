@@ -82,3 +82,12 @@ def test_without_a_pause_the_old_answers_stand(tmp_path: Path) -> None:
     assert caught.value.code == "work_coordinate_outcome_unknown"
     assert "rate" not in str(caught.value)
     assert "retry_after_seconds" not in caught.value.details
+
+
+def test_a_pause_that_ends_before_the_deadline_is_waited_out_not_refused(tmp_path: Path) -> None:
+    queue = _Queue(claimed=False)
+    with pytest.raises(DomainError) as caught:
+        cli._await_coordinate_response(queue, _paused(tmp_path, 1), worker_name="w", request_id="r5", timeout_seconds=1.5)
+    assert queue.withdrawn == [], "not withdrawn while the pause ends in time"
+    # the pause is over by the deadline, so the old answer stands
+    assert caught.value.code == "work_coordinate_relay_unavailable"

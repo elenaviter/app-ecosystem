@@ -4169,10 +4169,11 @@ def _await_coordinate_response(
                 if withdrawn is not None:
                     raise _channel_reconnecting_error(worker_name, reconnect)
             hold = host_relay_hold(path)
-            if hold is not None:
-                # The host relay is paused by a rate limit: it claims
-                # nothing until then. Say so now, with the time, instead of
-                # waiting out the deadline for "unknown" (overload map, gap 4).
+            if hold is not None and hold["retry_after_seconds"] >= deadline - time.monotonic():
+                # The host relay is paused by a rate limit past this request's
+                # deadline: it claims nothing in time. Say so now, with the time,
+                # instead of waiting out the deadline (overload map, gap 4). A
+                # pause that ends before the deadline is simply waited out.
                 withdrawn = queue.cancel_pending_if_unclaimed(
                     worker_name=worker_name,
                     request_id=request_id,
