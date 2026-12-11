@@ -2501,10 +2501,9 @@ def test_the_journal_keeps_what_the_project_learned_not_a_release_ledger() -> No
     assert "progress and the release ledger live on the work item" in journaling
     assert "**the lesson**, first" in journaling
     assert "**the alternatives**: what was tried or considered, the result, and why each was rejected" in journaling
-    # W1032 (operator, 2026-11-25 and 2026-12-01): the research protocol, at milestones, one running entry per feature per month.
+    # The research protocol stays milestone-based as a running entry grows.
     assert "**does not work at all** or **did not work then, because of stated conditions**" in journaling
     assert "You write the journal **at milestones only**" in journaling
-    assert "`<journal root>/<year>/<month>/<feature path>.md`" in journaling
     assert "It is neither append-only nor always rewritten" in journaling
     assert "A summary keeps each rejected alternative as one line, its reason and its conditions" in journaling
     assert "Every line costs the next reader's tokens" in journaling
@@ -3008,7 +3007,7 @@ def test_journal_entries_go_by_branch_and_pull_request() -> None:
     skill = _words((root / "SKILL.md").read_text(encoding="utf-8"))
     assert "Write your journal entries yourself, in your own clone, on a branch, with a pull request." in skill
     assert "Only the knowledge keeper writes knowledge content (wiki, skills, ontology, changelog) straight to the default branch, where the project's rule allows it: one line in the project's direction or facts says so" in skill
-    assert "`journals/<tree path>/<feature>-<YYYY-MM>.md` at its node), in your own clone, on a branch, with a pull request" in skill
+    assert "running entry at its product-tree node, in your own clone, on a branch, with a pull request" in skill
     references = root / "references"
     signals = (references / "signals.md").read_text(encoding="utf-8")
     row = next(line for line in signals.splitlines() if "optional journal" in line)
@@ -3021,9 +3020,16 @@ def test_journal_entries_go_by_branch_and_pull_request() -> None:
     assert "a journal entry is not knowledge content and goes by pull request" in journaling
     assert "Push straight to the default branch" not in journaling
     assert "No branch or change request is needed for a journal entry" not in journaling
-    # The entry's file and its front matter: one entry per feature per month at its node, the fields in the model.
-    assert "the entry is `journals/<tree path>/<feature>-<YYYY-MM>.md`" in journaling
-    assert "If it is, add your records to it and update its `updated_at`" in journaling
+    # The procedure owns the naming convention. The skill routes readers to it.
+    assert "Name a new entry `journals/<node>/<YYYY>/<MM>/<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md`" in journaling
+    assert "The timestamp is the UTC time the entry started" in journaling
+    assert "Use its year and month for the subfolders below the product-tree node." in journaling
+    assert "The catalog covers the date subfolders and lists the node, date, work items, and file." in journaling
+    assert "Use the originating work item's key in lowercase" in journaling
+    assert "list the originating item first in `work_items`, followed by each additional item the entry spans." in journaling
+    assert "Keep the original file name and link as the entry grows across months and work items." in journaling
+    assert "<YYYY-MM>" not in journaling and "<YYYY-MM>" not in skill
+    assert "add your records to it and update its `updated_at`" in journaling
     assert "every field, and the form of `entry_ref`, is in the knowledge model (`knowledge:wiki:knowledge/model`), \"Journals\"" in journaling
     pm_center = _words((references / "pm-center.md").read_text(encoding="utf-8"))
     assert "push the branch and open a pull request with only those files" in pm_center
