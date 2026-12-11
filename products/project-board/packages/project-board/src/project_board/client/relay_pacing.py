@@ -694,6 +694,29 @@ def channel_reconnect_state(
     return view
 
 
+def host_relay_hold(config_path: str | Path, *, now: float | None = None) -> dict[str, Any] | None:
+    """The host relay's rate-limit pause, read from its pacing file, or ``None``.
+
+    While the host is quiet the relay sends nothing, so mail queued now waits
+    until ``held_until``. A sender is told that, with the time, instead of a
+    bare "queued" that looks the same as an ordinary send (overload map, gap 1).
+    """
+
+    path = Path(config_path).expanduser().parent / PACING_FILENAME
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        until = float((data or {}).get("host_quiet_until") or 0.0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    current = time.time() if now is None else now
+    if not (until > current) or until - current > HOST_QUIET_CAP_SECONDS + 60:
+        return None
+    seconds = int(until - current + 0.999)
+    return {"held_until": _iso(until), "retry_after_seconds": seconds}
+
+
 def channel_pending_refusal(
     config_path: str | Path,
     worker_name: str,
