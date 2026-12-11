@@ -263,3 +263,32 @@ def test_a_malformed_room_offer_is_no_room_and_the_terminal_still_opens(tmp_path
 def test_the_relay_publishes_the_terminal_room_capability():
     assert mt.TERMINAL_ROOM_CAPABILITY == "terminal-room"     # what the board's terminal_room.py reads
     assert "TERMINAL_ROOM_CAPABILITY" in inspect.getsource(ProblemBoardHostRelayAdapter._publish_worker)
+
+
+def test_a_second_terminal_for_a_session_already_shown_is_refused_and_the_first_keeps_its_stream(tmp_path):
+    """One agent session, one terminal, one capture: every view of it is the browser's. A second terminal id for the same
+    session (a race, or a bug) is refused with its code; the open one is never ended or copied for it."""
+    from test_w1183_machine_terminal import TID, push, run, settle
+
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        await settle(0.2)
+        first = world.host.terminals[TID]
+        other = push("open", 1, worker_name="claude-w1183", mode="stream", room=NEW_ROOM)
+        other["data"]["payload"]["terminal_id"] = "term_zzzzzzzzzzzz"
+        world.send(other)
+        await settle(0.2)
+        assert "term_zzzzzzzzzzzz" not in world.host.terminals
+        refused = [p.get("code") for p in world.published if p.get("state") == "refused"]
+        assert refused == ["work_agent_terminal_already_open"]
+        assert world.host.terminals[TID] is first and first.room_joined and client.joined == [ROOM["room_id"]]
+        sent = len(client.pieces())
+        first.chunks.resync()
+        await settle(0.2)
+        assert len(client.pieces()) > sent, "the first terminal still streams"
+        await world.host.aclose()
+
+    run(go())

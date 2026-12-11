@@ -694,9 +694,14 @@ class TerminalHost:
             await self._send(worker_name, project_ref, {"terminal_id": item.terminal_id, "state": "refused",
                                                         "code": exc.code})
             return
-        # The operator, 7 Dec 2026: "nothing must replace". Every open of the same agent (views in one page, other
-        # tabs, the same person's other devices) stays live beside the others, each fed from the shared per-pane
-        # stream; each keeps its own access check and renewal.
+        # One agent session, one terminal: the board keeps one terminal per agent session, and every view of it is
+        # the browser's (it holds the screen once and draws it in every window). A second terminal for a session this
+        # relay already shows is refused, and the one already open is never ended for it.
+        if any(other.session_id == terminal.session_id for other in self.terminals.values()):
+            _log("refused", "work_agent_terminal_already_open", terminal=_short(item.terminal_id), agent=worker_name)
+            await self._send(worker_name, project_ref, {"terminal_id": item.terminal_id, "state": "refused",
+                                                        "code": "work_agent_terminal_already_open"})
+            return
         if item.seq > 1:
             # W1258: the board's renewal opened it again after this relay restarted: inputs go on from that seq
             terminal.next_seq = item.seq + 1
@@ -837,12 +842,10 @@ class TerminalHost:
             else:
                 _log("resized", "", terminal=_short(terminal.terminal_id), cols=item.cols, rows=item.rows)
                 terminal.resized = True
-                # The pane has one size: every terminal on it gets the next screen at once, at that size (a full
-                # screen carries cols and rows). For the asking one, a resize is also how its page asks for one.
-                for viewer in [t for t in self.terminals.values() if t.session_id == terminal.session_id]:
-                    viewer.last_frame = ""
-                    if viewer.chunks is not None:
-                        viewer.chunks.resync()
+                # The next screen goes at once, at that size (a full screen carries cols and rows).
+                terminal.last_frame = ""
+                if terminal.chunks is not None:
+                    terminal.chunks.resync()
             return True
         sent = True
         if item.text:
@@ -1032,7 +1035,7 @@ class TerminalHost:
 
     # --- W1183: the program's output as a stream ----------------------------------------------------------------------
     def _start_stream(self, terminal: Terminal) -> str:
-        """Join the pane's shared stream, or start it: "" when streaming, else the refusal code for the panel."""
+        """Start the pane's stream for its one terminal: "" when streaming, else the refusal code for the panel."""
 
         from .terminal_stream import ChunkQueue, OutputStream, stream_folder
 
@@ -1044,10 +1047,6 @@ class TerminalHost:
 
         terminal.chunks = ChunkQueue(send=send, full_screen=full_screen, clock=self.clock,
                                      on_ready=lambda: self._output_ready(terminal))
-        shared = self._streams.get(terminal.session_id)
-        if shared is not None:
-            shared["terminals"].add(terminal.terminal_id)
-            return ""
         try:
             folder = stream_folder(getattr(self.host, "field_root", "") or Path.home() / ".kdcube")
         except OSError:
@@ -1055,13 +1054,11 @@ class TerminalHost:
             return "work_agent_terminal_stream_unavailable"
         session = terminal.session_id
 
-        def fan_out(data: bytes) -> None:
-            for tid in list(self._streams.get(session, {}).get("terminals", ())):
-                viewer = self.terminals.get(tid)
-                if viewer is not None and viewer.chunks is not None:
-                    viewer.chunks.add(data)
+        def deliver(data: bytes) -> None:
+            if self.terminals.get(terminal.terminal_id) is terminal and terminal.chunks is not None:
+                terminal.chunks.add(data)
 
-        output = OutputStream(self.tmux, session, folder, terminal.terminal_id, fan_out)
+        output = OutputStream(self.tmux, session, folder, terminal.terminal_id, deliver)
         if not output.start():
             terminal.chunks = None
             busy = self.tmux.pane_piped(session) is not False
@@ -1473,12 +1470,7 @@ class TerminalHost:
                  dropped=terminal.chunks.dropped)
             self._leave_stream(terminal)
         removed = await asyncio.to_thread(_remove_all, terminal.saved)
-        sharing = [t for t in self.terminals.values() if t.session_id == terminal.session_id]
-        if terminal.resized and sharing:
-            # Another terminal still shows this pane: the window keeps the size, and the last one gives it back.
-            for viewer in sharing:
-                viewer.resized = True
-        elif terminal.resized:
+        if terminal.resized:
             try:
                 restored = await asyncio.to_thread(self.tmux.unsize, terminal.session_id)
             except Exception:  # noqa: BLE001 - a session already gone, or tmux timing out, must not keep it open
