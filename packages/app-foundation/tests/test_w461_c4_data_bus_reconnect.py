@@ -104,6 +104,9 @@ def _drive(
 
 
 def test_c_reconnect_delays_double_to_a_cap(monkeypatch, record_property):
+    # Each wait is random between the first delay and the cap (full jitter);
+    # the top of every range shows the cap doubling to its limit.
+    monkeypatch.setattr(client_module.random, "uniform", lambda low, high: high)
     started = time.monotonic()
     delays, attempts, _ = _drive(monkeypatch, close_after=12, ceiling=1_000)
     record_property("c_data_bus_delays_seconds", ",".join(f"{delay:g}" for delay in delays))
@@ -112,6 +115,16 @@ def test_c_reconnect_delays_double_to_a_cap(monkeypatch, record_property):
     assert delays[0] == client_module._RECONNECT_DELAY_SECONDS
     assert all(later >= earlier for earlier, later in zip(delays, delays[1:]))
     assert max(delays) == client_module._RECONNECT_DELAY_MAX_SECONDS
+
+
+def test_c_reconnect_waits_are_jittered_inside_the_cap(monkeypatch):
+    delays, _attempts, _ = _drive(monkeypatch, close_after=12, ceiling=1_000)
+    assert delays[0] == client_module._RECONNECT_DELAY_SECONDS
+    assert all(
+        client_module._RECONNECT_DELAY_SECONDS <= delay <= client_module._RECONNECT_DELAY_MAX_SECONDS
+        for delay in delays
+    )
+    assert len(set(delays[1:])) > 1, "relays that failed together don't wait the same"
 
 
 def test_c_closing_the_client_ends_the_reconnect_loop(monkeypatch, record_property):
