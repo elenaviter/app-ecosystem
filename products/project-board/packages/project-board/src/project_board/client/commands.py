@@ -112,6 +112,7 @@ def execute(args: Any) -> Any:
             review_merged=getattr(args, "merged", None),
             review_deploy=getattr(args, "deploy", None),
             review_nothing_to_deploy=bool(getattr(args, "nothing_to_deploy", False)),
+            review_journal=getattr(args, "review_journal", None),
             wait_seconds=args.wait_seconds,
             status_command_prefix=("pb", "worker", "outbox-status"),
         )

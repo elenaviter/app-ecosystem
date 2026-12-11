@@ -31,6 +31,7 @@ def test_the_report_parser_takes_the_reviewer_and_the_evidence():
         "review_merged": "abc123,def456",
         "review_deploy": "03:10Z window: board loads",
         "review_nothing_to_deploy": False,
+        "review_journal": None,
     }
     bare = build_parser().parse_args(REPORT)
     assert _review_routing(bare)["review_reviewer"] is None
@@ -50,3 +51,19 @@ def test_the_routing_fields_ride_the_review_in_their_stored_shape():
     }
     # Nothing named: nothing added, so the report is unchanged.
     assert _review_routing_fields(reviewer=None, merged=None, deploy=None, nothing_to_deploy=False) == {}
+
+
+ENTRY = "projects/p/data/journals/client/2026/12/2026.12.11.162200-w7-report-cases.md"
+
+
+def test_the_report_names_its_journal_entry_for_an_item_that_needs_one():
+    """An item tagged need-journal=true moves to review only with its dated entry; the report carries it."""
+    args = build_parser().parse_args([*REPORT, "--review-journal", ENTRY])
+    assert _review_routing(args)["review_journal"] == ENTRY
+    assert _review_routing_fields(
+        reviewer=None, merged=None, deploy=None, nothing_to_deploy=False, journal=f"  {ENTRY} "
+    ) == {"journal": ENTRY}
+    # Without the flag the review carries no journal field, so an older board sees no change.
+    assert "journal" not in _review_routing_fields(
+        reviewer="operator", merged=None, deploy=None, nothing_to_deploy=False, journal=None
+    )

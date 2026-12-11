@@ -135,6 +135,7 @@ def submit_assignment_report(
     review_merged: str | None = None,
     review_deploy: str | None = None,
     review_nothing_to_deploy: bool = False,
+    review_journal: str | None = None,
     scope: str = "",
     status_command_prefix: Sequence[str] = (),
 ) -> dict[str, Any]:
@@ -155,6 +156,7 @@ def submit_assignment_report(
         review_merged=review_merged,
         review_deploy=review_deploy,
         review_nothing_to_deploy=review_nothing_to_deploy,
+        review_journal=review_journal,
         scope=scope,
     )
     outbox_id = str(queued.get("outbox_id") or "")

@@ -2069,6 +2069,13 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--review-look-at", help="How to check a completed result.")
     command.add_argument("--review-could-not-verify", help="Remaining gaps, or None explicitly.")
     command.add_argument(
+        "--review-journal",
+        help=(
+            "The item's dated journal entry, journals/<node>/<YYYY>/<MM>/<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md; "
+            "the board requires it on a completed report for an item tagged need-journal=true."
+        ),
+    )
+    command.add_argument(
         "--reviewer",
         help=(
             "Who reviews a completed result: an agent's stable worker name, or operator. "
@@ -2302,6 +2309,13 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--source-event-ref", required=True)
     command.add_argument("--review-look-at", help="How to check a completed result.")
     command.add_argument("--review-could-not-verify", help="Remaining gaps, or None explicitly.")
+    command.add_argument(
+        "--review-journal",
+        help=(
+            "The item's dated journal entry, journals/<node>/<YYYY>/<MM>/<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md; "
+            "the board requires it on a completed report for an item tagged need-journal=true."
+        ),
+    )
     command.add_argument(
         "--reviewer",
         help=(
@@ -7896,6 +7910,7 @@ def _review_routing(args: Any) -> dict[str, Any]:
         "review_merged": getattr(args, "merged", None),
         "review_deploy": getattr(args, "deploy", None),
         "review_nothing_to_deploy": bool(getattr(args, "nothing_to_deploy", False)),
+        "review_journal": getattr(args, "review_journal", None),
     }
 
 

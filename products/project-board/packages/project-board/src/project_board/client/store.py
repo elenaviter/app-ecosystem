@@ -12753,6 +12753,7 @@ class SharedFieldStore:
         review_merged: str | None = None,
         review_deploy: str | None = None,
         review_nothing_to_deploy: bool = False,
+        review_journal: str | None = None,
     ) -> dict[str, Any]:
         clean_project = component(project_id, field="project_id")
         clean_worker = component(worker_name, field="worker_name").lower()
@@ -12792,6 +12793,7 @@ class SharedFieldStore:
             merged=review_merged,
             deploy=review_deploy,
             nothing_to_deploy=review_nothing_to_deploy,
+            journal=review_journal,
         )
         if (review_supplied or routing) and normalized_state != "completed":
             raise DomainError(
@@ -14258,10 +14260,14 @@ def _review_routing_fields(
     merged: str | None,
     deploy: str | None,
     nothing_to_deploy: bool,
+    journal: str | None = None,
 ) -> dict[str, Any]:
-    """The reviewer and integration evidence a completed report names (W326)."""
+    """The reviewer and integration evidence a completed report names (W326), and its journal entry."""
 
     fields: dict[str, Any] = {}
+    clean_journal = bounded_text(journal or "", field="review.journal", maximum=1000)
+    if clean_journal:
+        fields["journal"] = clean_journal
     clean_reviewer = bounded_text(reviewer or "", field="reviewer", maximum=512)
     if clean_reviewer:
         fields["reviewer"] = clean_reviewer
