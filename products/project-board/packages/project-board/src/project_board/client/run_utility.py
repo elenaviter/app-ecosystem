@@ -335,7 +335,8 @@ def show_result(path: Path, secrets: Mapping[str, str], stdout: BinaryIO) -> Non
 def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: Sequence[str], call: Call,
                 clone: Path, cwd: Path, host_id: str, environ: Mapping[str, str],
                 stdout: BinaryIO, stderr: BinaryIO, extra_env: Mapping[str, str] | None = None,
-                result_path: Path | None = None, label: str = "pb run-utility") -> int:
+                result_path: Path | None = None, label: str = "pb run-utility",
+                go: Mapping[str, Any] | None = None) -> int:
     """Pin the code, get the approved values (or ask for the approval), and run the program with them.
 
     W1250 (``pb do``): ``extra_env`` adds the command's own variables, never a secret's name; ``result_path`` is the
@@ -348,8 +349,16 @@ def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: 
 
     try:
         _require_secret_environment_names(secrets)
-        pinned = pin_code(code, clone=clone, host_id=host_id)
-        argv = program_argv(command, pinned, cwd=cwd)
+        if go is None:
+            pinned = pin_code(code, clone=clone, host_id=host_id)
+            digest = pinned.digest
+            argv = program_argv(command, pinned, cwd=cwd)
+        else:
+            from .go_utility import go_program
+
+            binary, digest, cached = go_program(code, go, clone, with_secrets=bool(secrets))
+            argv = [binary, *command]
+            say("Go utility cache hit." if cached else "Go utility built.")
     except DomainError as exc:
         say(f"{exc} ({exc.code})")
         return 2
@@ -363,18 +372,18 @@ def run_utility(*, utility_id: str, code: str, secrets: Sequence[str], command: 
             show_result(result_path, {}, stdout)
         return code_
     try:
-        answer = call(ISSUE, {"utility_id": utility_id, "digest": pinned.digest})
+        answer = call(ISSUE, {"utility_id": utility_id, "digest": digest})
     except DomainError as exc:
         if exc.code not in WAITING_CODES:
             say(f"{exc} ({exc.code})")
             return 1
         try:
-            call(REQUEST, {"utility_id": utility_id, "code": code, "digest": pinned.digest,
+            call(REQUEST, {"utility_id": utility_id, "code": code, "digest": digest,
                            "secrets": sorted(set(secrets))})
         except DomainError as asked:
             say(f"{asked} ({asked.code})")
             return 1
-        say(f"waiting for a project admin to approve {utility_id} at {pinned.digest} in the Project dialog "
+        say(f"waiting for a project admin to approve {utility_id} at {digest} in the Project dialog "
             f"(secrets: {', '.join(sorted(set(secrets)))}); run it again once it is approved.")
         return 3
     values = answer.get("secrets") if isinstance(answer, Mapping) else None

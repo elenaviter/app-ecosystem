@@ -1586,18 +1586,18 @@ def build_parser() -> argparse.ArgumentParser:
             "the utility's environment and are masked in its output; pb never prints or stores them. The first "
             "run asks for the approval and stops; run it again once a project admin approved it. Example: "
             "`pb worker run-utility knowledge:record-utility:<path> --code repo:<owner>/<repo>/<path> "
-            "--secrets API_TOKEN -- zsh tool.zsh <args>`."
+            "--secrets API_TOKEN -- zsh tool.zsh <args>`. For a recorded Go utility, give its ID and arguments after --."
         ),
     )
     _host_config(command)
     _agent_identity(command)
     command.add_argument("utility_id", help="The utility record's id, knowledge:record-utility:<path>.")
-    command.add_argument("--code", required=True, help="The record's code reference, as written on it.")
-    command.add_argument("--secrets", required=True, help="The secret names the record declares, comma-separated.")
+    command.add_argument("--code", help="The script's recorded code reference; omit to run a recorded Go utility.")
+    command.add_argument("--secrets", help="For scripts, the secret names declared by the record, comma-separated.")
     command.add_argument("--clone", default="", help="The clone of the code's repository; default this folder.")
     command.add_argument("--project-ref", default="", help="The project, when this agent attends several.")
     command.add_argument("command_args", nargs=argparse.REMAINDER,
-                         help="After --: the utility's own file (or an interpreter and that file) and its arguments.")
+                         help="After --: a Go utility's arguments, or the script command and its arguments.")
 
     command = worker_commands.add_parser(
         "push",
@@ -7165,6 +7165,8 @@ def _git_credential_command(args: Any, *, stdin: Any = None, stdout: Any = None)
 def _run_utility_command(args: Any) -> int:
     """pb's own direct call for the approved secrets (never the relay queue), then the masked run."""
 
+    from . import team_commands as tc
+    from .go_utility import go_record
     from .run_utility import run_utility
 
     command = list(args.command_args or [])
@@ -7179,6 +7181,24 @@ def _run_utility_command(args: Any) -> int:
                               "This session has no worker channel on this host: run pb worker listen first.")
         project_ref = _resolve_project_ref(args, config, SharedFieldStore(config.field_root), identity,
                                            required=True)
+        utility_id = str(args.utility_id or "")
+        code = str(args.code or "")
+        secret_names = [name.strip() for name in str(args.secrets or "").split(",") if name.strip()]
+        go = None
+        if not code:
+            if args.secrets is not None:
+                raise DomainError("run_utility_go_record_invalid", "Go utilities use the secret names in their Utility record.")
+            if not utility_id.startswith("knowledge:record-utility:"):
+                raise DomainError("run_utility_go_unrecorded", "Name a recorded Go utility by its Utility record ID.")
+            answer, _ = _core_view_ask(args, config, project_ref, "knowledge_read", tc.read_input(utility_id))
+            record = tc.front_matter(tc.structured(answer))
+            go = go_record(record)
+            code = str(record.get("code") or "")
+            secret_names = record.get("secrets") or []
+            if not isinstance(secret_names, list) or not all(isinstance(name, str) for name in secret_names):
+                raise DomainError("run_utility_go_record_invalid", "Record utility secret names as a list of strings.")
+        elif args.secrets is None:
+            raise DomainError("run_utility_script_secrets_required", "With --code, pass --secrets with the recorded names or an empty value.")
     except DomainError as exc:
         print(f"pb run-utility: {exc} ({exc.code})", file=sys.stderr)
         return 1
@@ -7192,8 +7212,7 @@ def _run_utility_command(args: Any) -> int:
 
     cwd = Path.cwd()
     return run_utility(
-        utility_id=str(args.utility_id or ""), code=str(args.code or ""),
-        secrets=[name.strip() for name in str(args.secrets or "").split(",") if name.strip()],
+        utility_id=utility_id, code=code, secrets=secret_names, go=go,
         command=command, call=call, clone=Path(args.clone).expanduser() if args.clone else cwd, cwd=cwd,
         host_id=str(getattr(config, "host_id", "") or ""), environ=os.environ,
         stdout=sys.stdout.buffer, stderr=sys.stderr.buffer)
@@ -7209,6 +7228,7 @@ def _do_command(args: Any) -> int:
     import tempfile
 
     from . import team_commands as tc
+    from .go_utility import go_record
     from .run_utility import run_utility
 
     log = logging.getLogger(__name__)
@@ -7234,7 +7254,8 @@ def _do_command(args: Any) -> int:
         clone = Path(args.clone).expanduser() if args.clone else Path.cwd()
         top = subprocess.run(["git", "-C", str(clone), "rev-parse", "--show-toplevel"], capture_output=True,
                              text=True, check=False).stdout.strip() or str(clone)
-        program = tc.program(command["code"], top)
+        go = go_record(command) if "go" in command else None
+        program = [] if go is not None else tc.program(command["code"], top)
     except DomainError as exc:
         log.warning("pb do refused command=%s code=%s", name, exc.code)
         print(f"pb do: {exc} ({exc.code})", file=sys.stderr)
@@ -7259,7 +7280,7 @@ def _do_command(args: Any) -> int:
     try:
         code = run_utility(
             utility_id=command["utility_id"], code=command["code"], secrets=command["secrets"],
-            command=[*program, *command_args], call=call, clone=clone, cwd=Path.cwd(),
+            command=[*program, *command_args], call=call, clone=clone, cwd=Path.cwd(), go=go,
             host_id=str(getattr(config, "host_id", "") or ""), environ=os.environ,
             stdout=sys.stdout.buffer, stderr=sys.stderr.buffer, extra_env=extra,
             result_path=output / "result.json", label="pb do")
