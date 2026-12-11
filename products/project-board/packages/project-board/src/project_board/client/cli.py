@@ -1580,12 +1580,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     command = worker_commands.add_parser(
         "run-utility",
-        help=(
-            "Run a project utility with the project secrets an admin approved for it. The values reach only "
-            "the utility's environment and are masked in its output; pb never prints or stores them. The first "
-            "run asks for the approval and stops; run it again once a project admin approved it. Example: "
-            "`pb worker run-utility knowledge:record-utility:<path> --code repo:<owner>/<repo>/<path> "
-            "--secrets API_TOKEN -- zsh tool.zsh <args>`. For a recorded Go utility, give its ID and arguments after --."
+        help="Run a project script or a recorded Go utility.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Run a project utility with approved secrets. The utility receives the\n"
+            "values through its environment, and pb masks them in its output.\n"
+            "If the first run requests approval, run it again after approval.\n"
+            "Place runner options, including --clone and --project-ref, before the ID.\n"
+            "For a recorded Go utility, give its ID followed by -- and its arguments."
+        ),
+        epilog=(
+            "Script example:\n"
+            "  `pb worker run-utility --code repo:<owner>/<repo>/<path> --secrets API_TOKEN "
+            "knowledge:record-utility:<path> -- zsh tool.zsh <args>`"
         ),
     )
     _host_config(command)
