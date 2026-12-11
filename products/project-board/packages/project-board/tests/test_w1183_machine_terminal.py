@@ -37,6 +37,7 @@ class FakeTmux(mt.TerminalTmux):
         self.cursor: tuple[int, int] | None = None
         self.sizes: list[tuple[int, int]] = []
         self.unsized: list[str] = []
+        self.pane_modes: dict | None = None
 
     def has_session(self, target):
         return self.alive
@@ -68,6 +69,9 @@ class FakeTmux(mt.TerminalTmux):
 
     def capture(self, session_id, *, colours):
         return self.screen if self.alive else None
+
+    def modes(self, session_id):
+        return dict(self.pane_modes) if self.alive and self.pane_modes is not None else None
 
     def send_text(self, session_id, text):
         self.sent.append(("text", text))
@@ -1026,3 +1030,61 @@ def test_a_farewell_that_cannot_reach_the_board_never_holds_the_stop(tmp_path):
         await world.host.aclose()
 
     run(go())
+
+
+# --- the program's terminal modes travel with each whole screen ----------------------------------------------------
+def test_the_modes_query_reads_the_mouse_cursor_and_alternate_screen_and_refuses_anything_else():
+    answers = {"out": "1\t0\t0\t1\t0\t1\t1\n", "code": 0}
+
+    def fake(argv, stdin=None):
+        assert argv == ["tmux", "display-message", "-p", "-t", "$3", mt.MODES_FORMAT]
+        return SimpleNamespace(returncode=answers["code"], stdout=answers["out"], stderr="")
+
+    tmux = mt.TerminalTmux(fake)
+    assert tmux.modes("$3") == {"mouse": "any", "mouse_sgr": True, "mouse_utf8": False, "cursor": True, "alternate": True}
+    answers["out"] = "0\t1\t1\t0\t0\t0\t0\n"     # button-event wins over standard, as the program asked the most
+    assert tmux.modes("$3")["mouse"] == "button"
+    answers["out"] = "0\t0\t1\t0\t1\t1\t0\n"
+    assert tmux.modes("$3") == {"mouse": "standard", "mouse_sgr": False, "mouse_utf8": True, "cursor": True,
+                                "alternate": False}
+    answers["out"] = "0\t0\t0\t0\t0\t1\t0\n"
+    assert tmux.modes("$3")["mouse"] == "none"
+    for bad in ("", "1\t0\n", "1\t0\t0\t1\t0\t1\tx\n", "#{mouse_any_flag}\t0\t0\t0\t0\t1\t0\n"):
+        answers["out"] = bad
+        assert tmux.modes("$3") is None, bad
+    answers["out"], answers["code"] = "1\t0\t0\t1\t0\t1\t1\n", 1
+    assert tmux.modes("$3") is None
+
+
+def test_a_frame_carries_the_panes_modes_and_a_change_of_modes_alone_sends_a_frame(tmp_path):
+    world = World(tmp_path)
+    world.tmux.pane_modes = {"mouse": "none", "mouse_sgr": False, "mouse_utf8": False, "cursor": True, "alternate": False}
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle(0.03)
+        assert world.frames()[-1]["modes"]["mouse"] == "none"
+        before = len(world.frames())
+        world.tmux.pane_modes = {**world.tmux.pane_modes, "mouse": "any", "mouse_sgr": True, "alternate": True}
+        await settle(0.03)
+        assert len(world.frames()) > before and world.frames()[-1]["modes"] == {
+            "mouse": "any", "mouse_sgr": True, "mouse_utf8": False, "cursor": True, "alternate": True}
+        world.tmux.pane_modes = None           # tmux can't say: the frame goes without modes
+        await settle(0.03)
+        assert "modes" not in world.frames()[-1]
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_the_streams_whole_screen_carries_the_panes_modes(tmp_path):
+    world = World(tmp_path)
+    world.tmux.pane_modes = {"mouse": "any", "mouse_sgr": True, "mouse_utf8": False, "cursor": False, "alternate": True}
+    terminal = SimpleNamespace(session_id="$3")
+    screen = world.host._full_screen(terminal)
+    assert screen["modes"] == world.tmux.pane_modes and screen["raw"].startswith(b"\x1b[H\x1b[2J")
+    world.tmux.pane_modes = None
+    assert "modes" not in world.host._full_screen(terminal)
+    # a tmux without the modes read (an older fake, a stand-in) still gives the screen
+    world.host.tmux = SimpleNamespace(pane=world.tmux.pane, capture=world.tmux.capture)
+    assert "modes" not in world.host._full_screen(terminal)
