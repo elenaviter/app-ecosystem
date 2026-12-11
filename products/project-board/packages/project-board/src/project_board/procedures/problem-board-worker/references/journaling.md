@@ -1,7 +1,7 @@
 ---
 id: project-board.worker-reference.journaling
 title: Journal What The Project Learned
-summary: The project journal as the project's research protocol: actionable records written at milestones, by the worker, into one running entry per feature per month (<feature>-<YYYY-MM>.md at the feature's node), saying whether a failure does not work at all or did not work then because of stated conditions; what a record carries, how the running entry is kept readable, reading before trying, and where every other kind of knowledge goes.
+summary: The project journal as the project's research protocol: actionable records written at milestones, by the worker, into a running entry at its product-tree node, saying whether a failure does not work at all or did not work then because of stated conditions; what a record carries, how the running entry is kept readable, reading before trying, and where every other kind of knowledge goes.
 tags: [procedure, problem-board, worker, coordinator, journal, knowledge]
 keywords: [research protocol, milestone, running entry, feature path, does not work at all, did not work then, read before trying, journal entry, project wisdom, why this and not that, rejected alternatives, failure mechanism, limits and gaps, project journal, pb worker context, local_journal_directory, pb worker journal-index, pb worker journal-search, operator ruling verbatim, where knowledge goes, private memory, procedure change request, knowledge role]
 see_also:
@@ -128,40 +128,25 @@ Keep commit and change-request refs to what a reader needs to find the
 evidence. Leave out what nobody will need, and do not invent sections to fill
 a template: a short entry with one real lesson beats a long checkpoint.
 
-## The running entry: one per feature per month
+## The running entry
 
-Records go into the feature's **running entry for the month**:
+Name a new entry `<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md` at its product-tree
+node under the project's journal root. The timestamp is the UTC time the
+entry started, and supplies its year and month. Use the originating work
+item's key in lowercase, such as `w304`, and a short subject that will help
+readers find the entry. Record every further work item the entry spans in
+its front matter. The knowledge model (`knowledge:wiki:knowledge/model`),
+“Journals,” defines the fields.
 
-- **In a PM Center journals node** (a journal home at
-  `<project>/data/journals/<tree path>`; `pb worker context` names it in the
-  authoring rule), the entry is `journals/<tree path>/<feature>-<YYYY-MM>.md`:
-  the folders are the product tree's nodes, never year or month folders, and PM
-  Center refuses a file whose folder is not a node. Write the entry in the folder
-  of the feature's node, the journal home itself unless the feature has a deeper
-  node, with the month in its file name. The entry's path, file name and every
-  front-matter field are in the knowledge model (`knowledge:wiki:knowledge/model`), "Journals".
-- **In a dated journal:** `<journal root>/<year>/<month>/<feature path>.md`, for example
-  `2026/12/voice/transcription-service.md`. The month is two digits. The
-  feature path is the feature's place in the project, nested as deep as needed;
-  when the project has a knowledge package it follows the tree where that
-  feature's knowledge lives, otherwise the project's own folders (operator,
-  2026-12-01: "feature is already a path. we are talking about in scope of some
-  project"). The path names the feature; the file name may also carry a date
-  (operator, 2026-12-01: "file name can contain date. no problem. i do nto
-  care").
-- **First look for this month's entry.** Before writing, check whether this
-  month's entry of the feature is already there: `<feature>-<YYYY-MM>.md` at its
-  node, or the feature's path in the current month's folder of a dated journal.
-  If it is, add your records to it and update its `updated_at`: one entry holds
-  many records over the month. If not, the
-  first record of the month starts it. The earlier months stay as they are,
-  beside it at the node or under their own month folders; nothing is copied forward by
-  rule (operator, 2026-12-01, declining a carried-over status: "why? that
-  infomration can be foud from prev month.").
+Before writing, search the node for an existing running entry on the
+subject. If it is there, add your records to it and update its
+`updated_at`. Keep the original file name and link as the entry grows
+across months and work items.
+
 - **A picture of the past is a record like any other.** When the person and
   the worker form the current picture of a feature from several earlier
   records, they may record that picture at the milestone, as a record in the
-  current month's entry, saying what it is based on (which entries, which
+  running entry, saying what it is based on (which entries, which
   discussions), so the next reader can start
   from it instead of rereading all the history. It is not a duty; the earlier
   entries stay as they are (operator, 2026-12-01: "actually i think we can
@@ -169,7 +154,7 @@ Records go into the feature's **running entry for the month**:
   reread all the history"; then "buyt this is not a duty. its simply how one
   see the picture they work with now. what they read for that? entires a,b,c
   and also our discussions now").
-- **The same entry is updated many times over the month:** a milestone adds
+- **The same entry can be updated many times:** a milestone adds
   records; a correction rewrites a record that turned out wrong, in place; a
   summary shortens a part written too long. It is neither append-only nor
   always rewritten; git keeps the earlier text. A summary keeps each rejected
@@ -210,11 +195,11 @@ practice becomes a change to that project's files (operator, 2026-10-01).
 ## Write and index an entry
 
 - **Where the project's journals are in git** (most projects), write the feature's running entry with git, like code, in your own clone of that repository.
-  1. Pull the default branch first. This month's entry is `journals/<tree path>/<feature>-<YYYY-MM>.md` at the feature's node (`<journal root>/<year>/<month>/<feature path>.md` in a dated journal). Edit it if it is there, and update its `updated_at`; otherwise start it with the whole front matter, as "Journals" in the knowledge model (`knowledge:wiki:knowledge/model`) lists it.
+  1. Pull the default branch first. Follow [The running entry](#the-running-entry) to find or start the entry. Use the complete front matter from “Journals” in the knowledge model.
   2. Commit with the project's knowledge index rebuilt into the same commit. The PM Center package's commit hook does this once installed in the clone (`knowledge/hooks/install` in the package folder); without it, run the index update yourself.
   3. Work on a branch, push it and open a pull request with only those files, as for code. Each agent writes in its own copy of the data. The index is rebuilt when the data is updated, never on a read, and it is split by product-tree folder, so entries on different nodes touch different index files and a conflict stays small. When the default branch moved, rebase; where the package's hooks are installed, the post-rewrite hook rebuilds the index after the rebase, and otherwise take the default branch's index files, rebuild the index and continue.
   Anything else (a page, a skill, code) never rides along: it goes as its own change. Only the project's knowledge keeper writes knowledge content (wiki, skills, ontology, changelog) straight to the default branch, where the project's rule allows it.
-- **Where the project's knowledge lives on one machine with no upstream,** write through the serving machine instead ([Work through PM Center](pm-center.md)). `pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>` starts this month's entry, and `pb worker knowledge journal-write --path <path> --version <version from journal-read> --edits <edits.json>` adds records to it. It files the entry in the same place and commits it with the index.
+- **Where the project's knowledge lives on one machine with no upstream,** write through the serving machine instead ([Work through PM Center](pm-center.md)). `pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>` creates an entry on the serving machine, and `pb worker knowledge journal-write --path <path> --version <version from journal-read> --edits <edits.json>` adds records to it. It files the entry in the same place and commits it with the index.
 - Lead with the lesson; keep the
   mechanism, the rejected alternatives and why, the operator's exact ruling and
   the evidence that proves it; no empty sections or generic tags. One front-matter template, no project-specific

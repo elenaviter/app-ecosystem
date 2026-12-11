@@ -109,14 +109,14 @@ Rule 7).
   Only where the project's knowledge lives on one machine with no upstream, write it through the serving machine:
 
   ```bash
-  pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>   # starts this month's entry
+  pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>   # creates an entry
   pb worker knowledge journal-write --path <path> --version <version> --edits <edits.json>                    # adds to it
   ```
 
   The second takes the path and version `journal-read` printed and a JSON list of
   `{old, new}` pairs, applied all or none. The serving machine commits the entry with
   the project's index and tells the keeper. A refusal names its code and what to do
-  (for example `journal_write_entry_exists` when this month's entry is already there:
+  (for example `journal_write_entry_exists` when the entry already exists:
   add to it instead). Answered `work_worker_operation_not_granted`, your Card
   predates the knowledge operations: ask the coordinator for Fit to role on your
   row (Team, Agents).
