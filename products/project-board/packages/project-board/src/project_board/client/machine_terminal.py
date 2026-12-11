@@ -511,6 +511,16 @@ class _Parts:
 
 
 @dataclass
+class RoomSender:
+    """One sender's keys over a terminal's room: the n expected next, those that came early, and the gaps asked for."""
+
+    member: str = ""
+    next: int = 1
+    waiting: dict[int, tuple[float, Any]] = field(default_factory=dict)
+    nacked: set[int] = field(default_factory=set)
+
+
+@dataclass
 class Terminal:
     terminal_id: str
     worker_name: str
@@ -547,10 +557,13 @@ class Terminal:
     room_joined: bool = False
     room_client: Any = None
     room_out: int = 0                    # the n of the last piece sent over the room
-    room_next: int = 1                   # the n of the next key expected from the page
-    room_waiting: dict[int, tuple[float, Any]] = field(default_factory=dict)
-    room_nacked: set[int] = field(default_factory=set)
+    # Keys from the room in order, one stream per sender: each of the owner's browsers (its member id and generation,
+    # which the platform adds to its messages) numbers its own sends from 1; a room with one page is the stream "".
+    room_senders: dict[str, "RoomSender"] = field(default_factory=dict)
     room_refusal: str = ""               # the last refusal logged, so a run of the same one logs once
+    # The owner's browsers that asked for a whole screen of their own (member id to member generation), served by the
+    # next whole screen, each copy addressed to its member at its own n (kdcube data_bus rooms, owner_client_control)
+    room_snapshots: dict[str, str] = field(default_factory=dict)
     # The board offered this terminal a room: its screen goes only over a room from now on, never the board's way,
     # until the board's own offer names no room.
     room_lane: bool = False
@@ -1333,9 +1346,9 @@ class TerminalHost:
                  terminal=_short(terminal.terminal_id), step="join")
             terminal.room_client = None
             return
-        terminal.room_joined, terminal.room_out, terminal.room_next = True, 0, 1
-        terminal.room_waiting.clear()
-        terminal.room_nacked.clear()
+        terminal.room_joined, terminal.room_out = True, 0
+        terminal.room_senders.clear()
+        terminal.room_snapshots.clear()
         terminal.room_refusal = ""
         _log("room", "terminal_room_joined", terminal=_short(terminal.terminal_id))
         if terminal.chunks is not None:
@@ -1346,20 +1359,34 @@ class TerminalHost:
             self._rooms.pop(terminal.room_id, None)
         terminal.room_id, terminal.room_generation, terminal.room_joined = "", 0, False
         terminal.room_client = None
-        terminal.room_waiting.clear()
-        terminal.room_nacked.clear()
+        terminal.room_senders.clear()
+        terminal.room_snapshots.clear()
 
     async def _room_send_piece(self, terminal: Terminal, payload: Mapping[str, Any]) -> bool:
         """One piece of the screen over the room; False when the room didn't carry it (the piece is then dropped, and a
         refusal that ends the room leaves it until the board offers one again)."""
 
         client, room_id = terminal.room_client, terminal.room_id
-        terminal.room_out += 1
         body = {"t": "piece", "terminal_id": terminal.terminal_id, "stream": terminal.stream_id, **payload}
-        try:
-            answer = await asyncio.wait_for(client.room_send(room_id, body, n=terminal.room_out), SEND_SECONDS)
-        except Exception:  # noqa: BLE001 - unknown outcome: the board's way too
-            answer = {"ok": False, "error": "room_timeout"}
+        if payload.get("state") == "screen" and terminal.room_snapshots:
+            # A whole screen some browsers asked for: one copy to each, at its own n (its snapshot boundary); the
+            # others already have the screen and take only what follows. One send per asking browser, never per piece.
+            asked, terminal.room_snapshots = dict(terminal.room_snapshots), {}
+            carried = False
+            for member, generation in asked.items():
+                terminal.room_out += 1
+                answer = await self._room_call(client.room_send(room_id, body, n=terminal.room_out,
+                                                                snapshot_member=member,
+                                                                snapshot_generation=generation))
+                carried = carried or answer.get("ok") is True
+                if answer.get("ok") is not True:
+                    _log("durable", "terminal_room_snapshot_refused", terminal=_short(terminal.terminal_id),
+                         reason=str(answer.get("error") or "room_refused")[:64])
+            if carried:
+                terminal.room_refusal = ""
+            return carried
+        terminal.room_out += 1
+        answer = await self._room_call(client.room_send(room_id, body, n=terminal.room_out))
         if answer.get("ok") is True:
             terminal.room_refusal = ""
             return True
@@ -1371,6 +1398,13 @@ class TerminalHost:
         if (code in ROOM_GONE or code.startswith("room_card_")) and terminal.room_id == room_id:
             self._room_leave(terminal)
         return False
+
+    @staticmethod
+    async def _room_call(call: Any) -> dict[str, Any]:
+        try:
+            return await asyncio.wait_for(call, SEND_SECONDS)
+        except Exception:  # noqa: BLE001 - unknown outcome
+            return {"ok": False, "error": "room_timeout"}
 
     def on_room_event(self, kind: str, data: Mapping[str, Any]) -> None:
         """The Card socket's room hook: a key or a resync from the page, or the room's end. Nothing typed is logged."""
@@ -1390,6 +1424,14 @@ class TerminalHost:
         if str(body.get("terminal_id") or "") != terminal.terminal_id:
             _log("refused", "work_agent_terminal_wrong_room", terminal=_short(terminal.terminal_id))
             return
+        if data.get("owner_client_control") == "snapshot_request":
+            # One of the owner's browsers joined (or joined again): a whole screen addressed to it, at the next flush.
+            member, generation = data.get("member_id"), data.get("member_generation")
+            if isinstance(member, str) and member and isinstance(generation, str):
+                terminal.room_snapshots[member] = generation
+                if terminal.chunks is not None:
+                    terminal.chunks.resync()
+            return
         if body.get("t") == "resync":
             if terminal.chunks is not None:
                 terminal.chunks.resync()
@@ -1406,58 +1448,75 @@ class TerminalHost:
         except DomainError as exc:
             _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="room")
             item = None      # its number is still used up, so later keys aren't held behind it
-        self._room_take(terminal, n, item)
+        member, generation = data.get("member_id"), data.get("member_generation")
+        sender = f"{member}:{generation}" if isinstance(member, str) and member else ""
+        self._room_take(terminal, sender, n, item)
 
-    def _room_take(self, terminal: Terminal, n: int, item: TerminalInput | None) -> None:
-        if n < terminal.room_next or n in terminal.room_waiting:
+    def _room_take(self, terminal: Terminal, sender_key: str, n: int, item: TerminalInput | None) -> None:
+        sender = terminal.room_senders.get(sender_key)
+        if sender is None:
+            member = sender_key.split(":", 1)[0]
+            # a member's new generation (its browser's new leader tab, a reload) numbers from 1 again: the old one ends
+            for key in [k for k in terminal.room_senders if member and k.split(":", 1)[0] == member]:
+                terminal.room_senders.pop(key, None)
+            sender = terminal.room_senders[sender_key] = RoomSender(member=member)
+        if n < sender.next or n in sender.waiting:
             return    # a repeat (the page's one resend after a nack that crossed the key)
-        terminal.room_waiting[n] = (self.clock(), item)
-        self._room_release(terminal)
-        if terminal.room_waiting:
-            self._room_later(terminal)
+        sender.waiting[n] = (self.clock(), item)
+        self._room_release(terminal, sender)
+        if sender.waiting:
+            self._room_later(terminal, sender_key)
 
-    def _room_release(self, terminal: Terminal) -> None:
-        while terminal.room_next in terminal.room_waiting:
-            _, ready = terminal.room_waiting.pop(terminal.room_next)
-            terminal.room_nacked.discard(terminal.room_next)
-            terminal.room_next += 1
+    @staticmethod
+    def _room_release(terminal: Terminal, sender: RoomSender) -> None:
+        # every sender's keys go to the terminal's one queue, so the agent types one order
+        while sender.next in sender.waiting:
+            _, ready = sender.waiting.pop(sender.next)
+            sender.nacked.discard(sender.next)
+            sender.next += 1
             if ready is not None:
                 terminal.queue.put_nowait(ready)
 
-    def _room_later(self, terminal: Terminal) -> None:
+    def _room_later(self, terminal: Terminal, sender_key: str) -> None:
         try:
-            asyncio.get_running_loop().call_later(GAP_SECONDS, self._room_gap, terminal.terminal_id)
+            asyncio.get_running_loop().call_later(GAP_SECONDS, self._room_gap, terminal.terminal_id, sender_key)
         except RuntimeError:
             pass   # no loop (a test calling directly): _room_gap is called by hand
 
-    def _room_gap(self, terminal_id: str) -> None:
+    def _room_gap(self, terminal_id: str, sender_key: str = "") -> None:
         """A key missing for GAP_SECONDS is asked for once (nack: the page resends it, or says it was lost); missing
-        for twice that, it is skipped and what came after it is typed."""
+        for twice that, it is skipped and what came after it is typed. The nack names its member: it reaches every
+        browser of the room, and only that one resends."""
 
         terminal = self.terminals.get(terminal_id)
-        if terminal is None or not terminal.room_waiting:
+        sender = terminal.room_senders.get(sender_key) if terminal is not None else None
+        if terminal is None or sender is None or not sender.waiting:
             return
-        missing = terminal.room_next
-        age = self.clock() - min(at for at, _ in terminal.room_waiting.values())
+        missing = sender.next
+        age = self.clock() - min(at for at, _ in sender.waiting.values())
         if age < GAP_SECONDS:
-            self._room_later(terminal)
+            self._room_later(terminal, sender_key)
             return
-        if missing not in terminal.room_nacked:
-            terminal.room_nacked.add(missing)
+        if missing not in sender.nacked:
+            sender.nacked.add(missing)
             client, room_id = terminal.room_client, terminal.room_id
             if client is not None and terminal.room_joined:
-                self._spawn(client.room_send(room_id, {"t": "nack", "terminal_id": terminal_id, "n": missing}))
-            self._room_later(terminal)
+                terminal.room_out += 1   # every Card send carries its n (the platform refuses one without)
+                nack = {"t": "nack", "terminal_id": terminal_id, "n": missing}
+                if sender.member:
+                    nack["member_id"] = sender.member
+                self._spawn(client.room_send(room_id, nack, n=terminal.room_out))
+            self._room_later(terminal, sender_key)
             return
         if age < 2 * GAP_SECONDS:
-            self._room_later(terminal)
+            self._room_later(terminal, sender_key)
             return
         _log("refused", "work_agent_terminal_keys_out_of_order", terminal=_short(terminal_id), step="room",
-             missing=min(terminal.room_waiting) - missing)
-        terminal.room_next = min(terminal.room_waiting)
-        self._room_release(terminal)
-        if terminal.room_waiting:
-            self._room_later(terminal)
+             missing=min(sender.waiting) - missing)
+        sender.next = min(sender.waiting)
+        self._room_release(terminal, sender)
+        if sender.waiting:
+            self._room_later(terminal, sender_key)
 
     def _spawn(self, work: Awaitable[Any]) -> None:
         task = asyncio.ensure_future(work)

@@ -26,6 +26,7 @@ class RoomClient:
         self.joined: list[str] = []
         self.sent: list[tuple[str, dict, int | None]] = []
         self.hooks: dict = {}
+        self.snapshots: list[tuple[str, str, int | None, dict]] = []
 
     def set_room_hook(self, key, hook):
         self.hooks[key] = hook
@@ -34,8 +35,10 @@ class RoomClient:
         self.joined.append(room_id)
         return dict(self.join_answer)
 
-    async def room_send(self, room_id, data, *, n=None):
+    async def room_send(self, room_id, data, *, n=None, snapshot_member=None, snapshot_generation=None):
         self.sent.append((room_id, dict(data), n))
+        if snapshot_member is not None:
+            self.snapshots.append((snapshot_member, snapshot_generation, n, dict(data)))
         return dict(self.send_answer)
 
     def hear(self, kind, data):
@@ -65,11 +68,14 @@ def _world(tmp_path, client):
     return world
 
 
-def _key(n, text, terminal_id=None):
+def _key(n, text, terminal_id=None, member=None, generation="g1"):
     from test_w1183_machine_terminal import TID
 
-    return {"room_id": ROOM["room_id"], "generation": 1, "from": "page", "n": n,
-            "data": {"t": "input", "terminal_id": terminal_id or TID, "n": n, "kind": "keys", "text": text}}
+    message = {"room_id": ROOM["room_id"], "generation": 1, "from": "page", "n": n,
+               "data": {"t": "input", "terminal_id": terminal_id or TID, "n": n, "kind": "keys", "text": text}}
+    if member:   # a room open to the owner's browsers: the platform names the sending member on every message
+        message.update(member_id=member, member_generation=generation)
+    return message
 
 
 def test_it_joins_the_offered_room_and_the_screen_goes_over_it_not_the_board(tmp_path):
@@ -289,6 +295,69 @@ def test_a_second_terminal_for_a_session_already_shown_is_refused_and_the_first_
         first.chunks.resync()
         await settle(0.2)
         assert len(client.pieces()) > sent, "the first terminal still streams"
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_each_browser_that_asks_gets_its_own_whole_screen_at_its_own_n_and_the_nack_carries_n(tmp_path, monkeypatch):
+    """In a room open to the owner's browsers (kdcube data_bus rooms), a browser's member becomes ready only after a whole
+    screen addressed to it (snapshot_member and snapshot_generation, at its n): each asking browser gets one copy, the
+    others none; every Card send, a nack too, carries its n."""
+    from test_w1183_machine_terminal import TID, push, run, settle
+
+    monkeypatch.setattr(mt, "GAP_SECONDS", 0.05)
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    def ask(member, generation):
+        return {"room_id": ROOM["room_id"], "generation": 1, "from": "page", "member_id": member,
+                "member_generation": generation, "owner_client_control": "snapshot_request",
+                "data": {"t": "resync", "terminal_id": TID}}
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        await settle(0.15)
+        client.hear("message", ask("m-laptop", "g1"))
+        client.hear("message", ask("m-phone", "g7"))
+        await settle(0.15)
+        targeted = [(member, generation) for member, generation, _, data in client.snapshots]
+        assert sorted(targeted) == [("m-laptop", "g1"), ("m-phone", "g7")], targeted
+        assert all(data["state"] == "screen" and data["terminal_id"] == TID for *_, data in client.snapshots)
+        ns = [n for _, _, n, _ in client.snapshots]
+        assert len(set(ns)) == 2 and all(isinstance(n, int) for n in ns)
+        later = [n for _, data, n in client.sent if data.get("t") == "piece"]
+        assert later == sorted(later), "one n per Card send, increasing"
+        client.hear("message", _key(2, "late", member="m-laptop"))
+        await settle(0.08)
+        nacks = [(data, n) for _, data, n in client.sent if data.get("t") == "nack"]
+        assert nacks and nacks[0][0]["n"] == 1 and nacks[0][0]["member_id"] == "m-laptop"
+        assert isinstance(nacks[0][1], int) and nacks[0][1] > max(ns)
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_each_browser_numbers_its_own_keys_and_a_new_generation_starts_again(tmp_path):
+    """Keys from any window arrive: two browsers each send n=1, 2 and all four are typed once; a browser's new leader tab
+    (a new member generation) numbers from 1 again and is typed, never dropped as a repeat."""
+    from test_w1183_machine_terminal import push, run, settle
+
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        await settle(0.1)
+        client.hear("message", _key(1, "a1", member="m-laptop"))
+        client.hear("message", _key(1, "b1", member="m-phone"))
+        client.hear("message", _key(2, "b2", member="m-phone"))
+        client.hear("message", _key(2, "a2", member="m-laptop"))
+        client.hear("message", _key(2, "a2", member="m-laptop"))            # a repeat of the laptop's 2
+        client.hear("message", _key(1, "new-tab", member="m-laptop", generation="g2"))
+        await settle(0.1)
+        typed = [text for kind, text in world.tmux.sent if kind == "text"]
+        assert typed == ["a1", "b1", "b2", "a2", "new-tab"], typed
         await world.host.aclose()
 
     run(go())
