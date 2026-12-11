@@ -656,7 +656,7 @@ def test_a_limited_or_busy_board_names_the_wait_and_its_end(monkeypatch, status,
     assert refused.value.code == code
     assert refused.value.details == {"retry_after_seconds": seconds}
     assert _re.fullmatch(r"The board is (limiting requests|busy) right now\. Run the same line again after "
-                         r"\d\d:\d\d:\d\d UTC\.", str(refused.value))
+                         r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\.", str(refused.value))
     assert "in a minute" not in str(refused.value)
 
 
@@ -669,6 +669,15 @@ def test_retry_after_reads_seconds_and_http_dates_and_ignores_nonsense():
     assert connect.retry_after_seconds("soon") is None
     later = email.utils.formatdate(_time.time() + 120, usegmt=True)
     assert 110 <= connect.retry_after_seconds(later) <= 121
+    # the same validity in both forms: past a week, or in the past, is not a wait
+    week = connect.MAX_WAIT_SECONDS
+    assert connect.retry_after_seconds(str(week)) == week and connect.retry_after_seconds(str(week + 1)) is None
+    assert connect.retry_after_seconds(email.utils.formatdate(_time.time() + 8 * 24 * 3600, usegmt=True)) is None
+    assert connect.retry_after_seconds(email.utils.formatdate(_time.time() - 60, usegmt=True)) is None
+    # conversion failures keep the refusal: non-ASCII digits, a very long digit string, a date out of range
+    assert connect.retry_after_seconds("\u00b2") is None and connect.retry_after_seconds("\u0663") is None
+    assert connect.retry_after_seconds("9" * 5000) is None
+    assert connect.retry_after_seconds("Fri, 31 Dec 99999 23:59:59 GMT") is None
 
 
 
@@ -688,3 +697,22 @@ def test_a_limit_without_a_valid_time_is_named_without_inventing_one(monkeypatch
     assert refused.value.code == "work_connect_rate_limited"
     assert refused.value.details == {}
     assert str(refused.value) == connect.RATE_LIMITED_NO_TIME
+
+
+
+def test_a_wait_across_midnight_keeps_its_date(monkeypatch):
+    import io as _io
+    import re as _re
+    import time as _time
+    import urllib.error
+    import urllib.request
+
+    def refuse(_request, timeout=0):
+        raise urllib.error.HTTPError("https://board.example.test", 429, "x", {"Retry-After": str(2 * 24 * 3600)},
+                                     _io.BytesIO(b'{"detail": "Too many requests"}'))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(DomainError) as refused:
+        run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={}, say=lambda _t: None))
+    day = _time.strftime("%Y-%m-%d", _time.gmtime(_time.time() + 2 * 24 * 3600))
+    assert _re.search(rf"after {day} \d\d:\d\d:\d\d UTC\.$", str(refused.value))

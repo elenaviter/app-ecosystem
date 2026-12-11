@@ -65,28 +65,32 @@ RATE_LIMITED_NO_TIME = "The board is limiting requests right now. Wait a little,
 BOARD_BUSY = "The board is busy right now. Run the same line again after {at} UTC."
 
 
+MAX_WAIT_SECONDS = 7 * 24 * 3600   # a week at most, in either header form: anything longer is not a wait
+
+
 def retry_after_seconds(value: Any) -> int | None:
-    """Seconds from a Retry-After header (delta-seconds or an HTTP date), or None when absent or unreadable."""
+    """Seconds from a Retry-After header (delta-seconds or an HTTP date), or None when absent, unreadable, in the past,
+    or longer than MAX_WAIT_SECONDS. Only ASCII digits count as delta-seconds."""
     text = str(value or "").strip()
     if not text:
         return None
-    if text.isdigit():
-        seconds = int(text)
-        return seconds if seconds <= 7 * 24 * 3600 else None   # a week at most: anything longer is not a wait
     try:
-        import email.utils
-        import time as _time
-        when = email.utils.parsedate_to_datetime(text)
-        return max(0, int(when.timestamp() - _time.time()))
-    except (TypeError, ValueError, OverflowError):
+        if re.fullmatch(r"[0-9]{1,9}", text):
+            seconds = int(text)
+        else:
+            import email.utils
+            import time as _time
+            seconds = int(email.utils.parsedate_to_datetime(text).timestamp() - _time.time())
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
+    return seconds if 0 <= seconds <= MAX_WAIT_SECONDS else None
 
 
 def _wait_refusal(status: int, wait: int | None) -> DomainError:
     import time as _time
     if wait is None:   # only a 429 comes here without a wait
         return DomainError("work_connect_rate_limited", RATE_LIMITED_NO_TIME, status=429)
-    at = _time.strftime("%H:%M:%S", _time.gmtime(_time.time() + wait))
+    at = _time.strftime("%Y-%m-%d %H:%M:%S", _time.gmtime(_time.time() + wait))   # the date too: a wait can cross midnight
     if status == 429:
         return DomainError("work_connect_rate_limited", RATE_LIMITED.format(at=at), status=429,
                            details={"retry_after_seconds": wait})
