@@ -130,18 +130,19 @@ a template: a short entry with one real lesson beats a long checkpoint.
 
 ## The running entry
 
-Name a new entry `<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md` at its product-tree
-node under the project's journal root. The timestamp is the UTC time the
-entry started, and supplies its year and month. Use the originating work
-item's key in lowercase, such as `w304`, and a short subject that will help
-readers find the entry. Record every further work item the entry spans in
-its front matter. The knowledge model (`knowledge:wiki:knowledge/model`),
-“Journals,” defines the fields.
+Name a new entry `journals/<node>/<YYYY>/<MM>/<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md`.
+The timestamp is the UTC time the entry started. Use its year and month for
+the subfolders below the product-tree node. Use the originating work item's
+key in lowercase, such as `w304`, and a short subject that will help readers
+find the entry. Record every further work item the entry spans in its front
+matter. The knowledge model (`knowledge:wiki:knowledge/model`), “Journals,”
+defines the fields.
 
-Before writing, search the node for an existing running entry on the
-subject. If it is there, add your records to it and update its
-`updated_at`. Keep the original file name and link as the entry grows
-across months and work items.
+Before writing, search the node's `catalog-journals.txt` for a running entry
+on the subject. The catalog covers the date subfolders and lists the node,
+date, work items, and file. If you find the entry, add your records to it
+and update its `updated_at`. Keep the original file name and link as the
+entry grows across months and work items.
 
 - **A picture of the past is a record like any other.** When the person and
   the worker form the current picture of a feature from several earlier
