@@ -4,7 +4,7 @@ title: "Upgrade a Runtime to the Shared Descriptor Control"
 summary: "The steps for the agents who bring a KDCube runtime up on the release that moves Connection Hub from per-user descriptor Control copies to one shared Control per agent: read-only checks before the window, the refresh and reload, the conversation-state index the platform creates, the descriptor_controls_migrate dry run and apply, what to check after, and why a rollback after the apply needs a decision."
 status: current
 tags: [procedure, kdcube, maintainer, runtime, upgrade, migration, connection-hub, descriptor-control]
-keywords: [descriptor_controls_migrate, shared descriptor Control, per-user copies, shared_to_publish, own_connectors_lost, administrator_edited, agent_cards_rebound, copies_revoked, agent_cards_left_expired, conversation state, conv_messages, idx_conv_state_one, conv_artifact_edges, duplicate state rows, named_services:use, conv:read, lg-react, platform administrator, dry run, apply, rollback]
+keywords: [descriptor_controls_migrate, card_writer_process_required, chat-proc, shared descriptor Control, per-user copies, shared_to_publish, own_connectors_lost, administrator_edited, agent_cards_rebound, copies_revoked, agent_cards_left_expired, conversation state, conv_messages, idx_conv_state_one, conv_artifact_edges, duplicate state rows, named_services:use, conv:read, lg-react, platform administrator, dry run, apply, rollback]
 see_also:
   - ./runtime-profile-maintainer.md
   - ./maintainer-rebuild.md
@@ -56,18 +56,47 @@ becomes ready, and its shared Control cannot be published, so its users keep
 their per-user copies. The known case is the lg-react app (ported LangGraph
 agents): its named-services door must ask only for `named_services:use`.
 
-In the runtime's `config/bundles.yaml`, for each agent app, read the
-`scopes` of each delegated door:
+Read the runtime's `config/bundles.yaml` as YAML, not with `grep`. A door's
+`scopes` can sit many lines below its name, so a line window misses it. Run
+this with any Python that has PyYAML (the host `kdcube` CLI's interpreter
+does):
 
 ```bash
-grep -n -A3 "named_services" <workdir>/config/bundles.yaml | grep -n "scopes"
+python3 - <workdir>/config/bundles.yaml <<'EOF'
+import sys, yaml
+
+doc = yaml.safe_load(open(sys.argv[1]))
+doors = bad = 0
+for item in (doc.get("bundles") or {}).get("items") or []:
+    agents = (((item.get("config") or {}).get("surfaces") or {}).get("as_consumer") or {}).get("agents") or {}
+    for agent, spec in agents.items():
+        for tool in (spec or {}).get("tools") or []:
+            if not tool.get("delegated"):
+                continue
+            doors += 1
+            scopes = list(tool.get("scopes") or [])
+            if "named_services" in str(tool.get("resource", "")) or "named_services:use" in scopes:
+                verdict = "OK" if scopes == ["named_services:use"] else "FIX"
+            else:
+                verdict = "CHECK"
+            bad += verdict == "FIX"
+            print(f"{verdict} {item.get('id')} agent={agent} door={tool.get('name')} scopes={scopes}")
+if not doors:
+    sys.exit("no delegated door found: read the file by hand before the window")
+sys.exit(1 if bad else 0)
+EOF
 ```
 
-- **Expected:** `scopes: [named_services:use]`.
-- **If a door asks for more** (for example `conv:read`): correct the descriptor
-  before the window, and apply it with `kdcube bundle config apply` or the
-  app's reload. Namespace access belongs in the agent's roster, not in the
-  door's scopes.
+It prints every delegated door of every agent app, with its full `scopes`:
+
+| Verdict | Meaning | What to do |
+| --- | --- | --- |
+| `OK` | a named-services door that asks only for `named_services:use` | nothing |
+| `FIX` | a named-services door that asks for more, for example `conv:read`; the command exits 1 | correct the descriptor before the window, and apply it with `kdcube bundle config apply` or the app's reload. Namespace access belongs in the agent's roster, not in the door's scopes |
+| `CHECK` | any other delegated door | each of its scopes must be one the catalog grants; read them against the Connection Hub catalog |
+
+"No delegated door found" also exits 1. It means the file isn't shaped the
+way the check expects, so read it by hand.
 
 ### 1b. Duplicate conversation-state rows
 
@@ -168,9 +197,12 @@ A platform administrator, signed in to the runtime, calls the Connection Hub
 operation:
 
 ```
-POST /api/integrations/bundles/<tenant>/<project>/connection-hub@1-0/operations/descriptor_controls_migrate
+POST https://<runtime public host>/api/integrations/bundles/<tenant>/<project>/connection-hub@1-0/operations/descriptor_controls_migrate
 {"apply": false}
 ```
+
+Use the runtime's public address, which the web proxy sends to chat-proc (the
+same route the apply in step 6 needs).
 
 The dry run **reads only**. Record the whole report on the window's item. It
 carries ids, counts and field names, never a credential.
@@ -186,12 +218,21 @@ carries ids, counts and field names, never a credential.
 
 ## 6. Migration: the apply
 
-Run it only when the dry run's decisions are made:
+Run it only when the dry run's decisions are made.
+
+**The apply runs only in chat-proc, the Card-writer process.** In any other
+process it refuses with `card_writer_process_required` (status 409), even for a
+platform administrator. Call it through the runtime's public address, where the
+web proxy sends `/api/integrations/bundles/…` to chat-proc. Never call
+chat-ingress's port, or any other service's, directly.
 
 ```
-POST .../connection-hub@1-0/operations/descriptor_controls_migrate
+POST https://<runtime public host>/api/integrations/bundles/<tenant>/<project>/connection-hub@1-0/operations/descriptor_controls_migrate
 {"apply": true}
 ```
+
+**A `card_writer_process_required` answer** means the call reached the wrong
+process. Nothing was written: correct the address and call again.
 
 **What it does, in order:**
 1. publishes the shared Control of each agent in `shared_to_publish`;
