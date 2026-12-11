@@ -12564,7 +12564,7 @@ class ProblemBoardRelaySupervisor:
         self._machine_presence.tick(host, self.config_path, self._machine_direct_call)
         self._machine_wake_host = host            # W1177 pushed control: the wake reads with the cycle's own config
         self._keep_machine_streams(host)
-        # W1177: a profile request (pb relay-profile) is noticed here, one stat a cycle, and runs beside the cycle
+        # W1177: a profile request (from the relay-profile utility) is noticed here, one stat a cycle, and runs beside the cycle
         if self._profile_requests is None:
             from .relay_profiler import ProfileRequests
 
