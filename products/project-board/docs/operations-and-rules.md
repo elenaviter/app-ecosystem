@@ -240,6 +240,7 @@ canonical Card permission rather than a second permission named after the page c
 | `press.days` | Membership (`project_membership`) | A page of the board's daily changelog (New Features), newest first, after a word search or within a date range: with no project, the public changelog, for any signed-in person; with a project, its own changelog or else the public one, for its current members; pb-press admits only the Board as its caller (W1247). |
 | `press.day` | Membership (`project_membership`) | One day of the board's daily changelog with the days next to it, under the same reader rule as press.days; pb-press admits only the Board as its caller (W1247). |
 | `press.picture` | Membership (`project_membership`) | A day's picture, at most 1 MiB, PNG, JPEG, WebP or GIF, or an SVG diagram of at most 64 KiB that is only a drawing, under the same reader rule as press.days; pb-press admits only the Board as its caller (W1247). |
+| `press.film` | Membership (`project_membership`) | One chunk of a day's film, at most 256 KiB of an MP4 or WebM film of at most 1 MiB, from its offset, under the same reader rule as press.days; played on a person's tap with the day's picture as its still. |
 | `timeline.list` | Membership (`project_membership`) | Inbox rows only for the people who read the inbox; a private thread only for its person. |
 | `workers.list` | Membership (`project_membership`) |  |
 | `workers.archive` | Membership (`project_membership`) | Your own retired agents, read-only; a platform admin may ask for everyone's. |
