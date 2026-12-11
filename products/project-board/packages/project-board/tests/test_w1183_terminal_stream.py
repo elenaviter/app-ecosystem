@@ -423,3 +423,46 @@ def test_a_tail_the_carrier_refuses_stops_the_flush_like_any_send():
         return await q.flush()
 
     assert asyncio.run(go()) is False and answers == ["screen", "tail"]
+
+
+def test_a_quiet_streamed_terminal_the_board_forgot_ends_when_another_open_is_refused(tmp_path):
+    """The lock seen live: the agent's channel reconnected, the board ended its terminal but the close never reached
+    the relay, and the agent's pane stayed quiet, so nothing was sent for it. The next open (a new id) is refused, and
+    asks the one held for a whole screen at once: the board's not_found ends it, and the board's renewal then opens."""
+    from project_board.contract.errors import DomainError
+    from test_w1183_machine_terminal import World, push, run, settle
+
+    world = World(tmp_path)
+    world.host.host.field_root = str(tmp_path)
+    world.tmux.pipe = lambda session_id, command: True
+    world.tmux.pane_piped = lambda session_id: False
+    world.tmux.in_front = lambda session_id, program: True
+    forgotten, streamed = set(), []
+    first, second = "term_abcdefgh1234", "term_zyxwvuts9876"
+
+    async def route(project_ref, action, payload):
+        streamed.append(dict(payload))
+        if payload["terminal_id"] in forgotten:
+            raise DomainError("work_agent_terminal_not_found", "gone")
+
+    world.host.stream_for = lambda name: route if name == "agent-a" else None
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
+        await settle(0.2)
+        assert set(world.host.terminals) == {first}
+        sent = len(streamed)
+        await settle(0.3)
+        assert len(streamed) == sent, "a quiet pane sends nothing"
+        forgotten.add(first)
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", terminal_id=second))
+        await settle(0.3)
+        assert [p.get("code") for p in world.published if p.get("state") == "refused"] == [
+            "work_agent_terminal_already_open"]
+        assert first not in world.host.terminals, "asked for a screen, the board said not_found, it ended"
+        world.send(push("open", 2, worker_name="agent-a", mode="stream", terminal_id=second))
+        await settle(0.2)
+        assert set(world.host.terminals) == {second}
+        await world.host.aclose()
+
+    run(go())

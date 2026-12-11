@@ -739,8 +739,18 @@ class TerminalHost:
         # the relay captures the pane once and sends each piece once. No view replaces another (the operator, 7 Dec
         # 2026: "nothing must replace"): a second terminal for a session this relay already shows can only be a race,
         # and is refused, and the one already open is never ended for it.
-        if any(other.session_id == terminal.session_id for other in self.terminals.values()):
+        holders = [other for other in self.terminals.values() if other.session_id == terminal.session_id]
+        if holders:
             _log("refused", "work_agent_terminal_already_open", terminal=_short(item.terminal_id), agent=worker_name)
+            # The one held may be one the board no longer has (its close was lost while the channel reconnected). A
+            # quiet pane sends nothing for it, so nothing would ever find out: ask it for a whole screen now. If the
+            # board answers not_found, it ends (_send_stream, _send_terminal) and the board's next renewal of this
+            # open, within 20 s, opens it; if the board still has it, it stays and only its views redraw.
+            for other in holders:
+                if other.chunks is not None:
+                    other.chunks.resync()
+                else:
+                    other.last_sent = 0.0   # the next look sends a frame even when nothing changed
             await self._send(worker_name, project_ref, {"terminal_id": item.terminal_id, "state": "refused",
                                                         "code": "work_agent_terminal_already_open"})
             return
