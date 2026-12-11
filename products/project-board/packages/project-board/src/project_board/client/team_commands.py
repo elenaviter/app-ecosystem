@@ -145,6 +145,7 @@ def command_list(records: Iterable[tuple[str, Mapping[str, Any]]], reserved: Ite
             "code": str(fm.get("code") or ""),
             "secrets": [str(s) for s in fm.get("secrets") or [] if str(s or "").strip()],
             "contract": CONTRACT,
+            **({"go": fm["go"]} if "go" in fm else {}),
         })
     claims: dict[str, list[str]] = {}
     for command in candidates:
