@@ -1,6 +1,6 @@
 """W574: a host operator's one lost reply is settled by the board's receipt.
 
-``pb host relay-fault inject --mode lose-reply`` lets the next keyed mutation
+The relay-fault utility in ``lose-reply`` mode lets the next keyed mutation
 reach the board, discards the board's reply (no late copy is ever written),
 and leaves the request to the relay's receipt path: it must be settled by
 ``operation.receipt.get`` with exactly one mutation send. A channel_open fault

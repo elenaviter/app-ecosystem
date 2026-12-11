@@ -1,11 +1,10 @@
-"""W1177, the relay's idle cost: the built-in sampling profiler, off until asked (pb relay-profile)."""
+"""W1177, the relay's idle cost: the built-in sampling profiler, off until asked."""
 
 from __future__ import annotations
 
 import json
 import os
 import threading
-import time
 from types import SimpleNamespace
 
 from project_board.client import relay_profiler
@@ -67,23 +66,3 @@ def test_the_real_sampler_sees_a_busy_thread(tmp_path):
         worker.join(1)
     names = [name for name, _ in result["cumulative"]]
     assert any(name.endswith(":spin") for name in names), names
-
-
-def test_the_command_writes_the_request_and_returns_the_matching_result(tmp_path, monkeypatch):
-    from project_board.client import cli
-
-    config = tmp_path / "relay.json"
-    config.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(cli, "resolve_host_config_path", lambda value, profile=None: config)
-
-    def answer(_seconds):
-        requested = (tmp_path / relay_profiler.REQUEST_FILENAME).stat().st_mtime
-        (tmp_path / relay_profiler.RESULT_FILENAME).write_text(json.dumps(
-            {"requested_mtime": requested, "busy_samples": 7, "thread_samples": 9,
-             "self": [["b.py:2:g", 7]], "cumulative": [["b.py:2:g", 7]]}), encoding="utf-8")
-
-    args = SimpleNamespace(config=None, kdcube_profile=None, seconds=5)
-    result = cli._relay_profile_command(args, wait=answer)
-    assert result["state"] == "done" and result["self"] == [["b.py:2:g", 7]]
-    request = json.loads((tmp_path / relay_profiler.REQUEST_FILENAME).read_text(encoding="utf-8"))
-    assert request["seconds"] == 5

@@ -8,7 +8,7 @@ itself: a request file asks for N seconds; a daemon thread reads every thread's 
 anywhere in the stack (cumulative). The result goes to ``relay-profile.json`` beside the host config and one log line.
 
 It records function names, files and line numbers only, never arguments or values; it costs nothing until asked,
-then one thread for the sampled seconds. ``pb relay-profile --seconds 60`` writes the request and prints the result.
+then one thread for the sampled seconds. The relay-profile utility writes the request and prints the result.
 
 Read shares, not times: the sampler waits for the GIL, so under load it takes far fewer than 1/interval rounds a
 second (``rounds`` and ``elapsed_seconds`` say how many); busy samples are not CPU-seconds. Two relays sharing one

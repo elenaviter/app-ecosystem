@@ -286,14 +286,16 @@ the worker's non-secret Card address, and the initial empty or prior
 `relay_diagnostic` history from `pb relay-service status` and `pb worker
 inspect`. Arm one exact metadata failure:
 
+Set `relay_config` to the absolute path of this host’s relay configuration.
+
 ```bash
-pb host relay-fault inject \
+pb worker run-utility knowledge:record-utility:project-board/relay/relay-fault -- inject --config "$relay_config" \
   --worker <stable-worker-name> \
   --code oauth_metadata_request_failed \
   --confirm-live-interruption
 ```
 
-The command wakes the running relay. As soon as the named channel reports
+The relay checks for the fault during its polling cycle. As soon as the named channel reports
 `state=degraded`, capture all three machine-local views:
 
 ```bash
@@ -304,8 +306,7 @@ pb worker list
 
 Each view must show the same `oauth_metadata_request_failed` code and non-empty
 `started_at` for the named worker. `pb relay-service status` must retain the
-original PID, sibling channels must remain ready, and `pb host relay-fault
-status` must show no pending switch because the relay consumed it once.
+original PID, sibling channels must remain ready, and the relay-fault utility’s `status` subcommand must show no pending switch because the relay consumed it once.
 
 Wait for the next successful cycle and run the same three inspection commands.
 The named channel must be ready and retain exactly one new `recent` interval

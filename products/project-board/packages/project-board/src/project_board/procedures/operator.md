@@ -134,16 +134,18 @@ and an unacknowledged interval stays local for a later cycle.
 For a coordinated live acceptance window, the host operator can exercise this
 path without changing a Card or credential:
 
+Set `relay_config` to the absolute path of this host’s relay configuration.
+
 ```bash
-pb host relay-fault inject \
+pb worker run-utility knowledge:record-utility:project-board/relay/relay-fault -- inject --config "$relay_config" \
   --worker <stable-worker-name> \
   --code oauth_metadata_request_failed \
   --confirm-live-interruption
 ```
 
 The command accepts one active worker on this host and one allowlisted
-retryable relay code. It writes an expiring machine-local switch and wakes the
-existing relay. The relay consumes the switch atomically, drops only that
+retryable relay code. It writes an expiring machine-local switch for the relay
+to consume on its next poll. The relay consumes the switch atomically, drops only that
 worker's current channel session, raises the selected failure once, and opens a
 fresh Card-authorized session on its next cycle. With no armed switch, this
 path does no work. The Card, profile metadata, and native credential remain
@@ -182,8 +184,8 @@ committed the operation.
 Inspect or disarm an unconsumed switch with:
 
 ```bash
-pb host relay-fault status
-pb host relay-fault clear --worker <stable-worker-name>
+pb worker run-utility knowledge:record-utility:project-board/relay/relay-fault -- status --config "$relay_config"
+pb worker run-utility knowledge:record-utility:project-board/relay/relay-fault -- clear --config "$relay_config" --worker <stable-worker-name>
 ```
 
 This host-local command is for coordinated acceptance testing. It is absent
@@ -698,3 +700,11 @@ does not expose any path. The same setting stops the relay from sending the
 inputs of its resume line with `worker.publish` (W1014): it sends the refusal
 code instead, which replaces any details an earlier, allowed publish left on
 the board, so the board shows no last known line for this host either.
+
+To sample the running relay for 60 seconds, use the relay-profile utility on
+the relay host with `relay_config` set as above.
+
+```bash
+pb worker run-utility knowledge:record-utility:project-board/relay/relay-profile -- \
+  --config "$relay_config" --duration 60s
+```
