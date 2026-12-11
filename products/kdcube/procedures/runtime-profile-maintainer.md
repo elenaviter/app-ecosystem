@@ -8,6 +8,7 @@ keywords: [disk, VM disk, free space, pre-refresh gate, superseded images, build
 see_also:
   - ./maintainer-rebuild.md
   - ./platform-suite.md
+  - ./upgrade-shared-descriptor-control.md
   - ../../project-board/docs/projects-runtimes-and-refs.md
   - ../../project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/runtime-actions.md
   - ../../project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/coordinator.md

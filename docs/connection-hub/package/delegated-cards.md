@@ -294,6 +294,9 @@ step for an application whose source and props did not change. An agent whose
 application cannot publish (`unavailable`, `busy`, a refusal) keeps its copy;
 its report row says why, and a later apply publishes and rebinds it. Copies are listed, never carried over. A Card the
 migration misses moves on its owner's next sync.
+The maintainer steps for a runtime upgraded in place, before, during and after
+the window, are in
+[Upgrade a runtime to the shared descriptor Control](../../../products/kdcube/procedures/upgrade-shared-descriptor-control.md).
 
 An expired Agent Card is not rebound: a Card transaction never writes an
 expired Card, and renewing it would give an owner who stopped using the agent a
