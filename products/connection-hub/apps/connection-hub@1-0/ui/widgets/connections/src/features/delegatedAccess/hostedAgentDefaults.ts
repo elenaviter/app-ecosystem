@@ -24,6 +24,7 @@ interface DefaultsCarrier {
   resource_grants?: ResourceMap;
   resource_operations?: ResourceMap;
   named_service_operations?: NamedMap | string | null;
+  effective_named_service_operations?: NamedMap;
 }
 
 interface StoredDefaults {
@@ -62,7 +63,19 @@ export function defaultsSeedRecord<T extends DefaultsCarrier>(item: T): T {
     resource_operations: withGrantedConnectors(defaults.resource_operations, item.resource_operations)
       ?? item.resource_operations,
     named_service_operations: defaults.named_service_operations ?? item.named_service_operations,
+    // The editor reads the expansion before the stored selection, and the
+    // server expands the grants. An exact map of defaults is its own
+    // expansion; without this the reopened editor ticks again the service
+    // action the owner unticked.
+    effective_named_service_operations: exactNamedMap(defaults.named_service_operations)
+      ?? item.effective_named_service_operations,
   };
+}
+
+/** The defaults' named-service selection when it names its operations exactly; null for a wildcard or none. */
+function exactNamedMap(selection: NamedMap | string | null | undefined): NamedMap | null {
+  if (!selection || typeof selection !== 'object' || Array.isArray(selection)) return null;
+  return selection;
 }
 
 export interface GrantedBeyondDefaults {
