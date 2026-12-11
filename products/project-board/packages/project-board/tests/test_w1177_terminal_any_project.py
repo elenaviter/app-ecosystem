@@ -19,7 +19,7 @@ OWN, FURTHER, ELSEWHERE = "work:project:p1", "work:project:quickstart", "work:pr
 
 def _adapter(attended):
     adapter = relay.ProblemBoardHostRelayAdapter.__new__(relay.ProblemBoardHostRelayAdapter)
-    adapter.config = SimpleNamespace(worker_name="claude-w1183", project_id="p1")
+    adapter.config = SimpleNamespace(worker_name="agent-a", project_id="p1")
     adapter._attendance_cache = {"items": [{"project_ref": ref} for ref in attended]}
     seen = []
     adapter.terminal_input = lambda worker, project, event: seen.append(project) or True
@@ -27,7 +27,7 @@ def _adapter(attended):
 
 
 def _event(project_ref):
-    return _with_project(push("open", 1, worker_name="claude-w1183"), project_ref)   # the push's data.refs
+    return _with_project(push("open", 1, worker_name="agent-a"), project_ref)   # the push's data.refs
 
 
 def _with_project(event, project_ref):
@@ -59,10 +59,10 @@ def test_a_push_for_a_project_the_agent_doesnt_attend_is_refused_and_said_to_the
         told.append((project_ref, action, dict(payload)))
 
     host = mt.TerminalHost(SimpleNamespace(field_root="/nonexistent", allowed_roots=[], workers=[]),
-                           lambda name: publish if name == "claude-w1183" else None)
+                           lambda name: publish if name == "agent-a" else None)
 
     async def go():
-        assert host.on_input("claude-w1183", OWN, _event(ELSEWHERE)) is True
+        assert host.on_input("agent-a", OWN, _event(ELSEWHERE)) is True
         await asyncio.sleep(0.05)
         await host.aclose()
 

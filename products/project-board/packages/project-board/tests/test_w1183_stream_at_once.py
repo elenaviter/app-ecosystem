@@ -41,14 +41,14 @@ def _world(tmp_path):
     async def route(project_ref, action, payload):
         sent.append((time.monotonic(), dict(payload)))
 
-    world.host.stream_for = lambda name: route if name == "claude-w1183" else None
+    world.host.stream_for = lambda name: route if name == "agent-a" else None
     return world, checks, sent
 
 
 def _open(world, terminal_id, seq=1):
     from test_w1183_machine_terminal import push
 
-    world.send(push("open", seq, worker_name="claude-w1183", mode="stream", terminal_id=terminal_id))
+    world.send(push("open", seq, worker_name="agent-a", mode="stream", terminal_id=terminal_id))
 
 
 def _write(world, data: bytes):
@@ -154,7 +154,7 @@ def test_a_failing_board_is_retried_after_a_backoff_never_in_a_loop(tmp_path):
             raise DomainError("work_board_unavailable", "The board is restarting.", status=503)
         sent.append((time.monotonic(), dict(payload)))
 
-    world.host.stream_for = lambda name: route if name == "claude-w1183" else None
+    world.host.stream_for = lambda name: route if name == "agent-a" else None
 
     async def go():
         _open(world, "term_backoff_one")

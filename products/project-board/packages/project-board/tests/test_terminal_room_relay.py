@@ -85,10 +85,10 @@ def test_it_joins_the_offered_room_and_the_screen_goes_over_it_not_the_board(tmp
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.2)
         assert client.joined == [ROOM["room_id"]]
-        assert world.asked[0] == ("claude-w1183", "work:project:p1")
+        assert world.asked[0] == ("agent-a", "work:project:p1")
         pieces = client.pieces()
         assert pieces and pieces[0]["state"] == "screen" and pieces[0]["terminal_id"] == TID
         assert base64.b64decode(pieces[0]["data"]) and pieces[0]["stream"] == world.host.terminals[TID].stream_id
@@ -107,7 +107,7 @@ def test_keys_are_typed_in_the_rooms_order_once_and_never_logged(tmp_path, caplo
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.1)
         client.hear("message", _key(2, "b"))
         client.hear("message", _key(1, TYPED_SECRET))
@@ -131,7 +131,7 @@ def test_a_missing_key_is_asked_for_once_then_skipped(tmp_path, monkeypatch, cap
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.1)
         client.hear("message", _key(2, "late"))
         await settle(0.08)
@@ -155,14 +155,14 @@ def test_a_refused_join_sends_nothing_the_boards_way_and_the_next_offer_joins_wi
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.2)
         assert client.joined and not client.pieces()
         assert not [p for p in world.board if p.get("state") in {"screen", "output"}], "nothing the board's way"
         terminal = world.host.terminals[TID]
         assert not terminal.room_joined and terminal.room_lane
         client.join_answer = {"ok": True, "role": "card", "generation": 1}
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))   # the renewal
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))   # the renewal
         await settle(0.2)
         assert terminal.room_joined and client.pieces()[0]["state"] == "screen", "a whole screen first"
         assert not [p for p in world.board if p.get("state") in {"screen", "output"}]
@@ -179,7 +179,7 @@ def test_a_piece_the_room_refuses_is_dropped_and_a_gone_room_sends_nothing_the_b
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.2)
         terminal = world.host.terminals[TID]
         assert client.pieces() and not [p for p in world.board if p.get("state") in {"screen", "output"}]
@@ -205,12 +205,12 @@ def test_a_renewal_keeps_the_room_replaces_it_or_ends_it_and_the_platform_closin
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.1)
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.05)
         assert client.joined == [ROOM["room_id"]], "the same room is not joined twice"
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=NEW_ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=NEW_ROOM))
         await settle(0.1)
         assert client.joined == [ROOM["room_id"], NEW_ROOM["room_id"]]
         terminal = world.host.terminals[TID]
@@ -219,9 +219,9 @@ def test_a_renewal_keeps_the_room_replaces_it_or_ends_it_and_the_platform_closin
         assert terminal.room_joined
         client.hear("closed", {"room_id": NEW_ROOM["room_id"], "code": "room_revoked"})
         assert not terminal.room_joined and terminal.room_id == ""
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.1)
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
         await settle(0.05)
         assert terminal.room_id == "" and not terminal.room_joined, "no room in the renewal: today's path"
         assert not terminal.room_lane, "the board's own choice, not a fallback"
@@ -237,7 +237,7 @@ def test_a_resync_from_the_page_sends_a_whole_screen_over_the_room(tmp_path):
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.15)
         before = len([p for p in client.pieces() if p["state"] == "screen"])
         client.hear("message", {"room_id": ROOM["room_id"], "from": "page",
@@ -256,7 +256,7 @@ def test_a_malformed_room_offer_is_no_room_and_the_terminal_still_opens(tmp_path
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream",
+        world.send(push("open", 1, worker_name="agent-a", mode="stream",
                         room={"room_id": "../x", "generation": True}))
         await settle(0.15)
         assert TID in world.host.terminals and not client.joined
@@ -280,10 +280,10 @@ def test_a_second_terminal_for_a_session_already_shown_is_refused_and_the_first_
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.2)
         first = world.host.terminals[TID]
-        other = push("open", 1, worker_name="claude-w1183", mode="stream", room=NEW_ROOM)
+        other = push("open", 1, worker_name="agent-a", mode="stream", room=NEW_ROOM)
         other["data"]["payload"]["terminal_id"] = "term_zzzzzzzzzzzz"
         world.send(other)
         await settle(0.2)
@@ -316,7 +316,7 @@ def test_each_browser_that_asks_gets_its_own_whole_screen_at_its_own_n_and_the_n
                 "data": {"t": "resync", "terminal_id": TID}}
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.15)
         client.hear("message", ask("m-laptop", "g1"))
         client.hear("message", ask("m-phone", "g7"))
@@ -347,7 +347,7 @@ def test_each_browser_numbers_its_own_keys_and_a_new_generation_starts_again(tmp
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.1)
         client.hear("message", _key(1, "a1", member="m-laptop"))
         client.hear("message", _key(1, "b1", member="m-phone"))
@@ -361,3 +361,113 @@ def test_each_browser_numbers_its_own_keys_and_a_new_generation_starts_again(tmp
         await world.host.aclose()
 
     run(go())
+
+
+def test_a_screen_one_browser_asks_for_takes_no_shared_seq_and_drops_nothing_the_others_wait_for():
+    """The browsers already drawing see one contiguous stream across a later browser's targeted screen; what waited went
+    to everyone first, and the targeted screen sits at the shared seq, so the late browser's next piece is seq + 1."""
+    from project_board.client.terminal_stream import ChunkQueue
+
+    sent: list[dict] = []
+
+    async def send(payload):
+        sent.append(dict(payload))
+        return True
+
+    async def full_screen():
+        return {"raw": b"screen", "cols": 80, "rows": 24}
+
+    stream = ChunkQueue(send=send, full_screen=full_screen)
+
+    async def go():
+        await stream.flush()                      # the first whole screen, for everyone
+        stream.add(b"a")
+        await stream.flush()
+        stream.add(b"b")                          # waiting when a browser asks
+        stream.resync_targeted()
+        await stream.flush()
+        stream.add(b"c")
+        await stream.flush()
+
+    asyncio.run(go())
+    shared = [p for p in sent if not p.get("targeted")]
+    targeted = [p for p in sent if p.get("targeted")]
+    assert [p["seq"] for p in shared] == [1, 2, 3, 4], "contiguous for the browsers already drawing"
+    assert [p["state"] for p in shared] == ["screen", "output", "output", "output"], "nothing dropped"
+    assert len(targeted) == 1 and targeted[0]["state"] == "screen" and targeted[0]["seq"] == 3
+    assert sent.index(targeted[0]) == 3, "after what waited (seq 3), before what follows (seq 4)"
+
+
+def test_the_targeted_screen_goes_only_to_the_asking_browser_and_the_room_keeps_its_seq(tmp_path):
+    from test_w1183_machine_terminal import TID, push, run, settle
+
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
+        await settle(0.15)
+        shared_before = [data["seq"] for _, data, _ in client.sent if data.get("t") == "piece"]
+        client.hear("message", {"room_id": ROOM["room_id"], "generation": 1, "from": "page", "member_id": "m-late",
+                                "member_generation": "g1", "owner_client_control": "snapshot_request",
+                                "data": {"t": "resync", "terminal_id": TID}})
+        await settle(0.15)
+        assert len(client.snapshots) == 1
+        member, generation, n, data = client.snapshots[0]
+        assert (member, generation) == ("m-late", "g1") and data["state"] == "screen" and "targeted" not in data
+        targeted_n = {n}
+        shared = [data["seq"] for _, data, sent_n in client.sent if data.get("t") == "piece" and sent_n not in targeted_n]
+        assert shared == shared_before, "the room's shared stream took no seq for it"
+        assert data["seq"] == shared_before[-1], "the late browser's base is the shared seq"
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_output_during_a_targeted_capture_goes_first_and_the_screen_is_taken_again():
+    """Bytes read while the pane is captured are in the screen and also wait for everyone: the asking viewer would draw
+    them twice. They go to everyone first (seq + 1), then the screen is taken again at that seq; under output that never
+    pauses, one whole screen for everyone instead."""
+    from project_board.client.terminal_stream import TARGETED_TRIES, ChunkQueue
+
+    sent: list[dict] = []
+    stream: ChunkQueue
+
+    async def send(payload):
+        sent.append(dict(payload))
+        return True
+
+    printing = {"on": True}
+
+    async def full_screen():
+        if printing["on"]:
+            stream.add(b"x")          # the agent prints while the capture runs
+        return {"raw": b"screen", "cols": 80, "rows": 24}
+
+    stream = ChunkQueue(send=send, full_screen=full_screen)
+
+    async def go():
+        printing["on"] = False
+        await stream.flush()                       # seq 1, the first whole screen
+        printing["on"] = True
+        stream.resync_targeted()
+        await stream.flush()                       # output came during the capture: no targeted screen yet
+        assert not [p for p in sent if p.get("targeted")]
+        printing["on"] = False
+        await stream.flush()                       # that output to everyone (seq 2), then the screen at seq 2
+        targeted = [p for p in sent if p.get("targeted")]
+        assert [p["seq"] for p in sent if not p.get("targeted")] == [1, 2]
+        assert len(targeted) == 1 and targeted[0]["seq"] == 2 and sent[-1] is not None
+        assert sent.index(targeted[0]) == len(sent) - 1
+
+        sent.clear()
+        printing["on"] = True
+        stream.resync_targeted()
+        for _ in range(TARGETED_TRIES):
+            await stream.flush()
+        assert stream.need_screen and not stream.need_targeted, "output never paused: a screen for everyone"
+        printing["on"] = False
+        await stream.flush()
+        assert sent[-1]["state"] == "screen" and not sent[-1].get("targeted")
+
+    asyncio.run(go())

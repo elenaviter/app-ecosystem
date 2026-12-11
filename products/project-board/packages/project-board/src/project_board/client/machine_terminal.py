@@ -1101,7 +1101,7 @@ class TerminalHost:
         wait = STREAM_PAUSED_SECONDS if chunks.paused else STREAM_IDLE_SECONDS
         if terminal.waiting:
             wait = min(wait, GAP_SECONDS / 4)
-        if chunks.pending or chunks.need_screen:
+        if chunks.pending or chunks.need_screen or chunks.need_targeted:
             wait = min(wait, STREAM_FRONT_SECONDS)   # something not sent yet (a screen that failed): try again soon
         retry_in = terminal.stream_retry_at - self.clock()
         if retry_in > 0:
@@ -1163,7 +1163,7 @@ class TerminalHost:
             return terminal.terminal_id in self.terminals      # backing off after a failed send; then a full screen
         # Output goes out only after a foreground answer at most STREAM_FRONT_SECONDS old (the pause rule); with nothing
         # to send, the pane is looked at only to notice a resume (paused) or that it is gone (idle).
-        if chunks.pending or chunks.need_screen:
+        if chunks.pending or chunks.need_screen or chunks.need_targeted:
             fresh_for = STREAM_FRONT_SECONDS
         else:
             fresh_for = STREAM_PAUSED_SECONDS if chunks.paused else STREAM_IDLE_SECONDS
@@ -1367,10 +1367,13 @@ class TerminalHost:
         refusal that ends the room leaves it until the board offers one again)."""
 
         client, room_id = terminal.room_client, terminal.room_id
-        body = {"t": "piece", "terminal_id": terminal.terminal_id, "stream": terminal.stream_id, **payload}
+        targeted = payload.get("targeted") is True
+        body = {"t": "piece", "terminal_id": terminal.terminal_id, "stream": terminal.stream_id,
+                **{key: value for key, value in payload.items() if key != "targeted"}}
         if payload.get("state") == "screen" and terminal.room_snapshots:
-            # A whole screen some browsers asked for: one copy to each, at its own n (its snapshot boundary); the
-            # others already have the screen and take only what follows. One send per asking browser, never per piece.
+            # A whole screen some browsers asked for: one copy to each, at its own n (its snapshot boundary). A
+            # targeted screen goes to them alone at the shared seq (the others draw on, no gap); a whole screen for
+            # everyone also goes to the room below. One send per asking browser, never per piece.
             asked, terminal.room_snapshots = dict(terminal.room_snapshots), {}
             carried = False
             for member, generation in asked.items():
@@ -1384,7 +1387,10 @@ class TerminalHost:
                          reason=str(answer.get("error") or "room_refused")[:64])
             if carried:
                 terminal.room_refusal = ""
-            return carried
+            if targeted:
+                return carried
+        elif targeted:
+            return True     # nobody waits for it any more (the asking browser left or a whole screen served it)
         terminal.room_out += 1
         answer = await self._room_call(client.room_send(room_id, body, n=terminal.room_out))
         if answer.get("ok") is True:
@@ -1430,7 +1436,7 @@ class TerminalHost:
             if isinstance(member, str) and member and isinstance(generation, str):
                 terminal.room_snapshots[member] = generation
                 if terminal.chunks is not None:
-                    terminal.chunks.resync()
+                    terminal.chunks.resync_targeted()
             return
         if body.get("t") == "resync":
             if terminal.chunks is not None:

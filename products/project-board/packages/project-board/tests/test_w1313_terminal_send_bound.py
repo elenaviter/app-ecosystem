@@ -38,7 +38,7 @@ def test_a_stream_message_the_board_never_answers_does_not_hold_history_or_keys(
     world.host.stream_for = lambda name: lost
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
         await settle(0.05)
         world.send(push("history", 2, before=0, count=100))
         world.send(push("keys", 3, text="b"))
@@ -67,7 +67,7 @@ def test_a_history_answer_the_board_never_takes_returns_its_code_in_time(tmp_pat
     async def go():
         loop = asyncio.get_running_loop()
         started = loop.time()
-        code = await world.host._send("claude-w1183", "work:project:p1", {"terminal_id": "t", "state": "history"})
+        code = await world.host._send("agent-a", "work:project:p1", {"terminal_id": "t", "state": "history"})
         return code, loop.time() - started
 
     code, took = run(go())

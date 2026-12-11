@@ -162,10 +162,10 @@ def test_an_open_asking_for_the_stream_sends_through_the_stream_route(tmp_path):
     async def route(project_ref, action, payload):
         streamed.append(dict(payload))
 
-    world.host.stream_for = lambda name: route if name == "claude-w1183" else None
+    world.host.stream_for = lambda name: route if name == "agent-a" else None
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
         await settle(0.2)
         await world.host.aclose()
 
@@ -189,10 +189,10 @@ def test_every_stream_message_carries_its_opening_id_and_a_restarted_relay_sends
         async def route(project_ref, action, payload):
             streamed.append(dict(payload))
 
-        world.host.stream_for = lambda name: route if name == "claude-w1183" else None
+        world.host.stream_for = lambda name: route if name == "agent-a" else None
 
         async def go():
-            world.send(push("open", 1 if not ids else 7, worker_name="claude-w1183", mode="stream"))
+            world.send(push("open", 1 if not ids else 7, worker_name="agent-a", mode="stream"))
             await settle(0.2)
             await world.host.aclose()
 
@@ -274,7 +274,7 @@ def test_without_a_data_bus_socket_the_panel_is_told_once_and_nothing_streams_by
     world.host.stream_for = lambda name: no_socket
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
         await settle(0.6)
         await world.host.aclose()
 
@@ -294,7 +294,7 @@ def test_a_busy_pane_refuses_the_terminal_with_its_reason(tmp_path):
     world.host.stream_for = lambda name: None
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
         await settle(0.2)
         await world.host.aclose()
 
