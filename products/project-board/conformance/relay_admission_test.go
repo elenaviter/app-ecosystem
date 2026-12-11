@@ -56,7 +56,7 @@ func TestRelayAdmitsTheCardAndCarriesItsOperations(t *testing.T) {
 	for _, message := range publishes {
 		operation, _ := message.Payload["operation"].(string)
 		operations = append(operations, operation)
-		if message.Subject != "problem_board.command.v1" || message.ObjectRef == "" {
+		if message.Subject != "problem_board.command.v1" {
 			t.Errorf("%s: subject %q, object_ref %q", operation, message.Subject, message.ObjectRef)
 		}
 		if message.MessageID == "" || message.IdempotencyKey == "" || messageIDs[message.MessageID] {
@@ -71,26 +71,40 @@ func TestRelayAdmitsTheCardAndCarriesItsOperations(t *testing.T) {
 	if len(operations) < 2 || operations[0] != "worker.publish" || operations[1] != "control.pull" {
 		t.Fatalf("the cycle should publish the worker, then pull its controls; it sent %v", operations)
 	}
-	if host := publishes[0].Payload["payload"].(map[string]any)["host_id"]; host != "example-host" {
-		t.Fatalf("the worker should be published from this machine, got host %v", host)
+	payload, ok := publishes[0].Payload["payload"].(map[string]any)
+	if !ok || payload["host_id"] != "example-host" {
+		t.Fatalf("the worker should be published from this machine, got payload %v", publishes[0].Payload["payload"])
+	}
+	for _, message := range publishes {
+		if message.ObjectRef != workerPartition("conformance-card") {
+			t.Errorf("%v: published on %q, not the Card's worker stream", message.Payload["operation"], message.ObjectRef)
+		}
 	}
 }
 
-// A Card the board refuses on its Data Bus opens no channel: the relay
-// refreshes the Card once and presents it again, publishes nothing, and names
-// the board's refusal. A revoked Card ends the channel; a Card refused for
-// another reason stays pending for the next attempt.
+// A Card the board refuses on its Data Bus opens no channel. KDCube's ingress
+// rejects the connect with no code, so the relay refreshes the Card once and
+// presents it again. A revoked Card's refresh is refused by the authorization
+// server (400 invalid_grant): the relay names that, and the channel ends. A
+// Card refused although its refresh succeeded stays pending for the next try.
 func TestRelayNamesTheBoardsRefusalOfTheCard(t *testing.T) {
 	for _, tc := range []struct {
-		code     string
-		terminal bool
+		name              string
+		revoked           bool
+		code              string
+		terminal          bool
+		presented, issued int
+		authorizationSaid []string
 	}{
-		{"delegated_card_revoked", true},
-		{"delegated_card_refused", false},
+		{"revoked", true, "delegated_card_refresh_refused", true, 1, 1, []string{"invalid_grant"}},
+		{"refused_after_refresh", false, refusedAfterRefreshCode, false, 2, 2, nil},
 	} {
-		t.Run(tc.code, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			fixture, worker := newAdmittedRelayFixture(t)
-			fixture.board.bus.revoke(tc.code)
+			fixture.board.bus.refuseCards()
+			fixture.board.mu.Lock()
+			fixture.board.cardRevoked = tc.revoked
+			fixture.board.mu.Unlock()
 			out, err := fixture.relayOnce(t)
 			if err != nil {
 				t.Fatalf("a refused Card should not fail the cycle: %v\n%s", err, out)
@@ -122,15 +136,56 @@ func TestRelayNamesTheBoardsRefusalOfTheCard(t *testing.T) {
 
 			admitted, refused, publishes, _ := fixture.board.bus.snapshot()
 			fixture.board.mu.Lock()
-			issued := fixture.board.issued
+			issued, said := fixture.board.issued, append([]string(nil), fixture.board.refused...)
 			fixture.board.mu.Unlock()
 			if admitted != 0 || len(publishes) != 0 {
 				t.Fatalf("nothing should pass a refused Card: admitted=%d publishes=%d", admitted, len(publishes))
 			}
-			if len(refused) != 2 || issued != 2 {
-				t.Fatalf("the relay should refresh once and present the Card again: presented %d times, %d tokens issued",
-					len(refused), issued)
+			if len(refused) != tc.presented || issued != tc.issued || !slices.Equal(said, tc.authorizationSaid) {
+				t.Fatalf("presented %d times (%v), %d tokens issued, authorization refused %v; want %d, %d, %v",
+					len(refused), refused, issued, said, tc.presented, tc.issued, tc.authorizationSaid)
 			}
 		})
+	}
+}
+
+// refusedAfterRefreshCode is what the client names a Card the board's Data
+// Bus rejects again after a good refresh.
+const refusedAfterRefreshCode = "data_bus_connect_refused"
+
+// The fake board admits a Card only as KDCube's ingress does, so a client
+// that sends the wrong scope or resource fails here as it would live.
+func TestTheFakeBoardAdmitsOnlyWhatKDCubeAdmits(t *testing.T) {
+	good := func() map[string]any {
+		return map[string]any{
+			"delegated_bearer_token": "b", "client_role": "service",
+			"tenant": busTenant, "project": busProject, "bundle_id": busBundle,
+			"delegated_resource": "http://127.0.0.1:1" + endpointPath,
+		}
+	}
+	if problem := admissionProblem(good(), "b"); problem != "" {
+		t.Fatalf("the client's own connect should pass, refused for %s", problem)
+	}
+	for _, tc := range []struct {
+		change func(map[string]any)
+		want   string
+	}{
+		{func(a map[string]any) { a["delegated_bearer_token"] = "other" }, "bearer"},
+		{func(a map[string]any) { a["federated_token"] = "f" }, "ambiguous_credentials"},
+		{func(a map[string]any) { a["user_session_id"] = "s" }, "ambiguous_credentials"},
+		{func(a map[string]any) { a["client_role"] = "user" }, "client_role"},
+		{func(a map[string]any) { a["bundle_id"] = "other@1-0" }, "bundle_scope"},
+		{func(a map[string]any) { delete(a, "tenant") }, "bundle_scope"},
+		{func(a map[string]any) {
+			a["delegated_resource"] = "http://127.0.0.1:1/api/integrations/bundles/example/sample/other@1-0/x"
+		}, "delegated_resource"},
+		{func(a map[string]any) { a["delegated_resource"] = "http://127.0.0.1:1" + endpointPath + "?x=1" }, "delegated_resource"},
+		{func(a map[string]any) { delete(a, "delegated_resource") }, "delegated_resource"},
+	} {
+		auth := good()
+		tc.change(auth)
+		if got := admissionProblem(auth, "b"); got != tc.want {
+			t.Errorf("%v: refused for %q, want %q", auth, got, tc.want)
+		}
 	}
 }

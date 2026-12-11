@@ -21,12 +21,23 @@ func privateSecretService(t *testing.T, home string) []string {
 			t.Skipf("Card admission needs a private Secret Service: %s is not installed", name)
 		}
 	}
+	// A unix socket path holds at most 108 bytes; a long TMPDIR makes t.TempDir() longer than that leaves room for,
+	// so the sockets (the bus, the keyring's control) go in a short folder of their own.
+	runtime := home
+	if len(filepath.Join(home, "keyring", "control")) > 100 {
+		short, err := os.MkdirTemp("/tmp", "pbc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(short) })
+		runtime = short
+	}
 	base := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home,
-		"XDG_RUNTIME_DIR=" + home, "XDG_DATA_HOME=" + filepath.Join(home, "data"),
+		"XDG_RUNTIME_DIR=" + runtime, "XDG_DATA_HOME=" + filepath.Join(home, "data"),
 	}
 	bus := exec.Command("dbus-daemon", "--session", "--nofork", "--nopidfile",
-		"--address=unix:path="+filepath.Join(home, "bus"), "--print-address=1")
+		"--address=unix:path="+filepath.Join(runtime, "bus"), "--print-address=1")
 	bus.Env = base
 	stdout, err := bus.StdoutPipe()
 	if err != nil {
@@ -58,7 +69,7 @@ func privateSecretService(t *testing.T, home string) []string {
 		t.Fatalf("start the keyring daemon: %v", err)
 	}
 	t.Cleanup(func() { _ = keyring.Process.Kill(); _ = keyring.Wait() })
-	control := filepath.Join(home, "keyring", "control")
+	control := filepath.Join(runtime, "keyring", "control")
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		if _, err := os.Stat(control); err == nil {
 			break

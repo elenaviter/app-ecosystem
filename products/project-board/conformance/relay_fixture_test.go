@@ -26,13 +26,16 @@ type relayFixture struct {
 // discovery, and an authorization server that approves a device login at once
 // and issues one Card bearer. Every other request goes to the case's handler.
 type fakeBoard struct {
-	server   *httptest.Server
-	mu       sync.Mutex
-	bearer   string
-	issued   int
-	revoked  int
-	mcpCalls []string
-	bus      *dataBus
+	server  *httptest.Server
+	mu      sync.Mutex
+	bearer  string
+	issued  int
+	refused []string // token requests the authorization server refused, by error
+	revoked int
+	// cardRevoked: the Card's owner revoked it, so its refresh is refused (400 invalid_grant)
+	cardRevoked bool
+	mcpCalls    []string
+	bus         *dataBus
 }
 
 func (b *fakeBoard) origin() string { return b.server.URL }
@@ -95,9 +98,37 @@ func newFakeBoard(t *testing.T, boardRoutes http.Handler) *fakeBoard {
 				"interval":                  1,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/oauth/token":
+			// as an OAuth token endpoint: a known client, the grant it names, and that grant's own value
+			_ = r.ParseForm()
+			problem := ""
+			switch grant := r.PostForm.Get("grant_type"); {
+			case r.PostForm.Get("client_id") != "conformance-client":
+				problem = "invalid_client"
+			case grant == "urn:ietf:params:oauth:grant-type:device_code":
+				if r.PostForm.Get("device_code") != "conformance-device-code" {
+					problem = "invalid_grant"
+				}
+			case grant == "refresh_token":
+				board.mu.Lock()
+				revoked := board.cardRevoked
+				board.mu.Unlock()
+				if r.PostForm.Get("refresh_token") != "conformance-refresh" || revoked {
+					problem = "invalid_grant"
+				}
+			default:
+				problem = "unsupported_grant_type"
+			}
 			board.mu.Lock()
-			board.issued++
+			if problem != "" {
+				board.refused = append(board.refused, problem)
+			} else {
+				board.issued++
+			}
 			board.mu.Unlock()
+			if problem != "" {
+				writeJSON(t, w, http.StatusBadRequest, map[string]any{"error": problem})
+				return
+			}
 			writeJSON(t, w, http.StatusOK, map[string]any{
 				"access_token":  board.bearer,
 				"token_type":    "Bearer",
@@ -195,7 +226,7 @@ func newRelayFixture(t *testing.T, boardRoutes http.Handler) relayFixture {
 		env: []string{
 			"PATH=" + os.Getenv("PATH"), "HOME=" + home,
 			"XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
-			"XDG_STATE_HOME=" + filepath.Join(home, "state"),
+			"XDG_STATE_HOME=" + filepath.Join(home, "xdg-state"),
 		},
 	}
 }

@@ -4,17 +4,21 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The board's Data Bus as the relay meets it: Socket.IO (protocol 5) over
@@ -40,13 +44,59 @@ type busOutcome struct {
 	Data  map[string]any
 }
 
+// The bundle the fake board is, from setup's endpoint: tenant, project and
+// bundle id, as KDCube names a bundle resource.
+const (
+	busTenant  = "example"
+	busProject = "sample"
+	busBundle  = "problem-board@1-0"
+	// busRejected is what python-socketio answers when the connect handler
+	// returns False, as KDCube's ingress does for every refused Card: no code.
+	busRejected = `{"message":"Connection rejected by server"}`
+	// busIngressSchema is KDCube's publish acknowledgement schema.
+	busIngressSchema = "kdcube.data_bus.ingress.v1"
+)
+
+// workerPartition is the Data Bus partition the board allows a Card to
+// publish on: the worker stream of its principal, card:<access_id>.
+func workerPartition(accessID string) string {
+	digest := sha256.Sum256([]byte("card:" + accessID))
+	return "work:worker-stream:" + hex.EncodeToString(digest[:])[:32]
+}
+
+// admissionProblem is why KDCube's ingress refuses a Card's connect, or "":
+// one delegated bearer with nothing ambiguous beside it, this bundle's tenant,
+// project and bundle id, and a delegated_resource that is this bundle's URL
+// (delegated_data_bus_auth.py, chat.py _handle_connect).
+func admissionProblem(auth map[string]any, bearer string) string {
+	given, _ := auth["delegated_bearer_token"].(string)
+	switch {
+	case given == "" || bearer == "" || given != bearer:
+		return "bearer"
+	case auth["federated_token"] != nil || auth["user_session_id"] != nil:
+		return "ambiguous_credentials"
+	case auth["client_role"] != "service":
+		return "client_role"
+	case auth["tenant"] != busTenant || auth["project"] != busProject || auth["bundle_id"] != busBundle:
+		return "bundle_scope"
+	}
+	resource, _ := auth["delegated_resource"].(string)
+	parsed, err := url.Parse(resource)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+		parsed.RawQuery != "" || parsed.Fragment != "" ||
+		!strings.HasPrefix(parsed.Path, "/api/integrations/bundles/"+busTenant+"/"+busProject+"/"+busBundle+"/") {
+		return "delegated_resource"
+	}
+	return ""
+}
+
 // dataBus records every admission and publish. Its handler scripts the
 // board's answer per operation; with none, every operation is refused with
 // conformance_unscripted so a case sees exactly what it did not expect.
 type dataBus struct {
 	t         *testing.T
 	bearer    string
-	refusal   string
+	accessID  string
 	mu        sync.Mutex
 	admitted  int
 	refused   []string
@@ -56,15 +106,15 @@ type dataBus struct {
 }
 
 func newDataBus(t *testing.T, bearer string) *dataBus {
-	return &dataBus{t: t, bearer: bearer, refusal: "delegated_card_refused"}
+	return &dataBus{t: t, bearer: bearer, accessID: "conformance-card"}
 }
 
-// revoke makes the board refuse the Card from now on with code, as a board
-// does once its owner revoked or replaced it.
-func (b *dataBus) revoke(code string) {
+// refuseCards makes the board refuse every Card on its Data Bus from now on,
+// as KDCube's ingress does: a bare connection rejection with no code.
+func (b *dataBus) refuseCards() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.bearer, b.refusal = "", code
+	b.bearer = ""
 }
 
 func (b *dataBus) script(handle func(busPublish) busOutcome) {
@@ -85,11 +135,15 @@ func (b *dataBus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn, err := acceptWebSocket(w, r)
-	if err != nil {
-		b.t.Errorf("data bus: %v", err)
+	if err != nil { // recorded, never t.Errorf from this server goroutine; a case reads refused
+		b.mu.Lock()
+		b.refused = append(b.refused, "websocket_handshake")
+		b.mu.Unlock()
 		return
 	}
 	defer conn.close()
+	// a client that stops talking never holds this server goroutine
+	_ = conn.conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	if err := conn.writeText(`0{"sid":"conformance-engine","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}`); err != nil {
 		return
 	}
@@ -134,22 +188,17 @@ func (b *dataBus) socketPacket(conn *webSocket, packet string, admitted *bool) b
 	case '0': // namespace connect, with the Card in its auth
 		var auth map[string]any
 		_ = json.Unmarshal([]byte(rest), &auth)
-		bearer, _ := auth["delegated_bearer_token"].(string)
 		b.mu.Lock()
-		refusal := b.refusal
-		if b.bearer != "" && bearer == b.bearer && auth["client_role"] == "service" {
+		problem := admissionProblem(auth, b.bearer)
+		if problem == "" {
 			b.admitted++
 			*admitted = true
 		} else {
-			b.refused = append(b.refused, fmt.Sprintf("bearer_match=%v client_role=%v", bearer == b.bearer, auth["client_role"]))
+			b.refused = append(b.refused, problem)
 		}
 		b.mu.Unlock()
 		if !*admitted {
-			body, _ := json.Marshal(map[string]any{
-				"message": refusal,
-				"data":    map[string]any{"code": refusal, "reason": "The board refused this Card."},
-			})
-			_ = conn.writeText("44" + prefix + string(body))
+			_ = conn.writeText("44" + prefix + busRejected)
 			return true
 		}
 		return conn.writeText("40"+prefix+`{"sid":"conformance-socket"}`) == nil
@@ -163,13 +212,17 @@ func (b *dataBus) socketPacket(conn *webSocket, packet string, admitted *bool) b
 		ackID, body := rest[:digits], rest[digits:]
 		var args []json.RawMessage
 		if err := json.Unmarshal([]byte(body), &args); err != nil || len(args) == 0 {
-			b.t.Errorf("data bus: malformed event %q", packet)
+			b.mu.Lock()
+			b.refused = append(b.refused, "malformed_event")
+			b.mu.Unlock()
 			return false
 		}
 		var event string
 		_ = json.Unmarshal(args[0], &event)
 		if !*admitted {
-			b.t.Errorf("data bus: event %q before admission", event)
+			b.mu.Lock()
+			b.refused = append(b.refused, "event_before_admission:"+event)
+			b.mu.Unlock()
 			return false
 		}
 		ack, outcomes := b.event(event, args[1:])
@@ -201,20 +254,39 @@ func (b *dataBus) event(name string, args []json.RawMessage) (any, []map[string]
 		return map[string]any{"ok": false, "error": "conformance_unscripted"}, nil
 	}
 	var batch struct {
+		BundleID string       `json:"bundle_id"`
 		Messages []busPublish `json:"messages"`
 	}
-	if err := json.Unmarshal(args[0], &batch); err != nil {
-		b.t.Errorf("data bus: malformed publish: %v", err)
+	rejected := func(reason string) map[string]any {
+		return map[string]any{"schema": busIngressSchema, "status": "rejected", "accepted": []any{},
+			"rejected": []any{map[string]any{"index": nil, "error": reason}}}
 	}
+	if err := json.Unmarshal(args[0], &batch); err != nil {
+		return rejected("payload must be an object"), nil
+	}
+	if batch.BundleID != busBundle {
+		return rejected("bundle_id is not this bundle"), nil
+	}
+	if len(batch.Messages) == 0 {
+		return rejected("messages[] is required"), nil
+	}
+	b.mu.Lock()
+	partition := workerPartition(b.accessID)
+	b.mu.Unlock()
 	accepted := []map[string]any{}
 	var outcomes []map[string]any
-	for _, message := range batch.Messages {
+	for index, message := range batch.Messages {
 		b.mu.Lock()
 		b.publishes = append(b.publishes, message)
 		b.mu.Unlock()
-		accepted = append(accepted, map[string]any{"message_id": message.MessageID})
+		accepted = append(accepted, map[string]any{"message_id": message.MessageID, "stream_id": fmt.Sprintf("1-%d", index)})
 		outcome := busOutcome{Error: true, Data: map[string]any{"code": "conformance_unscripted", "message": "No answer is scripted for " + message.Subject + "."}}
-		if handle != nil {
+		switch {
+		case message.ObjectRef != partition:
+			// the board's handler: the Card publishes only on its own worker stream
+			outcome = busOutcome{Error: true, Data: map[string]any{"code": "work_worker_stream_partition_denied",
+				"message": "The worker stream partition does not belong to this card."}}
+		case handle != nil:
 			outcome = handle(message)
 		}
 		kind := "kdcube.data_bus.result"
@@ -231,7 +303,7 @@ func (b *dataBus) event(name string, args []json.RawMessage) (any, []map[string]
 			},
 		})
 	}
-	return map[string]any{"status": "accepted", "accepted": accepted}, outcomes
+	return map[string]any{"schema": busIngressSchema, "status": "accepted", "accepted": accepted, "rejected": []any{}}, outcomes
 }
 
 // webSocket is the server side of one RFC 6455 connection, text frames only.
