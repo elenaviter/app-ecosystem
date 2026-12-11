@@ -1,0 +1,119 @@
+"""pb hands the pb worker families the project-board-client program carries to it, and takes back what it declines.
+
+workspace, scratch, backup and claude-profile are answered by the program byte for byte with this client. The entry
+point hands such a line over only when its subcommand is certain (read as the program's routeWorker reads it), the
+program is installed, and there is a pb for the program to send a declined line back to (PB_PYTHON_CLIENT). The
+program marks a line it sends back with PB_GO_FALLBACK; pb then answers it itself and never hands it over again. The
+Python handlers stay, so a machine without the program answers as before.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import pytest
+
+from project_board.client import client_program, entrypoint
+from project_board.client.claude_settings import INVOKED_PB_ENV
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["worker", "workspace", "status"], "workspace"),
+        (["worker", "claude-profile", "list"], "claude-profile"),
+        (["--format", "brief", "worker", "scratch"], "scratch"),
+        (["--format=json", "worker", "--format", "brief", "backup", "run"], "backup"),
+        (["worker", "--format=brief", "claude-profile"], "claude-profile"),
+        (["worker", "--config", "x", "workspace"], ""),   # another option could take the next word: not certain
+        (["worker", "--", "workspace"], ""),
+        (["worker"], ""),
+        (["worker", "--format"], ""),
+        (["agents"], ""),
+        (["procedure", "worker", "workspace"], ""),
+    ],
+)
+def test_the_subcommand_is_read_only_when_certain(argv, expected):
+    assert client_program.worker_subcommand(argv) == expected
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    """A program and a launcher pb on this machine, and no fall-back marker."""
+
+    program = tmp_path / client_program.PROGRAM
+    launcher = tmp_path / "pb"
+    for path in (program, launcher):
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+        path.chmod(0o755)
+    monkeypatch.setenv(client_program.PROGRAM_ENV, str(program))
+    monkeypatch.setattr(sys, "argv", [str(launcher)])
+    monkeypatch.delenv(client_program.FALLBACK_ENV, raising=False)
+    monkeypatch.delenv(client_program.PYTHON_CLIENT_ENV, raising=False)
+    monkeypatch.delenv(INVOKED_PB_ENV, raising=False)   # a snapshot's launcher, which other tests may leave set
+    return program, launcher
+
+
+@pytest.mark.parametrize("family", sorted(client_program.CLIENT_WORKER_COMMANDS))
+def test_each_carried_family_is_handed_over(installed, family):
+    assert client_program.hand_worker_over(["worker", family, "--format", "brief"])
+
+
+@pytest.mark.parametrize("argv", [["worker", "send"], ["worker", "watch"], ["worker"], ["agents"], ["status"]])
+def test_other_lines_stay_with_python(installed, argv):
+    assert not client_program.hand_worker_over(argv)
+
+
+def test_a_line_the_program_sent_back_is_answered_here_and_the_marker_dropped(installed, monkeypatch):
+    monkeypatch.setenv(client_program.FALLBACK_ENV, "1234:abcd")
+    assert not client_program.hand_worker_over(["worker", "workspace", "--help"])
+    assert client_program.FALLBACK_ENV not in os.environ, "a child pb starts afresh"
+
+
+def test_without_the_program_python_answers(installed, monkeypatch):
+    monkeypatch.setattr(client_program, "client_program", lambda: "")
+    assert not client_program.hand_worker_over(["worker", "claude-profile", "list"])
+
+
+def test_without_a_pb_to_send_back_to_python_answers(installed, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "argv", [str(tmp_path / "pb_entry.py")])   # a script, not a runnable pb
+    assert client_program.python_client() == ""
+    assert not client_program.hand_worker_over(["worker", "scratch"])
+
+
+def test_the_launcher_a_snapshot_was_started_from_is_the_fall_back(installed, monkeypatch, tmp_path):
+    _, launcher = installed
+    monkeypatch.setattr(sys, "argv", [str(tmp_path / "release" / "pb.py")])
+    monkeypatch.setenv(INVOKED_PB_ENV, str(launcher))
+    assert client_program.python_client() == str(launcher)
+
+
+def test_the_program_runs_with_this_pb_as_its_fall_back(installed, monkeypatch):
+    _, launcher = installed
+    ran = []
+    monkeypatch.setattr(client_program, "run_client", lambda argv: ran.append(list(argv)) or 0)
+    assert client_program.run_worker_client(["worker", "backup"]) == 0
+    assert ran == [["worker", "backup"]]
+    assert os.environ[client_program.PYTHON_CLIENT_ENV] == str(launcher)
+
+
+def test_the_entry_point_hands_a_carried_family_over_before_the_python_cli(installed, monkeypatch):
+    _, launcher = installed
+    monkeypatch.setattr(sys, "argv", [str(launcher), "worker", "claude-profile", "list"])
+    monkeypatch.setattr(entrypoint, "_selected_command", lambda argv, **_: None)
+    handed = []
+    monkeypatch.setattr(entrypoint, "run_worker_client", lambda argv: handed.append(list(argv)) or 0)
+    monkeypatch.setattr(entrypoint.cli, "main", lambda *a, **k: pytest.fail("the Python CLI ran a carried family"))
+    assert entrypoint.main() == 0
+    assert handed == [["worker", "claude-profile", "list"]]
+
+
+def test_the_entry_point_answers_a_sent_back_line_itself(installed, monkeypatch):
+    _, launcher = installed
+    monkeypatch.setattr(sys, "argv", [str(launcher), "worker", "workspace", "--help"])
+    monkeypatch.setenv(client_program.FALLBACK_ENV, "1234:abcd")
+    monkeypatch.setattr(entrypoint, "_selected_command", lambda argv, **_: None)
+    monkeypatch.setattr(entrypoint, "run_worker_client", lambda argv: pytest.fail("handed over a second time"))
+    monkeypatch.setattr(entrypoint.cli, "main", lambda *a, **k: 7)
+    assert entrypoint.main() == 7

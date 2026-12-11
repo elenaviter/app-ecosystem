@@ -21,7 +21,7 @@ from project_board.client.relay_logging import (
     configure_relay_logging as configure_relay_file_logging,
 )
 from project_board.client.claude_settings import INVOKED_PB_ENV
-from project_board.client.client_program import CLIENT_COMMANDS, run_client
+from project_board.client.client_program import CLIENT_COMMANDS, hand_worker_over, run_client, run_worker_client
 from project_board.client.render import render_envelope
 from project_board.client.source_control import effective_selection, source_matches
 from project_board.contract.errors import DomainError
@@ -233,6 +233,9 @@ def main() -> int:
     if _top_level_command(argv) in CLIENT_COMMANDS:
         # W1198: a command the project-board-client program owns runs there, before any network or keyring work (board down too).
         return run_client(argv)
+    if hand_worker_over(argv):
+        # workspace, scratch, backup and claude-profile are answered by the program; what it declines comes back.
+        return run_worker_client(argv)
     return int(cli.main())
 
 
