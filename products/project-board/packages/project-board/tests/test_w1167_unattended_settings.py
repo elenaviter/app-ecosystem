@@ -319,9 +319,9 @@ def test_an_entry_an_open_session_wrote_away_reads_not_kept_with_what_to_do(tmp_
 # --- the coordinator's decision on claude-dev's review of #1172: agent profiles only, never a person's ------------------
 
 from project_board.client.claude_settings import (  # noqa: E402
+    CHOICE_FILE,
     agent_profiles,
     interactive_sessions,
-    set_unattended_choice,
     unattended_choice,
     unattended_decision,
 )
@@ -359,18 +359,18 @@ def test_a_person_s_recent_sessions_are_counted_and_agents_and_old_ones_are_not(
     assert interactive_sessions(tmp_path / "acct", {"agent-1"}) == 1
 
 
-def test_a_person_s_choice_is_recorded_and_read_back(tmp_path):
+def _choose(folder, *, on):
+    """The person's choice as the client program's `pb worker claude-profile unattended` records it."""
+
+    (folder / CHOICE_FILE).write_text(json.dumps({"unattended": on, "set_by": "person", "set_at": "2026-01-01T00:00:00Z"}))
+
+
+def test_a_person_s_recorded_choice_is_read_back(tmp_path):
     assert unattended_choice(tmp_path) == ""
-    assert set_unattended_choice(tmp_path, on=True, by="person") == {"config_dir": str(tmp_path), "unattended": "on"}
+    _choose(tmp_path, on=True)
     assert unattended_choice(tmp_path) == "on"
-    set_unattended_choice(tmp_path, on=False, by="person")
+    _choose(tmp_path, on=False)
     assert unattended_choice(tmp_path) == "off"
-
-
-def test_a_choice_for_a_folder_that_is_not_there_is_refused(tmp_path):
-    with pytest.raises(DomainError) as refused:
-        set_unattended_choice(tmp_path / "nope", on=True, by="person")
-    assert refused.value.code == "work_claude_profile_missing"
 
 
 def _install(tmp_path, monkeypatch, workers):
@@ -406,17 +406,7 @@ def test_an_agent_profile_a_person_also_works_in_is_left_alone_until_they_choose
     assert first["claude_code_settings_by_dir"][0]["unattended"] == "also_used_by_a_person"
     assert "permissions" not in _settings(profile)
 
-    set_unattended_choice(profile, on=True, by="person")
+    _choose(profile, on=True)
     second = _install(tmp_path, monkeypatch, workers)
     assert second["claude_code_settings_by_dir"][0]["unattended"] == "written"
     assert _settings(profile)["permissions"]["denyInsteadOfPrompting"] is True
-
-
-def test_pb_worker_claude_profile_unattended_records_the_choice(tmp_path):
-    parser = cli.build_parser()
-    args = parser.parse_args(["worker", "claude-profile", "unattended", "--config-dir", str(tmp_path), "--off"])
-
-    result = cli._worker_command(args)  # noqa: SLF001 - the command under test
-
-    assert result["unattended"] == "off" and unattended_choice(tmp_path) == "off"
-    assert result["next"] == f"pb procedure install --target claude-code --claude-config-dir {tmp_path}"

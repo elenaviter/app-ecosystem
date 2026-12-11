@@ -121,10 +121,14 @@ machine that hosts agents. It ships the worker procedure and skill.
   platform). `pb` hands `pb agents` and the `pb worker` families `workspace`,
   `scratch`, `backup` and `claude-profile` to it before any network or keyring
   work, each family only when the program lists it in
-  `project-board-client capabilities`. An older program declares nothing, so
-  `pb` answers those families itself. A line the program doesn't carry (help, an option it doesn't read, a
-  prefix) comes back to `pb`, which answers it as before and never hands it
-  over twice. Without the program, `pb` answers these families itself.
+  `project-board-client capabilities`. A line the program doesn't carry (help,
+  an option it doesn't read, a prefix) comes back to `pb`, which never hands it
+  over twice. `pb` keeps these families' parsers, so help and usage errors
+  are its own. It still answers `backup` and `workspace --sweep`/`--pin`
+  itself. Any other line of `workspace`, `scratch` or `claude-profile` that
+  reaches `pb` is refused with `work_client_program_required`. That happens
+  without the program, with an older program that declares nothing, or when the
+  program declined the line. The refusal says to update `pb`.
 
 - **The relay.** One relay per machine (per target deployment) keeps one
   channel per enrolled coding-agent session. It carries mail and heartbeats

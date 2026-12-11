@@ -260,31 +260,6 @@ def capture_binding(
     }
 
 
-def bind_session(
-    *,
-    email: str,
-    account_id: str,
-    executable: str = "",
-    confirmed_by: str = "operator",
-    home: str | Path | None = None,
-) -> dict[str, Any]:
-    """An operator-confirmed binding of a session to the profile its email names (W763 [10])."""
-
-    account = {"account_id": account_id, "email": email}
-    folder = _folder_for(account, home=home)
-    row = register_profile(
-        account_id=account_id, email=email, config_dir=folder, confirmed_by=confirmed_by, home=home
-    )
-    return {
-        "config_dir": row["config_dir"],
-        "email": row["email"],
-        "account_id": account_id,
-        "executable": executable or claude_executable(),
-        "bound_by": confirmed_by,
-        "bound_at": utc_now(),
-    }
-
-
 def profile_state(binding: Mapping[str, Any] | None, *, home: str | Path | None = None) -> tuple[str, dict[str, str]]:
     """(state, account) for a session's binding; the account only when it is verified."""
 
@@ -371,7 +346,6 @@ __all__ = [
     "UNREADABLE",
     "VERIFIED",
     "account_file",
-    "bind_session",
     "capture_binding",
     "claude_executable",
     "normalize_email",

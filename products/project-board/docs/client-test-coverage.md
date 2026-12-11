@@ -35,6 +35,12 @@ Ordered by missed statements plus missed branch directions. The table measures
 Python implementation coverage. The conformance suite measures observable
 behavior and has a separate set of gaps.
 
+Since this measurement, `claude_profile_commands.py` and
+`claude_profile_migration.py` have been removed: the `project-board-client`
+program answers `pb worker claude-profile`. The `cli.py`, `render.py` and
+`claude_settings.py` rows still count the workspace, scratch and
+claude-profile handlers that were removed with them.
+
 | Module | Lines covered / total | Line % | Branches covered / total | Branch % | Gap |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `project_board/client/store.py` | 3,803 / 5,330 | 71.4 | 1,193 / 1,928 | 61.9 | 2,262 |
@@ -103,13 +109,11 @@ behavior and has a separate set of gaps.
 | `project_board/client/mail_attachments.py` | 131 / 153 | 85.6 | 38 / 58 | 65.5 | 42 |
 | `project_board/client/relay_faults.py` | 107 / 137 | 78.1 | 24 / 36 | 66.7 | 42 |
 | `project_board/contract/heartbeat_reply.py` | 197 / 220 | 89.5 | 95 / 114 | 83.3 | 42 |
-| `project_board/client/claude_profile_commands.py` | 66 / 91 | 72.5 | 16 / 32 | 50.0 | 41 |
 | `project_board/client/outbox_outcomes.py` | 15 / 44 | 34.1 | 0 / 12 | 0.0 | 41 |
 | `project_board/contract/mailbox_reconciliation_contract.py` | 71 / 94 | 75.5 | 18 / 34 | 52.9 | 39 |
 | `project_board/client/mail_history.py` | 130 / 149 | 87.2 | 55 / 74 | 74.3 | 38 |
 | `project_board/client/operation_ledger.py` | 96 / 121 | 79.3 | 23 / 36 | 63.9 | 38 |
 | `project_board/client/assignment_store.py` | 90 / 110 | 81.8 | 21 / 38 | 55.3 | 37 |
-| `project_board/client/claude_profile_migration.py` | 249 / 270 | 92.2 | 84 / 100 | 84.0 | 37 |
 | `project_board/client/plan_authority.py` | 43 / 64 | 67.2 | 8 / 24 | 33.3 | 37 |
 | `project_board/client/claude_settings.py` | 341 / 363 | 93.9 | 136 / 150 | 90.7 | 36 |
 | `project_board/client/pb_update.py` | 158 / 186 | 84.9 | 48 / 56 | 85.7 | 36 |

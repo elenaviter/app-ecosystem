@@ -4,8 +4,9 @@ workspace, scratch, backup and claude-profile are answered by the program byte f
 point hands such a line over only when its subcommand is certain (read as the program's routeWorker reads it), the
 program is installed and lists that subcommand in `project-board-client capabilities`, and there is a pb for the
 program to send a declined line back to (PB_PYTHON_CLIENT). A program from before `capabilities` declares nothing. The
-program marks a line it sends back with PB_GO_FALLBACK; pb then answers it itself and never hands it over again. The
-Python handlers stay, so a machine without the program answers as before.
+program marks a line it sends back with PB_GO_FALLBACK; pb then answers it itself and never hands it over again: help
+and usage errors from its parsers, the backup and workspace --sweep/--pin lines it still carries, and for the rest the
+refusal in test_worker_families_refuse_without_the_program.
 """
 
 from __future__ import annotations
