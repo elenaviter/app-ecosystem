@@ -361,3 +361,64 @@ def test_each_browser_numbers_its_own_keys_and_a_new_generation_starts_again(tmp
         await world.host.aclose()
 
     run(go())
+
+
+def test_a_screen_one_browser_asks_for_takes_no_shared_seq_and_drops_nothing_the_others_wait_for():
+    """The browsers already drawing see one contiguous stream across a later browser's targeted screen; what waited went
+    to everyone first, and the targeted screen sits at the shared seq, so the late browser's next piece is seq + 1."""
+    from project_board.client.terminal_stream import ChunkQueue
+
+    sent: list[dict] = []
+
+    async def send(payload):
+        sent.append(dict(payload))
+        return True
+
+    async def full_screen():
+        return {"raw": b"screen", "cols": 80, "rows": 24}
+
+    stream = ChunkQueue(send=send, full_screen=full_screen)
+
+    async def go():
+        await stream.flush()                      # the first whole screen, for everyone
+        stream.add(b"a")
+        await stream.flush()
+        stream.add(b"b")                          # waiting when a browser asks
+        stream.resync_targeted()
+        await stream.flush()
+        stream.add(b"c")
+        await stream.flush()
+
+    asyncio.run(go())
+    shared = [p for p in sent if not p.get("targeted")]
+    targeted = [p for p in sent if p.get("targeted")]
+    assert [p["seq"] for p in shared] == [1, 2, 3, 4], "contiguous for the browsers already drawing"
+    assert [p["state"] for p in shared] == ["screen", "output", "output", "output"], "nothing dropped"
+    assert len(targeted) == 1 and targeted[0]["state"] == "screen" and targeted[0]["seq"] == 3
+    assert sent.index(targeted[0]) == 3, "after what waited (seq 3), before what follows (seq 4)"
+
+
+def test_the_targeted_screen_goes_only_to_the_asking_browser_and_the_room_keeps_its_seq(tmp_path):
+    from test_w1183_machine_terminal import TID, push, run, settle
+
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    async def go():
+        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        await settle(0.15)
+        shared_before = [data["seq"] for _, data, _ in client.sent if data.get("t") == "piece"]
+        client.hear("message", {"room_id": ROOM["room_id"], "generation": 1, "from": "page", "member_id": "m-late",
+                                "member_generation": "g1", "owner_client_control": "snapshot_request",
+                                "data": {"t": "resync", "terminal_id": TID}})
+        await settle(0.15)
+        assert len(client.snapshots) == 1
+        member, generation, n, data = client.snapshots[0]
+        assert (member, generation) == ("m-late", "g1") and data["state"] == "screen" and "targeted" not in data
+        targeted_n = {n}
+        shared = [data["seq"] for _, data, sent_n in client.sent if data.get("t") == "piece" and sent_n not in targeted_n]
+        assert shared == shared_before, "the room's shared stream took no seq for it"
+        assert data["seq"] == shared_before[-1], "the late browser's base is the shared seq"
+        await world.host.aclose()
+
+    run(go())

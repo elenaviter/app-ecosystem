@@ -163,6 +163,9 @@ class ChunkQueue:
     seq: int = 0
     pending: bytearray = field(default_factory=bytearray)
     need_screen: bool = True
+    # A whole screen only some viewers asked for (a browser that joined the room): it goes after what waits, at the
+    # shared stream's current seq, and takes no seq of its own, so the viewers already drawing see no gap.
+    need_targeted: bool = False
     paused: bool = False
     window_start: float = 0.0
     window_bytes: int = 0
@@ -209,6 +212,12 @@ class ChunkQueue:
         if wake:
             self._ready()
 
+    def resync_targeted(self) -> None:
+        """A whole screen for viewers that asked for one; the others go on with the shared stream, nothing dropped."""
+
+        self.need_targeted = True
+        self._ready()
+
     def pause(self) -> None:
         self.paused = True
         self.pending.clear()
@@ -229,6 +238,7 @@ class ChunkQueue:
             if screen is None:
                 return True               # tried again at the next tick
             self.need_screen = False
+            self.need_targeted = False    # a whole screen for everyone serves the viewers that asked too
             self.pending.clear()
             self.seq += 1
             raw = screen.pop("raw", b"")
@@ -245,6 +255,19 @@ class ChunkQueue:
                                      "at_ms": int(self.first_read_ms or self.wall() * 1000)}):
                 return False
             self.first_read_ms = 0.0
+        if self.need_targeted and not self.need_screen:
+            # After what waited went to everyone: the screen now is the state at the shared seq, so the asking viewer
+            # takes it as its base and the next shared piece (seq + 1) follows on for every viewer.
+            screen = await self.full_screen()
+            if screen is None:
+                return True               # tried again at the next tick
+            self.need_targeted = False
+            raw = screen.pop("raw", b"")
+            if not await self._send({**screen, "state": "screen", "seq": self.seq, "targeted": True,
+                                     "data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw),
+                                     "at_ms": int(self.wall() * 1000)}):
+                return False
+        self.need_targeted = False
         return True
 
     async def _send(self, payload: dict[str, Any]) -> bool:
