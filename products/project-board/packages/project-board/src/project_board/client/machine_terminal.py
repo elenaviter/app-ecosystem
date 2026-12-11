@@ -187,6 +187,20 @@ MODES_FORMAT = ("#{mouse_any_flag}\t#{mouse_button_flag}\t#{mouse_standard_flag}
                 "\t#{cursor_flag}\t#{alternate_on}")
 
 
+# How long the modes pane() read stand in for a modes() call (the same screen's two reads, never a later screen's).
+MODES_FRESH_SECONDS = 1.0
+
+
+def _modes_from(parts: list[str] | tuple[str, ...]) -> dict[str, Any] | None:
+    """The modes from MODES_FORMAT's seven fields, or None when they are not seven 0/1 flags."""
+
+    if len(parts) != 7 or any(part not in ("0", "1") for part in parts):
+        return None
+    any_, button, standard, sgr, utf8, cursor, alternate = (part == "1" for part in parts)
+    mouse = "any" if any_ else "button" if button else "standard" if standard else "none"
+    return {"mouse": mouse, "mouse_sgr": sgr, "mouse_utf8": utf8, "cursor": cursor, "alternate": alternate}
+
+
 class TerminalTmux(Tmux):
     """The tmux calls the terminal makes, on top of W1177's; each argv is fixed here, never taken from the board."""
 
@@ -198,22 +212,32 @@ class TerminalTmux(Tmux):
         # in_front's last "yes" per (session, program): (pane pid, foreground group, agent pid, recheck at)
         self._front: dict[tuple[str, str], tuple[int, int, int, float]] = {}
         self.clock: Callable[[], float] = time.monotonic
+        # the modes pane() read with the pane, per session, for modes() asked right after: (read at, modes)
+        self._seen_modes: dict[str, tuple[float, dict[str, Any]]] = {}
 
     def pane(self, session_id: str) -> tuple[str, int, int, int, int] | None:
         """(foreground program, columns, rows, cursor column, cursor row) of the session's active pane, or None when it
         is gone. The cursor is counted from 0, as tmux gives it."""
 
+        # The pane's terminal modes come in the same call (one tmux process per screen, not two): modes() takes them
+        # when it is asked right after, for the same session.
         result = self._run(["tmux", "display-message", "-p", "-t", session_id,
-                            "#{pane_current_command}\t#{pane_width}\t#{pane_height}\t#{cursor_x}\t#{cursor_y}"])
+                            "#{pane_current_command}\t#{pane_width}\t#{pane_height}\t#{cursor_x}\t#{cursor_y}\t"
+                            + MODES_FORMAT])
+        self._seen_modes.pop(session_id, None)
         if result.returncode != 0:
             return None
         parts = (result.stdout or "").rstrip("\n").split("\t")
-        if len(parts) != 5:
+        if len(parts) not in (5, 12):
             return None
         try:
-            return parts[0], int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4])
+            pane = parts[0], int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4])
         except ValueError:
             return None
+        modes = _modes_from(parts[5:]) if len(parts) == 12 else None
+        if modes is not None:
+            self._seen_modes[session_id] = (self.clock(), modes)
+        return pane
 
     def modes(self, session_id: str) -> dict[str, Any] | None:
         """The terminal modes the program in the session's active pane has asked for, as tmux keeps them, or None when they
@@ -222,15 +246,13 @@ class TerminalTmux(Tmux):
         view that starts from one matches the pane as a terminal attached to it would (the operator, 11 Dec 2026: "i
         really do not like that we have here some other experience than in terminal")."""
 
+        seen = self._seen_modes.pop(session_id, None)
+        if seen is not None and self.clock() - seen[0] <= MODES_FRESH_SECONDS:
+            return dict(seen[1])
         result = self._run(["tmux", "display-message", "-p", "-t", session_id, MODES_FORMAT])
         if result.returncode != 0:
             return None
-        parts = (result.stdout or "").rstrip("\n").split("\t")
-        if len(parts) != 7 or any(part not in ("0", "1") for part in parts):
-            return None
-        any_, button, standard, sgr, utf8, cursor, alternate = (part == "1" for part in parts)
-        mouse = "any" if any_ else "button" if button else "standard" if standard else "none"
-        return {"mouse": mouse, "mouse_sgr": sgr, "mouse_utf8": utf8, "cursor": cursor, "alternate": alternate}
+        return _modes_from((result.stdout or "").rstrip("\n").split("\t"))
 
     def _front_group(self, pid: int) -> int:
         """The process group in the foreground of the terminal of process ``pid`` (its tpgid), or -1 when it can't be

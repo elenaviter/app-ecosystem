@@ -1088,3 +1088,39 @@ def test_the_streams_whole_screen_carries_the_panes_modes(tmp_path):
     # a tmux without the modes read (an older fake, a stand-in) still gives the screen
     world.host.tmux = SimpleNamespace(pane=world.tmux.pane, capture=world.tmux.capture)
     assert "modes" not in world.host._full_screen(terminal)
+
+
+def test_the_pane_query_brings_the_modes_so_a_screen_takes_one_tmux_call():
+    calls = []
+    now = [100.0]
+
+    def fake(argv, stdin=None):
+        calls.append(list(argv))
+        out = "claude\t80\t24\t7\t2\t1\t0\t0\t1\t0\t1\t1\n" if argv[-1] != mt.MODES_FORMAT else "0\t0\t0\t0\t0\t1\t0\n"
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    tmux = mt.TerminalTmux(fake)
+    tmux.clock = lambda: now[0]
+    assert tmux.pane("$3") == ("claude", 80, 24, 7, 2)
+    assert calls[-1][-1].endswith(mt.MODES_FORMAT)
+    assert tmux.modes("$3") == {"mouse": "any", "mouse_sgr": True, "mouse_utf8": False, "cursor": True, "alternate": True}
+    assert len(calls) == 1, "the modes came with the pane"
+    # taken once: the next modes() asks tmux itself
+    assert tmux.modes("$3")["mouse"] == "none" and len(calls) == 2
+    # another session's pane, or modes read later than a second after the pane, ask tmux too
+    tmux.pane("$3")
+    assert tmux.modes("$4")["mouse"] == "none" and len(calls) == 4
+    now[0] += 1.5
+    assert tmux.modes("$3")["mouse"] == "none" and len(calls) == 5
+    # a pane read that fails, or brings no readable modes, leaves nothing to take
+    tmux.pane("$3")
+    calls_before = len(calls)
+
+    def fails(argv, stdin=None):
+        calls.append(list(argv))
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    tmux._run_input = fails
+    assert tmux.pane("$3") is None
+    tmux._run_input = fake
+    assert tmux.modes("$3")["mouse"] == "none" and len(calls) == calls_before + 2
