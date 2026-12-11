@@ -353,6 +353,30 @@ def read_cli_version(root: Path) -> str:
     return match.group(1)
 
 
+def read_versions(root: Path) -> dict[str, str]:
+    """Each set package's own current version, from its pyproject.toml.
+
+    The set is usually at one version, but a package can be released on its
+    own (connection-hub and app-foundation 2026.12.11.1837 left
+    service-foundation and project-board behind), so prepare reads each one.
+    """
+
+    versions = {}
+    for package in SET:
+        text = (root / package.path / "pyproject.toml").read_text(encoding="utf-8")
+        match = re.search(r'^version = "([^"]+)"$', text, flags=re.M)
+        if not match:
+            raise ReleaseError(f"{package.name}'s pyproject.toml has no version")
+        versions[package.name] = match.group(1)
+    return versions
+
+
+def newest_version(root: Path) -> str:
+    """The newest of the set packages' own versions: a new set version must be newer than every one."""
+
+    return max(read_versions(root).values(), key=version_tuple)
+
+
 def check_new_version(current: str, new: str) -> None:
     if not VERSION_RE.match(new):
         raise ReleaseError(f"version must be YYYY.MM.DD.HHMM (Berlin time), got {new!r}")
@@ -441,26 +465,36 @@ def still_names(root: Path, current: str) -> list[Path]:
 
 
 def apply_version(root: Path, current: str, new: str, notes: str) -> list[Path]:
-    """Set `new` everywhere the set names `current`, and the notes in each record; the client's and PM Center's
-    pins keep their own versions (_kept_pins)."""
+    """Set `new` everywhere the set names one of its packages' current versions, and the notes in each record; the
+    client's and PM Center's pins keep their own versions (_kept_pins).
+
+    `current` is project-board's version. A package released on its own carries a version of its own, and a sweep of
+    `current` alone would leave it, and the floors that name it, behind; so each package's own version is swept.
+    """
 
     cli_before = read_cli_version(root)
     pins_before = (client_pin(root), pm_center_pin(root))
-    changed = version_files(root, current)
-    if not changed:
-        raise ReleaseError(f"no file of the set names the current version {current}")
-    for path in changed:
-        path.write_text(sweep_text(path.read_text(encoding="utf-8"), current, new), encoding="utf-8")
+    currents = sorted({current, *read_versions(root).values()}, key=version_tuple)
+    changed: list[Path] = []
+    for old in currents:
+        named = version_files(root, old)
+        if not named:
+            raise ReleaseError(f"no file of the set names the current version {old}")
+        for path in named:
+            path.write_text(sweep_text(path.read_text(encoding="utf-8"), old, new), encoding="utf-8")
+            if path not in changed:
+                changed.append(path)
     for record in RELEASE_RECORDS:
         path = root / record
         text = set_record_ref(replace_description(path.read_text(encoding="utf-8"), notes), new)
         path.write_text(text, encoding="utf-8")
         if path not in changed:
             changed.append(path)
-    left = still_names(root, current)
-    if left:
-        names = ", ".join(str(path.relative_to(root)) for path in left)
-        raise ReleaseError(f"{current} is still named in: {names}")
+    for old in currents:
+        left = still_names(root, old)
+        if left:
+            names = ", ".join(str(path.relative_to(root)) for path in left)
+            raise ReleaseError(f"{old} is still named in: {names}")
     for package in SET:
         pyproject = (root / package.path / "pyproject.toml").read_text(encoding="utf-8")
         if f'version = "{new}"' not in pyproject:
@@ -669,7 +703,7 @@ def prepare(args: argparse.Namespace) -> int:
     else:
         require_clean_main()
     current = read_version(REPOSITORY)
-    check_new_version(current, args.version)
+    check_new_version(newest_version(REPOSITORY), args.version)
     if tag_exists(args.version):
         raise ReleaseError(f"tag {args.version} already exists on origin")
     require_pm_center_published()
