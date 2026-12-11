@@ -301,6 +301,10 @@ def backup_report(directory: Path) -> dict[str, Any]:
     }
 
 
+def _plain_name(name: str) -> bool:
+    return name not in {"", ".", ".."} and Path(name).name == name
+
+
 def prune_backups(
     directory: Path,
     *,
@@ -324,9 +328,12 @@ def prune_backups(
         if not ordered:
             return {"directory": str(directory), "state": "nothing_recorded", "kept": None, "deleted": [], "would_delete": []}
         newest = ordered[0]
-        newest_path = directory / str(newest.get("file") or "")
+        newest_name = str(newest.get("file") or "")
+        newest_path = directory / newest_name
         refusal = ""
-        if not (newest.get("verification") or {}).get("ok"):
+        if not _plain_name(newest_name):
+            refusal = f"the newest backup {newest_name} is not a file name in the backup folder; nothing is pruned"
+        elif not (newest.get("verification") or {}).get("ok"):
             refusal = f"the newest backup {newest.get('file')} did not pass verification; nothing is pruned"
         elif not newest_path.is_file():
             refusal = f"the newest backup {newest.get('file')} is missing; nothing is pruned"
@@ -351,7 +358,11 @@ def prune_backups(
         deleted: list[str] = []
         failed: list[dict[str, str]] = []
         for item in others:
-            path = directory / str(item.get("file") or "")
+            name = str(item.get("file") or "")
+            if not _plain_name(name):
+                failed.append({"file": str(item.get("file")), "reason": "not a file name in the backup folder"})
+                continue
+            path = directory / name
             try:
                 if path.is_symlink() or (path.exists() and not path.is_file()):
                     raise OSError("not a regular file")
