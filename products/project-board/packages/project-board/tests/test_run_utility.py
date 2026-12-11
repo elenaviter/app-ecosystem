@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from project_board.client import run_utility as module
-from project_board.client.cli import _coordinate_invoke
+from project_board.client.cli import _coordinate_invoke, build_parser
 from project_board.contract.errors import DomainError
 from project_board.contract.operation_shapes import PROBLEM_BOARD_OPERATION_REQUIRED
 from project_board.contract.worker_operation_contract import (
@@ -22,6 +22,21 @@ from project_board.contract.worker_operation_contract import (
 
 VALUE = "synthetic-utility-secret-Q9"
 UTILITY = "knowledge:record-utility:project-board/ops/example-tool"
+
+
+def test_run_utility_help_example_parses_runner_options_before_the_id(capsys):
+    parser = build_parser()
+    with pytest.raises(SystemExit) as exited:
+        parser.parse_args(["worker", "run-utility", "--help"])
+    assert exited.value.code == 0
+
+    help_text = " ".join(capsys.readouterr().out.split())
+    example = help_text.split("`pb ", 1)[1].split("`", 1)[0]
+    args = parser.parse_args(example.split())
+    assert args.code == "repo:<owner>/<repo>/<path>"
+    assert args.secrets == "API_TOKEN"
+    assert args.utility_id == "knowledge:record-utility:<path>"
+    assert args.command_args == ["zsh", "tool.zsh", "<args>"]
 
 
 def _forms(value: str) -> list[bytes]:
