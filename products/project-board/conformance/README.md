@@ -63,9 +63,9 @@ implementation language, but this fixture depends on that storage layout.
 A client with different local storage needs the fake board to seed mail
 through its public delivery interface.
 
-The worker mail case runs no relay. A send leaving the outbox and the board's
-settlement receipt are covered on the relay fixture below; remote attachment
-transfer still needs a case there. The suite has been run
+The worker mail case runs no relay. A send leaving the outbox, the board's
+settlement receipt and a sent file's upload are covered on the relay fixture
+below. A file the board delivers is not covered yet. The suite has been run
 against the existing client. A second client implementation has yet to
 be tested.
 
@@ -152,6 +152,11 @@ The relay cases check three things:
   and after `worker settle` the next cycle publishes `control.worker_settle` on
   that control, with the worker's outcome, summary, session and the delivered
   message as its result.
+- **A sent file goes up before its mail:** the relay asks the board for an
+  upload slot in the mail's project (`attachment.request_upload`), posts the
+  file's bytes to the slot's `upload_url`, and the `mail.route` it publishes
+  names the slot's staged ref, never the machine's file path. The fake board
+  takes such posts under `/conformance-upload/<slot>` and records each.
 
 Not yet covered:
 

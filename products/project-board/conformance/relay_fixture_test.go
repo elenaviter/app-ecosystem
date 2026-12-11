@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,6 +37,18 @@ type fakeBoard struct {
 	cardRevoked bool
 	mcpCalls    []string
 	bus         *dataBus
+	// uploads: what the client posted to an attachment slot the board minted
+	// (uploadPath + the slot's name), by slot
+	uploads map[string]boardUpload
+}
+
+// uploadPath is where the fake board's attachment slots take their upload.
+const uploadPath = "/conformance-upload/"
+
+// boardUpload is one file posted to an attachment slot.
+type boardUpload struct {
+	contentType string
+	body        []byte
 }
 
 func (b *fakeBoard) origin() string { return b.server.URL }
@@ -147,6 +160,18 @@ func newFakeBoard(t *testing.T, boardRoutes http.Handler) *fakeBoard {
 				"access_id":     "conformance-card",
 				"card_kind":     "agent",
 			})
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, uploadPath):
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read upload: %v", err)
+			}
+			board.mu.Lock()
+			if board.uploads == nil {
+				board.uploads = map[string]boardUpload{}
+			}
+			board.uploads[strings.TrimPrefix(r.URL.Path, uploadPath)] = boardUpload{r.Header.Get("Content-Type"), body}
+			board.mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && r.URL.Path == "/oauth/revoke":
 			board.mu.Lock()
 			board.revoked++

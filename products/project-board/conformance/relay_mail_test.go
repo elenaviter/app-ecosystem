@@ -1,10 +1,13 @@
 package conformance
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 )
 
@@ -234,5 +237,74 @@ func TestRelayCarriesASettlementReceiptToTheBoard(t *testing.T) {
 	if payload["outcome"] != "acknowledged" || payload["result_summary"] != "conformance handled" ||
 		payload["result_ref"] != item.MessageRef || payload["session_id"] != "conformance-session" {
 		t.Errorf("the settlement should carry the worker's outcome, summary and message, got %v", payload)
+	}
+}
+
+// A file sent with a mail goes up before the mail: the relay asks the board
+// for an upload slot in the mail's project (attachment.request_upload), posts
+// the file's bytes there, and the mail.route it publishes names the staged
+// ref instead of the file.
+func TestRelayUploadsASentAttachmentBeforeItsMail(t *testing.T) {
+	fixture, _, answers := mailReadyRelay(t)
+	attachment := filepath.Join(t.TempDir(), "notes.txt")
+	content := []byte("conformance attachment\n")
+	if err := os.WriteFile(attachment, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := fixture.run(t, fixture.bin, "worker", "send", "--config", fixture.config,
+		"--runtime-kind", "codex", "--runtime-session-id", "conformance-session",
+		"--project-ref", mailProject, "--recipient", "conformance-peer", "--kind", "update",
+		"--subject", "conformance attachment", "--body", "see the file",
+		"--idempotency-key", "conformance-send-attachment", "--attach", attachment)
+	if err != nil {
+		t.Fatalf("send with a file should queue the mail: %v\n%s", err, out)
+	}
+
+	const staged = "work:staged:conformance-slot"
+	answers["attachment.request_upload"] = map[string]any{
+		"upload_url": fixture.board.origin() + uploadPath + "conformance-slot",
+		"staged_ref": staged,
+	}
+	answers["mail.route"] = map[string]any{
+		"message_ref": "work:mail:20261211T000000000000Z:mail_conformance:conformance-attachment",
+		"state":       "queued",
+	}
+	fixture.board.bus.answer(answers)
+	if out, err := fixture.relayOnce(t); err != nil {
+		t.Fatalf("relay: %v\n%s", err, out)
+	}
+
+	_, _, publishes, _ := fixture.board.bus.snapshot()
+	var slots, routed []busPublish
+	for _, message := range publishes {
+		switch message.Payload["operation"] {
+		case "attachment.request_upload":
+			slots = append(slots, message)
+		case "mail.route":
+			routed = append(routed, message)
+		}
+	}
+	if len(slots) != 1 || len(routed) != 1 {
+		t.Fatalf("the relay should ask one slot and route one mail, asked %d and routed %d", len(slots), len(routed))
+	}
+	if slots[0].Payload["object_ref"] != mailProject {
+		t.Errorf("the slot should be asked in the mail's project, targets %v", slots[0].Payload["object_ref"])
+	}
+	if slot, _ := slots[0].Payload["payload"].(map[string]any); slot["filename"] != "notes.txt" {
+		t.Errorf("the slot should be asked for the file's name, got %v", slots[0].Payload["payload"])
+	}
+	fixture.board.mu.Lock()
+	upload, posted := fixture.board.uploads["conformance-slot"]
+	fixture.board.mu.Unlock()
+	if !posted || !bytes.Equal(upload.body, content) {
+		t.Fatalf("the file's bytes should be posted to the slot, posted=%v body=%q", posted, upload.body)
+	}
+	payload, _ := routed[0].Payload["payload"].(map[string]any)
+	refs, _ := payload["attachments"].([]any)
+	if len(refs) != 1 || refs[0] != staged {
+		t.Errorf("the routed mail should name the staged file, got attachments=%v", payload["attachments"])
+	}
+	if _, leaked := payload["attachment_files"]; leaked {
+		t.Errorf("the routed mail should not carry the machine's file paths, got %v", payload["attachment_files"])
 	}
 }
