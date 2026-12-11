@@ -38,8 +38,14 @@ Part of [coordinator](../coordinator.md).
 2. Every ref in the route is looked up and copied whole: `project.plan.item`
    prints `identity_ref`. A ref composed from a key and a title is refused or,
    worse, accepted and wrong.
-3. Name the item by key and title in every mention. A bare number is a lookup
-   the reader has to make.
+3. Name the item by key and title in every mention an agent reads (mail,
+   notes, items, journal entries). A bare number is a lookup the reader has
+   to make. A reply to a person is the opposite: name each thing by what it
+   does, never by an item key, a pull request number or an internal name,
+   with at most one key in brackets where they must find it on the board
+   (the operator, 7 Dec 2026: "i do not think in Ws. i do not eremember whta
+   that mean"). The report table is the exception: its Item column carries
+   each row's key ([keep the work moving](keep-the-work-moving.md)).
 4. Search the plan before filing. A finding that already has an item gets a
    note on that item.
 5. Set the new item's dependencies in the same call. `depends_on` lists the

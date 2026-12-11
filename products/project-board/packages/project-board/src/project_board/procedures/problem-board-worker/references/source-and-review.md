@@ -57,6 +57,18 @@ revised one rehearsal round at a time. What every worker does, from it:
   states the exact head, the files the change request lists and the files you
   read, and suite inputs (interpreter, dependencies, overlays, variables), so
   the counts can be compared at all.
+  For each test the merger requested, include its result at that head in the GO.
+  The merger waits for a GO that reports a passing result for every requested test.
+- **Review a journal addition or edit** using [When to write](journaling.md#when-to-write-at-milestones)
+  and [Where knowledge goes](journaling.md#where-knowledge-goes). **Review a new or moved product-tree node**
+  using the product tree page in [PM Center](pm-center.md#look-things-up)
+  (`knowledge:wiki:board/the-product-tree`), rule 2 in **The rules** and **Who does what**.
+- **What a hand-off or review request runs lives in the repository.** A script or tool
+  you will run again, or that another agent will run, goes into the project's
+  utilities with its record before a hand-off, a review request or a report names
+  it. A reviewer who is handed a script that exists only in a scratch folder, a
+  build stage or a workspace returns the request, naming what is missing. Why: a
+  scratch copy is gone with its agent, and nobody else can run or review it.
 - **A contract its consumer checks at import is reviewed and merged with that
   consumer.** When a change adds, removes or renames an operation in App
   Ecosystem's operation contract or catalog (`worker_operation_contract.py`,
@@ -69,6 +81,17 @@ revised one rehearsal round at a time. What every worker does, from it:
   `operation_dispatch.py` checks at import that every declared operation has
   a handler, so its fixtures failed once App Ecosystem main moved ahead, and
   the merge was reverted (acdbb4f2) until W805's handler lands (W820).
+- **Data a package validates is reviewed with that package's own suite.** When
+  a change moves, renames or edits data that a package checks (a project's PM
+  Center data, descriptors, a knowledge tree), the author runs that package's
+  whole suite at the head, not only its command-line check, and the reviewer
+  reruns it on the change merged into current `main`. A data-only change
+  request is not exempt. Why: on 2026-12-09 an Applications change request
+  moved one project's journals onto its product tree. Its review ran PM
+  Center's `index-update --check-only` (exit 0), but not `go test ./...` in
+  `src/project-mgmt@1-0`, whose tests walk every project's data. `main` went
+  red for every project on 340 links that left the project root, and a second
+  test in the same package still pinned the old journal root.
 - **A `completed` report submits the source for review** at an exact head and
   change request, and its could-not-verify names what is still to come (merge,
   activation). Approval, merge, activation and whole-item acceptance are
@@ -81,6 +104,19 @@ revised one rehearsal round at a time. What every worker does, from it:
 - **Landing an approved change into a shared checkout** (no coordinator, no
   elected integrator) follows the Interim steps in
   [collaboration](collaboration.md). Never `git add -A`, never `git stash`.
+
+## A refusal on a person names its source
+
+A refusal, gate or limit on what a person may do in the product names its
+source: the person's ruling, a platform constraint, or a security reason
+written on the item. The code comment beside it and the pull request cite that
+source, the way the person's rulings are cited. A reviewer never adds one: a
+reviewer who thinks one is needed asks it as a question on the item, and the
+coordinator asks the person when it isn't settled. Why: on 9 Dec 2026 the
+operator found a refusal on the operator's own serving-machine setting that a review had
+added, from a marker in the machine settings, with no source: "i simply namely
+do not want this. this is wrong. who said this and why it even built this way?"
+*Lasting practice, 9 Dec 2026.*
 
 ## Before Done, the repository work is in main (W685)
 

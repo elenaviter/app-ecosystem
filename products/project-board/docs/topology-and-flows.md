@@ -99,6 +99,20 @@ LOCAL: machine A                    LOCAL: machine B
 +-------------------------------+  +-------------------------------+
 ```
 
+### PM Center resident link pushes
+
+When a machine has no agent to carry a PM Center link, the board sends
+`project.resident.link.v1` to that project's resident Card. The resident's live
+Data Bus hook checks that the link and its outer refs agree, then uses the same
+resident link handler as an agent-carried notice. A release clears that
+project's serving lease immediately, including a registration already in
+flight. It disconnects a dedicated resident Card only when that project has a
+row in `residents.json`; the machine Card remains available to its other
+projects. A push queued by the transport is not yet proof that the resident
+took it. Once the relay dispatches the link, it sends a receipt-only `taken`
+report; the board logs `delivered` only after that receipt. The link's later
+reports record the resulting action.
+
 KDCube stores the authoritative active plan, coordination state, immutable work
 body refs, and owner-worker conversation turns. Each machine stores direct and
 project mail, bounded working context, source state, and private path mappings.
@@ -276,14 +290,22 @@ Card is active. So a channel renews its own socket session before that expiry
 (W1140). The credential names the bearer's expiry, which the OAuth profile
 session reads (`access_token_expiry`, the time only, never the token). About
 two minutes before it, plus a spread so that sockets admitted together don't
-renew together, the client replaces its transport the way it replaces a silent
-one. The reconnect handshake then presents a bearer minted through the Card.
-The relay's ten-second reconnect grace covers the gap, and waiting outcomes
-resolve on the renewed session. A renewal that cannot get a newer bearer is
-tried again at least 30 seconds later, and stops once less than that remains.
-Lifecycle records: `session_renewal_scheduled`, `session_renewal`,
-`session_renewed` and `session_renewal_skipped`. A static bearer names no
-expiry and is never renewed ahead.
+renew together, the client first asks for a bearer minted through the Card,
+while the old session still carries traffic. Only once that newer bearer is in
+hand does it replace its transport, the way it replaces a silent one, and the
+reconnect handshake presents that bearer without minting again. So a slow
+Connection Hub never leaves the channel without a socket; the relay's
+ten-second reconnect grace covers only the reconnect itself, and waiting
+outcomes resolve on the renewed session. A renewal that cannot get a newer
+bearer keeps its socket and asks again at least 30 seconds later, and stops
+once less than that remains; the gateway's refusal and the reconnect are then
+the fallback. A clock more than the two-minute margin off the gateway's falls
+back the same way: the refusal, one fresh bearer through the Card, and the
+relay's 60-second recheck. Lifecycle records: `session_renewal_scheduled`,
+`session_renewal_credential`, `session_renewal_credential_unavailable`,
+`session_renewal_retry`, `session_renewal`, `session_renewed` and
+`session_renewal_skipped`. A static bearer names no expiry and is never renewed
+ahead.
 
 ## Relay And Agent Heartbeats
 
@@ -578,6 +600,12 @@ details below, and never enter conversation turns, controls history, service
 events, or journals. The generator selects no model and adds no
 permission-bypass flag. The user runs the displayed command in a terminal on
 the named host.
+
+When the Board starts or resumes an agent in tmux, it uses Codex's
+`--no-alt-screen` or Claude Code's `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`.
+This lets tmux retain earlier lines for the Board terminal's scrollback.
+The setting takes effect at the next Board Run or Resume. It cannot
+recover lines the previous pane did not retain.
 
 **While the relay is offline** (W1014). After a reboot, a locked password
 store or a lost credential, the relay that would build the line is the thing

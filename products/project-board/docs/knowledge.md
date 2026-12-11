@@ -620,3 +620,14 @@ That worker reports on the item.
 The relay service will run the sending pass by itself, and wake the agent
 when its own run waits for it (W1067 PR c). Until then, run the sending pass
 by hand after each wait for a host.
+
+For a project with an empty Card file list and a `host:` knowledge location,
+`pb worker context` builds the workspace instructions and verified project skill
+links from a local copy of the project area on the named machine. The folder
+must be inside an approved root. On other machines the workspace instructions
+name the storage machine and explain that, if it is offline, it must be
+switched on or connected to the board. The command keeps no copy of the project on those machines.
+
+Journal writes for a host project run on the storage machine. A journal path
+with no repository or host is relative to the project folder. An explicitly
+named local journal folder must also be inside an approved root.

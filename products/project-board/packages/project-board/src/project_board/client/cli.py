@@ -125,6 +125,7 @@ from .github_key import (
     issue_url,
     parse_credential_request,
 )
+from .github_refusal import owner_name, refusal_lines
 from .project_connect import Connector, Machine, connect_repositories, next_step
 from .runtime_launch import capture as capture_runtime_launch, capture_session_binding
 from .project_files import changed_files, files_context, files_fingerprint, missing_files
@@ -226,6 +227,38 @@ def _agent_identity(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _relay_profile_command(args: argparse.Namespace, *, wait: Any = None) -> dict[str, Any]:
+    """W1177: write the profile request beside the host config and wait for the running relay's result."""
+
+    import json as _json
+    import time as _time
+
+    from . import relay_profiler
+
+    folder = resolve_host_config_path(args.config, profile=getattr(args, "kdcube_profile", None)).parent
+    seconds = max(1.0, min(float(args.seconds), relay_profiler.MAX_SECONDS))
+    request = folder / relay_profiler.REQUEST_FILENAME
+    request.write_text(_json.dumps({"seconds": seconds, "requested_at": utc_now()}), encoding="utf-8")
+    requested = request.stat().st_mtime
+    result_path = folder / relay_profiler.RESULT_FILENAME
+    deadline = _time.monotonic() + seconds + 120.0   # the relay notices it at its next cycle
+    sleep = wait or _time.sleep
+    while _time.monotonic() < deadline:
+        try:
+            result = _json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            result = {}
+        if result.get("requested_mtime") == requested:
+            return {"state": "done", "path": str(result_path), "busy_samples": result.get("busy_samples"),
+                    "thread_samples": result.get("thread_samples"), "rounds": result.get("rounds"),
+                    "elapsed_seconds": result.get("elapsed_seconds"), "self": result.get("self", [])[:20],
+                    "cumulative": result.get("cumulative", [])[:20]}
+        sleep(2.0)
+    raise DomainError("work_relay_profile_timeout",
+                      "The relay didn't answer the profile request; check that it runs (pb relay-service status).",
+                      status=504)
+
+
 def _host_config(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--config",
@@ -303,6 +336,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    # W1198: listed for help only; the entry point hands `pb agents` to the project-board-client program before this parser runs.
+    sub.add_parser(
+        "agents",
+        help=(
+            "This machine's agents per project, whether each runs, and how to reach its console. "
+            "Works with the board down."
+        ),
+    )
 
     status = sub.add_parser(
         "status",
@@ -468,7 +510,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--add-control-kind",
         action="append",
         default=[],
-        help="Accept one more control kind, keeping the rest (e.g. project.file.edit on the coordinator's host).",
+        help="Accept one more control kind, keeping the rest.",
     )
     command.add_argument(
         "--remove-control-kind",
@@ -668,6 +710,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _host_config(command)
     command.add_argument("--worker", required=True)
+
+    # W1250: a team's own command, from the project's command list (pb worker commands), run through run-utility.
+    command = sub.add_parser(
+        "do",
+        help=(
+            "Run one of the project's own commands (pb worker commands lists them): its utility's pinned code, with the "
+            "project secrets a project admin approved for it, masked in its output. Example: "
+            "`pb do tasks.estimate --item <key> -- --since 2026-12-01`."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("name", help="The command's name, as pb worker commands shows it.")
+    command.add_argument("--item", default="", help="The plan item it is for: PB_ITEM_KEY, and one note on the item.")
+    command.add_argument("--clone", default="", help="The clone of the code's repository; default this folder.")
+    command.add_argument("--project-ref", default="", help="The project, when this agent attends several.")
+    command.add_argument("--wait-seconds", type=float, default=None,
+                         help="How long to wait for each of the serving machine's answers (default 30).")
+    command.add_argument("command_args", nargs=argparse.REMAINDER,
+                         help="After --: the command's own arguments; pb do's options may also follow the name.")
 
     worker = sub.add_parser(
         "worker", help="Operate the coding-agent session invoking this command."
@@ -908,6 +970,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
     )
     command.add_argument("--home", help="Testing or alternate user home.")
+    command.add_argument("--codex-home", help="The Codex account home to install or check, instead of ~/.codex.")
     command.add_argument(
         "--claude-config-dir",
         action="append",
@@ -926,6 +989,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
     )
     command.add_argument("--home", help="Testing or alternate user home.")
+    command.add_argument("--codex-home", help="The Codex account home to install or check, instead of ~/.codex.")
     command.add_argument(
         "--claude-config-dir",
         action="append",
@@ -948,6 +1012,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
     )
     command.add_argument("--home", help="Testing or alternate user home.")
+    command.add_argument("--codex-home", help="The Codex account home to install or check, instead of ~/.codex.")
     command.add_argument(
         "--claude-config-dir",
         action="append",
@@ -1333,6 +1398,27 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--file-ref", required=True)
     command.add_argument("--output", required=True)
 
+    # W1282: a project mail's files belong to the project, readable by any member whoever the mail went to.
+    command = worker_commands.add_parser(
+        "mail-attachment-list",
+        help="List the files of one project mail by its message ref, whoever it was sent to: name and file ref, never a link.",
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--message-ref", required=True)
+
+    command = worker_commands.add_parser(
+        "mail-attachment-read",
+        help="Download one file of a project mail by its message ref, whoever it was sent to.",
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", required=True)
+    command.add_argument("--message-ref", required=True)
+    command.add_argument("--file-ref", required=True)
+    command.add_argument("--output", required=True)
+
     command = worker_commands.add_parser(
         "renew",
         help="Extend one active mail lease held by this exact worker session.",
@@ -1442,8 +1528,8 @@ def build_parser() -> argparse.ArgumentParser:
         "connect-project",
         help=(
             "Set up this machine for the project you attend: for each "
-            "repository on the project card, clone or fast-forward what this machine "
-            "reaches, make this machine's deploy key for a GitHub repository it does not "
+            "repository on the project card, clone what this machine reaches, or fetch it and "
+            "fast-forward a clone on its default branch (a clone on another branch is never switched), make this machine's deploy key for a GitHub repository it does not "
             "reach yet and print the grant the person adds on GitHub, then set the "
             "commit identity and report the workspace. Run it again once the keys are added."
         ),
@@ -1489,6 +1575,26 @@ def build_parser() -> argparse.ArgumentParser:
     _agent_identity(command)
     command.add_argument("--project-ref", default="", help="The project, when this agent attends several.")
     command.add_argument("gh_args", nargs=argparse.REMAINDER, help="gh's own arguments, after --.")
+
+    command = worker_commands.add_parser(
+        "run-utility",
+        help=(
+            "Run a project utility with the project secrets an admin approved for it. The values reach only "
+            "the utility's environment and are masked in its output; pb never prints or stores them. The first "
+            "run asks for the approval and stops; run it again once a project admin approved it. Example: "
+            "`pb worker run-utility knowledge:record-utility:<path> --code repo:<owner>/<repo>/<path> "
+            "--secrets API_TOKEN -- zsh tool.zsh <args>`."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("utility_id", help="The utility record's id, knowledge:record-utility:<path>.")
+    command.add_argument("--code", required=True, help="The record's code reference, as written on it.")
+    command.add_argument("--secrets", required=True, help="The secret names the record declares, comma-separated.")
+    command.add_argument("--clone", default="", help="The clone of the code's repository; default this folder.")
+    command.add_argument("--project-ref", default="", help="The project, when this agent attends several.")
+    command.add_argument("command_args", nargs=argparse.REMAINDER,
+                         help="After --: the utility's own file (or an interpreter and that file) and its arguments.")
 
     command = worker_commands.add_parser(
         "push",
@@ -1718,6 +1824,64 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _host_config(command)
     _agent_identity(command)
+
+    command = worker_commands.add_parser(
+        "knowledge",
+        help=(
+            "Search and read PM Center through the project's serving machine: search <words> [--node N], "
+            "read <id>, browse [<folder>], journal [<words>] [--node N], journal-read <path>; and write a journal "
+            "entry: journal-write --node N --title T --file F, or journal-write --path P --version V --edits E."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("action", choices=["search", "read", "browse", "journal", "journal-read", "journal-write"])
+    command.add_argument("terms", nargs="*", help="The words to search for, or the id, folder or journal path.")
+    command.add_argument("--node", default="", help="Only this product-tree node and below (search, journal).")
+    command.add_argument("--entity", choices=["item", "test"], default="item",
+                         help="read: an item (the default: pages, skills, terms, records) or a test.")
+    command.add_argument("--limit", type=int, default=20, help="At most this many hits (1 to 20).")
+    command.add_argument("--project-ref", default="")
+    command.add_argument("--wait-seconds", type=float, default=None,
+                         help="How long to wait for the serving machine's answer (default 30; 300 for journal-write, "
+                              "which may fetch, index and push).")
+    command.add_argument("--title", default="", help="journal-write, a new entry: its title.")
+    command.add_argument("--file", default="", help="journal-write, a new entry: the Markdown file with its text.")
+    command.add_argument("--summary", default="", help="journal-write, a new entry: one line on what it records.")
+    command.add_argument("--feature", default="", help="journal-write, a new entry: the feature whose running entry for the "
+                                                        "month it starts, a short slug (e.g. agent-terminal); one entry per "
+                                                        "feature a month, edited after that.")
+    command.add_argument("--keywords", default="", help="journal-write, a new entry: comma-separated keywords.")
+    command.add_argument("--see-also", action="append", default=[], help="journal-write, a new entry: a reference "
+                                                                        "(item, mail, repo:...); repeat for more.")
+    command.add_argument("--root", default="", help="journal-write: the journal's path when the project has several.")
+    command.add_argument("--path", default="", help="journal-write, an edit: the entry's path, from journal.")
+    command.add_argument("--version", default="", help="journal-write, an edit: the version journal-read printed.")
+    command.add_argument("--edits", default="", help="journal-write, an edit: a JSON file, a list of {old, new}.")
+
+    command = worker_commands.add_parser(
+        "commands",
+        help=(
+            "List the project's own commands: its utility records with a command block, read through the "
+            "serving machine. Each runs as `pb do <name>`; a name pb can't run as listed is shown refused, with why."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", default="")
+    command.add_argument("--wait-seconds", type=float, default=None,
+                         help="How long to wait for each of the serving machine's answers (default 30).")
+
+    command = worker_commands.add_parser(
+        "waits",
+        help=(
+            "List your own requests that wait on a person in the project: a utility's secrets approval, "
+            "each with its state, reminders and answer. An answer also comes to you as a message; nothing waits here."
+        ),
+    )
+    _host_config(command)
+    _agent_identity(command)
+    command.add_argument("--project-ref", default="")
 
     command = worker_commands.add_parser(
         "workspace-migrate",
@@ -2364,6 +2528,28 @@ def build_parser() -> argparse.ArgumentParser:
     _host_config(command)
     command.add_argument("--once", action="store_true")
 
+    # W1177, the relay's idle cost: ask the running relay to sample itself (relay_profiler); off unless asked.
+    relay_profile = sub.add_parser(
+        "relay-profile",
+        help="Ask this machine's running relay to sample where its time goes, then print the busiest functions.",
+    )
+    _host_config(relay_profile)
+    relay_profile.add_argument("--seconds", type=float, default=60.0)
+
+    keyring_parser = sub.add_parser(
+        "keyring", help="This machine's password store, where agents' credentials are kept."
+    )
+    keyring_commands = keyring_parser.add_subparsers(dest="keyring_command", required=True)
+    command = keyring_commands.add_parser(
+        "unlock",
+        help=(
+            "After a restart of a headless Linux machine: ask for the password store's password (never shown), "
+            "unlock the store so it stays open after this terminal closes, and restart this machine's relay. "
+            "It never resets a store."
+        ),
+    )
+    _host_config(command)
+
     relay_service = sub.add_parser(
         "relay-service", help="Manage the persistent per-machine relay user service."
     )
@@ -2553,6 +2739,9 @@ def _status_command(args: Any) -> dict[str, Any]:
         claude_home=_home_path(getattr(args, "home", None)),
     )
     status["kdcube_profile"] = _kdcube_profile_view(args)
+    from .project_folders import report as project_folders_report
+
+    status["project_folders"] = project_folders_report()   # W1245: each project's tools and scratch on this machine
     return status
 
 
@@ -3353,6 +3542,321 @@ def _knowledge_set_preflight(args: Any, object_ref: str, payload: Mapping[str, A
                                        "knowledge": field.read_project_knowledge(parsed.object_id)}, host_id)
 
 
+def _knowledge_read(args: Any, config: Any, field: Any, identity: Any, project_ref: str) -> dict[str, Any]:
+    """W1218: one search or read of PM Center through the project's serving machine, answered on this agent's Card."""
+
+    from . import knowledge_reads
+
+    project_ref = project_ref or _attended_project_ref(field, identity.worker_name)
+    if str(args.action) == "journal-write":
+        tool, value = "journal_write", _journal_write_input(args)
+    else:
+        tool, value = knowledge_reads.tool_input(str(args.action), list(args.terms or []), node=str(args.node or ""),
+                                                 limit=int(args.limit or knowledge_reads.SEARCH_LIMIT),
+                                                 entity=str(getattr(args, "entity", "") or "item"))
+    started = time.monotonic()
+    try:
+        receipt = _coordinate_invoke(args, action="project.core.view.request", object_ref=project_ref,
+                                     payload={"tool": tool, "input": value})
+    except DomainError as exc:
+        # The board's own refusal (no serving machine, a board that doesn't take agents' reads yet): its code, in
+        # plain words.
+        raise DomainError(exc.code, knowledge_reads.refusal(exc.code, str(exc)), status=exc.status,
+                          details=dict(exc.details or {})) from exc
+    # The relay call answers {operation, object}: the board's own answer is the object (live check, 8 Dec 02:44Z: the
+    # receipt was read one level too high, so every read said the board named no request).
+    result = next((receipt[key] for key in ("object", "result") if isinstance(receipt.get(key), Mapping)), receipt)
+    request_id = str(result.get("request_id") or "")
+    if not request_id:
+        raise DomainError("knowledge_request_unanswered", "The board didn't name the read it passed on; try again.",
+                          status=502)
+    writing = tool == "journal_write"
+    wait = getattr(args, "wait_seconds", None)
+    try:
+        answer = knowledge_reads.wait_for_answer(config.field_root, request_id,
+                                                 timeout=float(wait or (300.0 if writing else 30.0)))
+    except DomainError as exc:
+        if writing and exc.code == "knowledge_answer_timeout":
+            # A write that is only slow still lands; writing again would add a second entry (claude-test's review).
+            raise DomainError("knowledge_write_unconfirmed",
+                              "No answer came in time, but the entry may still be written. Check with pb worker "
+                              "knowledge journal <words from its title> before you write it again.",
+                              status=409, details={"request_id": request_id}) from exc
+        raise
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    mcp = answer.get("answer") if isinstance(answer.get("answer"), Mapping) else {}
+    content = mcp.get("structuredContent") if isinstance(mcp.get("structuredContent"), Mapping) else {}
+    meta = mcp.get("_meta") if isinstance(mcp.get("_meta"), Mapping) else {}
+    # journal-read: the version to edit against; journal-write: the entry's new version.
+    version = str(meta.get("pb_entry_version") or (content.get("version") if tool == "journal_write" else "") or "")
+    handoff = ""
+    if tool == "journal_write":
+        handoff = _journal_handoff(args, project_ref, request_id, mcp, field=field, identity=identity)
+    return {
+        "schema": "problem-board.knowledge-read.v1",
+        "version": version,
+        "keeper_handoff": handoff,
+        "action": str(args.action),
+        "tool": tool,
+        "project_ref": project_ref,
+        "request_id": request_id,
+        "served_by": str(result.get("relay_worker_name") or answer.get("relay_worker_name") or ""),
+        "source_commit": str(answer.get("source_commit") or ""),
+        "elapsed_ms": elapsed_ms,
+        "text": knowledge_reads.render_brief(str(args.action), answer),
+        "searched": _knowledge_sources(meta),
+        "answer": answer.get("answer"),
+    }
+
+
+def _knowledge_sources(meta: Mapping[str, Any]) -> list[str]:
+    """W1264: every source the serving machine searched, each in one phrase: the project's knowledge at its pinned
+    commit, and where the built-in branch came from (``builtins_origin``: the project's own setting, the board's copy
+    on that machine by digest, the data's own copies, or none). A serving machine that names no origin is said to,
+    not guessed; an unknown value is printed as it came."""
+
+    pins = meta.get("source_pins") if isinstance(meta.get("source_pins"), Mapping) else {}
+    core = pins.get("core") if isinstance(pins.get("core"), Mapping) else {}
+    sources = []
+    if core.get("repository"):
+        sources.append("project knowledge {}/{} @{}".format(
+            core.get("repository"), core.get("path") or "", str(core.get("commit") or "")[:12]))
+    origin = str(meta.get("builtins_origin") or "")
+    kind, _, digest = origin.partition(":")
+    if kind == "machine_copy":
+        sources.append(f"built-ins: the board's copy on the serving machine ({digest[:12]})")
+    elif origin == "project":
+        sources.append("built-ins: the origin the project's settings name")
+    elif origin == "copies":
+        sources.append("built-ins: the project's own copies")
+    elif origin == "none":
+        sources.append("built-ins: none")
+    elif origin:
+        sources.append(f"built-ins: {origin}")
+    else:
+        sources.append("built-ins: the serving machine does not name their origin")
+    return sources
+
+
+def _core_view_ask(args: Any, config: Any, project_ref: str, tool: str,
+                   value: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+    """One read through the project's serving machine: (the held answer, who served it). Refusals as _knowledge_read
+    gives them: the board's code, in plain words."""
+    from . import knowledge_reads
+    try:
+        receipt = _coordinate_invoke(args, action="project.core.view.request", object_ref=project_ref,
+                                     payload={"tool": tool, "input": dict(value)})
+    except DomainError as exc:
+        raise DomainError(exc.code, knowledge_reads.refusal(exc.code, str(exc)), status=exc.status,
+                          details=dict(exc.details or {})) from exc
+    result = next((receipt[key] for key in ("object", "result") if isinstance(receipt.get(key), Mapping)), receipt)
+    request_id = str(result.get("request_id") or "")
+    if not request_id:
+        raise DomainError("knowledge_request_unanswered", "The board didn't name the read it passed on; try again.",
+                          status=502)
+    wait = getattr(args, "wait_seconds", None)
+    answer = knowledge_reads.wait_for_answer(config.field_root, request_id, timeout=float(wait or 30.0))
+    return dict(answer), str(result.get("relay_worker_name") or answer.get("relay_worker_name") or "")
+
+
+def _team_commands(args: Any, config: Any, field: Any, identity: Any, project_ref: str) -> dict[str, Any]:
+    """W1250: the project's own commands, from its utility records' command blocks, read through the serving machine:
+    one flat browse of the utility records (a few pages at most), then one read of each."""
+    from . import team_commands as tc
+    project_ref = project_ref or _attended_project_ref(field, identity.worker_name)
+    started = time.monotonic()
+    ids: list[str] = []
+    cursor, served_by, source_commit = "", "", ""
+    log = logging.getLogger(__name__)
+    for _page in range(tc.MAX_PAGES):
+        answer, served_by = _core_view_ask(args, config, project_ref, "knowledge_browse", tc.browse_input(cursor))
+        source_commit = str(answer.get("source_commit") or source_commit)
+        try:
+            page, cursor = tc.browse_page(tc.structured(answer))
+        except DomainError as exc:
+            # A refused browse is no list at all: said with its code, never as "no commands".
+            log.warning("pb commands refused worker_name=%s project=%s step=browse code=%s",
+                        identity.worker_name, project_ref, exc.code)
+            raise
+        ids.extend(page)
+        if not cursor:
+            break
+    records = []
+    unread: list[dict[str, Any]] = []
+    for record_id in ids:
+        answer, _ = _core_view_ask(args, config, project_ref, "knowledge_read", tc.read_input(record_id))
+        try:
+            fm = tc.front_matter(tc.structured(answer))
+        except DomainError as exc:
+            # One refused read keeps the others: that record is listed refused with the code, never dropped.
+            log.warning("pb commands refused worker_name=%s project=%s step=read utility=%s code=%s",
+                        identity.worker_name, project_ref, record_id, exc.code)
+            unread.append({"utility_id": record_id, "name": "", "code": "command_read_failed",
+                           "reason": f"its record couldn't be read: {exc} ({exc.code})."})
+            continue
+        if fm is None:
+            unread.append({"utility_id": record_id, "name": "", "code": "command_read_failed",
+                           "reason": "the read of its record found nothing."})
+            continue
+        records.append((record_id, fm))
+    listed = tc.command_list(records, tc.reserved_names(build_parser()))
+    listed["refused"] = sorted([*listed["refused"], *unread], key=lambda r: (r["name"], r["utility_id"]))
+    log.info(
+        "pb commands listed worker_name=%s project=%s utilities=%d commands=%d refused=%d codes=%s",
+        identity.worker_name, project_ref, len(ids), len(listed["commands"]), len(listed["refused"]),
+        ",".join(sorted({r["code"] for r in listed["refused"]})) or "-")
+    return {
+        "schema": "problem-board.team-commands.v1",
+        "project_ref": project_ref,
+        "served_by": served_by,
+        "source_commit": source_commit,
+        "utilities_read": len(ids),
+        "more": bool(cursor),
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+        **listed,
+        "text": tc.render_brief(listed),
+    }
+
+
+def _person_waits(args: Any, field: Any, identity: Any, project_ref: str) -> dict[str, Any]:
+    """W1254: this agent's requests that wait on a person in the project, read from the board (newest first)."""
+
+    project_ref = project_ref or _attended_project_ref(field, identity.worker_name)
+    receipt = _coordinate_invoke(args, action="project.person_waits.list", object_ref=project_ref, payload={})
+    result = next((receipt[key] for key in ("object", "result") if isinstance(receipt.get(key), Mapping)), receipt)
+    waits = [dict(w) for w in result.get("waits") or [] if isinstance(w, Mapping)]
+    logging.getLogger(__name__).info("pb waits listed worker_name=%s project=%s waits=%d open=%d", identity.worker_name,
+                                     project_ref, len(waits), sum(1 for w in waits if w.get("state") == "open"))
+    return {"schema": "problem-board.person-waits.v1", "project_ref": project_ref,
+            "worker_name": str(result.get("worker_name") or identity.worker_name), "waits": waits,
+            "text": _person_waits_text(waits)}
+
+
+def _person_waits_text(waits: list[dict[str, Any]]) -> str:
+    """One line per wait: its state, what it asks for, when, and the answer or the reminders so far."""
+
+    lines = []
+    for wait in waits:
+        subject = dict(wait.get("subject") or {})
+        what = str(subject.get("utility_id") or wait.get("kind") or "").rsplit("/", 1)[-1]
+        names = ", ".join(str(n) for n in subject.get("secrets") or [])
+        line = f"{wait.get('state', '?'):<10} {what}" + (f" ({names})" if names else "") + f"  asked {wait.get('created_at', '')}"
+        answer = dict(wait.get("answer") or {})
+        if answer:
+            line += f"  {answer.get('choice')} by {answer.get('by') or '-'} at {answer.get('at') or '-'}"
+        elif wait.get("state") == "open" and wait.get("reminders"):
+            line += f"  reminded {wait['reminders']}x, last {wait.get('reminded_at') or '-'}"
+        lines.append(line)
+    return "\n".join(lines) if lines else "No requests of yours wait on a person in this project."
+
+
+def _journal_write_input(args: Any) -> dict[str, Any]:
+    """W1218 part 2: a journal write's input, a new entry (--node, --title, --file) or edits (--path, --version,
+    --edits); refused here when its arguments are incomplete."""
+
+    if str(args.path or ""):
+        if not str(args.version or "") or not str(args.edits or ""):
+            raise DomainError("work_journal_edit_incomplete",
+                              "An edit names --path, --version (from journal-read) and --edits (a JSON file).",
+                              status=400)
+        try:
+            edits = json.loads(Path(args.edits).expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise DomainError("work_journal_edits_unreadable", "--edits must be a JSON file: a list of {old, new}.",
+                              status=400) from exc
+        if not isinstance(edits, list):
+            raise DomainError("work_journal_edits_unreadable", "--edits must be a JSON list of {old, new}.",
+                              status=400)
+        return _journal_write_sized({"mode": "edit", "path": str(args.path), "version": str(args.version),
+                                     "edits": edits})
+    if not str(args.title or "") or not str(args.node or "") or not str(args.file or "") \
+            or not str(getattr(args, "feature", "") or ""):
+        raise DomainError("work_journal_entry_incomplete",
+                          "A new entry names --node (its product-tree node), --feature (whose running entry for the "
+                          "month it starts), --title and --file (its text).", status=400)
+    try:
+        text = Path(args.file).expanduser().read_text(encoding="utf-8")
+    except OSError as exc:
+        raise DomainError("work_journal_file_unreadable", "--file could not be read.", status=400) from exc
+    value = {"mode": "new", "node": str(args.node), "title": str(args.title), "text": text}
+    for key in ("summary", "feature", "root"):
+        if str(getattr(args, key, "") or ""):
+            value[key] = str(getattr(args, key))
+    words = [w.strip() for w in str(getattr(args, "keywords", "") or "").split(",") if w.strip()]
+    if words:
+        value["keywords"] = words
+    refs = [str(r).strip() for r in (getattr(args, "see_also", None) or []) if str(r).strip()]
+    if refs:
+        value["see_also"] = refs
+    return _journal_write_sized(value)
+
+
+def _journal_write_sized(value: dict[str, Any]) -> dict[str, Any]:
+    """Refuse here, with a sentence, a write the board would refuse for its size (200 KB as sent)."""
+
+    from .relay_journal_write import WRITE_INPUT_MAX_BYTES
+
+    sent = len(json.dumps({"tool": "journal_write", "input": value}, ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8"))
+    if sent > WRITE_INPUT_MAX_BYTES - 2_000:   # room for the author the board adds
+        raise DomainError("work_journal_entry_too_large",
+                          "The entry is larger than one write takes (about 200 KB); split it into two entries.",
+                          status=400, details={"bytes": sent})
+    return value
+
+
+def _journal_handoff(args: Any, project_ref: str, request_id: str, answer: Mapping[str, Any], *,
+                     field: Any = None, identity: Any = None) -> str:
+    """After a journal write, the keeper's hand-off (the coordinator's design, 8 Dec 2026: "the keeper's hand-off
+    after each write is the review"): one request mail naming the entry. Returns "sent", "own_write" when the writer
+    is the knowledge keeper itself (the keeper's note on W1218: it got placement requests for its own writes), or the
+    code it failed with; the write itself stands either way."""
+
+    import tempfile
+
+    if field is not None and identity is not None:
+        try:
+            holder = dict(field.read_project_roles(parse_ref(project_ref).object_id).get("knowledge-keeper") or {})
+            holder = holder.get("holder") if isinstance(holder.get("holder"), Mapping) else {}
+        except (DomainError, OSError, ValueError):
+            holder = {}
+        if holder and str(holder.get("worker_name") or "") == str(getattr(identity, "worker_name", "") or ""):
+            return "own_write"
+
+    landed = answer.get("structuredContent") if isinstance(answer.get("structuredContent"), Mapping) else {}
+    where = str(landed.get("pr_url") or landed.get("commit") or landed.get("branch") or "")
+    subject = f"Journal entry for placement: {str(landed.get('path') or '')[:160]}"
+    body = (
+        f"I wrote a journal entry through PM Center (W1218). Please place it and clarify it as needed.\n\n"
+        f"- Kind: {'an edit' if landed.get('mode') == 'edit' else 'a new entry'}\n"
+        f"- Title: {landed.get('title') or '-'}\n- Node: {landed.get('node') or '-'}\n"
+        f"- Author: {landed.get('author') or '-'} ({landed.get('author_worker') or '-'})\n"
+        f"- Path: {landed.get('path') or '-'}\n- Repository: {landed.get('repository') or landed.get('host') or '-'}\n"
+        f"- Outcome: {landed.get('outcome') or '-'} {where}\n- Version: {landed.get('version') or '-'}\n"
+        f"- Entry: {landed.get('entry_ref') or '-'}\n- Request: {request_id}\n"
+    )
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as handle:
+            handle.write(body)
+            body_file = handle.name
+        try:
+            argv = ["worker", "send", "--project-ref", project_ref, "--recipient", "knowledge-keeper",
+                    "--kind", "request", "--subject", subject, "--body-file", body_file,
+                    "--idempotency-key", f"journal-handoff-{request_id}"]
+            for flag, key in (("--runtime-kind", "runtime_kind"), ("--runtime-session-id", "runtime_session_id"),
+                              ("--config", "config")):
+                if str(getattr(args, key, "") or ""):
+                    argv += [flag, str(getattr(args, key))]
+            _worker_command(build_parser().parse_args(argv))
+        finally:
+            os.unlink(body_file)
+    except DomainError as exc:
+        return exc.code
+    except Exception as exc:  # noqa: BLE001 - the entry is written; only the hand-off failed, and says so
+        return f"journal_handoff_failed:{type(exc).__name__}"
+    return "sent"
+
+
 def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dict[str, Any]:
     """W1066 part 2: plan, apply or retire the move of the card's files into the knowledge package."""
 
@@ -3423,6 +3927,12 @@ def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dic
 def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict[str, Any]) -> dict[str, Any]:
     """The relay call behind ``pb coordinate``, for commands that build their own payload (W1048)."""
 
+    from ..contract.worker_operation_contract import RUN_UTILITY_ONLY_OPERATIONS, run_utility_only_error
+
+    if action in RUN_UTILITY_ONLY_OPERATIONS:
+        # The relay route keeps every answer in a file until it is read, so a secret value never takes it.
+        error = run_utility_only_error(action)
+        raise DomainError(error["code"], error["message"], status=error["status"], details=error["details"])
     # The catalog shows a misplaced or missing field before any relay is used.
     require_coordinate_shape(action, object_ref, payload)
     identity = _identity(args)
@@ -5557,6 +6067,91 @@ def _worker_item_attachment_read(args: Any) -> dict[str, Any]:
     }
 
 
+def _project_mail_files(args: Any, *, file_ref: str = "") -> dict[str, Any]:
+    """W1282: the board's project.mail.files answer for one mail of the project."""
+
+    payload: dict[str, Any] = {"message_ref": args.message_ref}
+    if file_ref:
+        payload["file_ref"] = file_ref
+    answer = _reference_mapping_request(
+        args, action="project.mail.files", object_ref=args.project_ref, payload=payload,
+    )
+    found = answer.get("object") if isinstance(answer.get("object"), Mapping) else {}
+    if found.get("message_ref") != args.message_ref:
+        raise DomainError("work_mail_files_answer_invalid", "The board answered for another mail.", status=502)
+    return dict(found)
+
+
+def _worker_mail_attachment_list(args: Any) -> dict[str, Any]:
+    """W1282: a project mail's files by name and file ref, whoever it was sent to; never a link.
+
+    The operator, 9 Dec 2026: "all must belong to project". A file sent with a mail was readable only through the
+    recipient's lease; any member now lists it by the mail's message ref, and each entry is what
+    `mail-attachment-read --file-ref` takes.
+    """
+
+    found = _project_mail_files(args)
+    files = [entry for entry in found.get("files") or [] if isinstance(entry, Mapping) and entry.get("file_ref")]
+    return {
+        "project_ref": args.project_ref,
+        "message_ref": args.message_ref,
+        "sender": str(found.get("sender") or ""),
+        "recipient": str(found.get("recipient") or ""),
+        "subject": str(found.get("subject") or ""),
+        "work_ref": str(found.get("work_ref") or ""),
+        "sent_at": str(found.get("sent_at") or ""),
+        "archived": bool(found.get("archived")),
+        "attachments": [
+            {"filename": str(entry.get("filename") or ""), "file_ref": str(entry["file_ref"]),
+             "size": int(entry.get("size") or 0), "state": str(entry.get("state") or "")}
+            for entry in files
+        ],
+    }
+
+
+def _worker_mail_attachment_read(args: Any) -> dict[str, Any]:
+    """W1282: download one file of a project mail; the board's one link is used once here and never printed."""
+
+    from .relay import _http_download
+
+    destination = Path(args.output).expanduser().absolute()
+    if destination.exists():
+        raise DomainError(
+            "work_attachment_output_exists",
+            "The output path already exists; choose a new path.",
+            status=409,
+        )
+    found = _project_mail_files(args, file_ref=args.file_ref)
+    issued = found.get("file") if isinstance(found.get("file"), Mapping) else {}
+    download_url = str(issued.get("download_url") or "") if issued.get("file_ref") == args.file_ref else ""
+    if not download_url:
+        raise DomainError(
+            "work_mail_file_unavailable",
+            "This mail file has no available governed download link.",
+            status=409,
+        )
+    data = asyncio.run(_http_download(download_url))
+    content_hash = hashlib.sha256(data).hexdigest()
+    expected = str(issued.get("sha256") or "")
+    if expected and content_hash != expected:
+        raise DomainError(
+            "work_attachment_integrity_mismatch",
+            "The downloaded bytes do not match the file the mail recorded.",
+            status=409,
+        )
+    with destination.open("xb") as handle:
+        handle.write(data)
+    return {
+        "project_ref": args.project_ref,
+        "message_ref": args.message_ref,
+        "file_ref": args.file_ref,
+        "filename": str(issued.get("filename") or ""),
+        "local_path": str(destination),
+        "content_hash": content_hash,
+        "content_bytes": len(data),
+    }
+
+
 def _upload_reference_mapping(
     args: Any,
     *,
@@ -6558,10 +7153,169 @@ def _git_credential_command(args: Any, *, stdin: Any = None, stdout: Any = None)
                 file=sys.stderr,
             )
         elif isinstance(exc, GitHubKeyRefused):
-            print(f"pb GitHub key: {exc.message} ({exc.code})", file=sys.stderr)
+            print(f"pb GitHub key: {refusal_lines(exc.code, _refusal_owner(args), exc.message)}", file=sys.stderr)
         else:
             print(f"pb GitHub key: {_key_failure(exc)}", file=sys.stderr)
     return 0
+
+
+def _run_utility_command(args: Any) -> int:
+    """pb's own direct call for the approved secrets (never the relay queue), then the masked run."""
+
+    from .run_utility import run_utility
+
+    command = list(args.command_args or [])
+    if command[:1] == ["--"]:
+        command = command[1:]
+    try:
+        identity = _identity(args)
+        config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
+        channel = config.worker(identity)
+        if channel is None:
+            raise DomainError("work_worker_channel_missing",
+                              "This session has no worker channel on this host: run pb worker listen first.")
+        project_ref = _resolve_project_ref(args, config, SharedFieldStore(config.field_root), identity,
+                                           required=True)
+    except DomainError as exc:
+        print(f"pb run-utility: {exc} ({exc.code})", file=sys.stderr)
+        return 1
+    project_channel = replace(channel, profile=channel.profile_for(project_ref))
+
+    def call(action: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        envelope = asyncio.run(_coordinate_direct(config=config, channel=project_channel, action=action,
+                                                  object_ref=project_ref, payload=dict(payload)))
+        result = envelope.get("object") if isinstance(envelope, Mapping) else None
+        return result if isinstance(result, Mapping) else {}
+
+    cwd = Path.cwd()
+    return run_utility(
+        utility_id=str(args.utility_id or ""), code=str(args.code or ""),
+        secrets=[name.strip() for name in str(args.secrets or "").split(",") if name.strip()],
+        command=command, call=call, clone=Path(args.clone).expanduser() if args.clone else cwd, cwd=cwd,
+        host_id=str(getattr(config, "host_id", "") or ""), environ=os.environ,
+        stdout=sys.stdout.buffer, stderr=sys.stderr.buffer)
+
+
+def _do_command(args: Any) -> int:
+    """W1250: run one of the project's own commands. The name is looked up in the project's command list, read through
+    the serving machine; who may run it is checked; then run-utility runs the utility's pinned code with its approved
+    secrets and pb do's own variables (PB_PROJECT_REF, PB_WORKER_NAME, PB_ITEM_KEY, PB_OUTPUT_DIR), and shows the
+    command's result.json, masked like its output. Every run is logged; with --item, one note on that item."""
+
+    import shutil
+    import tempfile
+
+    from . import team_commands as tc
+    from .run_utility import run_utility
+
+    log = logging.getLogger(__name__)
+    name = str(args.name or "")
+    started = time.monotonic()
+    try:
+        command_args = _do_split_options(args)
+        identity = _identity(args)
+        config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
+        channel = config.worker(identity)
+        if channel is None:
+            raise DomainError("work_worker_channel_missing",
+                              "This session has no worker channel on this host: run pb worker listen first.")
+        field = SharedFieldStore(config.field_root)
+        project_ref = _resolve_project_ref(args, config, field, identity, required=True)
+        listed = _team_commands(args, config, field, identity, project_ref)
+        command = tc.find(listed, name)
+        if list(command["who"]) != list(tc.DEFAULT_WHO):
+            context = _worker_project_context(config, field, project_ref, channel=channel, args=args)
+            allowed, why = tc.may_run(command["who"], identity.worker_name, context)
+            if not allowed:
+                raise DomainError("command_not_allowed", f"{name}: {why}.", status=403)
+        clone = Path(args.clone).expanduser() if args.clone else Path.cwd()
+        top = subprocess.run(["git", "-C", str(clone), "rev-parse", "--show-toplevel"], capture_output=True,
+                             text=True, check=False).stdout.strip() or str(clone)
+        program = tc.program(command["code"], top)
+    except DomainError as exc:
+        log.warning("pb do refused command=%s code=%s", name, exc.code)
+        print(f"pb do: {exc} ({exc.code})", file=sys.stderr)
+        return 1
+    project_channel = replace(channel, profile=channel.profile_for(project_ref))
+
+    def call(action: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        envelope = asyncio.run(_coordinate_direct(config=config, channel=project_channel, action=action,
+                                                  object_ref=project_ref, payload=dict(payload)))
+        result = envelope.get("object") if isinstance(envelope, Mapping) else None
+        return result if isinstance(result, Mapping) else {}
+
+    output = Path(tempfile.mkdtemp(prefix="pb-do-"))
+    output.chmod(0o700)
+    item = str(args.item or "").strip()
+    extra = {"PB_PROJECT_REF": project_ref, "PB_WORKER_NAME": identity.worker_name, "PB_OUTPUT_DIR": str(output),
+             "PB_COMMAND": name, "PB_EXTENSION_CONTRACT": tc.CONTRACT}
+    if item:
+        extra["PB_ITEM_KEY"] = item
+    log.info("pb do started worker_name=%s project=%s command=%s utility=%s code=%s item=%s",
+             identity.worker_name, project_ref, name, command["utility_id"], command["code"], item or "-")
+    try:
+        code = run_utility(
+            utility_id=command["utility_id"], code=command["code"], secrets=command["secrets"],
+            command=[*program, *command_args], call=call, clone=clone, cwd=Path.cwd(),
+            host_id=str(getattr(config, "host_id", "") or ""), environ=os.environ,
+            stdout=sys.stdout.buffer, stderr=sys.stderr.buffer, extra_env=extra,
+            result_path=output / "result.json", label="pb do")
+    finally:
+        shutil.rmtree(output, ignore_errors=True)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    outcome = {0: "done", 3: "waiting for approval"}.get(code, f"failed (exit {code})")
+    log.info("pb do finished worker_name=%s project=%s command=%s utility=%s exit=%s outcome=%s ms=%d",
+             identity.worker_name, project_ref, name, command["utility_id"], code, outcome, elapsed_ms)
+    if item:
+        _do_item_note(args, project_ref, item, f"ran `pb do {name}`: {outcome} ({elapsed_ms} ms), "
+                                               f"by {identity.worker_name}.")
+    return code
+
+
+def _do_split_options(args: Any) -> list[str]:
+    """pb do's own options written after the name (``pb do tasks.x --item W12 -- --since 1``), set on ``args``; the
+    command's arguments are what follows the ``--``. Anything else before it is refused, so a typo never reaches the
+    command as an argument."""
+
+    rest = list(args.command_args or [])
+    before, after = (rest[:rest.index("--")], rest[rest.index("--") + 1:]) if "--" in rest else (rest, [])
+    options = {"--item": "item", "--clone": "clone", "--project-ref": "project_ref", "--wait-seconds": "wait_seconds"}
+    i = 0
+    while i < len(before):
+        flag, _, inline = before[i].partition("=")
+        if flag not in options or (not inline and i + 1 >= len(before)):
+            raise DomainError("command_arguments_invalid",
+                              f"{before[i]!r} isn't one of pb do's options (--item, --clone, --project-ref, "
+                              "--wait-seconds); the command's own arguments go after --.", status=400)
+        value = inline or before[i + 1]
+        if flag == "--wait-seconds":
+            try:
+                value = float(value)
+            except ValueError:
+                raise DomainError("command_arguments_invalid",
+                                  f"--wait-seconds takes a number of seconds, not {value!r}.", status=400) from None
+        setattr(args, options[flag], value)
+        i += 1 if inline else 2
+    return after
+
+
+def _do_item_note(args: Any, project_ref: str, item: str, text: str) -> None:
+    """One note on the item a pb do run named; a note that can't be written is said, never a failed run."""
+
+    try:
+        found = _coordinate_invoke(args, action="project.plan.item", object_ref=project_ref,
+                                   payload={"item_key": item})
+        obj = found.get("object") if isinstance(found.get("object"), Mapping) else found
+        work_ref = str(obj.get("identity_ref") or obj.get("work_ref") or "")
+        revision = int(obj.get("revision") or 0)
+        if not work_ref or not revision:
+            raise DomainError("command_item_unknown", f"{item} wasn't found in the plan.")
+        _coordinate_invoke(args, action="plan.note.append", object_ref=project_ref,
+                           payload={"work_ref": work_ref, "text": text, "expected_revision": revision,
+                                    "idempotency_key": f"pb-do-{new_id('note')}"})
+    except DomainError as exc:
+        logging.getLogger(__name__).warning("pb do item note not written item=%s code=%s", item, exc.code)
+        print(f"pb do: the note on {item} wasn't written ({exc.code}).", file=sys.stderr)
 
 
 def _gh_command(args: Any) -> int:
@@ -6596,7 +7350,7 @@ def _gh_command(args: Any) -> int:
                 file=sys.stderr,
             )
         elif isinstance(exc, GitHubKeyRefused):
-            print(f"pb GitHub key: {exc.message} ({exc.code})", file=sys.stderr)
+            print(f"pb GitHub key: {refusal_lines(exc.code, _refusal_owner(args), exc.message)}", file=sys.stderr)
         else:
             print(f"pb GitHub key: {_key_failure(exc)}", file=sys.stderr)
         return 1
@@ -6623,6 +7377,25 @@ def _gh_command(args: Any) -> int:
         return 127
 
 
+def _refusal_owner(args: Any) -> str:
+    """The agent owner's name for a refusal sentence (W1393), or "" when this host cannot read it."""
+
+    try:
+        config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
+        return owner_name(SharedFieldStore(config.field_root), _identity(args).worker_name)
+    except Exception:  # noqa: BLE001 - the sentence then says "this agent's owner"
+        return ""
+
+
+def _push_refusal_text(args: Any, exc: BaseException, code: str) -> str:
+    """Why the push did not run: the owner-named sentence for a GitHub key refusal, the code under details."""
+
+    message = str(getattr(exc, "message", "") or code)
+    if isinstance(exc, GitHubKeyRefused):
+        return refusal_lines(code, _refusal_owner(args), message)
+    return f"{message} ({code})"
+
+
 def _card_push_refusal(
     args: Any, remote: str, url: str, push_args: list[str], git_out: Callable[..., str]
 ) -> str:
@@ -6640,7 +7413,7 @@ def _card_push_refusal(
         session = _GitHubKeySession(args)
     except Exception as exc:  # noqa: BLE001 - refused by name
         code, _availability = classify_failure(exc)
-        return f"{str(getattr(exc, 'message', '') or code)} ({code})"
+        return _push_refusal_text(args, exc, code)
     # Exactly this session's helper, so the key proven here is the one git uses.
     extra = git_out("config", "--get-regexp", r"^http\..*extraheader$")
     if _active_github_helpers(".") != [session.helper()] or extra:
@@ -6651,7 +7424,7 @@ def _card_push_refusal(
         asyncio.run(verified_login(token))
     except Exception as exc:  # noqa: BLE001 - refused by name, never the token
         code, _availability = classify_failure(exc)
-        return f"{str(getattr(exc, 'message', '') or code)} ({code})"
+        return _push_refusal_text(args, exc, code)
     stamp, email = git_out("config", "--get", STAMP_ACCOUNT_KEY), git_out("config", "--get", "user.email")
     if stamp.lower() != token.login.lower() or email != token.commit_email:
         return (f"this clone acts as {stamp or '-'} <{email or '-'}> but the Card names "
@@ -6788,6 +7561,11 @@ def _push_command(args: Any) -> int:
     def refuse(code: str, text: str, **ids: str) -> int:
         detail = " ".join(f"{key}={value}" for key, value in ids.items() if value)
         log.warning("pb push refused step=push code=%s %s %s", code, who, detail)
+        if "\n  details: " in text:
+            # A GitHub key refusal (W1393): the owner-named sentence, then every code on the details line only.
+            sentence, details = text.split("\n  details: ", 1)
+            print(f"pb GitHub key: {sentence} Nothing was pushed.\n  details: {details}, {code}", file=sys.stderr)
+            return 2
         print(f"pb GitHub key: {text}; nothing was pushed ({code})", file=sys.stderr)
         return 2
 
@@ -6808,7 +7586,12 @@ def _push_command(args: Any) -> int:
                       remote=target)
     refused = _card_push_refusal(args, target, urls[0], push_args if named else [target, *push_args], git_out)
     if refused:
-        card_code = refused.rsplit("(", 1)[-1].rstrip(")") if refused.endswith(")") else ""
+        # A GitHub key refusal ends with its own details line; any other refusal ends with "(code)".
+        last = refused.rsplit("\n", 1)[-1].strip()
+        if last.startswith("details: "):
+            card_code = last.removeprefix("details: ")
+        else:
+            card_code = refused.rsplit("(", 1)[-1].rstrip(")") if refused.endswith(")") else ""
         return refuse("work_push_card_refused", refused, remote=target, card_code=card_code)
     # W1169: a push that would fail the repository's PM Center index check never reaches GitHub (every such failure
     # mailed the operator). No bypass: regenerating the index is the fix.
@@ -6850,9 +7633,16 @@ def _push_command(args: Any) -> int:
         recent = False
     if not recent or not outcome.get("code"):
         return first
-    state = "unavailable" if outcome.get("availability") else "refused"
+    if not outcome.get("availability"):
+        # W1393: a refusal says whose GitHub is missing and the one fix; the code under details.
+        print(
+            f"pb GitHub key: {refusal_lines(str(outcome['code']), owner_name(session.field, session.identity.worker_name))}"
+            "\n  Nothing was pushed through the deploy key or another credential.",
+            file=sys.stderr,
+        )
+        return first
     print(
-        f"pb GitHub key: owner key {state} ({outcome['code']}): nothing was pushed through the deploy key "
+        f"pb GitHub key: owner key unavailable ({outcome['code']}): nothing was pushed through the deploy key "
         "or another credential; retry when the key answers, or report it",
         file=sys.stderr,
     )
@@ -6879,6 +7669,7 @@ def _connect_project_command(args: Any, config: Any, field: Any, identity: Any) 
         helper=key_session.helper() if key_session is not None else "",
         alias_name=alias,
         project_ref=project_ref,
+        owner=owner_name(field, identity.worker_name),
     )
     rows = connect_repositories(connector, record.get("repositories") or [])
     # W371: the owner's commit email on My Card, when the key was issued, is the one commits carry.
@@ -6939,7 +7730,8 @@ def _connect_project_command(args: Any, config: Any, field: Any, identity: Any) 
         "next": next_text,
         "rule": (
             "Run it again after the person adds the keys: a repository this machine reaches is cloned, "
-            "or fetched and fast-forwarded, and is never forced. Revoking keys is add-a-worker-host step 7."
+            "or fetched and, when it is on its default branch, fast-forwarded. A clone is never switched to "
+            "another branch and never forced. Revoking keys is add-a-worker-host step 7."
         ),
     }
 
@@ -7051,19 +7843,6 @@ def _with_project_files_signals(received: dict[str, Any], config: Any, field: An
             continue
         if not record.get("known"):
             continue
-        # W370: an applied edit whose result the board refused (first use, 2026-09-28).
-        for notice in field.take_file_edit_notices(identity.worker_name, project_id):
-            signals.append(
-                {
-                    "kind": "project.file.edited",
-                    "project_ref": project_ref,
-                    **{key: notice.get(key) for key in ("path", "requested_by", "outcome", "commit", "pr_url", "reason", "not_accepted")},
-                    "next": (
-                        "Your relay applied a project-file edit made on the card, and the board did not accept its "
-                        "result: review the commit or branch named here, merge it or tell the coordinator's operator."
-                    ),
-                }
-            )
         seen = field.read_project_files_seen(identity.worker_name, project_id)
         project_workspace = _project_folder(workspace, config.worker(identity), project_ref)
         changes = changed_files(seen, record, files_fingerprint(project_workspace, record))
@@ -7534,6 +8313,18 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 pid=os.getpid(),
                 runtime_session_id=identity.runtime_session_id,
             )
+            # W1217: a session the board started or resumed never ran pb worker listen, so the relay had no current
+            # process to sample and the board showed it "unknown" or "absent". The watch runs inside the session's
+            # own process tree: bind it here. A failure is logged and never stops the watch.
+            try:
+                bound = field.refresh_session_binding(identity.worker_name, capture_session_binding(
+                    identity.runtime_kind, identity.runtime_session_id))
+                if bound == "updated":
+                    logging.getLogger(__name__).info("pb worker watch step=bind outcome=updated worker=%s",
+                                                     identity.worker_name)
+            except Exception as exc:  # noqa: BLE001 - presence is informative; the watch is the wake
+                logging.getLogger(__name__).warning("pb worker watch step=bind code=watch_bind_failed error=%s",
+                                                    type(exc).__name__)
             for event in worker_watch_events(
                 field,
                 worker_name=identity.worker_name,
@@ -7720,9 +8511,17 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 else None
             ),
         }
+        from .account_skills import loaded_from
+
+        try:
+            # W1219 step 3 (the keeper): per skill, the folder this agent's runtime loads it from, clashes named
+            skills_loaded = loaded_from(channel.runtime_kind, Path.cwd())
+        except OSError:
+            skills_loaded = []
         return {
             "config": str(path),
             "channel": channel_row,
+            "skills": skills_loaded,
             "authorization": inspect_profile_metadata(config, channel.profile),
             "worker": worker,
             "session": field.worker_listener_session(identity.worker_name),
@@ -7772,7 +8571,10 @@ def _worker_command(args: Any) -> dict[str, Any]:
         parsed_project = parse_ref(str(args.project_ref))
         if parsed_project.kind != "project":
             raise DomainError("field_project_ref_invalid", "Expected a work:project reference.")
-        team = (field.read_project_team(parsed_project.object_id)
+        from .team_refresh import fresh_project_team
+
+        # W1233: an agent's read of a teammate asks the relay for the team afresh
+        team = (fresh_project_team(field, parsed_project.object_id)[0]
                 if field._project_path(parsed_project.object_id).exists() else [])
         return diagnose_member(team, str(args.member), project_ref=str(args.project_ref),
                                local_workers=[worker.worker_name for worker in config.workers],
@@ -7819,6 +8621,12 @@ def _worker_command(args: Any) -> dict[str, Any]:
             "field_project_ref_invalid", "Expected a work:project reference."
         )
     project_id = parsed_project.object_id if parsed_project is not None else ""
+    if args.worker_command == "knowledge":
+        return _knowledge_read(args, config, field, identity, project_ref)
+    if args.worker_command == "commands":
+        return _team_commands(args, config, field, identity, project_ref)
+    if args.worker_command == "waits":
+        return _person_waits(args, field, identity, project_ref)
     if args.worker_command == "return-confirm":
         from .return_reconciliation import ReturnReconciliation
         coordinator = _fresh_return_coordinator(args, field)
@@ -7911,6 +8719,10 @@ def _worker_command(args: Any) -> dict[str, Any]:
         return _worker_item_attachment_list(args)
     if args.worker_command == "item-attachment-read":
         return _worker_item_attachment_read(args)
+    if args.worker_command == "mail-attachment-list":
+        return _worker_mail_attachment_list(args)
+    if args.worker_command == "mail-attachment-read":
+        return _worker_mail_attachment_read(args)
     if args.worker_command == "renew":
         return field.renew_mail_lease(
             _leased_message_project(field, identity, args, project_id),
@@ -7970,6 +8782,30 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 "<project-ref> for the project that item belongs to.",
                 details={"argument": "--project-ref", "work_ref": str(args.work_ref)},
             )
+        if project_id:
+            # W1249: mail into a project this agent does not attend was queued, answered OK, refused by the board,
+            # and then retried for ever. The operator, 8 Dec 2026: "it simply should stop on the firts attempt",
+            # "only shread agent can coomunicate with that project". Refused here, before anything is queued.
+            try:
+                attended = {
+                    str(ref) for ref in field.read_worker(identity.worker_name).get("attended_project_refs") or []
+                    if str(ref or "").strip()
+                }
+            except DomainError:
+                attended = None  # no local record to judge by: the board decides
+            if attended is not None and project_ref not in attended:
+                logging.getLogger(__name__).warning(
+                    "pb mail refused worker_name=%s code=field_mail_sender_not_attending step=send project=%s",
+                    identity.worker_name, project_ref,
+                )
+                raise DomainError(
+                    "field_mail_sender_not_attending",
+                    f"This agent does not attend {project_ref}, so it cannot send mail into it: only that project's "
+                    "members, and an agent shared with it, can. Nothing was queued. Send it from an agent that "
+                    "attends that project, or ask that project's coordinator through one.",
+                    status=403,
+                    details={"project_ref": project_ref, "attended_project_refs": sorted(attended)},
+                )
         direct_address = str(args.recipient or "").strip().lower()
         if direct_address in OPERATOR_RECIPIENTS:
             # Operator mail reaches Telegram as written (W563, operator 2026-10-05).
@@ -8457,7 +9293,7 @@ def _attended_project_ref(field: SharedFieldStore, worker_name: str) -> str:
 
 # W1098: the worker commands that act for one project and take it from the folder when none is named. The GitHub
 # key session (push, gh, the git credential helper) resolves the same way.
-FOLDER_PROJECT_COMMANDS = frozenset({"send", "journal-search"})   # W1098 audit gap 3: the journal of the folder's project
+FOLDER_PROJECT_COMMANDS = frozenset({"send", "journal-search", "knowledge", "commands", "waits"})   # W1098 audit gap 3: the journal of the folder's project
 
 
 def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd: str | Path | None = None) -> str:
@@ -8717,7 +9553,10 @@ def _worker_project_context(
     if parsed.kind != "project":
         raise DomainError("field_project_ref_invalid", "Expected a work:project reference.")
     on_host = field._project_path(parsed.object_id).exists()
-    team = field.read_project_team(parsed.object_id) if on_host else []
+    # W1233: an agent's read of the team asks the relay for it afresh (bounded wait; else the team the relay holds)
+    from .team_refresh import fresh_project_team
+
+    team, team_fresh = fresh_project_team(field, parsed.object_id) if on_host else ([], False)
     coordinator = field.read_project_coordinator(parsed.object_id) if on_host else {}
     roles = field.read_project_roles(parsed.object_id) if on_host else {}
     repositories = (
@@ -8822,22 +9661,29 @@ def _worker_project_context(
         files_fields.update(journals_check(
             workspace, knowledge=knowledge, journal_home_ref=str(journal.get("journal_home_ref") or ""),
             project_ref=project_ref))
+    # W1264: where this machine's copy of the built-ins is, so an agent searches it beside the project's knowledge
+    # and can name it to PM Center's program (PM_CENTER_BUILTINS) without guessing a path
+    if on_host:
+        from .builtins_cache import context_fields as builtins_context_fields
+
+        files_fields.update(builtins_context_fields(_board_builtins_root(config)))
     # W802: the workspace's AGENTS.md / CLAUDE.md come only from this project's files; none, no block.
     rules = (_project_files_block(
         workspace, channel, parsed.object_id, files, knowledge=knowledge, knowledge_fields=files_fields,
         core_context=(_core_context_resolver(args, workspace, parsed.object_id, knowledge,
-                                             repositories.get("repositories") or [], field=field)
+                                             repositories.get("repositories") or [], field=field, config=config)
                       if args is not None else None),
         governs=_card_governs(field, parsed.object_id, str(getattr(channel, "worker_name", "") or ""), files,
                               knowledge, repositories.get("repositories") or []),
+        builtins_root=_board_builtins_root(config),
     ) if on_host else {})
+    # A project has no goal any more (removed 9 Dec 2026): none is returned.
     if files.get("known"):
-        card_fields: dict[str, Any] = {"project_card": "known", "project_goal": files["goal"]}
+        card_fields: dict[str, Any] = {"project_card": "known"}
     else:
         card_fields = (
             {
                 "project_card": "known",
-                "project_goal": card["goal"],
                 "project_facts": card["facts"],
                 "project_facts_revision": card["facts_revision"],
             }
@@ -8892,6 +9738,8 @@ def _worker_project_context(
         # address knowledge-keeper mail to the role, never to the holder.
         "roles": roles,
         "team": team,
+        # W1233: whether this machine's relay answered with a fresh team for this read (else the one it held)
+        "team_fresh": team_fresh,
         # This worker's own owner and provider account (W304 finding 47).
         "self": _own_board_record(field, channel),
         # The repositories to set the workspace up from (W304 finding 39).
@@ -9023,8 +9871,8 @@ def _card_governs(field: Any, project_id: str, worker_name: str, files: Mapping[
 
 def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge: Mapping[str, Any],
                            repositories: Iterable[Mapping[str, Any]],
-                           field: Any = None) -> Callable[[], Any] | None:
-    """W1082 track B: how ``pb worker context`` reads the Core's context view, or None for a non-git location.
+                           field: Any = None, config: Any = None) -> Callable[[], Any] | None:
+    """W1082 track B: how ``pb worker context`` reads the Core’s context view.
 
     The console's resolver (``relay_core_view.context_snapshot``: the HTTPS origin the card lists, its default
     branch's newest commit), with the owner's GitHub key from this command's own key session, the issuer
@@ -9033,7 +9881,27 @@ def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge
 
     from .project_area import git_package_root
     from .project_connect import github_repository
-    from .relay_core_view import CoreViewError, context_snapshot
+    from .relay_core_view import CoreViewError, context_snapshot, host_context_snapshot
+
+    location = str(knowledge.get("location") or "").strip()
+    if location.startswith("host:"):
+        from .knowledge_location import parse_location
+
+        def resolve_host() -> Any:
+            try:
+                place = parse_location(location)
+            except DomainError as exc:
+                raise CoreViewError(exc.code, str(exc), step="location") from exc
+            if place.host_id != getattr(config, "host_id", None):
+                raise CoreViewError("core_view_host_elsewhere",
+                                    f"Project context is read only on {place.host_id}. If {place.host_id} is offline, "
+                                    "it must be switched on or connected to the board.",
+                                    step="location")
+            return host_context_snapshot(
+                folder=Path(place.path), allowed_roots=config.allowed_roots,
+                state_root=Path(workspace) / ".pb", project_id=project_id)
+
+        return resolve_host
 
     located = git_package_root(workspace, knowledge)
     if located is None:
@@ -9077,9 +9945,23 @@ def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge
     return resolve
 
 
-def _view_skills(view: Any, workspace: str) -> tuple[list[Any], list[str], dict[str, Any]]:
+def _board_builtins_root(config: Any) -> Path | None:
+    """W1219: where this machine keeps the board's copy of PM Center's built-ins (beside relay.json), else None."""
+
+    path = getattr(config, "path", None)
+    return Path(path).parent / "pm-center-builtins" if path else None
+
+
+def _view_skills(view: Any, workspace: str, *, runtime_kind: str = "",
+                 builtins_root: Path | None = None) -> tuple[list[Any], list[str], dict[str, Any]]:
     """W1190: the view's project skills and the package's built-in ones together, the project's ledger orphans, and
-    what the links record says of the built-ins (``builtins_place``, ``builtins_code``, ``builtin_orphans``)."""
+    what the links record says of the built-ins (``builtins_place``, ``builtins_code``, ``builtin_orphans``).
+
+    W1219 step 3: when this machine holds the board's copy of the built-ins, they come from it and go into this
+    agent's account profile (:mod:`account_skills`); the workspace links only a built-in the profile withholds
+    because another project served through it has its own of that name, and only when this project hasn't."""
+
+    from dataclasses import replace
 
     from .core_skills import core_skills_verified, with_builtin_skills
 
@@ -9088,21 +9970,90 @@ def _view_skills(view: Any, workspace: str) -> tuple[list[Any], list[str], dict[
     code = str(getattr(view, "builtins_code", "") or "")
     meta: dict[str, Any] = {"builtins_place": str(getattr(view, "builtins_place", "") or ""),
                             "builtins_code": "" if code == "builtins_unset" else code, "builtin_orphans": []}
+    board = _board_builtins_folder(builtins_root)
+    if board is not None:
+        builtin, meta["builtin_orphans"] = core_skills_verified(board, Path(workspace), builtin=True)
+        meta.update(builtins_place=BOARD_BUILTINS_PLACE, builtins_code="", builtins_managed_root=str(builtins_root))
+        account = _account_builtins(workspace, runtime_kind, builtins_root, builtin, {skill.name for skill in skills})
+        if account is not None:
+            meta["account"] = account
+            in_profile = dict.fromkeys(account.linked, "skill_in_account_profile")
+            in_profile.update({name: "skill_account_refused" for name, _code in account.refused})
+            builtin = [replace(skill, verified=False, code=in_profile[skill.name])
+                       if skill.verified and skill.name in in_profile else skill for skill in builtin]
+        return with_builtin_skills(skills, builtin), orphans, meta
     if builtin_root is not None:
         builtin, meta["builtin_orphans"] = core_skills_verified(builtin_root, Path(workspace), builtin=True)
         skills = with_builtin_skills(skills, builtin)
     return skills, orphans, meta
 
 
+BOARD_BUILTINS_PLACE = "the board's copy on this machine"
+
+
+def _board_builtins_folder(builtins_root: Path | None) -> Path | None:
+    """The data folder of the board's copy this machine holds, with its skills, else None (W1219)."""
+
+    if builtins_root is None:
+        return None
+    from .builtins_cache import current_folder
+
+    folder = current_folder(builtins_root)
+    return folder if folder is not None and (folder / "skills").is_dir() else None
+
+
+def _account_builtins(workspace: str, runtime_kind: str, builtins_root: Path | None, builtin: list[Any],
+                      project_names: set[str]) -> Any:
+    """Install the built-in skills into this agent's account profile (W1219 step 3); None when it can't, logged."""
+
+    from .account_skills import account_skill_dir, install
+
+    directory = account_skill_dir(runtime_kind)
+    if directory is None or builtins_root is None:
+        return None
+    try:
+        return install(directory, builtins_root, builtin, workspace=str(workspace), project_names=project_names)
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "pb worker context step=account_skills outcome=failed code=account_skills_failed profile=%s error=%s",
+            directory, type(exc).__name__)
+        return None
+
+
+def _account_builtins_without_data(workspace: str, runtime_kind: str, builtins_root: Path | None) -> None:
+    """W1219 step 3: a project with no PM Center data place still gets the board's skills in the account profile
+    ("also before the project has PM Center data"); it has no project skills, so it shadows nothing."""
+
+    board = _board_builtins_folder(builtins_root)
+    if board is None or not workspace:
+        return
+    from .core_skills import core_skills_verified
+
+    builtin, _orphans = core_skills_verified(board, Path(workspace), builtin=True)
+    _account_builtins(workspace, runtime_kind, builtins_root, builtin, set())
+
+
+def _managed_roots(meta: Mapping[str, Any]) -> tuple[Path, ...]:
+    """W1219 step 3: the board's copy is a second place pb's workspace links may point into."""
+
+    root = meta.get("builtins_managed_root")
+    return (Path(os.path.normpath(root)),) if root else ()
+
+
 def _with_links_meta(links: Any, orphans: list[str], meta: Mapping[str, Any]) -> Any:
     links.orphans = orphans
     for key, value in meta.items():
-        setattr(links, key, value)
+        if key == "account":
+            links.account_dir = str(getattr(value, "directory", "") or "")
+        elif key != "builtins_managed_root":
+            setattr(links, key, value)
     return links
 
 
 def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, location: str,
-                        core_context: Callable[[], Any] | None) -> tuple[list[str], bool, Any]:
+                        core_context: Callable[[], Any] | None,
+                        builtins_root: Path | None = None,
+                        seen: dict[str, Any] | None = None) -> tuple[list[str], bool, Any]:
     """W1190: the skills section, whether pb's links stand, and the view they refer to (None when they don't), for a
     project whose card lists its files. The caller publishes that view once the block refers to it (W1190 C: the
     relay's "behind" check compares with the current view).
@@ -9112,15 +10063,17 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
     ``git:`` Core is read at its default branch's newest commit, as the Core branch reads it, and only skills the
     keeper verified there are linked. Any failure is one coded line, and pb's links go with it; the card's files are
     written as before. The caller holds the workspace lock.
+
+    W1305: ``seen`` receives the view that was read (``view``), or why none was (``code``, ``reason``), so the card's
+    files are read from the same view and commit.
     """
 
     from .core_skills import SkillLinks, ensure_skill_links, render_skills
+    seen = {} if seen is None else seen
     from .relay_core_view import CoreViewError, protect_context
 
     log = logging.getLogger(__name__)
-    if not location.startswith("git:"):
-        # A host: location keeps the card's behaviour (W1066 amendment 1, F1): no skills section. Its skills, read in
-        # place on its own machine or through PM Center's serving machine, come with W1190's next step.
+    if not location.startswith(("git:", "host:")):
         return [], False, None
     if core_context is None:
         code, reason = "core_view_context_unresolved", "This pb cannot resolve the Core's commit here."
@@ -9133,13 +10086,16 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
         except OSError as exc:
             code, reason = "core_view_snapshot_failed", f"this machine could not write the Core's context view ({type(exc).__name__})."
         else:
+            seen["view"] = view
             if not view.data_root.is_dir():
                 return [], False, None
-            skills, orphans, meta = _view_skills(view, workspace)
+            skills, orphans, meta = _view_skills(view, workspace, runtime_kind=runtime_kind,
+                                                 builtins_root=builtins_root)
             if not skills and not orphans and not meta["builtins_code"]:
                 return [], False, None
             try:
-                links = ensure_skill_links(workspace, runtime_kind, skills)
+                links = ensure_skill_links(workspace, runtime_kind, skills,
+                                           extra_roots=_managed_roots(meta))
             except OSError as exc:
                 log.warning("pb worker context step=skills code=skill_links_failed project=%s location=%s error=%s",
                             project_id, location, type(exc).__name__)
@@ -9147,17 +10103,96 @@ def _card_branch_skills(workspace: str, *, runtime_kind: str, project_id: str, l
                 return render_skills(_with_links_meta(links, orphans, meta)), False, None
             _with_links_meta(links, orphans, meta)
             lines = render_skills(links) or ["", "## Project skills"]
-            lines[2:2] = [f"The team's skills are read from `{location}` at `{view.commit[:12]}` (branch "
-                          f"`{view.branch}`).", ""]
+            source = f"`{location}`"
+            if view.commit:
+                source += f" at `{view.commit[:12]}` (branch `{view.branch}`)"
+            lines[2:2] = [f"The team's skills are read from {source}.", ""]
             return lines, True, view
     log.warning("pb worker context step=skills code=%s project=%s location=%s", code, project_id, location)
+    seen.update(code=code, reason=reason)
     return (["", "## Project skills", "", f"Not read: {reason} ({code})"], False, None)
+
+
+def _catalog_rows(view: Any, location: str) -> list[dict[str, Any]] | None:
+    """W1318: the project's files from ``project-files.yaml`` in the board's copy on this machine (W1305), never the
+    serving machine (the operator, 9 Dec 2026: "however on "machines" tehre's always the local pm center"). None when
+    the copy has no catalog: the card's list stays until the dialog writes the catalog. A catalog that can't be read is
+    one line with its code, never the card's list instead."""
+
+    if view is None or not location.startswith("git:"):
+        return None
+    from .relay_project_files import CATALOG_FILE, parse_catalog
+
+    alias, _, core = location[4:].partition("/")
+    path = Path(view.data_root) / CATALOG_FILE
+    if not path.is_file():
+        return None
+    root = PurePosixPath(core or ".") / "data" if core else PurePosixPath("data")
+    try:
+        entries = parse_catalog(path.read_text(encoding="utf-8"))
+    except (DomainError, OSError, UnicodeDecodeError) as exc:
+        code = str(getattr(exc, "code", "") or "project_files_unreadable")
+        logging.getLogger(__name__).warning("pb worker context step=project_files code=%s location=%s", code, location)
+        return [{"purpose": "additional", "alias": alias, "path": str(root / CATALOG_FILE), "state": "unread",
+                 "code": code, "description": "The project's file list"}]
+    return [{"purpose": entry["slot"], "alias": alias, "path": str(root / entry["path"]),
+             "description": entry["read_when"] if entry["slot"] == "additional" else entry["description"]}
+            for entry in entries]
+
+
+def _card_rows(workspace: str, listed: Iterable[Mapping[str, Any]], *, location: str,
+               seen: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """W1305: the card's files for the block. One in the data place's repository is read from the board's copy.
+
+    The operator, 9 Dec 2026 11:49:51Z: "instrutions is something that the team must get them in a central way. each
+    machine has that central palce. its the PM center folder per proejct managed by board and always up to date."
+    The Card's paths stay as they are; only where they are read from changes: ``<alias>:<path>`` of the data place's
+    repository is read at the view's commit (the skills' commit), and its body, without the front matter, is what
+    the block imports (W1318). A stale or missing clone changes nothing. A file the view cannot give is one line with
+    its code (W1302), never a silent drop, and never read from the clone instead. A file in another repository is
+    still read from this workspace's clone, as before.
+    """
+
+    from .project_files import listed_file
+    from .relay_core_view import view_file_body
+
+    log = logging.getLogger(__name__)
+    data_alias = location[4:].split("/", 1)[0] if location.startswith("git:") else ""
+    view = seen.get("view")
+    rows: list[dict[str, Any]] = []
+    for row in listed:
+        base: dict[str, Any] = dict(listed_file(workspace, row))
+        if row.get("state") == "unread":   # W1318: the catalog itself couldn't be read; shown with its code
+            base.update(state="unread", code=str(row.get("code") or ""),
+                        reason="the project's file list in the board's copy can't be read")
+            rows.append(base)
+            continue
+        if not data_alias or base["alias"] != data_alias:
+            rows.append(base)
+            continue
+        if view is None:
+            code = str(seen.get("code") or "core_view_context_unresolved")
+            reason = str(seen.get("reason") or "This pb cannot resolve the data place's commit here.")
+            base.update(state="unread", code=code, reason=f"the board's copy was not read: {reason}")
+        else:
+            target, code = view_file_body(view, Path(workspace) / data_alias, base["path"])
+            if target is None:
+                base.update(state="unread", code=code,
+                            reason=f"it is not in the board's copy at `{view.commit[:12]}`")
+            else:
+                base.update(state="present", import_path=os.path.relpath(target, workspace),
+                            source_commit=view.commit)
+        if base.get("code"):
+            log.warning("pb worker context step=project_file code=%s path=%s", base["code"], base["path"])
+        rows.append(base)
+    return rows
 
 
 def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: str, files: Mapping[str, Any],
                 knowledge: Mapping[str, Any], knowledge_fields: Mapping[str, Any], location: str,
                 core_context: Callable[[], Any] | None,
-                governs: Callable[[], bool] | None = None) -> dict[str, Any]:
+                governs: Callable[[], bool] | None = None,
+                builtins_root: Path | None = None) -> dict[str, Any]:
     """W1082 track B: the block (and skill links) of a project whose files are in a ``git:`` Core.
 
     The Core is read at its default branch's newest commit, never from this clone's working tree. Every failure,
@@ -9182,7 +10217,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
     if state_name == "unset":
         # No Core configured: no block, as with no files at all.
         body = ""
-    elif state_name in ("present", "missing"):
+    elif state_name in ("present", "missing") or location.startswith("host:"):
         # "missing": this clone predates the Core folder; the verified remote resolves it (review of #1065).
         try:
             if core_context is None:
@@ -9220,9 +10255,10 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
             if area is not None:
                 # B3/B4: skills get their own section, each with its owner, linked where this runtime discovers
                 # skills; they leave the further-files list.
-                skills, orphans, meta = _view_skills(view, workspace)
+                skills, orphans, meta = _view_skills(view, workspace, runtime_kind=runtime_kind,
+                                                     builtins_root=builtins_root)
                 try:
-                    links = ensure_skill_links(workspace, runtime_kind, skills)
+                    links = ensure_skill_links(workspace, runtime_kind, skills, extra_roots=_managed_roots(meta))
                     skills_linked = True
                 except OSError as exc:
                     links = SkillLinks(skills=skills, refused=[(skill.name, "skill_links_failed") for skill in skills])
@@ -9247,9 +10283,11 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
             location=location, state=state_name, code=code,
             reason=_PACKAGE_ABSENT_REASONS.get(state_name, "it is not readable from this host."))
     if not skills_linked:
-        # No Core view was read (or its links failed): no pb skill link may outlive it.
+        # No Core view was read (or its links failed): no pb skill link may outlive it. The board's skills still go
+        # into the account profile (W1219 step 3).
+        _account_builtins_without_data(workspace, runtime_kind, builtins_root)
         try:
-            remove_skill_links(workspace)
+            remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
         except OSError as exc:
             log.warning("pb worker context step=skills code=skill_links_not_removed project=%s location=%s "
                         "error=%s", project_id, location, type(exc).__name__)
@@ -9267,7 +10305,7 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
         log.warning("pb worker context step=block code=core_block_not_written project=%s location=%s error=%s",
                     project_id, location, type(exc).__name__)
         try:
-            remove_skill_links(workspace)
+            remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
         except OSError:
             pass
         return {"state": "not_written", "reason": type(exc).__name__, "code": "core_block_not_written",
@@ -9286,7 +10324,8 @@ def _core_block(workspace: str, *, runtime_kind: str, alias: str, project_id: st
 
 
 def _publish_lock_failed(workspace: str, *, alias: str, runtime_kind: str, project_id: str,
-                         files: Mapping[str, Any], location: str, error: OSError, core_branch: bool) -> dict[str, Any]:
+                         files: Mapping[str, Any], location: str, error: OSError, core_branch: bool,
+                         builtins_root: Path | None = None) -> dict[str, Any]:
     """Review of #1065: the workspace publish lock cannot be taken; retire what pb can, and say what remains.
 
     Nothing new is published without the lock. pb's Core skill links go and the block becomes a coded failure,
@@ -9302,7 +10341,7 @@ def _publish_lock_failed(workspace: str, *, alias: str, runtime_kind: str, proje
         code, project_id, location, type(error).__name__)
     not_retired: list[str] = []
     try:
-        remove_skill_links(workspace)
+        remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
     except OSError:
         not_retired.append("skill_links")
     body = render_package_absent_body(
@@ -9327,7 +10366,8 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
                          knowledge: Mapping[str, Any] | None = None,
                          knowledge_fields: Mapping[str, Any] | None = None,
                          core_context: Callable[[], Any] | None = None,
-                         governs: Callable[[], bool] | None = None) -> dict[str, Any]:
+                         governs: Callable[[], bool] | None = None,
+                         builtins_root: Path | None = None) -> dict[str, Any]:
     """W802: write, refresh or remove the workspace's project-files block; never fails the calling command.
 
     Operator, 2026-10-13: "CLAUDE.md / AGENTS.md made from project file (which we have multiple of them).",
@@ -9357,8 +10397,7 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
             return {"state": state["state"], "written": state["written"]} if state["written"] else {}
         listed = [row for row in files.get("files") or [] if isinstance(row, Mapping)]
         location = str((knowledge or {}).get("location") or "").strip() if (knowledge or {}).get("known") else ""
-        # Only a git: package is read here; a host: location keeps the card's behaviour (amendment 1, F1).
-        core_branch = not listed and location.startswith("git:")
+        core_branch = not listed and location.startswith(("git:", "host:"))
         # Review of #1065: the workspace guards come before pb changes anything in it, skill links included.
         refusal = workspace_refusal(workspace, alias)
         if refusal:
@@ -9370,23 +10409,35 @@ def _project_files_block(workspace: str, channel: Any, project_id: str, files: M
             lock.__enter__()
         except OSError as exc:
             return _publish_lock_failed(workspace, alias=alias, runtime_kind=runtime_kind, project_id=project_id,
-                                        files=files, location=location, error=exc, core_branch=core_branch)
+                                        files=files, location=location, error=exc, core_branch=core_branch,
+                                        builtins_root=builtins_root)
         try:
             if core_branch:
                 return _core_block(
                     workspace, runtime_kind=runtime_kind, alias=alias, project_id=project_id, files=files,
                     knowledge=knowledge or {}, knowledge_fields=knowledge_fields or {}, location=location,
-                    core_context=core_context, governs=governs)
+                    core_context=core_context, governs=governs, builtins_root=builtins_root)
             if governs is not None and not governs():
                 return {"state": "superseded", "written": [], "code": "core_context_superseded"}
             # The card's files; the skills still come from the project's data place (W1190). With no Core read, pb's
             # links to Core skills go (W1082 B3).
-            rows = [listed_file(workspace, row) for row in listed]
+            # W1305: the Card's files in the data place's repository are read from the board's copy (the same view
+            # and commit as the skills), never from this agent's clone; others still come from the clone.
+            seen: dict[str, Any] = {}
             skill_lines, skills_linked, skills_view = _card_branch_skills(
                 workspace, runtime_kind=runtime_kind, project_id=project_id, location=location,
-                core_context=core_context)
+                core_context=core_context, builtins_root=builtins_root, seen=seen)
+            catalog = _catalog_rows(seen.get("view"), location)
+            rows = _card_rows(workspace, listed if catalog is None else catalog, location=location, seen=seen)
+            view = seen.get("view")
+            if skills_view is None and view is not None and (
+                    location.startswith("host:") or any(row.get("import_path") for row in rows)):
+                skills_view = view
             if not skills_linked:
-                remove_skill_links(workspace)
+                remove_skill_links(workspace, extra_roots=_managed_roots({"builtins_managed_root": builtins_root}))
+                # W1219 step 3: no project skills were read here, so the board's skills go into the account profile
+                # alone ("also before the project has PM Center data")
+                _account_builtins_without_data(workspace, runtime_kind, builtins_root)
             body = None
             if skill_lines:
                 from .workspace_instructions import render_body
@@ -9432,6 +10483,7 @@ def _procedure_command(args: Any) -> dict[str, Any]:
                 targets,
                 home=getattr(args, "home", None),
                 claude_config_dir=getattr(args, "claude_config_dir", None),
+                codex_home=getattr(args, "codex_home", None),
             ),
             "instruction": (
                 "Install the complete package for future sessions. A running session "
@@ -9440,7 +10492,8 @@ def _procedure_command(args: Any) -> dict[str, Any]:
         }
     if args.procedure_command == "verify":
         verified = verify_agent_procedure(
-            targets, home=args.home, claude_config_dir=getattr(args, "claude_config_dir", None)
+            targets, home=args.home, claude_config_dir=getattr(args, "claude_config_dir", None),
+            codex_home=getattr(args, "codex_home", None),
         )
         if any(row["state"] != "current" for row in verified):
             raise DomainError(
@@ -9489,6 +10542,7 @@ def _procedure_command(args: Any) -> dict[str, Any]:
             allow_downgrade=bool(getattr(args, "allow_downgrade", False)),
             installed_by=installing,
             claude_config_dir=getattr(args, "claude_config_dir", None),
+            codex_home=getattr(args, "codex_home", None),
         )
         result = {
             "procedure": str(source_path()),
@@ -9722,6 +10776,22 @@ def _installing_pb() -> dict[str, Any] | None:
     except PackageNotFoundError:
         installed_version = ""
     return {"pb": pb, "version": installed_version, "python": sys.executable, "installed_at": utc_now()}
+
+
+def _keyring_command(args: Any) -> dict[str, Any]:
+    """W1236: pb keyring unlock."""
+
+    from .keyring_unlock import unlock
+    from .relay_service import RelayService
+
+    restart = None
+    try:
+        service = RelayService.create(resolve_host_config_path(args.config))
+        if service.definition_path.exists():
+            restart = service.restart
+    except DomainError:
+        restart = None   # no host configuration here: the store is still unlocked, and the result says so
+    return unlock(restart_relay=restart)
 
 
 def _relay_service_command(args: Any) -> dict[str, Any]:
@@ -10355,6 +11425,17 @@ def main(argv: list[str] | None = None) -> int:
         if not ok:
             print(sentence, file=sys.stderr)
         return 0 if ok else 1
+    if args.command == "keyring":
+        # W1236 (review): the person reads one sentence after typing the password, never an envelope; JSON only when
+        # asked for by name. A refusal is its sentence on stderr and a non-zero exit.
+        asked = any(a == "--format" or a.startswith("--format=") for a in raw_argv) or bool(os.environ.get("PB_FORMAT"))
+        try:
+            result = _keyring_command(args)
+        except DomainError as exc:
+            print(json.dumps({"ok": False, "error": exc.to_dict()}, sort_keys=True) if asked else str(exc), file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": True, "result": result}, sort_keys=True) if asked else str(result.get("message") or ""))
+        return 0
     if args.command in ("machines", "machine"):
         # W1174: plain sentences for the person, like connect; the machine's own Card makes the calls.
         from .machine import machines_command
@@ -10383,6 +11464,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "worker" and getattr(args, "worker_command", "") == "push":
         # git's own output and exit code are the command's.
         return _push_command(args)
+    if args.command == "worker" and getattr(args, "worker_command", "") == "run-utility":
+        # The utility's own output (masked) and exit code are the command's.
+        return _run_utility_command(args)
+    if args.command == "do":
+        # W1250: the command's own output (masked) and exit code are pb do's.
+        return _do_command(args)
     if args.command == "worker" and getattr(args, "worker_command", "") == "gh":
         # gh's own output and exit code are the command's.
         return _gh_command(args)
@@ -10420,8 +11507,12 @@ def main(argv: list[str] | None = None) -> int:
             result = _references_command(args)
         elif args.command == "procedure":
             result = _procedure_command(args)
+        elif args.command == "keyring":
+            result = _keyring_command(args)
         elif args.command == "relay-service":
             result = _relay_service_command(args)
+        elif args.command == "relay-profile":
+            result = _relay_profile_command(args)
         elif args.command == "source":
             result = _source_command(args)
         else:

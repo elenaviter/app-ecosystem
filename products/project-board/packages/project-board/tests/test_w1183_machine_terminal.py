@@ -37,6 +37,7 @@ class FakeTmux(mt.TerminalTmux):
         self.cursor: tuple[int, int] | None = None
         self.sizes: list[tuple[int, int]] = []
         self.unsized: list[str] = []
+        self.pane_modes: dict | None = None
 
     def has_session(self, target):
         return self.alive
@@ -69,6 +70,9 @@ class FakeTmux(mt.TerminalTmux):
     def capture(self, session_id, *, colours):
         return self.screen if self.alive else None
 
+    def modes(self, session_id):
+        return dict(self.pane_modes) if self.alive and self.pane_modes is not None else None
+
     def send_text(self, session_id, text):
         self.sent.append(("text", text))
         return True
@@ -95,10 +99,10 @@ class FakeRunner:
         self.root = root
         self.row = row if row is not None else {"session_id": "$3", "name": "claude-one", "program": "claude",
                                                 "folder": str(folder)}
-        self.record = FakeRecord({"claude-w1183": self.row})
+        self.record = FakeRecord({"agent-a": self.row})
 
     def _channel(self, worker_name):
-        if worker_name != "claude-w1183":
+        if worker_name != "agent-a":
             raise DomainError("work_agent_not_recorded_here", "no")
         return SimpleNamespace(worker_name=worker_name, runtime_kind="claude-code", working_directory="")
 
@@ -125,11 +129,11 @@ class World:
             if self.refuse_screen:
                 raise DomainError(self.refuse_screen, "refused")
 
-        self.host = mt.TerminalHost(SimpleNamespace(), lambda name: publish if name == "claude-w1183" else None,
+        self.host = mt.TerminalHost(SimpleNamespace(), lambda name: publish if name == "agent-a" else None,
                                     tmux=self.tmux, runner=lambda host: runner, capture_seconds=0.01)
 
     def send(self, event):
-        assert self.host.on_input("claude-w1183", "work:project:p1", event) is True
+        assert self.host.on_input("agent-a", "work:project:p1", event) is True
 
     def frames(self):
         return [p for p in self.published if p["state"] == "frame"]
@@ -201,7 +205,7 @@ def test_open_sends_the_screen_once_then_only_when_it_changes(tmp_path):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle()
         assert len(world.frames()) == 1
         first = world.frames()[0]
@@ -220,7 +224,7 @@ def test_a_frame_over_the_cap_goes_plain_then_refused(tmp_path, monkeypatch):
     world.tmux.screen = "x" * 50
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle()
         assert [p["state"] for p in world.published] == ["refused"]
         assert world.published[0]["code"] == "work_agent_terminal_screen_too_large"
@@ -233,7 +237,7 @@ def test_paused_sends_no_screen_and_refuses_keys_then_resumes(tmp_path):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle()
         world.tmux.command = "sudo"
         await settle()
@@ -255,7 +259,7 @@ def test_an_agent_not_started_from_the_board_or_not_running_is_refused(tmp_path)
     world = World(tmp_path, row={})
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle()
         assert world.published == [{"terminal_id": TID, "state": "refused",
                                     "code": "work_agent_terminal_agent_unknown"}]
@@ -265,7 +269,7 @@ def test_an_agent_not_started_from_the_board_or_not_running_is_refused(tmp_path)
     world.tmux.name = "someone-else"   # $N reused after a reboot
 
     async def go2():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle()
         assert world.published[0]["code"] == "work_agent_terminal_agent_not_running"
         assert world.host.terminals == {}
@@ -273,11 +277,24 @@ def test_an_agent_not_started_from_the_board_or_not_running_is_refused(tmp_path)
     run(go2())
 
 
+def test_an_agent_the_board_stopped_is_refused_as_not_running(tmp_path):
+    world = World(tmp_path, row={"stopped_at": "2026-12-09T15:30:00Z"})
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle()
+        assert world.published == [{"terminal_id": TID, "state": "refused",
+                                    "code": "work_agent_terminal_agent_not_running"}]
+        assert world.host.terminals == {}
+
+    run(go())
+
+
 def test_the_session_ending_ends_the_terminal(tmp_path):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle()
         world.tmux.alive = False
         await settle()
@@ -292,7 +309,7 @@ def test_a_screen_refused_as_not_found_ends_the_terminal(tmp_path):
     world = World(tmp_path, refuse_screen="work_agent_terminal_not_found")
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle()
         assert world.host.terminals == {}
 
@@ -305,7 +322,7 @@ def test_keys_go_in_seq_order_a_repeat_is_dropped(tmp_path):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         world.send(push("keys", 3, text="b"))
         world.send(push("keys", 2, text="a"))
@@ -323,7 +340,7 @@ def test_a_gap_waits_then_later_keys_go_on(tmp_path, monkeypatch):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         world.send(push("keys", 3, text="late"))
         await settle(0.02)
@@ -339,7 +356,7 @@ def test_another_agents_channel_cannot_type_into_this_terminal(tmp_path):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         assert world.host.on_input("someone-else", "work:project:p1", push("keys", 2, text="x")) is True
         await settle()
@@ -355,7 +372,7 @@ def test_a_paste_in_parts_is_pasted_once_bracketed_without_escape(tmp_path):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         world.send(push("paste", 3, paste_id="p1", part=2, parts=2, text="two\x1b[201~\n"))
         world.send(push("paste", 2, paste_id="p1", part=1, parts=2, text="one\n"))
@@ -372,7 +389,7 @@ def test_a_paste_over_the_cap_is_refused(tmp_path, monkeypatch):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         world.send(push("paste", 2, paste_id="p1", part=1, parts=2, text="123456789"))
         world.send(push("paste", 3, paste_id="p1", part=2, parts=2, text="x"))
@@ -397,7 +414,7 @@ def test_a_file_is_saved_0600_in_the_paste_folder_its_path_typed_and_removed_on_
     content = b"#!/bin/sh\necho hi\n"
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         for event in file_pushes(content, "../run.sh", 2):
             world.send(event)
@@ -420,7 +437,7 @@ def test_a_file_whose_hash_does_not_match_writes_nothing(tmp_path):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         for event in file_pushes(b"content", "a.txt", 2, sha="0" * 64):
             world.send(event)
@@ -439,7 +456,7 @@ def test_a_paste_folder_that_is_a_link_is_refused(tmp_path):
     os.symlink(elsewhere, world.folder / ".pb-paste")
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         for event in file_pushes(b"data", "a.txt", 2):
             world.send(event)
@@ -455,7 +472,7 @@ def test_files_past_the_per_open_count_are_refused(tmp_path, monkeypatch):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         first = file_pushes(b"one", "a.txt", 2, part_size=8)
         for event in first:
@@ -489,7 +506,7 @@ def test_no_screen_typed_text_or_file_name_reaches_a_log(tmp_path, caplog):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         world.send(push("keys", 2, text=TYPED_SECRET))
         for event in file_pushes(b"payload-bytes", "private-name.txt", 3):
@@ -531,7 +548,7 @@ def test_files_still_arriving_are_capped_per_terminal(tmp_path, monkeypatch):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         first = file_pushes(b"0123456789", "a.txt", 2, part_size=4)
         world.send(first[0])   # part 1 of 3: still arriving
@@ -554,7 +571,7 @@ def test_an_unchanged_screen_is_sent_again_after_the_refresh_interval(tmp_path, 
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.2)
         texts = [f["text"] for f in world.frames()]
         assert len(texts) >= 2 and set(texts) == {world.tmux.screen}
@@ -586,7 +603,7 @@ def test_a_resize_fits_the_agents_window_in_order_and_sends_the_screen_at_once(t
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         sent = len(world.frames())
         world.send(push("resize", 2, cols=120, rows=40))
@@ -604,7 +621,7 @@ def test_a_resize_while_paused_does_nothing(tmp_path):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         world.tmux.command = "sudo"
         world.send(push("resize", 2, cols=100, rows=30))
@@ -620,7 +637,7 @@ def test_the_frame_carries_the_cursor_and_a_cursor_move_alone_sends_a_frame(tmp_
     world.tmux.cursor = (3, 1)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         assert (world.frames()[-1]["cursor_x"], world.frames()[-1]["cursor_y"]) == (3, 1)
         before = len(world.frames())
@@ -657,7 +674,7 @@ def test_the_window_gets_its_own_size_back_when_a_resized_terminal_ends(tmp_path
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         world.send(push("resize", 2, cols=120, rows=40))
         await settle()
@@ -678,7 +695,7 @@ def test_a_terminal_never_resized_leaves_the_window_option_alone(tmp_path):
     world = World(tmp_path)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle(0.03)
         world.send(push("close", 2, reason="closed"))
         await settle()
@@ -718,7 +735,7 @@ class SignInWorld:
             async def publish(project_ref, action, payload):
                 assert (project_ref, action) == ("work:project:p1", mt.SCREEN_ACTION)
                 self.published.append((name, dict(payload)))
-            return publish if name in (mt.SIGN_IN_KEY, "claude-w1183") else None
+            return publish if name in (mt.SIGN_IN_KEY, "agent-a") else None
 
         self.host = mt.TerminalHost(SimpleNamespace(), route, tmux=self.tmux, runner=lambda host: self.runner,
                                     capture_seconds=0.01, clock=lambda: self.clock[0])
@@ -765,9 +782,9 @@ def test_an_agents_channel_never_opens_a_sign_in_and_the_machines_card_opens_not
     caplog.set_level(logging.INFO, logger=mt.logger.name)
 
     async def go():
-        assert world.host.on_input("claude-w1183", "work:project:p1",
-                                   push("open", 1, worker_name="claude-w1183", request_id=RID)) is True
-        world.machine(push("open", 1, worker_name="claude-w1183"))
+        assert world.host.on_input("agent-a", "work:project:p1",
+                                   push("open", 1, worker_name="agent-a", request_id=RID)) is True
+        world.machine(push("open", 1, worker_name="agent-a"))
         await settle()
         assert not world.host.terminals and not world.published
         await world.host.aclose()
@@ -782,7 +799,7 @@ def test_another_channels_input_never_reaches_the_sign_in_terminal(tmp_path):
     async def go():
         world.machine(push("open", 1, worker_name="ana-claude", request_id=RID))
         await settle()
-        assert world.host.on_input("claude-w1183", "work:project:p1", push("keys", 2, text="z")) is True
+        assert world.host.on_input("agent-a", "work:project:p1", push("keys", 2, text="z")) is True
         await settle()
         assert ("text", "z") not in world.tmux.sent
         await world.host.aclose()
@@ -832,3 +849,278 @@ def test_an_open_with_a_malformed_request_id_is_refused():
     with pytest.raises(DomainError) as refused:
         mt.input_from(push("open", 1, worker_name="ana-claude", request_id="../x"))
     assert refused.value.code == "work_agent_terminal_input_invalid"
+
+
+# --- scrolling back -------------------------------------------------------------------------------------------------
+
+def test_history_reads_the_asked_lines_above_the_screen_and_nothing_past_the_oldest():
+    import subprocess
+
+    calls = []
+
+    def run_tmux(argv, stdin=None):
+        calls.append(list(argv))
+        out = "1200\n" if "display-message" in argv else "older lines\n"
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    tmux = mt.TerminalTmux(run=run_tmux)
+    assert tmux.history("$3", 0, 500, colours=True) == ("older lines\n", 1200, 500)
+    assert calls[-1] == ["tmux", "capture-pane", "-p", "-e", "-S", "-500", "-E", "-1", "-t", "$3"]
+    # near the oldest line: what there is
+    assert tmux.history("$3", 1000, 500, colours=False) == ("older lines\n", 1200, 200)
+    assert calls[-1] == ["tmux", "capture-pane", "-p", "-S", "-1200", "-E", "-1001", "-t", "$3"]
+    # past it: nothing, and no capture
+    calls.clear()
+    assert tmux.history("$3", 1200, 500, colours=True) == ("", 1200, 0)
+    assert [c[1] for c in calls] == ["display-message"]
+
+
+@pytest.mark.parametrize("fields", [{"before": 0, "count": 0}, {"before": 0, "count": mt.HISTORY_CHUNK + 1},
+                                    {"before": -1, "count": 10}, {"before": mt.HISTORY_LINES + 1, "count": 10},
+                                    {"count": 10}])
+def test_a_malformed_history_ask_is_refused(fields):
+    with pytest.raises(DomainError) as refused:
+        mt.input_from(push("history", 2, **fields))
+    assert refused.value.code == "work_agent_terminal_input_invalid"
+
+
+class HistoryTmux(FakeTmux):
+    def __init__(self):
+        super().__init__()
+        self.size = 300
+        self.asked: list[tuple[int, int, bool]] = []
+
+    def history(self, session_id, before, count, *, colours):
+        self.asked.append((before, count, colours))
+        if not self.alive:
+            return None
+        given = max(0, min(before + count, self.size) - before)
+        line = "\x1b[31mred\x1b[0m line\n" if colours else "red line\n"
+        return line * given, self.size, given
+
+
+def _history_world(tmp_path):
+    world = World(tmp_path)
+    world.tmux = HistoryTmux()
+    world.host.tmux = world.tmux
+    return world
+
+
+def test_scrolling_back_sends_the_lines_to_the_page_and_nothing_to_the_agent(tmp_path):
+    world = _history_world(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle()
+        world.send(push("history", 2, before=0, count=100))
+        await settle()
+        answers = [p for p in world.published if p["state"] == "history"]
+        assert len(answers) == 1
+        assert {k: answers[0][k] for k in ("terminal_id", "before", "count", "history_size")} == {
+            "terminal_id": TID, "before": 0, "count": 100, "history_size": 300}
+        assert answers[0]["text"].count("\n") == 100 and "\x1b[31m" in answers[0]["text"]
+        assert world.tmux.sent == [] and world.tmux.pastes == []
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_history_over_the_cap_goes_plain_then_fewer_lines(tmp_path, monkeypatch):
+    world = _history_world(tmp_path)
+    monkeypatch.setattr(mt, "FRAME_MAX", 9 * 40)   # 40 plain lines fit, 100 coloured don't
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle()
+        world.published.clear()
+        world.send(push("history", 2, before=0, count=100))
+        await settle()
+        answer = [p for p in world.published if p["state"] == "history"][-1]
+        assert world.tmux.asked == [(0, 100, True), (0, 100, False), (0, 50, False), (0, 25, False)]
+        assert answer["count"] == 25 and "\x1b" not in answer["text"]
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_no_history_while_paused(tmp_path):
+    world = _history_world(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle()
+        world.tmux.command = "sudo"
+        await settle()
+        world.send(push("history", 2, before=0, count=100))
+        await settle()
+        assert [p for p in world.published if p["state"] == "history"] == [] and world.tmux.asked == []
+        await world.host.aclose()
+
+    run(go())
+
+
+# --- W1258: an open terminal survives a relay restart -------------------------------------------------------------
+
+def test_after_a_restart_the_boards_renewed_open_reattaches_and_keys_go_on_from_its_seq(tmp_path, monkeypatch):
+    """The board pushes the open again with every renewal, numbered with the last seq it used. A relay that restarted
+    (a new TerminalHost, nothing of the terminal kept) opens it afresh on the same tmux session and sends a screen;
+    the next keys go at once, never waiting out a gap."""
+
+    monkeypatch.setattr(mt, "GAP_SECONDS", 5.0)   # a gap wait would show as keys not sent within the test
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        world.send(push("keys", 2, text="before"))
+        await settle()
+        assert world.tmux.sent == [("text", "before")]
+        await world.host.aclose()                  # the relay stops; the tmux session goes on
+        published = len(world.published)
+        restarted = World.__new__(World)
+        restarted.__dict__.update(world.__dict__)
+        runner = world.host.runner
+
+        async def publish(project_ref, action, payload):
+            world.published.append(dict(payload))
+
+        restarted.host = mt.TerminalHost(SimpleNamespace(), lambda name: publish if name == "agent-a" else None,
+                                         tmux=world.tmux, runner=lambda host: runner, capture_seconds=0.01)
+        restarted.send(push("open", 7, worker_name="agent-a"))   # the renewal's open, seq 7 last used
+        restarted.send(push("open", 7, worker_name="agent-a"))   # the next renewal: a repeat, nothing new
+        await settle(0.03)
+        restarted.send(push("keys", 8, text="after"))
+        await settle()
+        assert world.tmux.sent == [("text", "before"), ("text", "after")]
+        assert any(p["state"] == "frame" for p in world.published[published:])
+        assert list(restarted.host.terminals) == [TID]
+        await restarted.host.aclose()
+
+    run(go())
+
+
+def test_a_stopping_relay_tells_each_open_terminal_its_machine_is_reconnecting_within_a_bound(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle()
+        assert await world.host.farewell() == 1
+        notice = world.published[-1]
+        assert notice == {"terminal_id": TID, "state": "unavailable", "code": "work_agent_terminal_machine_reconnecting"}
+        await world.host.aclose()
+        assert await world.host.farewell() == 0    # nothing open: nothing said
+
+    run(go())
+
+
+def test_a_farewell_that_cannot_reach_the_board_never_holds_the_stop(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle()
+
+        async def hangs(project_ref, action, payload):
+            await asyncio.sleep(30)
+
+        world.host.publish_for = lambda name: hangs
+        started = asyncio.get_running_loop().time()
+        assert await world.host.farewell(timeout=0.1) == 0
+        assert asyncio.get_running_loop().time() - started < 1.0
+        await world.host.aclose()
+
+    run(go())
+
+
+# --- the program's terminal modes travel with each whole screen ----------------------------------------------------
+def test_the_modes_query_reads_the_mouse_cursor_and_alternate_screen_and_refuses_anything_else():
+    answers = {"out": "1\t0\t0\t1\t0\t1\t1\n", "code": 0}
+
+    def fake(argv, stdin=None):
+        assert argv == ["tmux", "display-message", "-p", "-t", "$3", mt.MODES_FORMAT]
+        return SimpleNamespace(returncode=answers["code"], stdout=answers["out"], stderr="")
+
+    tmux = mt.TerminalTmux(fake)
+    assert tmux.modes("$3") == {"mouse": "any", "mouse_sgr": True, "mouse_utf8": False, "cursor": True, "alternate": True}
+    answers["out"] = "0\t1\t1\t0\t0\t0\t0\n"     # button-event wins over standard, as the program asked the most
+    assert tmux.modes("$3")["mouse"] == "button"
+    answers["out"] = "0\t0\t1\t0\t1\t1\t0\n"
+    assert tmux.modes("$3") == {"mouse": "standard", "mouse_sgr": False, "mouse_utf8": True, "cursor": True,
+                                "alternate": False}
+    answers["out"] = "0\t0\t0\t0\t0\t1\t0\n"
+    assert tmux.modes("$3")["mouse"] == "none"
+    for bad in ("", "1\t0\n", "1\t0\t0\t1\t0\t1\tx\n", "#{mouse_any_flag}\t0\t0\t0\t0\t1\t0\n"):
+        answers["out"] = bad
+        assert tmux.modes("$3") is None, bad
+    answers["out"], answers["code"] = "1\t0\t0\t1\t0\t1\t1\n", 1
+    assert tmux.modes("$3") is None
+
+
+def test_a_frame_carries_the_panes_modes_and_a_change_of_modes_alone_sends_a_frame(tmp_path):
+    world = World(tmp_path)
+    world.tmux.pane_modes = {"mouse": "none", "mouse_sgr": False, "mouse_utf8": False, "cursor": True, "alternate": False}
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle(0.03)
+        assert world.frames()[-1]["modes"]["mouse"] == "none"
+        before = len(world.frames())
+        world.tmux.pane_modes = {**world.tmux.pane_modes, "mouse": "any", "mouse_sgr": True, "alternate": True}
+        await settle(0.03)
+        assert len(world.frames()) > before and world.frames()[-1]["modes"] == {
+            "mouse": "any", "mouse_sgr": True, "mouse_utf8": False, "cursor": True, "alternate": True}
+        world.tmux.pane_modes = None           # tmux can't say: the frame goes without modes
+        await settle(0.03)
+        assert "modes" not in world.frames()[-1]
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_the_streams_whole_screen_carries_the_panes_modes(tmp_path):
+    world = World(tmp_path)
+    world.tmux.pane_modes = {"mouse": "any", "mouse_sgr": True, "mouse_utf8": False, "cursor": False, "alternate": True}
+    terminal = SimpleNamespace(session_id="$3")
+    screen = world.host._full_screen(terminal)
+    assert screen["modes"] == world.tmux.pane_modes and screen["raw"].startswith(b"\x1b[H\x1b[2J")
+    world.tmux.pane_modes = None
+    assert "modes" not in world.host._full_screen(terminal)
+    # a tmux without the modes read (an older fake, a stand-in) still gives the screen
+    world.host.tmux = SimpleNamespace(pane=world.tmux.pane, capture=world.tmux.capture)
+    assert "modes" not in world.host._full_screen(terminal)
+
+
+def test_the_pane_query_brings_the_modes_so_a_screen_takes_one_tmux_call():
+    calls = []
+    now = [100.0]
+
+    def fake(argv, stdin=None):
+        calls.append(list(argv))
+        out = "claude\t80\t24\t7\t2\t1\t0\t0\t1\t0\t1\t1\n" if argv[-1] != mt.MODES_FORMAT else "0\t0\t0\t0\t0\t1\t0\n"
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    tmux = mt.TerminalTmux(fake)
+    tmux.clock = lambda: now[0]
+    assert tmux.pane("$3") == ("claude", 80, 24, 7, 2)
+    assert calls[-1][-1].endswith(mt.MODES_FORMAT)
+    assert tmux.modes("$3") == {"mouse": "any", "mouse_sgr": True, "mouse_utf8": False, "cursor": True, "alternate": True}
+    assert len(calls) == 1, "the modes came with the pane"
+    # taken once: the next modes() asks tmux itself
+    assert tmux.modes("$3")["mouse"] == "none" and len(calls) == 2
+    # another session's pane, or modes read later than a second after the pane, ask tmux too
+    tmux.pane("$3")
+    assert tmux.modes("$4")["mouse"] == "none" and len(calls) == 4
+    now[0] += 1.5
+    assert tmux.modes("$3")["mouse"] == "none" and len(calls) == 5
+    # a pane read that fails, or brings no readable modes, leaves nothing to take
+    tmux.pane("$3")
+    calls_before = len(calls)
+
+    def fails(argv, stdin=None):
+        calls.append(list(argv))
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    tmux._run_input = fails
+    assert tmux.pane("$3") is None
+    tmux._run_input = fake
+    assert tmux.modes("$3")["mouse"] == "none" and len(calls) == calls_before + 2

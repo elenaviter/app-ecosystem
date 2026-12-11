@@ -1011,6 +1011,9 @@ def _log_busy_mail_lock(path: Path) -> None:
             path, holder.get("holder") or "unknown", holder.get("pid") or "", held,
         )
 
+# W1233: how long an agent's request for a fresh team keeps forcing heartbeats (its reader waits 8 s).
+TEAM_REFRESH_PENDING_SECONDS = 30
+
 class SharedFieldStore:
     """Canonical project state shared directly by local workers.
 
@@ -3659,6 +3662,36 @@ class SharedFieldStore:
             )
             atomic_write_json(path, row)
             return row
+
+    def refresh_session_binding(self, worker_name: str, binding: Mapping[str, Any]) -> str:
+        """W1217: keep the native session's process binding current when the session started without
+        ``pb worker listen`` (a board Run or Resume, or a hand resume).
+
+        The binding is what the relay samples for the board's model presence (``model_session``); without one the
+        board shows the session "unknown", and with a stale one "absent", although the agent runs. The watch every
+        Claude Code session keeps calls this at its start, from inside the session's own process tree. Only a binding
+        that found the runtime process (a ``pid``) for this worker's own session replaces the stored one, and only
+        when it differs. Returns "updated", "unchanged" or why nothing was written; it never touches the listener.
+        """
+
+        if type(binding.get("pid")) is not int or not binding.get("start"):
+            return "no_process"
+        worker = self.read_worker(worker_name)
+        clean_name = str(worker.get("worker_name") or "")
+        if not clean_name or worker.get("pool_status") != "active":
+            return "not_active"
+        if str(binding.get("session_id") or "") != str(worker.get("runtime_session_id") or ""):
+            return "other_session"
+        path = self._worker_path(clean_name)
+        with exclusive_lock(self.control / "locks" / f"worker-{clean_name}.lock"):
+            row = read_json(path)
+            current = row.get("model_session_binding") if isinstance(row.get("model_session_binding"), Mapping) else {}
+            keys = ("session_id", "pid", "start", "codex_home")   # W1217: the Codex home locates its thread lock
+            if tuple(current.get(key) for key in keys) == tuple(binding.get(key) for key in keys):
+                return "unchanged"
+            row["model_session_binding"] = dict(binding)
+            atomic_write_json(path, row)
+            return "updated"
 
     def listen_worker(
         self,
@@ -10691,34 +10724,6 @@ class SharedFieldStore:
         )
         return read_json(path, required=False) or {}
 
-    def add_file_edit_notice(self, worker_name: str, project_id: str, notice: Mapping[str, Any]) -> None:
-        """Keep an applied edit the board did not accept, for this worker's next receive (W370).
-
-        The board mails the coordinator when it accepts an edit's result; when
-        it refuses the result, this local notice is the only word the
-        coordinator gets that its relay wrote to a repository.
-        """
-
-        clean_id = component(project_id, field="project_id")
-        folder = self._project_dir(clean_id) / "file-edit-notices" / component(worker_name, field="worker_name")
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        edit_id = component(str(notice.get("edit_id") or new_id("edit")), field="edit_id")
-        atomic_write_json(folder / f"{edit_id}.json", {**dict(notice), "delivered": False, "recorded_at": utc_now()})
-
-    def take_file_edit_notices(self, worker_name: str, project_id: str) -> list[dict[str, Any]]:
-        """The notices not yet shown to this worker, marked shown: each appears once."""
-
-        clean_id = component(project_id, field="project_id")
-        folder = self._project_dir(clean_id) / "file-edit-notices" / component(worker_name, field="worker_name")
-        taken: list[dict[str, Any]] = []
-        for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
-            record = read_json(path, required=False) or {}
-            if not record or record.get("delivered"):
-                continue
-            atomic_write_json(path, {**record, "delivered": True})
-            taken.append({key: value for key, value in record.items() if key != "delivered"})
-        return taken
-
     def read_project_files(self, project_id: str, *, worker_name: str = "") -> dict[str, Any]:
         """The files list; ``known`` is False until a board that sends it answered (W370).
 
@@ -10898,6 +10903,55 @@ class SharedFieldStore:
     def read_project_coordinator(self, project_id: str) -> dict[str, Any]:
         path = self._project_dir(component(project_id, field="project_id")) / "coordinator.json"
         return dict(read_json(path, required=False) or {})
+
+    # W1233 (the coordinator, 8 Dec 2026: "(ii-b), N = 5 min, on the condition that the relay asks fresh on every
+    # agent read of the team"): an agent's read asks this machine's relay for a fresh team through one small file.
+    def request_team_refresh(self, project_id: str) -> str:
+        """Ask the relay for the team afresh; returns the request's id, which the relay answers once it has it."""
+
+        clean_id = component(project_id, field="project_id")
+        request_id = f"team-refresh_{time.time_ns():020d}_{uuid.uuid4().hex[:4]}"   # sorts by time, to the ns
+        with exclusive_lock(self._project_lock(clean_id)):
+            path = self._project_dir(clean_id) / "team-refresh.json"
+            record = dict(read_json(path, required=False) or {})
+            record.update(request_id=request_id, requested_at=utc_now())
+            atomic_write_json(path, record)
+        return request_id
+
+    def team_refresh_pending(self, project_id: str) -> str:
+        """The id of an agent's unanswered request for a fresh team, or ""."""
+
+        path = self._project_dir(component(project_id, field="project_id")) / "team-refresh.json"
+        record = read_json(path, required=False) or {}
+        request_id = str(record.get("request_id") or "")
+        if not request_id or request_id == str(record.get("answered_id") or ""):
+            return ""
+        # A request its reader has given up on (it waits TEAM_REFRESH_WAIT_SECONDS) no longer forces heartbeats, so a
+        # board that stays unreachable, or a reply without a team, can't make every poll a heartbeat for good.
+        try:
+            age = time.time_ns() - int(request_id.split("_")[1])
+        except (IndexError, ValueError):
+            return ""
+        return request_id if age <= TEAM_REFRESH_PENDING_SECONDS * 1_000_000_000 else ""
+
+    def answer_team_refresh(self, project_id: str, request_id: str) -> None:
+        """The relay synced a fresh team for this request (and any older one)."""
+
+        clean_id = component(project_id, field="project_id")
+        with exclusive_lock(self._project_lock(clean_id)):
+            path = self._project_dir(clean_id) / "team-refresh.json"
+            record = dict(read_json(path, required=False) or {})
+            # The team synced after this request was written: it answers this one and anything older, whatever newer
+            # request arrived meanwhile (that one stays pending for the next heartbeat).
+            if request_id and request_id > str(record.get("answered_id") or ""):
+                record.update(answered_id=request_id, answered_at=utc_now())
+                atomic_write_json(path, record)
+
+    def team_refresh_answered(self, project_id: str, request_id: str) -> bool:
+        path = self._project_dir(component(project_id, field="project_id")) / "team-refresh.json"
+        record = read_json(path, required=False) or {}
+        # timed ids sort by time: an answer to a newer request answers this one too
+        return bool(request_id) and str(record.get("answered_id") or "") >= request_id
 
     def read_project_team(self, project_id: str) -> list[dict[str, Any]]:
         path = self._project_dir(component(project_id, field="project_id")) / "team.json"

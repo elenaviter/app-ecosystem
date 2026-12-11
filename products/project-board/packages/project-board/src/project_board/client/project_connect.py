@@ -5,7 +5,10 @@ machine: once the operator has added it to a project, it sets up every
 repository on the project card in ``<workspace>/<alias>``, one state each:
 
 - ``reachable``: this machine reaches it, and it is cloned, or fetched and
-  fast-forwarded, as project-workspace.md step 2 says;
+  fast-forwarded, as project-workspace.md step 2 says. An existing clone is
+  never switched to another branch (W1274): one on a work branch, or detached,
+  is only fetched (``action: fetched``, ``left_on`` naming where it stays);
+  only a clone already on the default branch is fast-forwarded;
 - ``needs_github_grant``: a GitHub repository this project's GitHub key does
   not serve yet (W1098: no deploy key, SSH route or machine credential stands
   in for it). Nothing is cloned; the reason names the grant to give and the
@@ -15,6 +18,16 @@ repository on the project card in ``<workspace>/<alias>``, one state each:
   on this machine reads "local to another machine"), with the reason;
 - ``left_unchanged``: reachable, but the folder holds another repository,
   uncommitted work or a history that does not fast-forward. Nothing is forced.
+
+An existing clone whose GitHub helper is one pb wrote for another session is
+pointed at this session first, whatever the rest of the run does with it
+(``helper_repointed`` on its row); a helper the person set is never touched.
+
+A reachable repository that keeps a PM Center knowledge index also gets PM
+Center's git hooks (``knowledge_hooks`` on its row): the index merge driver, the
+commit hook that carries the index, and the hooks that refresh it after a pull
+or a rebase. Only the installed pm-center package's installer runs, never a
+script from the repository being connected.
 
 Each row also says whether this agent can open pull requests there
 (``pull_requests``, W304 finding 23): ``ready`` when gh is signed in with
@@ -51,7 +64,11 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .github_key import GITHUB_HOST, SSH_SCHEMES, _github_host, clone_config
+from .github_refusal import WORDED_CODES, refusal_sentence
 from .workspace_report import comparable_url
+
+# The start of the helper line pb writes in a clone (github_key.helper_command); any other helper is the person's.
+PB_HELPER_PREFIX = "!pb worker git-credential "  # plain characters only: also a git value pattern
 
 CONNECT_STATES = ("reachable", "needs_github_grant", "unreachable", "left_unchanged")
 # W1098 (the operator, 2 Dec 2026 ~23:07Z, on the deploy-key fallback: "ohh yes remove that backdoor"): a GitHub
@@ -189,6 +206,7 @@ class Connector:
         helper: str = "",
         alias_name: str = "",
         project_ref: str = "",
+        owner: str = "",
     ) -> None:
         self.machine = machine
         self.workspace = workspace
@@ -209,6 +227,8 @@ class Connector:
         # W762: the Card's GitHub account, stamped with the project in each clone.
         self.account = ""
         self.project_ref = project_ref
+        # W1393: the agent owner's name as the board knows it, so a refusal says whose GitHub is missing.
+        self.owner = owner
 
     # -- the GitHub key (W371) -------------------------------------------
 
@@ -241,6 +261,31 @@ class Connector:
             project_ref=self.project_ref,
         ):
             self._git(step, folder)
+
+    def _repoint_helper(self, folder: Path) -> bool:
+        """W1274: a clone whose GitHub helper names another session of pb names this one; True when it changed.
+
+        Only a helper pb wrote (``!pb worker git-credential ...``) is replaced, and only the helper lines: a clone set
+        up by hand keeps its own. It runs before any other step, so a clone the rest of the run leaves alone (a key
+        not ready yet, an origin that differs) still stops asking an ended session.
+        """
+
+        if not self.helper:
+            return False
+        key = "credential.https://github.com.helper"
+        found = self._git(["config", "--local", "--get-all", key], folder)
+        if found.returncode != 0:
+            return False
+        values = found.stdout.splitlines()
+        ours = [value for value in values if value.startswith(PB_HELPER_PREFIX)]
+        if not ours or ours == [self.helper]:
+            return False
+        # Only pb's own lines are replaced (a value pattern): the empty reset line and any helper the person added
+        # beside pb's stay as they are.
+        self._git(["config", "--local", "--replace-all", key, self.helper, "^" + PB_HELPER_PREFIX], folder)
+        LOGGER.info("connect-project step=connect_project code=helper_repointed alias=%s project=%s",
+                    folder.name, self.project_ref or "-")
+        return True
 
     def _key_flags(self) -> list[str]:
         return [
@@ -376,6 +421,10 @@ class Connector:
         exists = (folder / ".git").exists()
         if folder.exists() and not exists:
             return row("left_unchanged", f"{folder} exists and is not a git checkout.")
+        if exists:
+            repointed = self._repoint_helper(folder)
+            if repointed:
+                row = _with(row, helper_repointed=True)
         key = self.key_state(repo)
         if key:
             row = _with(row, github_key=key)
@@ -391,6 +440,12 @@ class Connector:
             # The operator's 20:46Z rule: codes and ids only, never the key's free text.
             LOGGER.warning("connect-project refused step=connect_project code=needs_github_grant key_code=%s alias=%s "
                            "repository=%s project=%s", key_code or "-", alias, repo, self.project_ref or "-")
+            if key_code in WORDED_CODES:
+                # W1393 (the operator, 11 Dec: "yes and please fix this"): who owns the agent, what is missing and
+                # the one place to fix it; the board shows the same sentence, and the code stays in github_key_code.
+                sentence = refusal_sentence(key_code, self.owner, key)
+                return row("needs_github_grant", f"{sentence} Then run `pb worker connect-project` again.",
+                           report_reason=sentence, github_key_code=key_code, **extra)
             return row("needs_github_grant", grant_step(self.project_ref, key), report_reason=NEEDS_GRANT_REASON,
                        github_key_code=key_code, **extra)
         if key == "ready" and not exists:
@@ -497,7 +552,24 @@ class Connector:
                 branch = head[len("origin/"):] if head.startswith("origin/") else head
             if not branch:
                 return row("left_unchanged", "the remote names no default branch.", action=action)
-            for step in (["checkout", "--quiet", branch], ["merge", "--ff-only", "--quiet", f"origin/{branch}"]):
+            if exists:
+                # W1274: an existing clone is the agent's own working copy. It is never switched to another branch
+                # (8 Dec 2026: every clone was checked out to a local main 795 commits behind, and the project files
+                # went missing). Fetched above; fast-forwarded only when it is already on the branch.
+                current = self._git(["branch", "--show-current"], folder).stdout.strip()
+                if current != branch:
+                    _log_left_on_branch(folder, current, branch)
+                    return row(
+                        "reachable",
+                        "",
+                        action="fetched",
+                        branch=current,
+                        left_on=current or "detached",
+                    )
+                steps = [["merge", "--ff-only", "--quiet", f"origin/{branch}"]]
+            else:
+                steps = [["checkout", "--quiet", branch], ["merge", "--ff-only", "--quiet", f"origin/{branch}"]]
+            for step in steps:
                 if self._git(step, folder).returncode != 0:
                     return row(
                         "left_unchanged",
@@ -513,7 +585,68 @@ class Connector:
             if not lock_was_there and lock.exists():
                 lock.unlink(missing_ok=True)
             return row("unreachable", f"git did not answer within {int(limit)}s; nothing was left locked. Run again.")
-        return row("reachable", "", action=action, branch=branch)
+        hooks = self._knowledge_hooks(folder)
+        return row("reachable", "", action=action, branch=branch, **({"knowledge_hooks": hooks} if hooks else {}))
+
+    def _knowledge_hooks(self, folder: Path) -> str:
+        """Install PM Center's git hooks in a clone that keeps a knowledge index; "" for any other repository.
+
+        The index merge driver's gaps (8 Dec 2026, the coordinator's go for (c)): the driver and the hooks were in a
+        clone only where someone ran the installer, so an agent's fresh clone stopped on the index at every merge and
+        kept a stale index after every pull.
+
+        Only the installed pm-center package's installer runs, never a script from the repository being connected:
+        whoever can push to a listed repository must not get code run on every agent machine (claude-test's review of
+        #1352). It runs with a stripped environment and the connector's short limit. The states, each logged with its
+        code: ``installed``; ``present`` (PM Center's hooks from another copy of the package are already there and are
+        kept); ``left_alone`` (a hook of the repository's own is kept); ``hooks_path_elsewhere`` (git runs hooks from
+        ``core.hooksPath``, so these would never run); ``unavailable`` (no installed package); ``failed``. The connect
+        row never fails for it."""
+
+        try:
+            tracked = self._git(["ls-files", "--", "*/data/index/manifest.json", "data/index/manifest.json"], folder)
+            if tracked.returncode != 0 or not tracked.stdout.strip():
+                return ""
+            installer = self._installed_hooks()
+            if installer is None or installer.is_symlink() or not installer.is_file():
+                _log_hooks("unavailable", "knowledge_hooks_installer_missing", folder)
+                return "unavailable"
+            hooks_dir = self._git(["rev-parse", "--path-format=absolute", "--git-common-dir"], folder).stdout.strip()
+            pre_commit = Path(hooks_dir) / "hooks" / "pre-commit" if hooks_dir else None
+            if pre_commit is not None and pre_commit.is_file():
+                body = pre_commit.read_text(encoding="utf-8", errors="replace")
+                package = str(installer.parent.parent.parent)
+                if HOOK_MARK in body and package not in body and not any(
+                    missing_pm_center_hook_target(pre_commit.parent / name) is not None
+                    for name in PM_CENTER_HOOK_NAMES
+                ):
+                    return "present"
+            done = self.run(["sh", str(installer)], folder, self.timeout, _hook_env())
+            if done.returncode != 0:
+                if "left alone" in (done.stderr or ""):
+                    _log_hooks("left_alone", "knowledge_hooks_left_alone", folder)
+                    return "left_alone"
+                _log_hooks("failed", "knowledge_hooks_install_failed", folder, exit=done.returncode)
+                return "failed"
+            shared = self._git(["config", "--get", "core.hooksPath"], folder).stdout.strip()
+            if shared:
+                _log_hooks("hooks_path_elsewhere", "knowledge_hooks_path_elsewhere", folder)
+                return "hooks_path_elsewhere"
+            return "installed"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            _log_hooks("failed", "knowledge_hooks_install_failed", folder, error=type(exc).__name__)
+            return "failed"
+
+    @staticmethod
+    def _installed_hooks() -> Path | None:
+        """The installed pm-center package's hook installer, or None. Never a file of a connected repository."""
+
+        try:
+            import pm_center
+
+            return Path(pm_center.paths()["package_root"]) / "knowledge" / "hooks" / "install"
+        except Exception:  # noqa: BLE001 - no pm-center here: the row says unavailable
+            return None
 
     def _remove_partial_clone(self, folder: Path) -> str:
         """A clone that did not finish leaves nothing behind, so the next run clones afresh."""
@@ -526,6 +659,52 @@ class Connector:
             return ""
         shutil.rmtree(folder, ignore_errors=True)
         return " The partial folder was removed; run again." if not folder.exists() else f" Remove {folder} by hand before running again."
+
+
+# The line PM Center's installer writes into each hook it installs (knowledge/hooks/install, MARK).
+HOOK_MARK = "# PM Center knowledge pre-commit hook"
+
+
+PM_CENTER_HOOK_NAMES = ("pre-commit", "post-merge", "post-rewrite")
+
+
+def missing_pm_center_hook_target(hook: Path) -> Path | None:
+    """Return a missing absolute target for a recognized PM Center wrapper."""
+    import re
+
+    try:
+        if not hook.is_file():
+            return None
+        body = hook.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    if not any(line.startswith(HOOK_MARK) for line in body.splitlines()):
+        return None
+    match = re.search(r'^exec (?:sh )?"([^"\n]+/knowledge/hooks/(?:pre-commit|post-pull))"(?: "\$@")?$', body, re.M)
+    if match is None:
+        return None
+    target = Path(match.group(1))
+    return target if target.is_absolute() and not target.is_file() else None
+
+
+def _hook_env() -> dict[str, str]:
+    """The installer's environment: no credential route, no SSH command, no git overrides; never a prompt."""
+
+    keep = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR") if key in os.environ}
+    return {**keep, "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _log_left_on_branch(folder: Path, current: str, branch: str) -> None:
+    LOGGER.info(
+        "connect-project step=connect_project code=left_on_branch alias=%s on=%s default=%s",
+        folder.name, current or "detached", branch,
+    )
+
+
+def _log_hooks(outcome: str, code: str, folder: Path, **fields: Any) -> None:
+    extra = "".join(f" {key}={value}" for key, value in fields.items())
+    LOGGER.warning("Problem Board connect outcome=%s code=%s step=knowledge_hooks repository=%s%s",
+                   outcome, code, folder.name, extra)
 
 
 def _with(row: Callable[..., dict[str, Any]], **fixed: Any) -> Callable[..., dict[str, Any]]:

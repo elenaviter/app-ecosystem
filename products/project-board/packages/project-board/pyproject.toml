@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "project-board"
-version = "2026.12.07.1612"
+version = "2026.12.10.0431"
 description = "The Project Board client: the pb command a machine runs to join a board, receive addressed work, and report on it, with the shared contract both sides speak."
 readme = "README.md"
 license = { text = "MIT" }
@@ -17,8 +17,8 @@ classifiers = [
 ]
 dependencies = [
     "aiohttp>=3.9,<4",
-    "app-foundation[data-bus]>=2026.12.07.1612,<2027",
-    "connection-hub[client]>=2026.12.07.1612,<2027",
+    "app-foundation[data-bus]>=2026.12.10.0431,<2027",
+    "connection-hub[client]>=2026.12.10.0431,<2027",
     # The transcription programs (speech, whisper-server, ffmpeg) the relay runs
     # for the Transcriber role; wheels exist for these platforms only, so pb
     # installs elsewhere too and transcription refuses there by name.
@@ -26,11 +26,14 @@ dependencies = [
     # PM Center's programs and console (applications src/project-mgmt@1-0/wheel, published by its pm-center-wheels
     # workflow) ship the same three platform wheels; a serving machine needs them to show PM Center (W1147). Other
     # hosts still run pb without it, and their reads say the machine needs an update.
-    'pm-center==2026.12.06.1208; (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "linux" and (platform_machine == "x86_64" or platform_machine == "aarch64"))',
+    'pm-center==2026.12.11.1213; (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "linux" and (platform_machine == "x86_64" or platform_machine == "aarch64"))',
+    # The Go client (applications src/project-board-client@1-0, published by its project-board-client-wheels
+    # workflow at the pb set's own version): `pb agents` and the relay's work measures run it. Same three platforms.
+    'project-board-client==2026.12.08.1135; (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "linux" and (platform_machine == "x86_64" or platform_machine == "aarch64"))',
     "mcp==2.0.0",
     "packaging>=23,<27",
     "PyYAML>=6,<7",
-    "service-foundation>=2026.12.07.1612,<2027",
+    "service-foundation>=2026.12.10.0431,<2027",
 ]
 
 [project.optional-dependencies]

@@ -600,6 +600,8 @@ ACCESS_MISSING_MAX = 16     # W1177 decision B: the bounds the board reads (clau
 KEPT_REQUESTS_MAX = 50
 _ACCESS_OPERATION = re.compile(r"[a-z][a-z0-9_.]{0,95}")
 PRESENCE_SECONDS = 50.0   # the board shows a machine On while it has read its attachments within 180 s
+# W1177 pushed control: the board's wake on the machine Card's live connection (no command; a read follows at once)
+WAKE_KIND = "project.machine.wake.v1"
 
 
 class Presence:
@@ -631,6 +633,17 @@ class Presence:
         self.access_update: dict[str, dict[str, Any]] = {}
         self.kept: Callable[[str], list[str]] | None = None
         self._swept = False                      # the access update's orphan sweep, once per relay start
+        self._again = False                      # W1177 pushed control: a wake came while a read was running
+        # W1199: what pb this machine runs (version, build, the newest release, the update line), on every read so
+        # the board marks a machine behind; None (a caller that doesn't set it) reports nothing.
+        self.pb_report: Callable[[], Mapping[str, Any]] | None = None
+        # W1219: the digest of PM Center's built-ins this machine holds ("" for none), reported on every read so the
+        # board pushes a newer copy; None (a caller that doesn't set it) reports nothing.
+        self.builtins_digest: Callable[[], str] | None = None
+        # W1245: the scratch folders' sweep, at most hourly
+        from .project_folders import ScratchSweeper
+
+        self._sweeper = ScratchSweeper(self._clock)
 
     def tick(self, host: Any, config_path: str | Path, call: Callable[..., Awaitable[Any]]) -> Any:
         """Start one read when it is due and none is running; returns the started task, or None."""
@@ -665,12 +678,44 @@ class Presence:
         if not self._swept and config_path is not None:
             self._swept = True
             await sweep_access_update_orphans(config_path)
-        projects: list[str] = []
-        for profile in profiles:
-            found = await self._read(host, profile, call, slot=(slots or {}).get(profile, ""),
-                                     config_path=config_path)
-            projects += [p for p in found if p not in projects]
-        self.projects = projects
+        while True:
+            self._again = False
+            projects: list[str] = []
+            for profile in profiles:
+                found = await self._read(host, profile, call, slot=(slots or {}).get(profile, ""),
+                                         config_path=config_path)
+                projects += [p for p in found if p not in projects]
+            self.projects = projects
+            await self._project_folders(projects)
+            if not self._again:
+                return
+            # W1177 pushed control: a wake that came while this read ran gets its own read now, never the next tick
+            self._last = self._clock()
+            _log("woken", "", step="presence_again")
+
+    async def _project_folders(self, projects: list[str]) -> None:
+        """W1245: each switched-on project's folder (tools, scratch) on this machine, and the scratch sweep at most
+        hourly, off the loop. A folder that cannot be made or swept is logged and never stops the read."""
+
+        import asyncio
+
+        from . import project_folders
+
+        try:
+            await asyncio.to_thread(project_folders.ensure, projects)
+            if self._sweeper.due():
+                await asyncio.to_thread(project_folders.sweep_scratch)
+        except Exception as exc:  # noqa: BLE001 - presence never stops for a folder
+            _log("failed", str(getattr(exc, "code", "") or type(exc).__name__), step="project_folders")
+
+    def wake(self) -> None:
+        """W1177 pushed control: the board woke this machine. The next tick reads at once; a read already running is
+        followed by one more at once, so a wake is never left for the next regular read. Wakes close together are
+        one read."""
+
+        self._last = float("-inf")
+        if self._task is not None and not self._task.done():
+            self._again = True
 
     async def _read(self, host: Any, profile: str, call: Callable[..., Awaitable[Any]], *, slot: str = "",
                     config_path: str | Path | None = None) -> list[str]:
@@ -724,6 +769,16 @@ class Presence:
 
     def _access_payload(self, profile: str) -> dict[str, Any]:
         payload: dict[str, Any] = {}
+        if callable(self.pb_report):
+            try:
+                payload.update({key: str(value) for key, value in dict(self.pb_report() or {}).items()})
+            except Exception as exc:  # noqa: BLE001 - the machine read goes on without it, and says so
+                _log("pb_report_failed", "pb_report_unreadable", step="presence", error=type(exc).__name__)
+        if callable(self.builtins_digest):
+            try:
+                payload["builtins_digest"] = str(self.builtins_digest() or "")
+            except Exception:  # noqa: BLE001 - an unreadable copy reports none, and the board offers it again
+                payload["builtins_digest"] = ""
         missing = sorted(self.access_missing.get(profile) or ())
         if missing:
             payload["access_missing"] = missing
@@ -814,7 +869,6 @@ async def _other_people(config_path: str, coordinate: Coordinate | None) -> list
             out.append({"host_id": user["host_id"], "code": exc.code, "message": str(exc)})
             continue
         out.append({"host_id": user["host_id"], "name": str(answer.get("owner_name") or ""),
-                    "waiting_for_owner": bool(answer.get("waiting_for_owner")),
                     "projects": answer.get("projects") or []})
     return out
 
@@ -823,8 +877,6 @@ def users_text(user: Mapping[str, Any], label: str) -> str:
     who = str(user.get("name") or "Another person")
     if user.get("code"):
         return f"{who} on {label}: {user.get('message') or user.get('code')}"
-    if user.get("waiting_for_owner"):
-        return f"{who} also uses {label}; its owner hasn't let them in yet."
     projects = [p for p in (user.get("projects") or []) if isinstance(p, Mapping)]
     return f"{who} also uses {label}" + (f" and serves {len(projects)} project{'s' if len(projects) != 1 else ''}."
                                          if projects else ".")

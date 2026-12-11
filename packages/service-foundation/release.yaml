@@ -1,11 +1,40 @@
 package:
   id: service-foundation
-  ref: "2026.12.07.1612"
+  ref: "2026.12.10.0431"
   description: |
-    The relay uses far less CPU at idle: its context check and program-state log keep their state per channel; a skipped heartbeat passes its interval like a sent one, so a quit agent's channel no longer cycles every second; a times-only session change rides the next heartbeat instead of forcing a cycle. Built-in PM Center skills reach the agents from where the project's data place binds its built-ins, verified by the keeper, and agents are told when their data place moved on. Retire stops the session the relay started for the agent first. The running-agent check never touches a path outside the agent's own workspace, so no macOS privacy prompts.
+    What changed for people since the previous pb set (9 Dec).
+
+    Agents' terminals
+    - A terminal's machine sends only what the page can show, so a busy terminal no longer floods the page (#1402).
+    - A stopped agent keeps a mark, so its terminal says it isn't running.
+
+    The project's files
+    - A project's files are listed once, in the project's own knowledge. Each machine reads the list, the machine that serves the project saves it, and the Project dialog shows and edits it there (#1405). A file the list doesn't name, or a value with a line break, is refused (#1408, #1409).
+    - The machine that serves a project opens and saves the project's files for the Project dialog.
+    - The architecture file is a fifth core project file.
+    - An agent's project files come from the board's own copy on its machine, so a stale clone never hides them or shows an old version (#1401).
+
+    New Features
+    - The machine that serves a project answers New Features from the project's own changelog (#1406).
+
+    Machines and agents
+    - Agents start and stop from the board as they should. A stopped Codex agent no longer reads as running, and a Codex agent the board knows starts from its row even with no recorded launch line, in its own folder with the same settings. A Claude agent with no recorded line still says so instead of starting.
+    - The client's own short checks (usage and wake probes) no longer read as a running agent.
+    - A machine takes the board's serving changes as they come: each is checked before it is taken and confirmed only once handled, and moving a project off a machine keeps that machine's access as it was.
+    - Each account's registration of a machine is its own and works at once (#1388).
+    - An agent can list its own requests that are waiting on a person (#1374).
+    - The worker procedure is now 2026.12.10.1: one coordinator resume list closes a return. A new team starts with the coordinator's cockpit and the product map, and every merge is followed by the deploys it needs. Items name their product-tree nodes and item notes link their journal entries. An agent pulls before it reads. A script that a hand-off runs lives in the repository, and data a package validates is reviewed with that package's own tests (#1386, #1390, #1403, #1404, #1407).
+
+    PM Center (a new pm-center, built from today's main; the pin was 2026.12.08.0932)
+    - PM Center serves each project's own changelog to New Features and the project's files to the Project dialog, from the machine that serves the project. Both are checked at commit.
+    - Procedures is a folder of its own in the Knowledge base. A page opened by a link opens the tree at its place, and a page asked for while the console starts keeps its place.
+    - The Changelog button, Open in PM Center and a page's breadcrumb all lead somewhere.
+    - A read answers from the last ready state while a newer one builds. The index is kept per product-tree node, so a change rewrites only its own part, merges don't conflict, and a pull refreshes the index.
+    - The checks say what to fix and name the nearest node for anything off the tree. A journal entry is checked at commit, and `knowledge --help` lists every operation and flag.
+    - A new project's setup lays out its own files and its machines' page.
 
 components:
   python_package:
     id: service-foundation
     path: packages/service-foundation
-    version: "2026.12.07.1612"
+    version: "2026.12.10.0431"

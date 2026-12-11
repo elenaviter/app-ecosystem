@@ -39,7 +39,11 @@ deploy: an agent on the host that runs the runtime.
    Agents. It raises the successor's Card to the coordinator profile, then
    hands over the role, and the note travels in the same step. The board
    collects the rest itself: open and blocked assignments, items in Review,
-   waiting reports, shared writes.
+   waiting reports, shared writes. It also assigns the project's evergreen
+   "Hot plan" item to the successor right after the role moves, and the
+   hand-over announcement names it (W1312; the operator, 11 Dec 2026: "i think
+   this assignment should happen automatic"). Nobody reassigns it by hand
+   unless the board could not.
 
 Out of tokens and unable to write the note: the operator hands over anyway. The
 note then says `not_supplied`, and the successor rebuilds the written part from
@@ -49,19 +53,28 @@ mail.
 
 0. Read [What the coordinator is for](what-the-coordinator-is-for.md), the
    first module of the coordinator reference. From now on you speak to the operator.
+   When the project keeps its knowledge in PM Center, also read in full how it is kept: the product tree
+   (`knowledge:wiki:the-product-tree`), the knowledge model (`knowledge:wiki:knowledge/model`), and the built-in
+   skills `contribute`, `find-a-resource` and `keep-knowledge`. You route every builder's output into that
+   knowledge and check the team against it, so you answer how the project works from those pages, never from
+   memory. The operator, 9 Dec 2026, after a coordinator asked for skill edits it had not read: "how could you
+   suggest somethign to write in the skills if you did not read it before???"
 1. `pb worker receive`, then read the note:
    `pb coordinate project.coordinator.get --object-ref <project-ref>`, `note`.
-2. Re-announce every open window from `runtime_windows` on its own channel, and
+2. Read the cockpit, the project's evergreen "Hot plan" item: its latest note
+   is who works on what now, and you keep it from here. The board has already
+   assigned it to you. When the announcement doesn't name it, the board could
+   not move it: set it to yourself with the ordinary assignee edit
+   (`work.assignee.set`). Only if your Card can't, ask a project admin. Schedule the sweep in
+   your own session, naming the cockpit by its full ref
+   ([keep the work moving](keep-the-work-moving.md), "The coordinator's
+   sweep"); the previous coordinator's schedule ends with its session.
+3. Re-announce every open window from `runtime_windows` on its own channel, and
    reply to each inherited operator wait by its `message_ref`.
-3. Keep the promised notifications and the merge queue as your own.
-4. Check that your machine accepts project-file edits made on the card: if you
-   have not coordinated from it before, `pb host configure --add-control-kind
-   project.file.edit` must run there once per machine, followed by a relay restart.
-   Run it yourself when that host's page lists it as allowed without asking;
-   otherwise ask the operator's approval with a board `decision`, never by
-   sending them to a terminal (Always-On Rule 7). Until then the card refuses edits and
-   names that command.
-5. No handover note, or one that leaves you guessing? You may ask the previous
+4. Keep the promised notifications and the merge queue as your own.
+5. Nothing to set up for project-file edits made on the card: the project's
+   PM Center serving machine applies them, wherever the coordinator runs.
+6. No handover note, or one that leaves you guessing? You may ask the previous
    coordinator or any teammate what is in flight. This is a recommendation,
    never a condition: the role is yours whether or not anyone answers.
 

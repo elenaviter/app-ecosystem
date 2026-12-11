@@ -44,10 +44,53 @@ def _codex_executable() -> Path | None:
     return None
 
 
-def _command_environment(executable: Path) -> dict[str, str]:
-    """Give an npm-installed Codex shim its sibling runtime under launchd."""
+_THREAD_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _codex_homes() -> list[Path]:
+    """The Codex homes on this machine, in the order a thread is looked for: the relay's own (``CODEX_HOME`` or
+    ``~/.codex``), then each per-account home under ``~/.codex-accounts``, never a link: neither the account root
+    itself (as ``codex_profile.known_home`` refuses it) nor one of its homes."""
+
+    from . import codex_profile
+
+    home = Path.home()
+    homes = [Path(os.environ.get(codex_profile.HOME_ENV) or home / codex_profile.DEFAULT_HOME_NAME)]
+    root = codex_profile.profile_root(home)
+    if root.is_symlink():
+        return homes
+    try:
+        homes.extend(sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink()))
+    except OSError:
+        pass
+    return list(dict.fromkeys(homes))
+
+
+def _thread_home(thread_id: str) -> Path | None:
+    """The Codex home that holds this thread's session, found by its rollout file, or None.
+
+    An agent started on a per-account home (the board's Run sets ``CODEX_HOME`` to ``~/.codex-accounts/<email>``)
+    keeps its thread there; ``codex queue`` and ``codex app-server`` run anywhere else cannot find it and every wake
+    fails with ``codex_app_server_request_failed``."""
+
+    if not _THREAD_ID.fullmatch(str(thread_id or "")):
+        return None
+    for home in _codex_homes():
+        try:
+            if next((home / "sessions").glob(f"*/*/*/rollout-*-{thread_id}.jsonl"), None) is not None:
+                return home
+        except OSError:
+            continue
+    return None
+
+
+def _command_environment(executable: Path, thread_id: str = "") -> dict[str, str]:
+    """Give an npm-installed Codex shim its sibling runtime under launchd, and the Codex home of the thread it acts on."""
 
     environment = os.environ.copy()
+    thread_home = _thread_home(thread_id) if thread_id else None
+    if thread_home is not None:
+        environment["CODEX_HOME"] = str(thread_home)
     path_entries = [str(executable.parent)]
     for candidate in (Path("/usr/local/bin"), Path("/opt/homebrew/bin")):
         if (candidate / "node").is_file():
@@ -160,7 +203,7 @@ def notify_agent_session(
             capture_output=True,
             text=True,
             timeout=20,
-            env=_command_environment(executable),
+            env=_command_environment(executable, channel.runtime_session_id),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {
@@ -235,7 +278,7 @@ def reconcile_agent_session_queue(
     try:
         return reconcile_problem_board_wakes(
             executable,
-            environment=_command_environment(executable),
+            environment=_command_environment(executable, channel.runtime_session_id),
             thread_id=channel.runtime_session_id,
             expected_wake_id=expected_wake_id,
             expected_submission_ids=expected_submission_ids,

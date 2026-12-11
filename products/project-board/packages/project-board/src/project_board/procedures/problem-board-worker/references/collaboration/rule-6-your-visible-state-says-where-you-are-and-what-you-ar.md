@@ -101,8 +101,9 @@ it, what you touched (Rule 3), and what you are waiting on.
   note on the item; no coordinator acknowledgement is needed. Only when no
   qualified teammate is available, or the review stays blocked, name the
   current coordinator's stable worker name in `--reviewer`: the item then
-  lands on the coordinator, who routes it on, and reviews it only where the
-  project's facts let the coordinator review. Sending work for
+  lands on the coordinator, who routes it on, and reviews it only when no other
+  qualified reviewer is on the team (a project with one agent is the usual
+  case). Sending work for
   review must never leave it on you: route it as you ask (Rule 16),
   and you never schedule your own acceptance. When an item you completed is still
   assigned to you in Review, the review is not routed: route it as above,
@@ -205,8 +206,8 @@ it, what you touched (Rule 3), and what you are waiting on.
   coordinator is only for an approval whose next gate is a merge, a deploy or
   an operator action that the coordinator itself clears, for example as the
   item's named merger or as the merger when none is named
-  ([source and review](../source-and-review.md)). Where the project's facts
-  say the coordinator does not review, never route a review to it: an
+  ([source and review](../source-and-review.md)). While another qualified
+  reviewer is on the team, never route a review to the coordinator: an
   unfinished verification, a returned change or a second opinion goes to a
   qualified worker. An approved item it merges is still handed to it.
   An approval whose remaining acceptance needs builds is not handed on here;
@@ -292,6 +293,12 @@ confidence value beside it, the time, the note, its age and the reason for a
 slip say what a reader needs. The board shows the age and marks an overdue
 estimate apart from a blocked state, because stale and blocked call for
 different actions (P8, four yes votes).
+
+Estimates are in agent time: a small fix or a review takes minutes, and a
+small item is done now, between waits, not scheduled for later. When the size
+is unclear, ask its owner. The
+operator, 2026-12-09: "what??? its 5 minutes of work", "this is 10 minutes
+max".
 
 Size it bottom-up before you say it. Name the concrete pieces the change
 reuses (an existing lock, lease, settle or read path, a fixture) and the

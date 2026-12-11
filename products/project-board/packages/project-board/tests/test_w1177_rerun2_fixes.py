@@ -27,9 +27,12 @@ from project_board.client import connect, machine_agents, machine_terminal
 def test_the_first_prompt_follows_double_dash_so_no_option_swallows_it():
     line = machine_agents.run_script("claude-code")
     assert "--disallowedTools AskUserQuestion -- '" in line
-    # the dialog's own line is unchanged: only " -- <prompt>" is added before the shell keeps going
+    # Board Run adds scrollback and the first prompt to the dialog's manual launch line.
     quoted = "'" + machine_agents.RUN_PROMPT.replace("`", "\\`") + "'"
-    assert line.replace(f" -- {quoted};", ";", 1) == machine_agents.CLAUDE_TMUX
+    expected = machine_agents.CLAUDE_TMUX.replace(
+        " claude --add-dir", " CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --add-dir", 1
+    )
+    assert line.replace(f" -- {quoted};", ";", 1) == expected
 
 
 def test_claudes_argv_ends_options_before_the_prompt():
@@ -193,13 +196,9 @@ def test_an_agent_enrolled_after_the_terminal_host_was_made_is_known_to_it(tmp_p
     assert terminals.runner._channel("claude-new").worker_name == "claude-new"
 
 
-# --- (6) the approved second person is told so ---------------------------------------------------------------------
+# --- (6) the second account is told it works, and about the shared login (W1301) -----------------------------------
 
-@pytest.mark.parametrize("waiting, sentence", [
-    (False, "its owner already lets you use it from the board"),
-    (True, "Nothing runs for you here until the machine's owner lets you use it from the board"),
-])
-def test_the_second_persons_sentence_follows_the_boards_answer(waiting, sentence):
+def test_the_second_accounts_sentence_says_it_works_and_names_the_shared_login():
     from test_w1147_connect import FakeMachine
     from test_w1177_many_users import OLD, _join, _machine_with
 
@@ -207,9 +206,10 @@ def test_the_second_persons_sentence_follows_the_boards_answer(waiting, sentence
                       registered=[], withdrawn=[])
 
     async def register(config, join_id, slot_host=""):
-        return {"machine": {"waiting_for_owner": waiting}}
+        return {"machine": {"waiting_for_owner": False}, "projects": ["work:project:showcase"],
+                "project_titles": ["Showcase"]}
 
     m.register = register
     result, said = _join(m)
-    assert sentence in said[-1]
-    assert result["waiting_for_owner"] is waiting
+    assert said[-2:] == ["Approved. This machine works on Showcase.", connect.SHARED_LOGIN]
+    assert "Nothing runs for you" not in " ".join(said) and result["joined"] is True

@@ -420,6 +420,9 @@ def test_authority_and_next_action_rules() -> None:
     assert "marks it overdue once the time has passed" in words
     assert "pb worker busy-until" in words
     assert "Connection Hub owns worker credentials" in words
+    # A project secret reaches a tool only through run-utility (the keeper's design review of 8 Dec 2026).
+    assert "A project secret reaches a tool only through `pb worker run-utility`" in words
+    assert "you never read, echo or write a value yourself" in words
     assert "A worker alias is display text" in words
     assert "Direct conversation, project attendance, and assignment are independent states" in words
     assert "Reassess after a wake or a returned command" in words
@@ -625,14 +628,15 @@ def test_work_report_and_journal_rules() -> None:
     assert "A `project.report` request reaches only the coordinator" in words
     # W563: authoring and indexing moved to journaling.md, *Write and index an entry*.
     assert "work:journal:<created-at>:<entry-id>:<semantic-name>" in journaling
-    assert "pb worker journal-index" in skill and "pb worker journal-search" in skill
+    assert "pb worker journal-index" in skill and "pb worker knowledge journal <subject>" in skill
     assert "no role means no journal work" in words
     assert "the common procedure never assumes a fixed home" in journaling
     assert "With no journal role, there is no journal work" in journaling
-    assert "Reuse the item's existing worktree when it already changes the journal repository" in journaling
-    assert "<workspace>/wt/<item>-<journal-alias>" in journaling
-    assert "Never carry a long-lived per-agent journal worktree or branch across unrelated items" in journaling
-    assert "After the journal change request is merged, fetch and fast-forward the clean journal clone" in journaling
+    assert "Never carry a long-lived per-agent journal worktree or branch across unrelated items, and never write an entry in a host-wide checkout" in journaling
+    assert "An entry is indexed for the board's journal search once it is on the default branch: fetch and fast-forward the clean journal clone" in journaling
+    assert "write the feature's running entry with git, like code, in your own clone of that repository" in journaling
+    assert "Work on a branch, push it and open a pull request with only those files, as for code" in journaling
+    assert "Where the project's knowledge lives on one machine with no upstream," in journaling
     assert "an unmerged entry correctly returns `journal_entry_not_found`" in journaling
     # The semantic segment cap that refused a real entry on 2026-09-21 00:26Z.
     assert "semantic name at most 64 characters of `a-z0-9-`, else `journal_entry_ref_invalid`" in journaling
@@ -1332,7 +1336,8 @@ def test_an_agent_searches_the_plan_and_the_journal_before_acting_on_a_subject()
     # were in the journal. The search existed, and no step told an agent to run it.
     skill = _words(_read("SKILL.md"))
     assert "When you start work on a named subject (a host, a feature, an item), search once for what the project already knows about it, not again at every step of the same task" in skill
-    assert "`project.plan.search` for the plan and `pb worker journal-search --query <subject>` for the journal of the project you attend" in skill
+    assert "`project.plan.search` for the plan and, for the journal of the project you attend, a search in your own clone like code" in skill
+    assert "Only where the project's knowledge lives on one machine with no upstream, use `pb worker knowledge journal <subject>`" in skill
     assert "For the subject of the task, search the plan and the journal (Choose A Relevant Next Action)." in skill
 
 
@@ -2376,7 +2381,7 @@ def test_the_coordinator_puts_the_team_to_work_before_a_long_operation() -> None
     assert "do not implement features, write their tests, or recreate test environments yourself" in coordinator
     assert "with a notifying kind, so it also reaches their Telegram" in coordinator
     assert "That is a measured association, not a claim about how the harness decides to compact." in coordinator
-    assert "A compaction alone is not a reason." in coordinator
+    assert "A compaction alone is not a reason, with one exception: before routing anything to the person" in coordinator
     assert "A body the brief cuts is read in full with its `lease-read`" in coordinator
     assert "A turn limit never abandons a window in progress or a held lease." in coordinator
     assert "A wake, a mail or a compaction is not a reason to reread them." in coordinator
@@ -2496,10 +2501,9 @@ def test_the_journal_keeps_what_the_project_learned_not_a_release_ledger() -> No
     assert "progress and the release ledger live on the work item" in journaling
     assert "**the lesson**, first" in journaling
     assert "**the alternatives**: what was tried or considered, the result, and why each was rejected" in journaling
-    # W1032 (operator, 2026-11-25 and 2026-12-01): the research protocol, at milestones, one running entry per feature per month.
+    # The research protocol stays milestone-based as a running entry grows.
     assert "**does not work at all** or **did not work then, because of stated conditions**" in journaling
     assert "You write the journal **at milestones only**" in journaling
-    assert "`<journal root>/<year>/<month>/<feature path>.md`" in journaling
     assert "It is neither append-only nor always rewritten" in journaling
     assert "A summary keeps each rejected alternative as one line, its reason and its conditions" in journaling
     assert "Every line costs the next reader's tokens" in journaling
@@ -2887,13 +2891,29 @@ def test_the_team_keeps_the_work_moving_and_asks_a_person_only_when_needed() -> 
     # W1112 later parts: the coordinator stays free and the team works in parallel (6 to 14); time pressure (15 to
     # 20). Each part still names what it replaces.
     assert module.count("Replaces:") == 7
-    for rule in ("**6. Every request becomes an item, in the same turn.**", "**7. Triage is a capacity match.**",
+    # The board shows the true picture (operator, 6 Dec 2026): status updated in the turn the last proof lands, and
+    # triage settles items that merged change requests name.
+    assert "the coordinator updates it in the same turn its last proof lands" in module
+    assert "look for open items that merged change requests name" in module
+    for rule in ("**6. Every request becomes an item, in the same turn, and its status stays true.**", "**7. Triage is a capacity match, in the default order.**",
                  "**14. Before an overnight stretch,**",
                  "**15. Name where the time goes before changing a plan to save it.**",
                  "**16. Never take an irreversible step to save time.**", "**17. Every estimate carries its breakdown.**",
                  "**18. Each triage checks for shortcuts.**", "**19. A found root cause is fixed and folded in the same day.**",
-                 "**20. Agents never run destructive Card options unless the person asks.**"):
+                 "**20. Agents never run destructive Card options unless the person asks.**",
+                 "**23. After every merge, the coordinator organizes every deploy it needs.**",
+                 "**24. The coordinator owns the whole product map.**"):
         assert rule in module, rule
+    # The default order and the cockpit (operator, 8 and 9 Dec 2026): close what can be closed, then the most recently
+    # opened item unless the person or the steering reprioritized; the cockpit is one evergreen item, the vector that
+    # drives the project and the hand-off always already written, with every routed task a row at once.
+    assert "First close what can be closed" in module
+    assert "otherwise the most recently opened item" in module
+    assert "**The coordinator's cockpit: one evergreen item.**" in module
+    assert "the next coordinator starts from its latest table, with no other hand-off" in module
+    assert "The coordinator adds a row the moment it routes a task, with its work item" in module
+    assert "knowledge:wiki:project-board/people-and-roles/coordinator/the-coordinators-cockpit" in module
+    assert "**Route by headroom, across all agents.**" in module
     assert "knowledge:wiki:agents-and-machines/connect-an-agent-on-a-machine" in module
     assert "**Plan each move by what it carries.**" in module
     assert "include it in the same move rather than paying for another integration cycle" in module
@@ -2918,3 +2938,220 @@ def test_the_team_keeps_the_work_moving_and_asks_a_person_only_when_needed() -> 
     # Every agent reads the grants and the focus before asking a person.
     skill = _words(_read("SKILL.md"))
     assert "Before you ask a person for something, read the project's **Allowed without asking** list and **Current focus**" in skill
+
+
+def test_scripts_land_with_their_utility_record_and_tasks_start_in_pm_center() -> None:
+    root = Path(__file__).resolve().parents[1] / "src/project_board/procedures/problem-board-worker"
+    gate = (root / "references/collaboration/rule-5-the-merge-gate.md").read_text(encoding="utf-8")
+    assert "10. **A reusable script lands with its utility record.** No task is\n   expected to build a utility." in gate
+    assert "One-off commands, test\n   helpers and a package's own build scripts need none." in gate
+    skill = (root / "SKILL.md").read_text(encoding="utf-8")
+    assert "It is one targeted lookup, never a read-through: first PM Center's index for its product-tree node" in skill
+    assert "not at all for a small change inside an area you already know" in skill
+    assert "only when that did not answer, `project.plan.search`" in skill
+    routing = (root / "references/coordinator/keep-the-work-moving.md").read_text(encoding="utf-8")
+    assert "a routing\n  request names the task's product-tree node" in routing
+    essentials = (root / "references/essentials.md").read_text(encoding="utf-8")
+    assert "The index exists so an agent reads less, not more." in essentials
+
+
+def test_a_project_without_pm_center_data_is_started_and_given_a_keeper() -> None:
+    procedures = Path(__file__).resolve().parents[1] / "src/project_board/procedures"
+    skill = (procedures / "problem-board-worker/SKILL.md").read_text(encoding="utf-8")
+    assert "A project whose PM Center isn't set up yet" in skill
+    assert "PM Center's skill `use-pm-center`, \"Start a project\"" in skill
+    create = (procedures / "create-a-project.md").read_text(encoding="utf-8")
+    assert "Project Core" not in create
+    assert "`knowledge init` creates the project's `project.yaml`" in create
+    assert "names the project's **keeper**" in create and "Until one is named, hand-overs go to the" in create
+
+
+def test_the_coordinator_reports_one_table_and_the_rulings_not_yet_in_the_direction_file() -> None:
+    procedures = Path(__file__).resolve().parents[1] / "src/project_board/procedures"
+    moving = (
+        procedures / "problem-board-worker/references/coordinator/keep-the-work-moving.md"
+    ).read_text(encoding="utf-8")
+    assert "| Who | What | Item | State |" in moving
+    assert "Work that has no item gets one before the report" in moving
+    assert "not yet in the project's direction file" in moving
+    assert "Report it as the report table (part 1)." in moving
+    assert "Report only what moved" not in moving
+
+
+def test_pm_center_reference_says_what_it_is_how_to_look_up_and_write() -> None:
+    root = Path(__file__).resolve().parents[1] / "src/project_board/procedures/problem-board-worker"
+    reference = (root / "references/pm-center.md").read_text(encoding="utf-8")
+    for command in ("pb worker knowledge search", "pb worker knowledge read", "pb worker knowledge browse",
+                    "pb worker knowledge journal", "pb worker knowledge journal-read"):
+        assert command in reference, command
+    assert "**Journal entries are yours.**" in reference
+    assert "**Everything else is a hand-off to the keeper:**" in reference
+    assert "\"Start a project\" (`use-pm-center`)" in reference
+    assert "--query" not in reference  # #1317's commands take the words themselves
+    assert "pb worker knowledge journal-write --node <node id> --feature <short slug>" in reference
+    assert "pb worker knowledge journal-write --path <path> --version <version>" in reference
+    assert "work_worker_operation_not_granted" in reference  # the fallback for a Card that predates the operations
+    assert "through a pull request" not in reference
+    for gone in ("Only the keeper writes", "immutable context view", "whose old list is empty", "use-project-mgmt"):
+        assert gone not in reference, gone
+    skill = (root / "SKILL.md").read_text(encoding="utf-8")
+    assert "Every read goes through the project's serving machine" not in skill
+    assert "Search and read the project's knowledge like code, in your own clone" in skill
+
+
+def test_journal_entries_go_by_branch_and_pull_request() -> None:
+    """The operator, 8 Dec 2026, replacing an earlier wording: a worker writes a journal entry in its own clone, on a
+    branch, with a pull request; only the knowledge keeper writes knowledge content straight to the default branch.
+    No place may still send a worker's journal entry straight to the default branch."""
+    root = source_package_path()
+    skill = _words((root / "SKILL.md").read_text(encoding="utf-8"))
+    assert "Write your journal entries yourself, in your own clone, on a branch, with a pull request." in skill
+    assert "Only the knowledge keeper writes knowledge content (wiki, skills, ontology, changelog) straight to the default branch, where the project's rule allows it: one line in the project's direction or facts says so" in skill
+    assert "running entry at its product-tree node, in your own clone, on a branch, with a pull request" in skill
+    references = root / "references"
+    signals = (references / "signals.md").read_text(encoding="utf-8")
+    row = next(line for line in signals.splitlines() if "optional journal" in line)
+    assert "pull request" in row and "push to the default branch" not in row
+    workspace = _words((references / "project-workspace.md").read_text(encoding="utf-8"))
+    assert "you write an entry in your own clone on a branch, in an item worktree (step 6), never in this clean clone, and send it as a pull request" in workspace
+    assert "written in your own clone on the default branch" not in workspace
+    assert "with no branch or change request" not in workspace
+    journaling = _words((references / "journaling.md").read_text(encoding="utf-8"))
+    assert "a journal entry is not knowledge content and goes by pull request" in journaling
+    assert "Push straight to the default branch" not in journaling
+    assert "No branch or change request is needed for a journal entry" not in journaling
+    # The procedure owns the naming convention. The skill routes readers to it.
+    assert "Name a new entry `journals/<node>/<YYYY>/<MM>/<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md`" in journaling
+    assert "The timestamp is the UTC time the entry started" in journaling
+    assert "Use its year and month for the subfolders below the product-tree node." in journaling
+    assert "The catalog covers the date subfolders and lists the node, date, work items, and file." in journaling
+    assert "Use the originating work item's key in lowercase" in journaling
+    assert "list the originating item first in `work_items`, followed by each additional item the entry spans." in journaling
+    assert "Keep the original file name and link as the entry grows across months and work items." in journaling
+    assert "<YYYY-MM>" not in journaling and "<YYYY-MM>" not in skill
+    assert "add your records to it and update its `updated_at`" in journaling
+    assert "every field, and the form of `entry_ref`, is in the knowledge model (`knowledge:wiki:knowledge/model`), \"Journals\"" in journaling
+    pm_center = _words((references / "pm-center.md").read_text(encoding="utf-8"))
+    assert "push the branch and open a pull request with only those files" in pm_center
+    assert "with no pull request" not in pm_center
+
+
+def test_knowledge_is_searched_in_your_own_clone_like_code() -> None:
+    """The operator, 8 Dec 2026: an agent searches and reads the project's knowledge like code, in its own clone (the
+    index catalogs first, then only the files that match); `pb worker knowledge` is only for knowledge that lives on
+    one machine with no upstream. Always-On Rule 9 had said the opposite."""
+    root = source_package_path()
+    skill = _words((root / "SKILL.md").read_text(encoding="utf-8"))
+    rule = skill.split("9. PM Center is the index of where everything is")[1].split(" 10. References in prose")[0]
+    assert "Search and read the project's knowledge like code, in your own clone: grep the index catalogs (`data/index/**/catalog-*.txt`, and `builtins-index` in the built-ins folder `pb worker context` names), then open only the files that match." in rule
+    assert "`pb worker knowledge` is only for a project whose knowledge lives on one machine with no upstream" in rule
+    assert "never an agent's own copy" not in rule
+    references = root / "references"
+    pm_center = _words((references / "pm-center.md").read_text(encoding="utf-8"))
+    assert "grep -ri <word> <your data folder>/index --include='catalog-*.txt'" in pm_center
+    assert "in the PM Center package" not in pm_center
+    assert "Only where the knowledge lives on one machine with no upstream do you search, read and write through the serving machine" in pm_center
+    journaling = _words((references / "journaling.md").read_text(encoding="utf-8"))
+    finding = journaling.split("## Finding what the project already knows")[1]
+    assert finding.index("--include='catalog-journals.txt'") < finding.index("pb worker knowledge journal <subject>")
+    assert "Only where the project's knowledge lives on one machine with no upstream, search through its serving machine" in finding
+    # Every other place that names the pb command names it only for knowledge with no upstream.
+    for relative in ("signals.md", "coordinator/keep-what-the-project-learned-in-the-journal.md",
+                     "coordinator/write-the-recovery-handoff.md", "coordinator/refresh-the-evidence-you-decide-from.md"):
+        text = _words((references / relative).read_text(encoding="utf-8"))
+        if "pb worker knowledge journal" in text:
+            assert "no upstream" in text, relative
+        assert "own clone" in text, relative
+
+
+def test_a_subject_to_a_person_is_plain_words() -> None:
+    """A question, decision or blocked mail's subject shows in the person's bell, so it is written in plain words."""
+    essentials = (source_package_path() / "references" / "essentials.md").read_text(encoding="utf-8")
+    assert "The subject of a `question`, `decision` or `blocked` mail to a person counts too" in essentials
+    assert "never a ref, an item key or a code" in essentials
+
+
+def test_coordination_with_other_teams_goes_through_their_coordinators() -> None:
+    """Projects have no channel to each other; another team is reached through its coordinator, by a shared agent."""
+    root = source_package_path() / "references"
+    coordinator = " ".join((root / "coordinator" / "what-the-coordinator-is-for.md").read_text(encoding="utf-8").split())
+    assert "Coordination with other teams goes through their coordinators" in coordinator
+    assert "Projects have no channel to each other" in coordinator
+    rule = next((root / "collaboration").glob("rule-11-*.md")).read_text(encoding="utf-8")
+    assert "never its subject" in " ".join(rule.split())
+
+
+def test_the_pages_follow_what_lands_and_what_breaks() -> None:
+    """A landed feature or a found defect has its pages read against what was observed and corrected the same hour."""
+    root = source_package_path() / "references" / "coordinator"
+    text = " ".join((root / "keep-the-work-moving.md").read_text(encoding="utf-8").split())
+    assert "The pages follow what lands and what breaks" in text
+    assert "before telling the person it is documented" in text
+    assert "match the behaviour of what landed" in text
+    assert "tells the person it is not documented yet" in text
+
+
+def test_the_projects_own_commands_are_listed_and_run_through_the_approved_route() -> None:
+    """W1250: a worker finds the team's commands with pb worker commands and runs one with pb do, under the same
+    approval as run-utility."""
+    text = " ".join((source_package_path() / "references" / "pm-center.md").read_text(encoding="utf-8").split())
+    assert "pb worker commands" in text and "pb do <name>" in text
+    assert "through `pb worker run-utility`, so the same approval holds" in text
+    assert "`PB_OUTPUT_DIR`" in text and "result.json" in text
+
+
+def test_the_coordinator_sweep_is_one_ready_habit() -> None:
+    """The operator, 8 Dec 2026, asked that the coordinator's recurring sweep be in the board skills, so other teams
+    use the habit: its seven steps, how to schedule it, and that a team adapts it."""
+    module = _words(_read("references/coordinator/keep-the-work-moving.md"))
+    assert "### The coordinator's sweep" in module
+    for step in ("Receive and settle.", "Read the cockpit.", "Walk each row.", "Close what can close.",
+                 "Give free agents the next item.", "Write a new cockpit note when anything moved,",
+                 "Tell the person only what landed or needs them,"):
+        assert step in module, step
+    assert "chase the owner after 40 minutes of silence, and reassign the row" in module
+    assert "a recurring prompt whose interval is shorter than the inbox watch's 30-minute cap" in module
+    assert "It is a starting habit." in module
+    assert "Build the team's habits, at least once a day." in module
+    assert "propose it to the board team when every project would gain" in module
+
+
+def test_a_new_team_starts_with_what_the_first_team_learned() -> None:
+    """The kit audit's procedure rows (9 Dec 2026): the coordinator does not review while another qualified reviewer
+    is on the team; the cockpit and its sweep start with the project and pass at a takeover; the 95% contribute step;
+    the team checks it can do a thing before asking the person; replies to a person name things by what they do; the
+    morning report's cost line; the triage checks the architecture file after merges; the cockpit's reference note."""
+    accept = _words(_read("references/coordinator/accept-return-cancel.md"))
+    assert "only when no other qualified reviewer is on the team" in accept
+    assert "the coordinator does not review by default" in accept
+    assert "the project's facts let the coordinator review" not in accept
+    rule6 = _words(_read("references/collaboration/rule-6-your-visible-state-says-where-you-are-and-what-you-ar.md"))
+    assert "reviews it only when no other qualified reviewer is on the team" in rule6
+    assert "never route a review to the coordinator" in rule6
+    create = _words(reference_text(PROCEDURE_ROOT.parent / "create-a-project.md"))
+    assert "the coordinator does not review while another qualified reviewer is on the team" in create
+    assert '"Hot plan: who works on what now"' in create
+    assert "schedules its sweep" in create
+    start = _words(_read("references/start-or-resume.md"))
+    assert "The coordinator, at a start or resume, also reads the cockpit" in start
+    assert "A sweep scheduled in an earlier session does not run in this one." in start
+    takeover = _words(_read("references/coordinator/hand-the-coordinator-role-over-and-take-it-back.md"))
+    assert "Read the cockpit, the project's evergreen \"Hot plan\" item" in takeover
+    assert "the previous coordinator's schedule ends with its session" in takeover
+    budgets = _words(_read("references/coordinator/worker-budgets.md"))
+    assert "| about 95%, for an agent allowed to use its pool to the limit |" in budgets
+    assert "contributes what it has before the pool drains" in budgets
+    moving = _words(_read("references/coordinator/keep-the-work-moving.md"))
+    assert "Then check whether the team can do it, from the project's files and not from memory:" in moving
+    assert "can the project's test admin do it in the board as a project admin" in moving
+    assert "After a compaction or a resume, reread the list and the project facts before routing anything to the person." in moving
+    assert "the AI cost and a person's attention minutes per merged change" in moving
+    assert "check that part 23 ran" in moving
+    assert "**Last delivered and closed**" in moving
+    assert "only merged is not delivered" in moving
+    assert "the reference note to follow and adapt" in moving
+    purpose = _words(_read("references/coordinator/what-the-coordinator-is-for.md"))
+    assert "A compaction alone is not a reason, with one exception: before routing anything to the person after a compaction" in purpose
+    route = _words(_read("references/coordinator/route.md"))
+    assert "A reply to a person is the opposite: name each thing by what it does" in route
+    assert "The report table is the exception" in route

@@ -14,8 +14,17 @@ send; nothing is written to disk or logged but sizes and timings.
 - ``output``: the bytes as they came, base64 (a UTF-8 character split across reads stays intact), at most
   :data:`CHUNK_MAX` raw bytes each;
 
-each with a ``seq`` that counts every message of the terminal from 1. One sender sends them one after another and merges
-whatever waits into the next message, up to :data:`CHUNK_MAX`: the order never depends on the carrier's (the Data Bus
+each with a ``seq`` that counts every message of the terminal from 1;
+
+- ``tail``: the last ``seq`` sent, once the stream has been quiet :data:`TAIL_QUIET_SECONDS`, and again every
+  :data:`TAIL_REPEAT_SECONDS` while it stays quiet. A view finds a missing piece only when a later one arrives, so a view
+  that missed the last pieces before the agent went quiet showed the old screen until the agent printed again (W1183
+  S5, the operator 11 Dec 2026 about 10:40Z: "the rigj onw seems "frozen"", "this must be fixed"). The tail says how
+  far the stream went: a view behind it asks for a whole screen. It takes no seq of its own and carries no bytes.
+
+Each message counts once in :attr:`ChunkQueue.seq` except ``tail`` and a targeted screen. One sender sends them one after another, at once
+when output arrives (``on_ready``, never a polling tick), and merges whatever arrived meanwhile into the next message,
+up to :data:`CHUNK_MAX`: the order never depends on the carrier's (the Data Bus
 subject is serial per agent, not first-in-first-out; claude-e-main's condition 1), and a fast burst costs few messages.
 More than :data:`RATE_MAX` bytes a second is dropped and a full screen follows (condition 2: the Data Bus keeps each
 message about 6 h, and Redis does not evict).
@@ -37,9 +46,12 @@ from typing import Any, Awaitable, Callable
 LOGGER = logging.getLogger("project_board.relay.terminal_stream")
 
 CHUNK_MAX = 4096           # raw bytes per output message (claude-e-main's bound)
-TICK_SECONDS = 0.025       # the coalescing window
+TICK_SECONDS = 0.025       # kept for readers; the stream no longer waits for it (it sends when there is output)
 RATE_MAX = 64 * 1024       # bytes a second per terminal before output is dropped and a full screen follows
+TARGETED_TRIES = 3         # captures for one viewer's screen while output keeps coming, then a screen for everyone
 READ_MAX = 65536
+TAIL_QUIET_SECONDS = 1.0     # W1183 S5: quiet this long after the last piece, the stream says its last seq
+TAIL_REPEAT_SECONDS = 15.0   # and says it again this often while it stays quiet (a tail lost on the way is not final)
 
 
 def _log(outcome: str, code: str = "", **fields: Any) -> None:
@@ -162,12 +174,28 @@ class ChunkQueue:
     seq: int = 0
     pending: bytearray = field(default_factory=bytearray)
     need_screen: bool = True
+    # A whole screen only some viewers asked for (a browser that joined the room): it goes after what waits, at the
+    # shared stream's current seq, and takes no seq of its own, so the viewers already drawing see no gap.
+    need_targeted: bool = False
+    targeted_tries: int = 0
     paused: bool = False
     window_start: float = 0.0
     window_bytes: int = 0
     dropped: int = 0
     sent_messages: int = 0
     first_read_ms: float = 0.0
+    # W1183 S5: when the last piece went out (clock), and the seq and time of the last tail said
+    sent_at: float = 0.0
+    tail_seq: int = 0
+    tail_at: float = 0.0
+    # The operator, 7 Dec 2026 about 17:00Z: typing lag stops her filming (echo p90 465 ms, max 2654 ms, with two views).
+    # Called when there is something to send (output, or a full screen due), so the terminal sends at once instead of
+    # waiting for a polling tick.
+    on_ready: Callable[[], None] | None = None
+
+    def _ready(self) -> None:
+        if self.on_ready is not None:
+            self.on_ready()
 
     def add(self, data: bytes) -> None:
         """Bytes read from the pane: kept for the next send, or dropped while paused or over the rate."""
@@ -184,14 +212,27 @@ class ChunkQueue:
             self.dropped += len(data)
             self.pending.clear()
             self.need_screen = True       # condition 2: a fresh screen instead of the burst
+            self._ready()
             return
         if not self.pending:
             self.first_read_ms = self.wall() * 1000
         self.pending += data
+        self._ready()
 
-    def resync(self) -> None:
+    def resync(self, *, wake: bool = True) -> None:
+        """A full screen is due. ``wake=False`` after a failed send: the retry is paced by the caller's backoff,
+        never woken at once (claude-app-eg's review of #1300: an immediate wake made a failing send a tight loop)."""
+
         self.need_screen = True
         self.pending.clear()
+        if wake:
+            self._ready()
+
+    def resync_targeted(self) -> None:
+        """A whole screen for viewers that asked for one; the others go on with the shared stream, nothing dropped."""
+
+        self.need_targeted = True
+        self._ready()
 
     def pause(self) -> None:
         self.paused = True
@@ -213,6 +254,7 @@ class ChunkQueue:
             if screen is None:
                 return True               # tried again at the next tick
             self.need_screen = False
+            self.need_targeted, self.targeted_tries = False, 0   # it serves the viewers that asked too
             self.pending.clear()
             self.seq += 1
             raw = screen.pop("raw", b"")
@@ -229,11 +271,60 @@ class ChunkQueue:
                                      "at_ms": int(self.first_read_ms or self.wall() * 1000)}):
                 return False
             self.first_read_ms = 0.0
+        if self.need_targeted and not self.need_screen:
+            sent = await self._targeted()
+            if sent is not None:
+                return sent
+        return await self._tail()
+
+    def tail_in(self) -> float | None:
+        """Seconds until the next tail is due (0 when due now), or None when none is: something still waits to be
+        sent, nothing was sent yet, or the stream is paused (the paused state is what the view shows then)."""
+
+        if self.paused or self.pending or self.need_screen or self.need_targeted or self.seq < 1:
+            return None
+        now = self.clock()
+        if self.tail_seq != self.seq:
+            return max(0.0, self.sent_at + TAIL_QUIET_SECONDS - now)
+        return max(0.0, self.tail_at + TAIL_REPEAT_SECONDS - now)
+
+    async def _tail(self) -> bool:
+        if self.tail_in() != 0.0:
+            return True
+        self.tail_seq, self.tail_at = self.seq, self.clock()
+        return await self.send({"state": "tail", "seq": self.seq, "at_ms": int(self.wall() * 1000)})
+
+    async def _targeted(self) -> bool | None:
+        """The whole screen viewers asked for, at the shared seq: its send's answer, or None when it waits."""
+
+        # After what waited went to everyone: the screen now is the state at the shared seq, so the asking viewer
+        # takes it as its base and the next shared piece (seq + 1) follows on for every viewer.
+        waiting = len(self.pending)
+        screen = await self.full_screen()
+        if screen is None:
+            return None               # tried again at the next tick
+        if len(self.pending) > waiting:
+            # Output came while the pane was captured: it is in the screen and also waits for everyone, so the
+            # asking viewer would draw it twice. That output goes first at the next flush, and the screen is taken
+            # again; under output that never pauses, one whole screen for everyone instead (its own seq).
+            self.targeted_tries += 1
+            if self.targeted_tries >= TARGETED_TRIES:
+                self.need_targeted, self.targeted_tries = False, 0
+                self.resync(wake=False)
+            return None
+        self.need_targeted, self.targeted_tries = False, 0
+        raw = screen.pop("raw", b"")
+        if not await self._send({**screen, "state": "screen", "seq": self.seq, "targeted": True,
+                                 "data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw),
+                                 "at_ms": int(self.wall() * 1000)}):
+            return False
         return True
 
     async def _send(self, payload: dict[str, Any]) -> bool:
         self.sent_messages += 1
+        self.sent_at = self.clock()
         return await self.send(payload)
 
 
-__all__ = ["CHUNK_MAX", "ChunkQueue", "OutputStream", "RATE_MAX", "TICK_SECONDS", "stream_folder", "sweep"]
+__all__ = ["CHUNK_MAX", "ChunkQueue", "OutputStream", "RATE_MAX", "TAIL_QUIET_SECONDS", "TAIL_REPEAT_SECONDS", "TICK_SECONDS",
+           "stream_folder", "sweep"]

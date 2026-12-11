@@ -268,7 +268,9 @@ def test_no_place_sends_the_operator_to_an_agent_terminal() -> None:
     assert "Never route the operator into an agent's terminal" in coordinator
     handover = _words("references/coordinator/hand-the-coordinator-role-over-and-take-it-back.md")
     assert "ask the operator to run" not in handover
-    assert "never by sending them to a terminal (Always-On Rule 7)" in handover
+    # Taking the role over asks nothing of the operator: project-file edits are the serving machine's, with no
+    # per-machine opt-in to run.
+    assert "--add-control-kind" not in handover and "operator's approval" not in handover
 
 
 

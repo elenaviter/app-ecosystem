@@ -162,11 +162,7 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         "grants": ("work:observe",),
     },
     "machine.remove": {
-        "description": "W1174: the owner removes a machine: the board refuses its Card at once, asks Connection Hub to revoke it, and detaches it from every project. W1177: the machine's owner also takes another person off it this way.",
-        "grants": ("work:coordinate",),
-    },
-    "machine.person.approve": {
-        "description": "W1177: the machine's owner lets another person who asked use it; until then nothing reaches that person's machine Card.",
+        "description": "W1174: an account removes its own registration of a machine: the board refuses its Card at once, asks Connection Hub to revoke it, and detaches it from every project. W1301: other accounts' registrations on the same machine stay.",
         "grants": ("work:coordinate",),
     },
     # W1177: Run, Resume and Stop a person's agent on one of their machines. The person asks (work:coordinate, their
@@ -267,6 +263,27 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
         ),
         "grants": ("work:coordinate",),
     },
+    "project.utility.secrets.request": {
+        "description": (
+            "Ask for the project secrets a utility reads, at its code's digest; a project admin approves that "
+            "utility, those names and that digest. Names and digests only."
+        ),
+        "grants": ("work:relay",),
+    },
+    "project.utility.secrets.issue": {
+        "description": (
+            "pb's run-utility gets a utility's approved project secrets for one run, placed only in that run's "
+            "environment. Never stored, ledgered or logged; never sent through pb coordinate."
+        ),
+        "grants": ("work:relay",),
+    },
+    "project.person_waits.list": {
+        "description": (
+            "W1254: an agent reads its own requests that wait on a person in the project, and their answers "
+            "(pb worker waits). Never another agent's; names only, never a value."
+        ),
+        "grants": ("work:relay",),
+    },
     "project.worker.card_confirm": {
         "description": (
             "The agent's own Card confirms a further project's consent Card with "
@@ -333,6 +350,13 @@ PROBLEM_BOARD_OPERATION_POLICIES: dict[str, dict[str, Any]] = {
             "Read one complete authoritative plan item by canonical URI or its "
             "case-insensitive key within the project, naming its attached files "
             "(W485: no download links; use work.attachment.link)."
+        ),
+        "grants": ("work:observe",),
+    },
+    "project.mail.files": {
+        "description": (
+            "W1282: list one project mail's files by its message ref, live or archived, whoever it was "
+            "sent to; with file_ref, one signed download link to that file, bound to the caller."
         ),
         "grants": ("work:observe",),
     },
@@ -927,6 +951,9 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.machines.list",
         "project.machine.settings.set",
         "project.machine.settings.report",
+        "project.utility.secrets.request",
+        "project.utility.secrets.issue",
+        "project.person_waits.list",
         "project.knowledge.set",
         "project.settings.update",
         "project.files.edit",
@@ -935,6 +962,7 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "project.plan.item",
         "operation.receipt.get",
         "work.attachment.link",
+        "project.mail.files",
         "project.plan.history",
         "project.performance",
         "project.plan.resolve",
@@ -1009,7 +1037,6 @@ PROBLEM_BOARD_OPERATIONS_BY_KIND: dict[str, tuple[str, ...]] = {
         "machine.attach.confirm",
         "machine.list",
         "machine.remove",
-        "machine.person.approve",
         "machine.agent.request",
         "machine.agent.report",
         "machine.agent.terminal.open",
@@ -1113,17 +1140,33 @@ def authorization_operations(operation: str, payload: Mapping[str, Any]) -> tupl
 # who can (never "Fit to role"): the person's own board session, or the machine's own Card (machine profile).
 PERSON_ONLY_OPERATIONS = frozenset({
     "machine.join.create", "machine.join.get", "machine.attach.confirm", "machine.list", "machine.remove",
-    "machine.person.approve", "project.resources.list", "project.resource.attach", "project.resource.detach",
+    "project.resources.list", "project.resource.attach", "project.resource.detach",
     "machine.agent.request", "machine.agent.terminal.open", "machine.agent.terminal.close",
     "machine.agent.terminal.keys", "machine.agent.terminal.file",
 })
 MACHINE_ONLY_OPERATIONS = frozenset({"machine.register", "machine.attachments.list", "machine.attach.request",
                                      "machine.agent.report"})
+# An answer that carries project secret values. Only pb's run-utility asks for it, on its own direct call, and
+# places the values in the child's environment; pb coordinate refuses it, because the relay route keeps every answer
+# in a file until it is read.
+RUN_UTILITY_ONLY_OPERATIONS = frozenset({"project.utility.secrets.issue"})
+
+
+def run_utility_only_error(operation: str) -> dict[str, Any]:
+    return {
+        "code": "work_coordinate_run_utility_only",
+        "message": "This answer carries secret values; only pb worker run-utility asks for it.",
+        "status": 400,
+        "details": dict(operation=operation),
+    }
+
 PERSON_ONLY_HINT = "Only a signed-in person on the board can do this."
 MACHINE_ONLY_HINT = "Only the machine's own Card can do this."
 
 
 __all__ = [
+    "RUN_UTILITY_ONLY_OPERATIONS",
+    "run_utility_only_error",
     "PERSON_ONLY_OPERATIONS",
     "MACHINE_ONLY_OPERATIONS",
     "PERSON_ONLY_HINT",

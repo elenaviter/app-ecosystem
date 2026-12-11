@@ -3,9 +3,9 @@
 Operator ruling, 2026-09-27: the project card holds a goal and facts, and a
 project may have no journal. The board sends ``goal``, ``facts`` and
 ``facts_revision`` in the project record that rides each heartbeat; the relay
-keeps them on the host; ``pb worker context`` returns them as ``project_goal``,
-``project_facts`` and ``project_facts_revision``, with ``project_card`` saying
-whether the board sent them at all. A project with no journal reads
+keeps them on the host; ``pb worker context`` returns ``project_facts`` and
+``project_facts_revision``, with ``project_card`` saying whether the board sent
+them at all. The goal is never returned: it was removed on 9 Dec 2026. A project with no journal reads
 ``journal_state: none``, not an error.
 """
 
@@ -63,7 +63,7 @@ def test_the_card_goal_and_facts_reach_the_context_and_follow_each_edit(tmp_path
         tmp_path, monkeypatch, card={"goal": GOAL, "facts": FACTS, "facts_revision": 4}
     )
     assert context["project_card"] == "known"
-    assert context["project_goal"] == GOAL
+    assert "project_goal" not in context
     assert context["project_facts"] == FACTS
     assert context["project_facts_revision"] == 4
 
@@ -78,7 +78,7 @@ def test_the_card_goal_and_facts_reach_the_context_and_follow_each_edit(tmp_path
     assert again["project_facts_revision"] == 5
     assert again["project_facts"][-1] == {"label": "Host", "value": "two lines"}
     sync({"goal": "stale", "facts": [], "facts_revision": 3})
-    assert _cli(identity, "context", "--project-ref", PROJECT_REF)["project_goal"] == GOAL
+    assert "project_goal" not in _cli(identity, "context", "--project-ref", PROJECT_REF)
     assert field.read_project_card(PROJECT_ID)["facts_revision"] == 5
 
 
@@ -87,7 +87,7 @@ def test_the_board_bounds_hold_on_the_host(tmp_path, monkeypatch):
     context, _, _ = _context(
         tmp_path, monkeypatch, card={"goal": "g" * 3000, "facts": many, "facts_revision": 1}
     )
-    assert len(context["project_goal"]) == 2000
+    assert "project_goal" not in context
     assert len(context["project_facts"]) == 50
     assert len(context["project_facts"][0]["label"]) == 80 and len(context["project_facts"][0]["value"]) == 500
 
@@ -102,7 +102,7 @@ def test_a_board_that_predates_the_card_fields_reads_unknown(tmp_path, monkeypat
 def test_an_empty_card_is_known_and_empty(tmp_path, monkeypatch):
     # The board sends facts_revision 0 for a card never edited: still the card, known and empty.
     context, _, field = _context(tmp_path, monkeypatch, card={"goal": "", "facts": [], "facts_revision": 0})
-    assert context["project_card"] == "known" and context["project_goal"] == "" and context["project_facts"] == []
+    assert context["project_card"] == "known" and "project_goal" not in context and context["project_facts"] == []
     assert context["project_facts_revision"] == 0
     # Its first edit (revision 1) is written; revision 0 again is not.
     assert field.sync_project_card(PROJECT_ID, goal="Goal", facts=[], revision=1) is True

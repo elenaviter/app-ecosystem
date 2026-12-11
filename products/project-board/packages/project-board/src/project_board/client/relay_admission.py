@@ -325,12 +325,15 @@ def reconnect_credential_source(
             and refresh_bearer is not None
             and refreshed_for.get("renewal") != generation
         ):
-            refreshed_for["renewal"] = generation
             logger.info(
                 "[relay.admission] renewing the Card session before it lapses profile=%s",
                 profile,
             )
-            return await build(await refresh_bearer())
+            # Marked only once the mint succeeded: the client asks again, at
+            # least 30 s apart, after a renewal that got nothing newer.
+            fresh = await refresh_bearer()
+            refreshed_for["renewal"] = generation
+            return await build(fresh)
         return await build(await resolve_bearer())
 
     return source

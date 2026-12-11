@@ -22,9 +22,11 @@ capacity.
 - A team row that says `shared:` is an agent that also works in other
   projects (counted, never named). Check whose agent it is and what it serves
   there before you route other work to it or ask its owner to lend it (W1070).
-- Search only the named subject in the journal with
-  `pb worker journal-search --project-ref <project-ref> --query <subject>
-  --limit <small-number> --format brief`.
+- Search only the named subject in the journal, in your own clone, pulled:
+  grep its journals catalogs (`data/index/**/catalog-journals.txt`) and open
+  only the entries that match. Only where the project's knowledge lives on one
+  machine with no upstream, use `pb worker knowledge journal <subject>
+  --project-ref <project-ref> --limit <small-number>`.
 - Use `project.plan.search` with the subject and a small `limit`, then
   `project.plan.item` for the exact returned key or ref. Do not page or assemble
   the plan to make a decision about one subject.

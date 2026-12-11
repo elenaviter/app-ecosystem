@@ -3,6 +3,7 @@
 // alias key. An optional host bridge lets the scene host route calls when the
 // widget runs embedded.
 
+import { collectShown } from '../features/anonymize/anonymizeState';
 import { errorDetail } from './errorDetail';
 import { settings } from './settings';
 
@@ -55,6 +56,7 @@ export async function getBundlesCatalog(): Promise<unknown> {
   let parsed: unknown = {};
   try {
     parsed = body ? JSON.parse(body) : {};
+    collectShown(parsed);
   } catch {
     parsed = { raw: body };
   }
@@ -131,7 +133,9 @@ async function request<T>(
     init.body = JSON.stringify({ data: payload });
   }
   if (hostCallOperation && route === 'operations') {
-    return hostCallOperation<T>(method, operation, payload, { headers: bridgeHeaders });
+    const answer = await hostCallOperation<T>(method, operation, payload, { headers: bridgeHeaders });
+    collectShown(answer);
+    return answer;
   }
   const target = new URL(apiUrl(route, operation), window.location.origin);
   Object.entries(query).forEach(([key, value]) => target.searchParams.set(key, value));
@@ -140,6 +144,7 @@ async function request<T>(
   let parsed: unknown = {};
   try {
     parsed = text ? JSON.parse(text) : {};
+    collectShown(parsed);
   } catch {
     parsed = { raw: text };
   }

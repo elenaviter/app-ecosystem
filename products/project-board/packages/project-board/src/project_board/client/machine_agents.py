@@ -41,23 +41,28 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import re
 import shlex
 import shutil
 import stat
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from ..contract.errors import DomainError
 from .person_path import merge, person_path, subprocess_env
+from .runtime_launch import is_codex_server
 
 logger = logging.getLogger(__name__)
 
 REPORT_ACTION = "machine.agent.report"
-ACTIONS = ("run", "resume", "stop")
+# "cancel" ends a Run whose sign-in is still open, named by that Run's request id (``run_request_id``).
+ACTIONS = ("run", "resume", "stop", "cancel")
 PROGRAMS = {"claude-code": "claude", "codex": "codex"}
 # What each runtime is told to end its session with; the session is ended by id only after STOP_SECONDS.
 EXIT_INPUT = {"claude-code": "/exit", "codex": "/quit"}
@@ -70,6 +75,10 @@ RUN_PROMPT = ("Join the Project Board project you were started for: run `pb conn
 # The coordinator, rerun 5 (7 Dec 2026): "Please make Resume type one short resume line ... Claude Code only".
 RESUME_PROMPT = "You were resumed from the board: restart your Problem Board watch and receive."
 STOP_SECONDS = 20.0
+# W1356: a start is watched this long after tmux reports it; a session gone by then is reported as failed, never left on
+# Starting. Codex exits within a second when it can't find the conversation; three starts pressed together still answer
+# inside ten seconds, because the watch runs outside the one-at-a-time lock.
+START_WATCH_SECONDS = 3.0
 # W1177 sign-in. The operator, 7 Dec 2026 about 01:54Z: "we must have the smooth and intuitive story for any kind of
 # user in UI. including the case when on machine no yet p;rofile for claude code and for codex and one should be
 # creted for user account". claude-e-main's security GO (7 Dec 02:01Z) sets the conditions below. Run with
@@ -107,6 +116,75 @@ def _refuse(code: str, message: str) -> DomainError:
     return DomainError(code, message, status=409)
 
 
+# W1238 (8 Dec 2026): a session the relay started searched from "/" and macOS asked the operator for her network volumes
+# and Google Drive. Whatever an agent searches, the relay never starts one whose folder, or any folder it adds, is the
+# whole disk, the home folder (or anything holding it), a mounted volume, or a cloud-synced folder.
+# The one folder a Run adds to its new agent (its start script, below); the fence checks it too.
+RUN_ADDED_FOLDER = "~/.kdcube/pb/workspaces"
+_MOUNT_ROOTS = ("/Volumes", "/mnt", "/media", "/run/media")
+
+
+def _real_home() -> str:
+    """The account's home from the password database, not $HOME, which a process can override."""
+
+    try:
+        import pwd
+
+        return os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, OSError):
+        return os.path.realpath(str(Path.home()))
+
+
+def _wide_folder(folder: str, home: str, *, base: str = "", fold: bool | None = None) -> bool:
+    path = os.path.expanduser(folder)
+    if not os.path.isabs(path):
+        path = os.path.join(base or os.sep, path)   # relative to the session's own folder, never the relay's
+    real = os.path.realpath(path)
+    fold = (sys.platform == "darwin") if fold is None else fold   # APFS ignores letter case
+    norm = (lambda value: value.casefold()) if fold else (lambda value: value)
+    real_n, home_n = norm(real), norm(home)
+    if real == os.sep or real_n == home_n or home_n.startswith(real_n.rstrip(os.sep) + os.sep):
+        return True
+    roots = [*_MOUNT_ROOTS, os.path.join(home, "Library", "CloudStorage"), os.path.join(home, "Library", "Mobile Documents")]
+    return any(real_n == norm(root) or real_n.startswith(norm(root) + os.sep) for root in roots)
+
+
+def _launch_folders(cwd: str, argv: Sequence[str]) -> tuple[str, list[str]]:
+    """(the session's folder, every folder its line adds): cwd or -C/--cd, and each --add-dir value, all of them."""
+
+    words = [str(word) for word in argv]
+    folder = cwd
+    added: list[str] = []
+    for i, word in enumerate(words):
+        if word in ("-C", "--cd") and i + 1 < len(words):
+            folder = words[i + 1]
+        elif word.startswith("--cd="):
+            folder = word.split("=", 1)[1]
+        elif word == "--add-dir":
+            for value in words[i + 1:]:
+                if value.startswith("-"):
+                    break
+                added.append(value)   # Claude's --add-dir takes several folders
+        elif word.startswith("--add-dir="):
+            added.append(word.split("=", 1)[1])
+    return folder, added
+
+
+def refuse_wide_launch_folders(cwd: str, argv: Sequence[str], *, home: str | None = None,
+                               fold: bool | None = None) -> None:
+    """Refuses a launch whose folder (cwd, or -C/--cd) or any --add-dir is too wide; says which and how to fix it."""
+
+    home = os.path.realpath(home) if home else _real_home()
+    folder, added = _launch_folders(cwd, argv)
+    base = os.path.join(cwd or os.sep, folder) if folder and not os.path.isabs(os.path.expanduser(folder)) else folder
+    for value, relative_to in ([(folder, cwd)] if folder else []) + [(item, base or cwd) for item in added]:
+        if value and _wide_folder(value, home, base=os.path.expanduser(relative_to or ""), fold=fold):
+            _log("refused", "work_agent_launch_folder_too_wide")
+            raise _refuse("work_agent_launch_folder_too_wide",
+                          f"Its start line gives it {value}, which is the whole disk, the home folder, a mounted "
+                          "volume or a cloud folder. Start it from its own workspace without that folder.")
+
+
 @dataclass(frozen=True)
 class AgentRequest:
     request_id: str
@@ -118,6 +196,7 @@ class AgentRequest:
     account: str = ""
     sign_in: bool = False
     alias: str = ""
+    run_request_id: str = ""
 
 
 def request_from(raw: Mapping[str, Any]) -> AgentRequest:
@@ -128,12 +207,16 @@ def request_from(raw: Mapping[str, Any]) -> AgentRequest:
     if not _REQUEST_ID.match(request_id):
         raise _refuse("work_agent_request_invalid", "The request names no valid id.")
     if action not in ACTIONS:
-        raise _refuse("work_agent_request_invalid", "The request's action is run, resume or stop.")
+        raise _refuse("work_agent_request_invalid", "The request's action is run, resume, stop or cancel.")
+    run_request_id = str(raw.get("run_request_id") or "")
+    if action == "cancel" and not _REQUEST_ID.match(run_request_id):
+        raise _refuse("work_agent_request_invalid", "A cancel names the Run it ends.")
     return AgentRequest(request_id=request_id, action=action, worker_name=str(raw.get("worker_name") or ""),
                         kind=str(raw.get("kind") or ""), project_ref=str(raw.get("project_ref") or ""),
                         join_id=str(raw.get("join_id") or ""), account=str(raw.get("account") or ""),
                         sign_in=raw.get("sign_in") is True,
-                        alias=str(raw.get("alias") or ""))
+                        alias=str(raw.get("alias") or ""),
+                        run_request_id=run_request_id if action == "cancel" else "")
 
 
 # W1177, the operator (7 Dec 2026 about 00:00Z, relayed by the coordinator): "this wont work. the command to start the
@@ -141,10 +224,13 @@ def request_from(raw: Mapping[str, Any]) -> AgentRequest:
 # Set up on a machine prints for a machine reached over SSH (kdcube/applications, the board's
 # services/connect_machine.py: CLAUDE_TMUX and _with_profile for Claude Code, the tmux worker start for Codex), with
 # ALIAS and ACCOUNT filled. They are copied here word for word; kdcube/applications'
-# tests/test_w1177_run_line_equals_setup.py fails when the two differ. Two words are added for Run, and only these:
-# the first prompt that tells the agent to join (the join line itself stays in a file), and for Codex the account's
-# home (CODEX_HOME), since the dialog has no Codex account to choose.
+# tests/test_w1177_run_line_equals_setup.py fails when the two differ. Run adds the first prompt that tells the
+# agent to join (the join line itself stays in a file). Both paths select the
+# Codex account's own home; Run resolves it before launch, while the dialog expands its ACCOUNT line.
 WORKSPACE = '"$HOME/.kdcube/pb/workspaces/$ALIAS"'
+CODEX_ACCOUNT_HOME = '"$HOME/.codex-accounts/$ACCOUNT"'
+CODEX_SCROLLBACK_FLAG = "--no-alt-screen"
+CLAUDE_SCROLLBACK_ENV = "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1"
 CLAUDE_TMUX = (
     'tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '
     "'$HOME/.claude-accounts/$ACCOUNT' && cd ~/.kdcube/pb/workspaces/$ALIAS "
@@ -160,11 +246,16 @@ RUN_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9@-]{0,63}\Z")
 _PLAIN_ACCOUNT = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\Z")
 
 
-def codex_command(workspace: str = WORKSPACE, profile: str = "") -> str:
+def codex_command(workspace: str = WORKSPACE, profile: str = "", codex_home: str = CODEX_ACCOUNT_HOME) -> str:
     """The board's connect_machine._runtime_command for Codex, word for word."""
 
-    board = f"env PB_PROFILE={profile} " if profile else ""
-    return f"{board}codex -C {workspace} --sandbox danger-full-access --ask-for-approval never --search"
+    board = f"PB_PROFILE={profile} " if profile else ""
+    return f"env {board}CODEX_HOME={codex_home} codex -C {workspace} --sandbox danger-full-access --ask-for-approval never --search"
+
+
+def codex_keep_shell(profile: str = "", codex_home: str = CODEX_ACCOUNT_HOME) -> str:
+    board = f"PB_PROFILE={profile} " if profile else ""
+    return f'; exec env {board}CODEX_HOME={codex_home} "$SHELL" -l'
 
 
 def with_profile(command: str, profile: str) -> str:
@@ -179,8 +270,10 @@ def with_profile(command: str, profile: str) -> str:
 def codex_tmux(profile: str = "") -> str:
     """The board's tmux worker start for Codex (connect_machine._guided_steps, worker_start), word for word."""
 
-    keep = KEEP_SHELL.replace("exec ", f"exec env PB_PROFILE={profile} ") if profile else KEEP_SHELL
-    return (f'tmux new-session -d -s "$ALIAS" -c {WORKSPACE} '
+    keep = codex_keep_shell(profile)
+    # -e hands ACCOUNT to the new session: a session started on an already running tmux server gets that server's
+    # environment, not this shell's, so the single-quoted child would read an empty ACCOUNT.
+    return (f'tmux new-session -d -s "$ALIAS" -e "ACCOUNT=$ACCOUNT" -c {WORKSPACE} '
             f"{shlex.quote(codex_command(workspace='.', profile=profile) + keep)}")
 
 
@@ -208,6 +301,7 @@ def run_script(kind: str, *, profile: str = "", codex_home: str = "", sign_in_em
         raise ValueError("not a plain address")
     if kind == "claude-code":
         line = with_profile(CLAUDE_TMUX, profile)
+        line = line.replace(" claude --add-dir", f" {CLAUDE_SCROLLBACK_ENV} claude --add-dir", 1)
         flags = "--disallowedTools AskUserQuestion"
         # End-to-end rerun 2 (7 Dec 2026): --disallowedTools takes several values, so a prompt right after it became
         # deny rules and the agent started with no task. "--" ends the options; the dialog's line is unchanged.
@@ -219,12 +313,10 @@ def run_script(kind: str, *, profile: str = "", codex_home: str = "", sign_in_em
             line = line.replace("&& env ", f"&& {steps}env ", 1)
         return line
     if kind == "codex":
-        keep = KEEP_SHELL.replace("exec ", f"exec env PB_PROFILE={profile} ") if profile else KEEP_SHELL
-        inner = codex_command(workspace=".", profile=profile)
-        if codex_home:
-            home = f"CODEX_HOME={shlex.quote(codex_home)}"
-            inner = (inner.replace("env ", f"env {home} ", 1) if inner.startswith("env ") else f"env {home} {inner}")
-        inner = f"{inner} {shlex.quote(RUN_PROMPT)}{keep}"
+        account_home = shlex.quote(codex_home) if codex_home else '"$HOME/.codex"'
+        keep = codex_keep_shell(profile, account_home)
+        inner = codex_command(workspace=".", profile=profile, codex_home=account_home)
+        inner = f"{inner} {CODEX_SCROLLBACK_FLAG} {shlex.quote(RUN_PROMPT)}{keep}"
         if sign_in_email:
             if not codex_home:
                 raise ValueError("a Codex sign-in needs the account home")
@@ -253,6 +345,29 @@ def is_program(args: str, program: str) -> bool:
     names = [os.path.basename(w) for w in (args or "").split()[:2]]
     return bool(program) and (names[:1] == [program] or (names[:1] in (["node"], ["bun"]) and names[1:2] == [program]))
 
+# W1217 (8 Dec 2026): on Linux the relay runs as a systemd user service, and a tmux server it starts lives in the
+# service's control group; KillMode=control-group then killed that server, and every board-started agent with it, at
+# each relay stop or restart (a pb update included). A tmux call that may start the server therefore runs in a
+# transient scope of its own, so the server outlives the relay; macOS (launchd) is unaffected.
+_SERVICE_CGROUP = re.compile(r"^0::(/.*\.service)$", re.M)
+_scope_probe: bool | None = None   # whether "systemd-run --user --scope" works here; probed once per process
+
+
+def _own_service_cgroup(read: Callable[[str], str] | None = None) -> str:
+    """This process's systemd service cgroup (cgroup v2), or "" when it runs in none (a terminal, macOS, a test)."""
+
+    try:
+        text = (read or (lambda path: Path(path).read_text(encoding="utf-8")))("/proc/self/cgroup")
+    except OSError:
+        return ""
+    match = _SERVICE_CGROUP.search(text)
+    return match.group(1) if match else ""
+
+
+def _scope_unit(kind: str) -> str:
+    return f"pb-tmux-{kind}-{os.getpid()}-{time.monotonic_ns() % 10**9}"
+
+
 class Tmux:
     """The tmux calls the runner makes; each argv is fixed here, never taken from the board."""
 
@@ -261,6 +376,69 @@ class Tmux:
         # launchd or systemd relay has.
         self._run = run or (lambda argv: subprocess.run(list(argv), capture_output=True, text=True, timeout=15,
                                                          check=False, env=subprocess_env()))
+        self._cgroup = _own_service_cgroup
+        self._which = shutil.which
+
+    def _scope_works(self) -> bool:
+        """Whether a transient user scope can be made here, probed once per process (claude-e-main's review of
+        #1314: systemd-run's own errors never name it, so its output can't tell a scope failure from tmux's)."""
+
+        global _scope_probe
+        if _scope_probe is None:
+            try:
+                probe = self._run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", "true"])
+                _scope_probe = probe.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                _scope_probe = False
+            if not _scope_probe:
+                logger.warning("Problem Board machine agent outcome=scope_unavailable code=work_agent_tmux_scope_failed "
+                               "step=probe")
+        return _scope_probe
+
+    def _scoped(self, argv: Sequence[str], kind: str) -> list[str]:
+        """W1217: ``argv`` run in a transient systemd scope when this relay is a systemd service and a scope can be
+        made, so a tmux server it starts lives outside the relay's control group; unchanged otherwise."""
+
+        if not self._cgroup() or not self._which("systemd-run") or not self._scope_works():
+            return list(argv)
+        return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={_scope_unit(kind)}", "--",
+                *argv]
+
+    def _run_scoped(self, argv: Sequence[str], kind: str) -> "subprocess.CompletedProcess[str]":
+        """Run ``argv`` in its own scope when one can be made (``_scope_works``), else as before."""
+
+        return self._run(self._scoped(argv, kind))
+
+    def rescue_server(self, busctl: Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"] | None = None,
+                      read: Callable[[str], str] | None = None) -> str:
+        """W1217: move a tmux server already running inside this relay's service cgroup into a scope of its own.
+
+        A server started before this fix (or through the fallback) dies with the relay at its next stop; moving it
+        keeps every session in it. Returns the outcome: "", "moved", "not_ours" (elsewhere already), or a code.
+        """
+
+        own = self._cgroup()
+        if not own:
+            return ""
+        shown = self._run(["tmux", "display-message", "-p", "#{pid}"])
+        pid = (shown.stdout or "").strip()
+        if shown.returncode != 0 or not pid.isdigit():
+            return ""                                  # no server running
+        try:
+            text = (read or (lambda path: Path(path).read_text(encoding="utf-8")))(f"/proc/{int(pid)}/cgroup")
+        except OSError:
+            return "work_agent_tmux_server_unreadable"
+        match = _SERVICE_CGROUP.search(text)
+        if not match or match.group(1) != own:
+            return "not_ours"
+        call = busctl or self._run
+        moved = call(["busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                      "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+                      f"{_scope_unit('server')}.scope", "fail", "1", "PIDs", "au", "1", pid, "0"])
+        outcome = "moved" if moved.returncode == 0 else "work_agent_tmux_server_not_moved"
+        (logger.info if outcome == "moved" else logger.warning)(
+            "Problem Board machine agent outcome=tmux_server code=%s pid=%s", outcome, pid)
+        return outcome
 
     def available(self) -> bool:
         try:
@@ -274,10 +452,13 @@ class Tmux:
         return self._run(["tmux", "has-session", "-t", exact]).returncode == 0
 
     def start(self, name: str, cwd: str, argv: Sequence[str], env: Mapping[str, str] | None = None) -> str:
+        refuse_wide_launch_folders(cwd, argv)   # W1238: never a session over the whole disk, home or a cloud folder
         # -e sets a variable in the new session only (tmux 3.0+): the account folder, nothing from the request.
         extra = [word for key, value in (env or {}).items() for word in ("-e", f"{key}={value}")]
-        result = self._run(["tmux", "new-session", "-d", "-P", "-F", "#{session_id}", "-s", name, "-c", cwd,
-                            *extra, "--", *argv])
+        # W1356: the pane is kept after its program ends, set in the same tmux call so a program that ends at once is
+        # still kept; the start's watch reads how it ended, then turns this off (keep_dead) or removes the session.
+        result = self._run_scoped(["tmux", "new-session", "-d", "-P", "-F", "#{session_id}", "-s", name, "-c", cwd,
+                                   *extra, "--", *argv, ";", "set-option", "remain-on-exit", "on"], "session")
         session_id = (result.stdout or "").strip()
         if result.returncode != 0 or not _SESSION_ID.match(session_id):
             raise _refuse("work_agent_run_tmux_failed", "tmux could not start the session.")
@@ -288,7 +469,7 @@ class Tmux:
         session's id by its exact name."""
 
         assigned = [f"{key}={value}" for key, value in words.items()]
-        result = self._run(["env", *assigned, "/bin/sh", "-c", script])
+        result = self._run_scoped(["env", *assigned, "/bin/sh", "-c", script], "session")
         if result.returncode != 0:
             raise _refuse("work_agent_run_tmux_failed", "tmux could not start the session.")
         shown = self._run(["tmux", "display-message", "-p", "-t", f"={name}:", "#{session_id}"])
@@ -300,6 +481,18 @@ class Tmux:
     def name_of(self, session_id: str) -> str:
         result = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{session_name}"])
         return (result.stdout or "").strip() if result.returncode == 0 else ""
+
+    def name_and_created(self, session_id: str) -> tuple[str, int] | None:
+        """W1177: the session's name and when tmux created it (epoch seconds), in one call; None when it is gone."""
+
+        result = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{session_name}\t#{session_created}"])
+        if result.returncode != 0:
+            return None
+        name, _, created = (result.stdout or "").strip().partition("\t")
+        try:
+            return name, int(created)
+        except ValueError:
+            return (name, 0) if name else None
 
     def commands(self, session_id: str) -> list[str]:
         result = self._run(["tmux", "list-panes", "-s", "-t", session_id, "-F", "#{pane_current_command}"])
@@ -351,6 +544,37 @@ class Tmux:
     def kill(self, session_id: str) -> None:
         self._run(["tmux", "kill-session", "-t", session_id])
 
+    def keep_dead(self, session_id: str, keep: bool) -> None:
+        """W1356: whether a session's pane stays after its program ends: on from its start (start), off once the
+        start's watch is over, so a later exit ends the session as before."""
+
+        self._run(["tmux", "set-option", "-t", session_id, "remain-on-exit", "on" if keep else "off"])
+
+    def ended(self, session_id: str) -> tuple[bool, str]:
+        """(the pane's program has ended, its exit status as tmux shows it), for a pane kept by keep_dead."""
+
+        result = self._run(["tmux", "display-message", "-p", "-t", session_id, "#{pane_dead}\t#{pane_dead_status}"])
+        dead, _, status = (result.stdout or "").strip().partition("\t")
+        return (result.returncode == 0 and dead == "1"), status
+
+    def dead_session(self, target: str) -> str:
+        """W1356: the id of a session (by exact name or id) whose pane stayed after its program ended, or "": such a
+        session holds no agent, so it never counts as running and is removed by that id before a new start."""
+
+        exact = target if target.startswith("$") else f"={target}:"
+        result = self._run(["tmux", "display-message", "-p", "-t", exact, "#{pane_dead}\t#{session_id}"])
+        dead, _, session_id = (result.stdout or "").strip().partition("\t")
+        return session_id if result.returncode == 0 and dead == "1" and _SESSION_ID.match(session_id) else ""
+
+    def last_line(self, session_id: str) -> str:
+        """The last line the pane shows, without control characters, at most 200 characters; for the relay's own log."""
+
+        result = self._run(["tmux", "capture-pane", "-p", "-t", session_id, "-S", "-40"])
+        lines = [line for line in (result.stdout or "").splitlines()
+                 if line.strip() and not line.startswith("Pane is dead")] if result.returncode == 0 else []
+        text = lines[-1] if lines else ""
+        return "".join(c for c in text if c.isprintable()).strip()[:200]
+
     def option(self, session_id: str, name: str) -> str:
         """A session's user option (``@name``), or empty when it is unset or the session is gone."""
 
@@ -358,8 +582,12 @@ class Tmux:
         return (result.stdout or "").strip() if result.returncode == 0 else ""
 
 
+_RECORD_LOCK = threading.RLock()
+
+
 class Record:
-    """The sessions this relay started, by agent: {worker_name: {session_id, name, program, started_at}}."""
+    """The sessions this relay started, by agent: {worker_name: {session_id, name, program, started_at}}; an agent the
+    board stopped keeps only {stopped_at, folder}."""
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -372,21 +600,79 @@ class Record:
         return {str(k): dict(v) for k, v in data.items() if isinstance(v, Mapping)} if isinstance(data, Mapping) else {}
 
     def put(self, worker_name: str, row: Mapping[str, Any] | None) -> None:
-        rows = self.read()
-        if row is None:
-            rows.pop(worker_name, None)
-        else:
-            rows[worker_name] = dict(row)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(rows, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.path)
+        # W1356 review: a start's watch marks an exited session stopped outside the Dispatcher's lock while the next
+        # request starts another agent, and sign-ins lapse from the event loop: every read-modify-write of the record
+        # holds one lock, and each write goes through its own temporary file, so no writer loses another's row.
+        import tempfile
+
+        with _RECORD_LOCK:
+            rows = self.read()
+            if row is None:
+                rows.pop(worker_name, None)
+            else:
+                rows[worker_name] = dict(row)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,
+                                                 prefix=f".{self.path.name}.", suffix=".tmp", delete=False)
+            try:
+                with handle:
+                    handle.write(json.dumps(rows, sort_keys=True))
+                os.replace(handle.name, self.path)
+            except BaseException:
+                Path(handle.name).unlink(missing_ok=True)
+                raise
 
 
-def _session_name(recorded: str, alias: str, worker_name: str) -> str:
-    # End-to-end rerun 4: the session is named after the agent's alias, as Run names it; a recorded name only
-    # when the alias can't be one.
-    for candidate in (alias, recorded):
+def board_start(path: str | Path, worker_name: str, working_directory: str = "", *,
+                tmux: "Tmux | None" = None) -> dict[str, str]:
+    """W1177, the missing Stop: this relay's durable record of the running session it started for an agent, as every
+    heartbeat sends it (``board_start``): ``{session_name, started_at}``, or ``{}`` when it started none or that session
+    no longer runs. The board shows Stop from it, so a Resume whose report the machine's Card could not send still
+    leaves Stop on the board.
+
+    Found as Stop finds it (AgentRunner._known): by the agent's name, or, for an agent Run started before it had one,
+    by its folder. Reported only while that session runs, with Stop's own identity checks (claude-e-main's fix after
+    claude-app-eg's review of #1303): the recorded id is a tmux id, the session exists, and it still has the recorded
+    name; a session that ended outside the board (exit, crash, reboot) sends ``{}``, so the board offers Resume. A
+    record from before ``started_at`` was kept takes tmux's own creation time of that session, which never moves."""
+
+    rows = Record(path).read()
+    row = rows.get(worker_name)
+    if row is None:
+        folder = str(working_directory or "")
+        row = next((value for key, value in rows.items()
+                    if key.startswith("run:") and folder and value.get("folder") == folder), None)
+    name = str((row or {}).get("name") or "").strip()
+    session_id = str((row or {}).get("session_id") or "")
+    if not name or len(name) > 128 or not name.isprintable() or not _SESSION_ID.match(session_id):
+        return {}
+    tmux = tmux or Tmux()
+    shown = tmux.name_and_created(session_id)
+    if shown is None or shown[0] != name:
+        return {}   # gone, or tmux reused the id for another session after a restart: not this relay's session
+    if tmux.dead_session(session_id):
+        return {}   # W1356: its program ended and only its kept pane is left: not running, the board offers Resume
+    started = str(row.get("started_at") or "")
+    if not started:
+        if shown[1] <= 0:
+            return {}
+        started = datetime.fromtimestamp(shown[1], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"session_name": name, "started_at": started}
+
+
+def _launch_is_own(launch: Mapping[str, Any], working_directory: Any) -> bool:
+    """W1356: a captured line is this agent's own only when it ran in the agent's own folder (or names no folder)."""
+
+    cwd, own = str(launch.get("cwd") or ""), str(working_directory or "")
+    if not cwd or not own:
+        return True
+    return os.path.realpath(cwd) == os.path.realpath(own)
+
+
+def _session_name(recorded: str, alias: str, worker_name: str, *, folder: str = "") -> str:
+    # End-to-end rerun 4: the session is named after the agent's alias, as Run names it. W1356: with no alias, after
+    # its own folder (an agent's folder is its alias), and a recorded name only when neither can be one.
+    for candidate in (alias, os.path.basename(folder.rstrip(os.sep)) if folder else "", recorded):
         if candidate and _SESSION_NAME.match(candidate):
             return candidate
     slug = re.sub(r"[^A-Za-z0-9_@-]+", "-", alias or worker_name).strip("-")[:64]
@@ -540,8 +826,12 @@ class AgentRunner:
                  accounts: Callable[[str, str], Path | None] | None = None,
                  signed_in: Callable[[str, str, Path, str], bool] | None = None,
                  extra_person: bool = False, account_folders: Callable[..., Path] | None = None,
-                 wall: Callable[[], float] | None = None) -> None:
+                 wall: Callable[[], float] | None = None,
+                 binding: Callable[[str], Mapping[str, Any]] | None = None) -> None:
         self.host = host
+        # W1356: the session binding pb listen recorded for an agent (W1348), read from this machine's field store
+        self.binding = binding or self._field_binding
+        self.started: dict[str, Any] = {}   # W1356: the session the last request started, for confirm_start
         # W1177: this request came through another person's Card on this machine, whose relay runs as the owner's
         # OS user: a sign-in here would put that person's login in the owner's home (claude-e-main's point 3).
         self.extra_person = extra_person
@@ -591,7 +881,10 @@ class AgentRunner:
         """Condition 3: the runtime's own status command in that folder, bounded, exit status only; then the folder's
         login names ``email``, through the client's existing readers (only the email claim is compared)."""
 
-        env = {**os.environ, ACCOUNT_ENV[kind]: str(folder)}
+        # The person's PATH, as resolving the program used (and as the run line gets): a runtime that is a script
+        # (Codex's `#!/usr/bin/env node`) finds its interpreter there, never under the relay's bare service PATH, where
+        # the status command exits 127 and a signed-in person reads as not signed in.
+        env = {**os.environ, "PATH": merge(os.path.dirname(program), person_path()), ACCOUNT_ENV[kind]: str(folder)}
         try:
             result = subprocess.run([program, *SIGNED_IN_ARGS[kind]], env=env, capture_output=True, text=True,
                                     timeout=SIGNED_IN_SECONDS, check=False)
@@ -622,6 +915,45 @@ class AgentRunner:
             return {name: folder}
         return {}
 
+    def _field_binding(self, worker_name: str) -> Mapping[str, Any]:
+        from .store import SharedFieldStore
+
+        try:
+            row = SharedFieldStore(self.host.field_root).read_worker(worker_name)
+        except DomainError:
+            return {}   # no worker row here yet: no binding, the start goes on without it
+        except Exception as exc:  # noqa: BLE001 - no binding is read as none; the start goes on without it
+            _log("noted", "work_agent_binding_unreadable", agent=worker_name, error=type(exc).__name__)
+            return {}
+        binding = row.get("model_session_binding")
+        return binding if isinstance(binding, Mapping) else {}
+
+    def _bound_codex_home(self, channel: Any) -> dict[str, str]:
+        """W1356: the account home a Codex agent's own session runs in, as pb listen bound it (W1348), when the binding
+        names this agent's current conversation and the home is still a folder. Without it Codex looks for the
+        conversation in ~/.codex, says "No saved session found" and exits."""
+
+        binding = self.binding(channel.worker_name)
+        if not channel.runtime_session_id or str(binding.get("session_id") or "") != channel.runtime_session_id:
+            return {}
+        home = binding.get("codex_home")
+        if not isinstance(home, str) or not home:
+            return {}
+        folder = os.path.expanduser(home)
+        if not os.path.isabs(folder) or not os.path.isdir(folder) or os.path.islink(folder):
+            return {}
+        return {"CODEX_HOME": folder}
+
+    @staticmethod
+    def _conversation_found(env: Mapping[str, str], session_id: str) -> bool:
+        """Whether Codex's conversation file for this id is under the home the start used (Codex's sessions folder)."""
+
+        home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
+        try:
+            return bool(session_id) and any((home / "sessions").rglob(f"*{session_id}*.jsonl"))
+        except OSError:
+            return False
+
     def _board_profile(self) -> str:
         """The KDCube profile name that selects this machine's config, or empty (W913), as the dialogs read it."""
 
@@ -640,9 +972,29 @@ class AgentRunner:
 
         channel = self._channel(request.worker_name)
         launch = dict(channel.runtime_launch or {})
+        if channel.runtime_kind == "codex" and is_codex_server(launch.get("argv") or []):
+            # W1356: the line pb listen captured was Codex's shared app-server daemon, not the agent's own session;
+            # resuming it appended the daemon's arguments and Codex exited at once. Rebuilt from the agent's own folder.
+            _log("noted", "work_agent_launch_codex_server", action=request.action, request=request.request_id,
+                 agent=channel.worker_name)
+            launch = {}
+        if not _launch_is_own(launch, channel.working_directory):
+            # W1356: a captured line can name another agent's folder and tmux session. Codex finds its conversation by
+            # id under its home, so its line is rebuilt from its own folder. Claude Code keeps a conversation under the
+            # folder it ran in, so a Claude agent keeps that folder, but never another agent's tmux name.
+            _log("noted", "work_agent_launch_not_own", action=request.action, request=request.request_id,
+                 agent=channel.worker_name)
+            launch = {} if channel.runtime_kind == "codex" else {
+                key: value for key, value in launch.items() if key != "tmux_session"}
         if not [a for a in launch.get("argv") or [] if isinstance(a, str) and a]:
-            raise _refuse("work_agent_run_line_not_recorded",
-                          "This agent's start line wasn't recorded on this machine. Start it here by hand once.")
+            # Decided 10 Dec 2026 after people could not start agents from the board: a Codex agent whose conversation and folder this machine knows starts with the line the board's
+            # Run uses for a new Codex agent (the same flags), rebuilt, never "start it by hand once". A Claude agent
+            # still needs its captured line (its own profile and folders are in it).
+            if not (channel.runtime_kind == "codex" and channel.runtime_session_id and channel.working_directory):
+                raise _refuse("work_agent_run_line_not_recorded",
+                              "This agent's start line wasn't recorded on this machine. Start it here by hand once.")
+            launch = {}
+            _log("rebuilt", "", action=request.action, request=request.request_id, agent=channel.worker_name)
         built = build_session_resume_command(
             runtime_kind=channel.runtime_kind, runtime_session_id=channel.runtime_session_id,
             working_directory=channel.working_directory, launch=launch,
@@ -651,14 +1003,30 @@ class AgentRunner:
         if not self._inside_root(cwd):
             raise _refuse("work_agent_run_root_refused", "The agent's folder isn't inside a folder this machine allows.")
         argv = self._resolve_program([str(a) for a in built["argv"]], channel.runtime_kind)
+        if channel.runtime_kind == "codex":
+            # Apply to old recorded launch lines too, before any positional arguments after "--".
+            separator = argv.index("--") if "--" in argv else len(argv)
+            if CODEX_SCROLLBACK_FLAG not in argv[:separator]:
+                argv.insert(separator, CODEX_SCROLLBACK_FLAG)
         if channel.runtime_kind == "claude-code":
             self._trust_resume_folders(argv, cwd, self._recorded_account(channel))
+            program_index, _ = program_of(argv)
+            argv.insert(program_index, CLAUDE_SCROLLBACK_ENV)
             argv += ["--", RESUME_PROMPT]          # after "--", so no variadic option (--disallowedTools) takes it
-        name = _session_name(str(built.get("tmux_session") or ""), channel.worker_alias, channel.worker_name)
+        name = _session_name(str(built.get("tmux_session") or ""), channel.worker_alias, channel.worker_name,
+                             folder=str(channel.working_directory or ""))
         # A Claude agent's own profile is already in its resume line; an agent Run started also gets the account
         # folder recorded then (never a fresh email from the board).
-        return self._start(request, channel.worker_name, channel.runtime_kind, name, cwd, argv,
-                           env=self._recorded_account(channel))
+        env = self._recorded_account(channel)
+        # W1356: the person's PATH, as Run's lines get it: Codex is a script (`#!/usr/bin/env node`), and a tmux server
+        # another process started hands its own PATH to every new session, where node isn't found and Codex exits at once.
+        env = {**env, "PATH": merge(os.path.dirname(argv[program_of(argv)[0]]), person_path())}
+        if channel.runtime_kind == "codex" and "CODEX_HOME" not in env:
+            env = {**env, **self._bound_codex_home(channel)}   # W1356: the home its conversation is in
+        outcome = self._start(request, channel.worker_name, channel.runtime_kind, name, cwd, argv, env=env)
+        if channel.runtime_kind == "codex":
+            self.started["conversation"] = channel.runtime_session_id
+        return outcome
 
     def _start(self, request: AgentRequest, worker_name: str, runtime_kind: str, name: str, cwd: str,
                argv: list[str], *, folder: str = "", env: Mapping[str, str] | None = None,
@@ -671,14 +1039,30 @@ class AgentRunner:
             channel = next((c for c in self.host.workers if c.worker_name == worker_name), None)
             if channel is not None:
                 known = self._known(channel)[1]
-        if self.tmux.has_session(name) or (known.get("session_id") and self.tmux.has_session(known["session_id"])):
+        # W1356: judged by this agent's own session only. tmux reuses $N ids after its server restarts, so a recorded
+        # id counts only while it still names the recorded session; another agent's new session never refuses this one.
+        recorded = str(known.get("session_id") or "")
+        # W1356: a session whose pane stayed after its program ended (a start whose watch never finished, as when the
+        # relay restarted within it) holds no agent: removed by its exact id, so it never blocks this start.
+        own = [name] + ([recorded] if recorded and self.tmux.name_of(recorded) == str(known.get("name") or "") else [])
+        for target in own:
+            dead = self.tmux.dead_session(target)
+            if dead:
+                self.tmux.kill(dead)
+                _log("noted", "work_agent_dead_pane_removed", agent=worker_name, session=dead)
+        if self.tmux.has_session(name) or (recorded and self.tmux.has_session(recorded)
+                                           and self.tmux.name_of(recorded) == str(known.get("name") or "")):
             raise _refuse("work_agent_already_running", "That agent is already running on this machine.")
         # Run: the board's start lines in a shell (they name the account folder themselves); Resume: one argv.
+        if script:
+            refuse_wide_launch_folders(folder or cwd, ["--add-dir", RUN_ADDED_FOLDER])   # W1238: Run is fenced too
         session_id = (self.tmux.start_shell(name, script, words or {}) if script
                       else self.tmux.start(name, cwd, argv, env or {}))
         row = {"session_id": session_id, "name": name, "program": PROGRAMS[runtime_kind],
                "runtime_kind": runtime_kind, "request_id": request.request_id, "folder": folder or cwd,
-               "project_ref": request.project_ref}
+               "project_ref": request.project_ref,
+               # W1177, the missing Stop: when this relay started the session; every heartbeat carries it (board_start)
+               "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
         for key, value in (env or {}).items():
             row.update({"account_env": key, "account_dir": value})
         if account:
@@ -686,6 +1070,8 @@ class AgentRunner:
         if sign_in:
             row["sign_in_until"] = self.wall() + SIGN_IN_SECONDS
         self.record.put(worker_name, row)
+        self.started = {"worker_name": worker_name, "session_id": session_id, "name": name, "env": dict(env or {}),
+                        "action": request.action, "request_id": request.request_id}
         _log("running", "", action=request.action, request=request.request_id, agent=worker_name, session=session_id,
              account=account or "-", sign_in=int(sign_in))
         # A new agent has no name until it listens; the board shows it Starting until then.
@@ -733,10 +1119,59 @@ class AgentRunner:
                 killed += 1
                 code = "work_agent_sign_in_other_account" if mark == OTHER_ACCOUNT else "work_agent_sign_in_lapsed"
                 _log("lapsed", code, request=row.get("request_id") or "-", session=session_id)
+                self._drop_unused_folder(row)
                 self.record.put(key, None)
                 continue
             self.record.put(key, {k: v for k, v in row.items() if k != "sign_in_until"})
         return killed
+
+    def cancel(self, request: AgentRequest) -> dict[str, Any]:
+        """End a Run whose sign-in is still open, when its person presses Cancel on the board. The Run is found by its
+        own request id, and its session is killed by its recorded id only under the lapse's checks: the id still
+        names the recorded session and its sign-in mark still reads 1 or another account. A Run past its sign-in runs
+        the agent, which Stop ends; anything else is refused and nothing is touched."""
+
+        for key, row in self.record.read().items():
+            if not key.startswith("run:") or str(row.get("request_id") or "") != request.run_request_id:
+                continue
+            session_id = str(row.get("session_id") or "")
+            still = (_SESSION_ID.match(session_id) and self.tmux.has_session(session_id)
+                     and self.tmux.name_of(session_id) == str(row.get("name") or ""))
+            if not still or self.tmux.option(session_id, SIGNING_OPTION) not in ("1", OTHER_ACCOUNT):
+                break
+            self.tmux.kill(session_id)
+            if self.tmux.has_session(session_id):
+                raise _refuse("work_agent_stop_timed_out", "The sign-in didn't stop.")
+            self._drop_unused_folder(row)
+            self.record.put(key, None)
+            _log("cancelled", "", request=request.request_id, run=request.run_request_id, session=session_id)
+            return {"state": "stopped"}
+        raise _refuse("work_agent_cancel_not_signing", "That Run isn't signing in on this machine any more.")
+
+    @staticmethod
+    def _drop_unused_folder(row: Mapping[str, Any]) -> None:
+        """A Run that ended in its sign-in never started its agent: the folder Run made for it, holding nothing but its own
+        join file, is removed, so the same name can run again (the operator's Run at 08:14Z on 10 Dec 2026 was refused
+        with work_agent_run_folder_taken). Only a direct child of the agent folder, never a link, never a folder with
+        anything else in it; a folder that is not removable is left as it is."""
+
+        from .host_config import is_inside
+
+        folder = Path(str(row.get("folder") or ""))
+        workspaces = Path.home() / ".kdcube" / "pb" / "workspaces"
+        try:
+            if (not folder.name or folder.parent != workspaces or folder.is_symlink() or not folder.is_dir()
+                    or not is_inside(folder, str(workspaces))):
+                return
+            join = folder / JOIN_FILE
+            if os.listdir(folder) != [JOIN_FILE] or join.is_symlink() or not join.is_file():
+                return
+            join.unlink()
+            folder.rmdir()
+        except OSError as exc:
+            _log("noted", "work_agent_run_folder_kept", error=type(exc).__name__)
+            return
+        _log("removed", "", folder=folder.name)
 
     def _known(self, channel: Any) -> tuple[str, dict[str, Any]]:
         """The session this relay recorded for an agent: by its name, or, for an agent Run started, by its folder."""
@@ -773,21 +1208,82 @@ class AgentRunner:
             self.tmux.kill(session_id)
             if self.tmux.has_session(session_id):
                 raise _refuse("work_agent_stop_timed_out", "The agent didn't stop.")
-        self.record.put(key, None)
+        # A stopped agent keeps a mark with no session: its terminal then says it isn't running, not that the board never
+        # started it. Every reader needs a recorded session id to act, so the mark starts, stops and reports nothing.
+        self.record.put(key, {"stopped_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                              **({"folder": known["folder"]} if known.get("folder") else {})})
         _log("stopped", "", request=request.request_id, agent=channel.worker_name, session=session_id)
         return {"state": "stopped", "worker_name": channel.worker_name}
+
+    # --- a start that ends at once -----------------------------------------------------------------------------------
+    def confirm_start(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """W1356: after a start tmux accepted, watch the session for its first seconds. One that is gone by then is
+        reported as failed with its reason, and its record is marked stopped, never left on Starting. Runs outside the
+        one-at-a-time lock, so starts pressed together are each judged by their own session. Never raises."""
+
+        started, out = dict(self.started), dict(payload)
+        session_id = str(started.get("session_id") or "")
+        if out.get("state") != "running" or not session_id:
+            return out
+        deadline = self.clock() + START_WATCH_SECONDS
+        status, line = "", ""
+        try:
+            while True:
+                if not self.tmux.has_session(session_id) or self.tmux.name_of(session_id) != started.get("name"):
+                    break
+                dead, status = self.tmux.ended(session_id)
+                if not dead and self.clock() >= deadline:
+                    self.tmux.keep_dead(session_id, False)
+                    dead, status = self.tmux.ended(session_id)   # it may have ended just now: then it's an early exit
+                    if not dead:
+                        return out
+                if dead:
+                    # the pane kept after its program ended: how it ended, for the relay's own log; then the session
+                    # goes, by its exact id
+                    line = self.tmux.last_line(session_id)
+                    self.tmux.kill(session_id)
+                    break
+                self.sleep(0.25)
+        except Exception as exc:  # noqa: BLE001 - a watch that can't read tmux leaves the start as reported
+            _log("noted", "work_agent_start_watch_failed", request=str(started.get("request_id") or "")[:200],
+                 error=type(exc).__name__)
+            try:   # never leave the pane kept: a later exit then ends the session as before
+                self.tmux.keep_dead(session_id, False)
+                dead = self.tmux.dead_session(session_id)
+                if dead:
+                    self.tmux.kill(dead)
+            except Exception:  # noqa: BLE001 - best effort; a dead pane left anyway never counts as running
+                pass
+            return out
+        conversation = str(started.get("conversation") or "")
+        code = ("work_agent_resume_conversation_missing"
+                if conversation and not self._conversation_found(started.get("env") or {}, conversation)
+                else "work_agent_start_exited")
+        worker_name = str(started.get("worker_name") or "")
+        with _RECORD_LOCK:   # read, check and mark in one step: a newer start's row is never overwritten
+            known = self.record.read().get(worker_name) or {}
+            if str(known.get("session_id") or "") == session_id:
+                self.record.put(worker_name, {"stopped_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                              **({"folder": known["folder"]} if known.get("folder") else {})})
+        _log("exited", code, action=str(started.get("action") or ""), request=str(started.get("request_id") or "")[:200],
+             agent=worker_name, session=session_id, home=int(bool((started.get("env") or {}).get("CODEX_HOME"))),
+             status=status or "-", last=json.dumps(line))
+        return {"request_id": out.get("request_id", ""), "state": "refused", "code": code}
 
     # --- one request ------------------------------------------------------------------------------------------------
     def handle(self, raw: Mapping[str, Any]) -> dict[str, Any]:
         """The report payload for one request: running, stopped, or refused with its code. Never raises."""
 
         request_id = str(raw.get("request_id") or "")
+        self.started = {}
         try:
             request = request_from(raw)
             if request.action == "resume":
                 outcome = self.resume(request)
             elif request.action == "stop":
                 outcome = self.stop(request)
+            elif request.action == "cancel":
+                outcome = self.cancel(request)
             else:
                 outcome = self.run(request)
         except DomainError as exc:
@@ -990,9 +1486,17 @@ class Dispatcher:
         request_id = str(raw.get("request_id") or "")
         try:
             if payload is None:
+                agent = runner(host)
                 async with self._lock:   # one request at a time on this machine
-                    payload = await asyncio.get_running_loop().run_in_executor(None, runner(host).handle, raw)
+                    payload = await asyncio.get_running_loop().run_in_executor(None, agent.handle, raw)
+                    # remembered before the watch, so a relay restart inside it never runs the start a second time
                     self._remember(request_id, payload, profile=profile)
+                # W1356: a start that ends at once is reported as failed; watched outside the lock, so other starts
+                # pressed with it don't wait behind it
+                confirm = getattr(agent, "confirm_start", None)
+                if callable(confirm):
+                    payload = await asyncio.get_running_loop().run_in_executor(None, confirm, payload)
+                self._remember(request_id, payload, profile=profile)
             else:
                 _log("resent", "", request=request_id[:200], state=str(payload.get("state") or ""))
             try:
@@ -1003,6 +1507,27 @@ class Dispatcher:
                 self._reported(request_id)
         finally:
             self._running.discard(request_id)
+
+    async def run_here(self, host: Any, raw: Mapping[str, Any], *,
+                       runner: Callable[[Any], AgentRunner] = AgentRunner,
+                       take: Callable[[], bool] | None = None) -> dict[str, Any] | None:
+        """W1355: one request asked on this machine (pb agents resume|stop), under the same one-at-a-time lock as the
+        board's, and watched as a board start is. Its answer goes back to the pb that asked; the board hears nothing
+        (no request of its own) and shows the session from the record, as for any start of this relay. ``take`` claims
+        the request inside the lock, right before it runs; when it fails (its pb withdrew it while it waited behind
+        another request) nothing runs and None is returned."""
+
+        import asyncio
+
+        agent = runner(host)
+        async with self._lock:
+            if take is not None and not await asyncio.to_thread(take):
+                return None
+            payload = await asyncio.get_running_loop().run_in_executor(None, agent.handle, raw)
+        confirm = getattr(agent, "confirm_start", None)
+        if callable(confirm):
+            payload = await asyncio.get_running_loop().run_in_executor(None, confirm, payload)
+        return dict(payload)
 
     async def aclose(self) -> None:
         for task in list(self._tasks):

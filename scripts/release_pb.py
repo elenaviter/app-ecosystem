@@ -40,6 +40,14 @@ wheel smoke and `verify` then prove the clean install can open PM Center: the
 relay finds the package and the viewer answers a `viewer_version` read of the
 built-in content.
 
+The Go client comes first too. `project-board` pins `project-board-client` (the
+program `pb agents` and the relay's work measures run), which applications
+publishes with its `project-board-client-wheels` workflow when the Go client
+changes, not with every set. The pin names the newest published client and
+moves only then. `prepare` and `publish` refuse until the pinned version is on
+PyPI. On the same three platforms the gate's wheel smoke and
+`verify` check that the clean install brings a runnable client.
+
 Every GitHub operation goes through the agent's governed route, `pb worker gh`
 and `pb worker push` for one named project (W454): never an ambient `gh`
 login, and never the deploy key. Environments and built distributions go in
@@ -116,6 +124,29 @@ PM_CENTER_OPENS = (
     "if not isinstance(answer, dict) or answer.get('isError'):\n"
     "    raise SystemExit('the viewer did not answer viewer_version')\n"
     "print('PM Center opens:', sorted(paths))\n"
+)
+# The Go client (project-board-client): published by applications' project-board-client-wheels workflow when the Go
+# client changes, never with every set; project-board pins the newest published client, and the pin moves only then.
+# It is pinned for the same three platforms; `pb agents` and the relay's work measures run it.
+CLIENT = "project-board-client"
+CLIENT_PIN = re.compile(r"""['"]project-board-client==(\d{4}\.\d{2}\.\d{2}\.\d{4})\s*;""")
+# Run in the clean environment: the package finds its program and the program is executable.
+CLIENT_RUNS = (
+    "import os, project_board_client as c\n"
+    "program = str(c.program())\n"
+    "if not os.access(program, os.X_OK):\n"
+    "    raise SystemExit(f'{program} is not executable')\n"
+    "print('project-board-client program:', os.path.basename(program))\n"
+)
+# Run in the clean environment: the client version the installed project-board requires, so `verify` checks the
+# release it installed, not the pin of whatever checkout it runs from.
+INSTALLED_CLIENT_PIN = (
+    "import importlib.metadata as m\n"
+    "for requirement in m.requires('project-board') or []:\n"
+    "    name, _, rest = requirement.partition('==')\n"
+    "    if name.strip().lower().replace('_', '-') == 'project-board-client':\n"
+    "        print(rest.split(';')[0].strip())\n"
+    "        break\n"
 )
 VERSION_ROOTS = (
     "packages/app-foundation",
@@ -378,22 +409,55 @@ def set_record_ref(text: str, new: str) -> str:
     return re.sub(r'^(config:\n  version: )"[^"]*"$', rf'\1"{new}"', text, count=1, flags=re.M)
 
 
+def _kept_pins(current: str) -> re.Pattern:
+    """The Go client's and PM Center's pins at `current`: their versions are their own releases, not the set's.
+
+    docs/releases.md: the client pin "moves only when a new client is published", and the same holds for pm-center.
+    When the set's old version equals one of theirs (2026.12.08.1135 was both the set and the published client), a
+    plain text sweep moved the pin to an unpublished client and pip found none (the prepare of 2026.12.09.0354)."""
+
+    return re.compile(rf"(?<![\w.-])((?:{re.escape(CLIENT)}|{re.escape(PM_CENTER)})=={re.escape(current)})(?![\w.])")
+
+
+def sweep_text(text: str, current: str, new: str) -> str:
+    """`current` becomes `new` everywhere in `text` except inside a kept pin (_kept_pins)."""
+
+    held: list[str] = []
+
+    def hold(match: re.Match) -> str:
+        held.append(match.group(1))
+        return f"\0KEPT{len(held) - 1}\0"
+
+    swept = _kept_pins(current).sub(hold, text).replace(current, new)
+    return re.sub(r"\0KEPT(\d+)\0", lambda match: held[int(match.group(1))], swept)
+
+
+def still_names(root: Path, current: str) -> list[Path]:
+    """The set's files that still name `current` outside a kept pin."""
+
+    kept = _kept_pins(current)
+    return [path for path in version_files(root, current)
+            if current in kept.sub("", path.read_text(encoding="utf-8"))]
+
+
 def apply_version(root: Path, current: str, new: str, notes: str) -> list[Path]:
-    """Set `new` everywhere the set names `current`, and the notes in each record."""
+    """Set `new` everywhere the set names `current`, and the notes in each record; the client's and PM Center's
+    pins keep their own versions (_kept_pins)."""
 
     cli_before = read_cli_version(root)
+    pins_before = (client_pin(root), pm_center_pin(root))
     changed = version_files(root, current)
     if not changed:
         raise ReleaseError(f"no file of the set names the current version {current}")
     for path in changed:
-        path.write_text(path.read_text(encoding="utf-8").replace(current, new), encoding="utf-8")
+        path.write_text(sweep_text(path.read_text(encoding="utf-8"), current, new), encoding="utf-8")
     for record in RELEASE_RECORDS:
         path = root / record
         text = set_record_ref(replace_description(path.read_text(encoding="utf-8"), notes), new)
         path.write_text(text, encoding="utf-8")
         if path not in changed:
             changed.append(path)
-    left = version_files(root, current)
+    left = still_names(root, current)
     if left:
         names = ", ".join(str(path.relative_to(root)) for path in left)
         raise ReleaseError(f"{current} is still named in: {names}")
@@ -401,6 +465,8 @@ def apply_version(root: Path, current: str, new: str, notes: str) -> list[Path]:
         pyproject = (root / package.path / "pyproject.toml").read_text(encoding="utf-8")
         if f'version = "{new}"' not in pyproject:
             raise ReleaseError(f"{package.name} does not carry {new}")
+    if (client_pin(root), pm_center_pin(root)) != pins_before:
+        raise ReleaseError(f"the {CLIENT} or {PM_CENTER} pin moved; it moves only when that package is published")
     if read_cli_version(root) != cli_before:
         raise ReleaseError(f"connection-hub-cli's own version {cli_before} moved; a CLI release sets it")
     return sorted(changed)
@@ -465,6 +531,7 @@ def gate(root: Path, version: str, python: str, scratch: Path) -> list[str]:
             if printed != f"problem-board {canonical(version)}":
                 raise ReleaseError(f"pb --version printed {printed!r}")
             report.append(f"project-board wheel smoke: {check_pm_center_opens(smoke)}")
+            report.append(f"project-board wheel smoke: {check_client_runs(smoke)}")
         report.append(f"{package.name}: {'tests passed, ' if package.tested else ''}build, twine check and wheel smoke passed")
     # The distributions go with the scratch folder; their hashes stay in the report.
     for package in SET:
@@ -507,6 +574,47 @@ def check_pm_center_opens(bin_dir: Path) -> str:
         return f"PM Center open check not run: {sys.platform}/{os.uname().machine} has no pm-center wheel"
     printed = run([bin_dir / "python", "-c", PM_CENTER_OPENS], env=clean_env(), capture=True).stdout.strip()
     return printed or "PM Center opens"
+
+
+def client_pin(root: Path = REPOSITORY) -> str:
+    """The project-board-client version project-board pins, or a refusal when it pins none."""
+
+    text = (root / "products/project-board/packages/project-board/pyproject.toml").read_text(encoding="utf-8")
+    found = CLIENT_PIN.findall(text)
+    if len(found) != 1:
+        raise ReleaseError(f"project-board must pin exactly one {CLIENT}==<YYYY.MM.DD.HHMM>; the Go client comes with pb")
+    return found[0]
+
+
+def require_client_published(root: Path = REPOSITORY) -> str:
+    """The Go client the set pins is already on PyPI. Its version is the client's own release, not the set's: the
+    client is published only when it changes, and the pin moves only then."""
+
+    pinned = client_pin(root)
+    if not on_pypi(CLIENT, pinned):
+        raise ReleaseError(
+            f"{CLIENT}=={canonical(pinned)} is not on PyPI. Publish it first from applications (the "
+            f"project-board-client-wheels workflow, version {pinned}, publish=true on main), then run this step again.")
+    say(f"{CLIENT}=={canonical(pinned)} is on PyPI")
+    return canonical(pinned)
+
+
+def installed_client_pin(bin_dir: Path) -> str:
+    """The project-board-client version the installed project-board requires, read from its own metadata."""
+
+    printed = run([bin_dir / "python", "-c", INSTALLED_CLIENT_PIN], env=clean_env(), capture=True).stdout.strip()
+    if not printed:
+        raise ReleaseError(f"the installed project-board requires no {CLIENT}==<version>; the Go client comes with pb")
+    return canonical(printed)
+
+
+def check_client_runs(bin_dir: Path) -> str:
+    """On a client platform (the same three as PM Center), the clean install brings a runnable Go client."""
+
+    if not pm_center_platform():
+        return f"Go client check not run: {sys.platform}/{os.uname().machine} has no {CLIENT} wheel"
+    printed = run([bin_dir / "python", "-c", CLIENT_RUNS], env=clean_env(), capture=True).stdout.strip()
+    return printed or "project-board-client runs"
 
 
 def require_clean(root: Path = REPOSITORY) -> None:
@@ -565,6 +673,7 @@ def prepare(args: argparse.Namespace) -> int:
     if tag_exists(args.version):
         raise ReleaseError(f"tag {args.version} already exists on origin")
     require_pm_center_published()
+    require_client_published()
     python = pick_python(args.python)
     root = REPOSITORY
     built_before = ignored_paths(root)
@@ -670,6 +779,7 @@ def publish(args: argparse.Namespace) -> int:
     commit = release_commit(args.version)
     say(f"release commit {commit[:12]} on origin/main")
     require_pm_center_published()
+    require_client_published()
     if args.dry_run:
         say(f"dry run: would tag {args.version} at {commit[:12]}, dispatch {WORKFLOW} package={SET_INPUT}, wait, then verify")
         return 0
@@ -719,6 +829,10 @@ def verify(args: argparse.Namespace) -> int:
         if pm_center_platform() and f"{PM_CENTER}==" not in frozen:
             raise ReleaseError(f"a clean install on this platform brought no {PM_CENTER}:\n{frozen}")
         say(check_pm_center_opens(bin_dir))
+        client = installed_client_pin(bin_dir)
+        if pm_center_platform() and f"{CLIENT}=={client}" not in frozen:
+            raise ReleaseError(f"a clean install on this platform brought no {CLIENT}=={client}:\n{frozen}")
+        say(check_client_runs(bin_dir))
     finally:
         drop_scratch(scratch, getattr(args, "keep_scratch", False))
     print(f"\nHosts move to it with:\n\n  pb source use-release --expect-version {version}\n")

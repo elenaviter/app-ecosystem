@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { openPendingAuthorizationWindow } from '../oauthWindow';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { postOp } from '../../api/client';
+import { AnonymizeSwitch } from '../anonymize/AnonymizeSwitch';
 import { armOAuthReturn } from '../delegatedToKdcube/oauthReturn';
 import { startDelegatedToKdcubeOAuth } from '../delegatedToKdcube/delegatedToKdcubeSlice';
 import {
@@ -274,6 +275,8 @@ export function MyCardGithubSection({
         ) : null}
       </div>
       {error ? <div className="error" role="alert">{error}</div> : null}
+      {/* W1347: the person's own Anonymize switch (the same one as on the board; one browser-storage key). */}
+      <div className="my-card-anonymize"><AnonymizeSwitch /></div>
     </div>
   );
 }

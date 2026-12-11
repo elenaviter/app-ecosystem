@@ -21,6 +21,7 @@ from project_board.client.relay_logging import (
     configure_relay_logging as configure_relay_file_logging,
 )
 from project_board.client.claude_settings import INVOKED_PB_ENV
+from project_board.client.client_program import CLIENT_COMMANDS, run_client
 from project_board.client.render import render_envelope
 from project_board.client.source_control import effective_selection, source_matches
 from project_board.contract.errors import DomainError
@@ -223,6 +224,15 @@ def main() -> int:
             os.environ[INVOKED_PB_ENV] = invoked
         os.execv(selected[0], list(selected))
         return 1
+    if _top_level_command(argv) == "agents":
+        from project_board.client import agents_local
+
+        if agents_local.handles(argv):
+            # W1355: resume and stop go to this machine's relay; plain `pb agents` stays the client program's
+            return agents_local.main(argv)
+    if _top_level_command(argv) in CLIENT_COMMANDS:
+        # W1198: a command the project-board-client program owns runs there, before any network or keyring work (board down too).
+        return run_client(argv)
     return int(cli.main())
 
 

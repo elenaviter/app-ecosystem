@@ -61,11 +61,19 @@ class FakeTmux:
         if verb == "new-session":
             name, cwd = argv[argv.index("-s") + 1], argv[argv.index("-c") + 1]
             command = argv[argv.index("--") + 1:]
+            if ";" in command:   # W1356: a tmux command chained after the session's own (keep the pane)
+                command = command[:command.index(";")]
             sid = f"${self._next}"
             self._next += 1
             index, program = machine_agents.program_of(command)
             self.sessions[sid] = {"name": name, "cwd": cwd, "argv": command, "commands": [program]}
             return ok(sid + "\n")
+        if verb == "display-message" and argv[-1] == "#{pane_dead}\t#{session_id}":   # W1356
+            sid = argv[argv.index("-t") + 1]
+            found = [k for k, v in self.sessions.items() if sid in (k, f"={v['name']}:")]
+            if not found:
+                return bad
+            return ok(f"{1 if self.sessions[found[0]].get('dead') else 0}\t{found[0]}\n")
         if verb == "display-message":
             sid = argv[argv.index("-t") + 1]
             if sid.startswith("="):   # by its exact name: answer the session's id
@@ -135,7 +143,10 @@ def _runner(host, tmux, program=None, **kw):
     folder.mkdir(parents=True, exist_ok=True)
     kw.setdefault("accounts", lambda kind, email: folder if email == ACCOUNT.lower() else None)
     kw.setdefault("signed_in", lambda kind, program, home, email: True)
-    return machine_agents.AgentRunner(host, tmux=machine_agents.Tmux(tmux), which=which, sleep=lambda s: None, **kw)
+    now = [0.0]   # W1356: the start watch waits on this clock, so a test never waits in real time
+    kw.setdefault("clock", lambda: now[0])
+    return machine_agents.AgentRunner(host, tmux=machine_agents.Tmux(tmux), which=which,
+                                      sleep=lambda s: now.__setitem__(0, now[0] + s), **kw)
 
 
 def test_resume_runs_the_captured_line_in_a_detached_tmux_session_and_records_its_id(tmp_path):
@@ -147,9 +158,23 @@ def test_resume_runs_the_captured_line_in_a_detached_tmux_session_and_records_it
     [(sid, session)] = tmux.sessions.items()
     assert session["name"] == "codex-one"
     assert session["argv"] == [str(program), "resume", channel.runtime_session_id,
-                               "--dangerously-bypass-approvals-and-sandbox"]   # the recorded flags, nothing added
+                               "--dangerously-bypass-approvals-and-sandbox", "--no-alt-screen"]
     record = machine_agents.Record(host.field_root / "machine-agents.json").read()
     assert record[channel.worker_name]["session_id"] == sid
+
+
+@pytest.mark.parametrize("recorded_flag", [[], ["--no-alt-screen"]])
+def test_a_codex_resume_keeps_one_scrollback_flag_and_leaves_positional_arguments_alone(tmp_path, recorded_flag):
+    launch = {"argv": ["codex", *recorded_flag, "--", "--no-alt-screen"]}
+    host, channel, program = _host(tmp_path, launch=launch)
+    tmux = FakeTmux()
+    assert _runner(host, tmux, program).handle(
+        {"request_id": "r1", "action": "resume", "worker_name": channel.worker_name}
+    )["state"] == "running"
+    [session] = tmux.sessions.values()
+    assert session["argv"] == [
+        str(program), "resume", channel.runtime_session_id, "--no-alt-screen", "--", "--no-alt-screen",
+    ]
 
 
 def test_a_claude_resume_names_its_account_folder_and_the_program_found_here(tmp_path):
@@ -161,17 +186,57 @@ def test_a_claude_resume_names_its_account_folder_and_the_program_found_here(tmp
         {"request_id": "r1", "action": "resume", "worker_name": channel.worker_name})
     assert report["state"] == "running"
     [session] = tmux.sessions.values()
-    assert session["argv"][:3] == ["env", f"CLAUDE_CONFIG_DIR={tmp_path / 'acct'}", str(program)]
+    assert session["argv"][:4] == [
+        "env", f"CLAUDE_CONFIG_DIR={tmp_path / 'acct'}", "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1", str(program),
+    ]
     assert "--resume" in session["argv"] and "--dangerously-skip-permissions" in session["argv"]
 
 
+def test_a_codex_agent_with_no_recorded_line_starts_with_runs_line_rebuilt(tmp_path):
+    """Decided 10 Dec 2026 after people could not start agents from the board: a Codex
+    agent whose conversation and folder are known starts from the board with Run's own Codex flags, never "start it by
+    hand once"; a Claude agent with no recorded line is still refused (condition 1)."""
+    host, channel, program = _host(tmp_path, launch={})
+    tmux = FakeTmux()
+    report = _runner(host, tmux, program).handle(
+        {"request_id": "r1", "action": "resume", "worker_name": channel.worker_name})
+    assert report["state"] == "running"
+    [session] = tmux.sessions.values()
+    argv = session["argv"]
+    assert argv[0] == str(program) and argv[1:3] == ["resume", channel.runtime_session_id]
+    assert ["-C", channel.working_directory] == argv[argv.index("-C"):argv.index("-C") + 2]
+    assert argv.count("--no-alt-screen") == 1
+    assert "danger-full-access" in argv and "never" in argv          # Run's flags (machine_agents codex line)
+    claude_host, claude_channel, claude_program = _host(tmp_path / "c", launch={}, runtime="claude-code")
+    refused = _runner(claude_host, FakeTmux(), claude_program).handle(
+        {"request_id": "r2", "action": "resume", "worker_name": claude_channel.worker_name})
+    assert refused == {"request_id": "r2", "state": "refused", "code": "work_agent_run_line_not_recorded"}
+
+
+def test_a_line_captured_outside_the_allowed_folders_never_runs_there(tmp_path):
+    """Condition 4. W1356: a Codex line captured in another folder is never this agent's: Codex finds its conversation
+    by id, so it runs in its own folder, which enrolling keeps inside the allowed roots, never in the captured one."""
+    host, channel, program = _host(tmp_path, cwd="/etc")
+    tmux = FakeTmux()
+    assert _runner(host, tmux, program).handle(
+        {"request_id": "r1", "action": "resume", "worker_name": channel.worker_name})["state"] == "running"
+    [session] = tmux.sessions.values()
+    assert session["cwd"] == channel.working_directory != "/etc"
+    assert "/etc" not in session["argv"]
+
+
 @pytest.mark.parametrize(("setup", "raw", "code"), [
-    ({"launch": {}}, {"action": "resume"}, "work_agent_run_line_not_recorded"),                 # condition 1
     ({}, {"action": "resume", "worker_name": "claude-code-not-here"}, "work_agent_not_recorded_here"),  # 4
-    ({"cwd": "/etc"}, {"action": "resume"}, "work_agent_run_root_refused"),                     # 4
     ({}, {"action": "explode"}, "work_agent_request_invalid"),
+    # W1356: a Claude agent keeps the folder its line was captured in (its conversation is kept under that folder), so a
+    # captured folder outside the allowed roots is still refused for Claude; a Codex line from another folder is rebuilt
+    ({"cwd": "/etc", "runtime": "claude-code", "profile": "claude"}, {"action": "resume"},
+     "work_agent_run_root_refused"),  # 4
 ])
 def test_a_request_is_refused_by_code_and_nothing_runs(tmp_path, setup, raw, code):
+    setup = dict(setup)
+    if setup.get("profile") == "claude":
+        setup["profile"] = {"config_dir": str(tmp_path / "acct"), "executable": str(tmp_path / "bin" / "claude")}
     host, channel, program = _host(tmp_path, **setup)
     tmux = FakeTmux()
     report = _runner(host, tmux, program).handle({"request_id": "r1", "worker_name": channel.worker_name, **raw})
@@ -210,6 +275,23 @@ def test_stop_ends_the_recorded_session_by_id_with_the_runtimes_exit(tmp_path):
     assert tmux.sessions == {}
     assert ["tmux", "send-keys", "-t", "$1", "-l", "/quit"] in tmux.calls
     assert not any(call[1] == "kill-session" for call in tmux.calls)
+
+
+def test_a_stopped_agent_keeps_only_a_mark_that_starts_stops_and_reports_nothing(tmp_path):
+    host, channel, program = _host(tmp_path)
+    tmux = FakeTmux()
+    runner = _runner(host, tmux, program)
+    runner.handle({"request_id": "r1", "action": "resume", "worker_name": channel.worker_name})
+    runner.handle({"request_id": "r2", "action": "stop", "worker_name": channel.worker_name})
+    path = host.field_root / "machine-agents.json"
+    row = machine_agents.Record(path).read()[channel.worker_name]
+    assert set(row) <= {"stopped_at", "folder"} and row["stopped_at"].endswith("Z")
+    assert machine_agents.board_start(path, channel.worker_name, tmux=tmux) == {}
+    assert runner.handle({"request_id": "r3", "action": "stop", "worker_name": channel.worker_name})["code"] == \
+        "work_agent_not_running"
+    report = runner.handle({"request_id": "r4", "action": "resume", "worker_name": channel.worker_name})
+    assert report["state"] == "running"
+    assert machine_agents.Record(path).read()[channel.worker_name].get("session_id")
 
 
 def test_stop_never_touches_a_session_found_by_name_or_one_running_something_else(tmp_path):
@@ -397,6 +479,31 @@ def test_signed_in_reads_only_the_exit_status_of_the_runtimes_status_command(tmp
     assert calls == [(["/bin/claude", "auth", "status"], str(tmp_path), machine_agents.SIGNED_IN_SECONDS)]
 
 
+def test_signed_in_finds_a_script_runtimes_interpreter_on_the_persons_path(tmp_path, monkeypatch):
+    """A runtime that is a script (Codex: `#!/usr/bin/env node`) under the relay's bare service PATH: its status command
+    runs with the person's PATH, so its interpreter is found and a signed-in person reads as signed in."""
+    import os
+    import stat
+
+    tools = tmp_path / "person-tools"
+    tools.mkdir()
+    interpreter = tools / "pbtestnode"
+    interpreter.write_text("#!/bin/sh\nexit 0\n")
+    program = tmp_path / "bin" / "codex"
+    program.parent.mkdir()
+    program.write_text("#!/usr/bin/env pbtestnode\n")
+    for path in (interpreter, program):
+        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    folder = tmp_path / "acct"
+    folder.mkdir()
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")       # the relay's service PATH, as launchd gives it
+    monkeypatch.setattr(machine_agents, "person_path", lambda **_kw: f"{tools}:/usr/bin:/bin")
+    monkeypatch.setattr(machine_agents, "login_names", lambda kind, path, email: True)
+    assert machine_agents.AgentRunner._signed_in("codex", str(program), folder, "ana@example.com") is True
+    monkeypatch.setattr(machine_agents, "person_path", lambda **_kw: os.environ["PATH"])   # no interpreter anywhere
+    assert machine_agents.AgentRunner._signed_in("codex", str(program), folder, "ana@example.com") is False
+
+
 def _claude_login(folder, email):
     import json
     (folder / ".claude.json").write_text(json.dumps({"oauthAccount": {
@@ -484,9 +591,14 @@ def test_resume_from_the_board_runs_exactly_the_line_the_resume_dialog_shows(tmp
     [session] = tmux.sessions.values()
     assert session["name"] == "codex-one" and session["cwd"] == cwd
     index, _ = machine_agents.program_of(words)
-    # Rerun 5: Claude Code's board Resume adds one line after "--" so the resumed agent restarts its mail watch.
-    wake = ["--", machine_agents.RESUME_PROMPT] if runtime == "claude-code" else []
-    assert session["argv"] == [*words[:index], str(program), *words[index + 1:], *wake]
+    # Board Resume adds the wake prompt for Claude Code and enables scrollback for Codex.
+    if runtime == "claude-code":
+        assert session["argv"] == [
+            *words[:index], "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1", str(program),
+            *words[index + 1:], "--", machine_agents.RESUME_PROMPT,
+        ]
+    else:
+        assert session["argv"] == [*words[:index], str(program), *words[index + 1:], "--no-alt-screen"]
 
 
 
@@ -522,7 +634,8 @@ def test_run_starts_claude_with_the_boards_tmux_line_filled_for_its_name_and_acc
     assert session["tmux"] == [
         "new-session", "-d", "-s", "ana@mint",
         f"mkdir -p ~/.kdcube/pb/workspaces/ana@mint '{profile}' && cd ~/.kdcube/pb/workspaces/ana@mint "
-        f"&& env CLAUDE_CONFIG_DIR='{profile}' claude --add-dir ~/.kdcube/pb/workspaces --dangerously-skip-permissions "
+        f"&& env CLAUDE_CONFIG_DIR='{profile}' CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 "
+        "claude --add-dir ~/.kdcube/pb/workspaces --dangerously-skip-permissions "
         f"--disallowedTools AskUserQuestion -- '{machine_agents.RUN_PROMPT}'; exec /bin/sh -l"]
     folder = home / ".kdcube" / "pb" / "workspaces" / "ana@mint"
     join_file = folder / machine_agents.JOIN_FILE   # written before the agent starts, only the person can read it
@@ -546,8 +659,8 @@ def test_run_starts_codex_with_the_boards_worker_line_and_its_account_home(tmp_p
     codex_home = Path(host.field_root) / "account-home"
     assert session["tmux"] == [
         "new-session", "-d", "-s", "cx@mint", "-c", str(folder),
-        f"env CODEX_HOME={codex_home} codex -C . --sandbox danger-full-access --ask-for-approval never --search "
-        f"{shlex.quote(machine_agents.RUN_PROMPT)}; exec \"$SHELL\" -l"]
+        f"env CODEX_HOME={codex_home} codex -C . --sandbox danger-full-access --ask-for-approval never --search --no-alt-screen "
+        f"{shlex.quote(machine_agents.RUN_PROMPT)}; exec env CODEX_HOME={codex_home} \"$SHELL\" -l"]
     assert (folder / machine_agents.JOIN_FILE).is_file()
 
 

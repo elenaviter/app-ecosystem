@@ -71,9 +71,9 @@ class DelegatedCardResolver:
     ) -> CardAuthority | None:
         moment = int(now if now is not None else time.time())
 
-        # A projection is served only when the same Redis transaction proves
-        # the current Redis run has been swept against durable state
-        # (cards/reconcile.py). When it is not, this store owner sweeps first.
+        # The Redis transaction reads the projection and the sweep marker
+        # on the same connection with a known run ID.
+        # This store owner sweeps first when the marker is stale (cards/reconcile.py).
         entry: CardCacheEntry | None = None
         try:
             in_run, entry = await self._cache.read_in_current_run(access_id)

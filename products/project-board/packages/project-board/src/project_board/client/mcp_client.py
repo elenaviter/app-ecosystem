@@ -494,6 +494,26 @@ class ProblemBoardDataBusClient:
         if callable(setter):
             setter(key, hook)
 
+    # A terminal's Data Bus room (the platform's "Rooms Between A Card Socket And A Page Socket"): this channel's Card
+    # socket is the room's card member. A client without rooms answers a fixed code, never raises.
+    def set_room_hook(self, key: str, hook: Any) -> None:
+        setter = getattr(self.client, "set_room_hook", None)
+        if callable(setter):
+            setter(key, hook)
+
+    async def room_join(self, room_id: str) -> dict[str, Any]:
+        join = getattr(self.client, "room_join", None)
+        return await join(room_id) if callable(join) else {"ok": False, "error": "room_unsupported"}
+
+    async def room_send(self, room_id: str, data: Mapping[str, Any], *, n: int | None = None,
+                        snapshot_member: str | None = None, snapshot_generation: str | None = None) -> dict[str, Any]:
+        send = getattr(self.client, "room_send", None)
+        if not callable(send):
+            return {"ok": False, "error": "room_unsupported"}
+        if snapshot_member is None:
+            return await send(room_id, data, n=n)
+        return await send(room_id, data, n=n, snapshot_member=snapshot_member, snapshot_generation=snapshot_generation)
+
 
 __all__ = [
     "ProblemBoardDataBusClient",

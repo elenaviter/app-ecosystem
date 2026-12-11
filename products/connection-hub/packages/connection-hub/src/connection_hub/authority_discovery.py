@@ -14,6 +14,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
+from connection_hub.redis_epoch import execute_epoch_transaction, redis_run_id
+
 from connection_hub.authority_registry import AuthorityProviderSpec
 
 AUTHORITY_DISCOVERY_SCHEMA = "kdcube.authority.discovery.v2"
@@ -166,8 +168,7 @@ class RedisAuthorityDiscovery:
         return f"{self._legacy_base}:authority:{_key_part(authority_id)}"
 
     async def current_run_id(self) -> str:
-        info = await self.redis.info("server")
-        run_id = _str((info or {}).get("run_id"))
+        run_id = await redis_run_id(self.redis)
         if not run_id:
             raise RuntimeError("authority discovery Redis run id is unavailable")
         return run_id
@@ -371,10 +372,8 @@ class RedisAuthorityDiscovery:
             int(self.ttl_seconds if ttl_seconds is None else ttl_seconds),
         )
         pipeline = self.redis.pipeline(transaction=True)
-        pipeline.info("server")
         pipeline.get(self._bundle_publication_key(bundle))
-        info, raw_publication = await pipeline.execute()
-        run_id = _str((info or {}).get("run_id"))
+        run_id, (raw_publication,) = await execute_epoch_transaction(pipeline)
         if not run_id:
             raise RuntimeError("authority discovery Redis run id is unavailable")
         expected = _str(expected_run_id)
@@ -543,10 +542,8 @@ class RedisAuthorityDiscovery:
 
     async def _read_epoch(self) -> tuple[str, dict[str, Any]]:
         pipeline = self.redis.pipeline(transaction=True)
-        pipeline.info("server")
         pipeline.get(self._epoch_key())
-        info, raw_epoch = await pipeline.execute()
-        run_id = _str((info or {}).get("run_id"))
+        run_id, (raw_epoch,) = await execute_epoch_transaction(pipeline)
         return run_id, self._decode_mapping(raw_epoch)
 
     async def epoch_is_current(self, *, source_digest: str = "") -> bool:
@@ -604,10 +601,9 @@ class RedisAuthorityDiscovery:
             separators=(",", ":"),
         )
         pipeline = self.redis.pipeline(transaction=True)
-        pipeline.info("server")
         pipeline.set(self._epoch_key(), raw)
-        info, _installed = await pipeline.execute()
-        if _str((info or {}).get("run_id")) != expected:
+        run_id, (_installed,) = await execute_epoch_transaction(pipeline)
+        if run_id != expected:
             raise AuthorityDiscoveryRunChangedError(
                 "authority discovery Redis run changed before epoch commit"
             )
@@ -771,14 +767,12 @@ class RedisAuthorityDiscovery:
             return None
         keys = members
         pipeline = self.redis.pipeline(transaction=True)
-        pipeline.info("server")
         pipeline.get(self._epoch_key())
         if keys:
             pipeline.mget(keys)
-        results = await pipeline.execute()
-        info, raw_epoch = results[:2]
-        raw_records = results[2] if keys else []
-        run_id = _str((info or {}).get("run_id"))
+        run_id, results = await execute_epoch_transaction(pipeline)
+        raw_epoch = results[0]
+        raw_records = results[1] if keys else []
         if not run_id:
             return None
         epoch = self._decode_mapping(raw_epoch)
@@ -859,10 +853,8 @@ class RedisAuthorityDiscovery:
             for member in members
         ]
         pipeline = self.redis.pipeline(transaction=True)
-        pipeline.info("server")
         pipeline.mget(keys)
-        info, raw_records = await pipeline.execute()
-        run_id = _str((info or {}).get("run_id"))
+        run_id, (raw_records,) = await execute_epoch_transaction(pipeline)
         if not run_id:
             return []
         specs_by_id: dict[str, AuthorityProviderSpec] = {}

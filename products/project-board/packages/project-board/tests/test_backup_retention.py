@@ -153,6 +153,42 @@ def test_after_the_all_clear_only_the_newest_verified_backup_stays(folder):
     assert manifest["prunes"][-1]["kept"] == newest.name
 
 
+@pytest.mark.parametrize("names", ["absolute", "nested", "dot", "parent", "empty"])
+def test_pruning_keeps_entries_that_are_not_plain_filenames(folder, names):
+    old, middle, newest = _three_backups(folder)
+    name = {
+        "absolute": str(old),
+        "nested": f"nested/{old.name}",
+        "dot": ".",
+        "parent": "..",
+        "empty": "",
+    }[names]
+    manifest_path = folder / backups.MANIFEST_NAME
+    manifest = json.loads(manifest_path.read_text())
+    manifest["backups"][0]["file"] = name
+    manifest_path.write_text(json.dumps(manifest))
+    result = backups.prune_backups(folder, all_clear="verified", pruned_by="coordinator", apply=True)
+
+    assert result["deleted"] == [middle.name]
+    assert result["failed"] == [{"file": name, "reason": "not a file name in the backup folder"}]
+    assert {row["file"] for row in backups.read_manifest(folder)["backups"]} == {newest.name, name}
+    assert old.is_file() and newest.is_file()
+
+
+def test_pruning_refuses_a_non_filename_as_the_newest_entry(folder):
+    old, middle, newest = _three_backups(folder)
+    manifest_path = folder / backups.MANIFEST_NAME
+    manifest = json.loads(manifest_path.read_text())
+    manifest["backups"][-1]["file"] = str(newest)
+    manifest_path.write_text(json.dumps(manifest))
+
+    with pytest.raises(DomainError) as refused:
+        backups.prune_backups(folder, all_clear="verified", pruned_by="coordinator", apply=True)
+
+    assert refused.value.code == "backup_prune_newest_unverified"
+    assert old.is_file() and middle.is_file() and newest.is_file()
+
+
 def test_pruning_refuses_when_the_newest_backup_is_not_a_verified_copy(folder):
     old, _middle, newest = _three_backups(folder)
     torn = folder / "pb-backup-20260930T235900Z.sql.gz"

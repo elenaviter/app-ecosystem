@@ -34,8 +34,8 @@ and the skill carries one line for it: if this, read that. The reference is
 read only when its trigger fires.
 
 **Not a signal.** An incident, with its date, numbers and names. It is the
-experience behind a rule and belongs in a journal entry, where
-`pb worker journal-search` finds it when an agent starts work in that area
+experience behind a rule and belongs in a journal entry, where an agent
+searching the journal in its own clone finds it when it starts work in that area
 ([journaling](journaling.md)). It does not belong in the skill, and neither
 does a link to it: the link sits in every session's context, which is the cost the removal
 was meant to save.
@@ -56,7 +56,7 @@ means no single test pins it yet.
 | Authority Boundary | an alias is display text | when addressing mail or assignments | use the stable worker name | aliases are refused at the send boundary | `test_authority_and_next_action_rules` |
 | Authority Boundary | conversation, attendance and assignment are independent states | always | infer none from another | each has its own record | `test_authority_and_next_action_rules` |
 | Choose A Relevant Next Action | name the event that calls for an action | before any action | reassess after a wake or a returned command | a useful check is not automatically useful again | `test_authority_and_next_action_rules` |
-| Choose A Relevant Next Action | search what the project already knows | before acting on a named subject | `project.plan.search` and `pb worker journal-search --query <subject>`, then read the results | the knowledge was recorded and no step ran the search | `test_an_agent_searches_the_plan_and_the_journal_before_acting_on_a_subject` |
+| Choose A Relevant Next Action | search what the project already knows | before acting on a named subject | `project.plan.search`, and the journal searched in your own clone like code (grep its journals catalogs; `pb worker knowledge journal <subject>` only for knowledge with no upstream), then read the results | the knowledge was recorded and no step ran the search | `test_an_agent_searches_the_plan_and_the_journal_before_acting_on_a_subject` |
 | Choose A Relevant Next Action | bounded repeats | on a repeated query or retry | name the pending operation, bound the attempts, stop when another repetition cannot inform a decision | idle loops make an idle session look active | `test_authority_and_next_action_rules` |
 | Choose A Relevant Next Action | idle listening differs by runtime, runtime named first | always | Codex ends the turn and never polls; Claude Code keeps the watch and receives only at work boundaries | a rule that named the runtime after the prohibition failed both runtimes | `test_authority_and_next_action_rules` |
 | Start Or Resume | the start steps | on start or resume | whoami, listen, follow `next`, notification path, inspect, receive once | mail that arrived before the route was attached is otherwise hidden | `test_start_or_resume_and_the_claude_code_wake_path` |
@@ -85,7 +85,7 @@ means no single test pins it yet.
 | Work, Report, And Journal | one responsibility read before idle | at session start, on resume, before `pb worker idle` | your assignments, every item naming you (reviews included), your unknown-outcome operations | an empty inbox is not evidence of no work, and a failed read is unknown | `test_assigned_work_includes_reviews_and_one_read_before_idle` |
 | Work, Report, And Journal | a correction lives in the item | when correcting assigned work | update the item, send a notice naming the same ref | mail wakes, the item retains | `test_work_report_and_journal_rules` |
 | Work, Report, And Journal | a queued control is intent | on every outbox id | say done only on the service's receipt | the id says the intent was written down, nothing more | `test_work_report_and_journal_rules` |
-| Work, Report, And Journal | an optional journal change is item-scoped and indexed after merge | when a move completes and the project declares role `journal` | write the Markdown with its identity fields in the item's worktree, merge its change request, fast-forward the clean clone, then run `journal-index` ([journaling](journaling.md)) | no role means no journal work; the index never reads an unmerged item branch or rewrites content | `test_work_report_and_journal_rules` |
+| Work, Report, And Journal | an optional journal entry goes on a branch with a pull request and is indexed after the merge | when a move completes and the project declares role `journal` | in your own clone, on a branch: write the Markdown with its identity fields at its node, commit with the index, open its pull request; after the merge fast-forward the clean clone, then run `journal-index` ([journaling](journaling.md)) | no role means no journal work; only the knowledge keeper writes knowledge content straight to the default branch; the index reads only the default branch and never rewrites content | `test_work_report_and_journal_rules` |
 | Work, Report, And Journal | your estimate is visible state | after planning, on a slip, when done | `pb worker busy-until`, set again with the reason, clear when done | the board marks it overdue | `test_authority_and_next_action_rules` |
 | Work, Report, And Journal | a collaboration question is decided in rounds | when the team decides how it works | ideas alone first, then read all, then talk, then a votes table to everyone | the first answer otherwise anchors the rest | `test_team_decision_rule_is_in_rounds` |
 | Share The Repository | one working tree per agent, work on a branch, exchange through a change request | on any source change | own clone or worktree, `work/<wN>-<short-slug>` pushed by its author, the merger the route names merges | a branch does not separate files on disk | `test_repository_sharing_rules` |
@@ -149,8 +149,8 @@ they have to re-derive:
 ## Where the experience lives
 
 Every signal above was learned from an operating failure, and each of those is
-a journal entry in the project journal where it happened, indexed on the board
-and found with `pb worker journal-search`. An agent starting work on delivery,
+a journal entry in the project journal where it happened, indexed with the
+project's knowledge and found by searching the journal in your own clone. An agent starting work on delivery,
 the wake path, reports or the shared repository reads the entries for that
 area as Start Or Resume says. The skill does not point at them, because a
 pointer read on every turn costs what the story cost.

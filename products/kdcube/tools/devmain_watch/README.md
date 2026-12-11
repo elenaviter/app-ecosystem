@@ -30,7 +30,9 @@ restart (Docker Desktop itself is the one restart, as above). Those are runtime 
 - It only observes while `~/.kdcube/devmain-watch/WINDOW` exists. Any team's installer writes it at a runtime
   window's announcement and removes it at the ALL CLEAR, as one line:
   `<project> <item or correlation id> <start ISO> <expected-end ISO>`. A lock more than 30 minutes past its
-  expected end is stale: the watch alerts (`window_lock_stale`) and still never acts. It also only observes while any `kdcube refresh|start|stop|reload|bundle`,
+  expected end is stale: the watch alerts (`window_lock_stale`) and still never acts. A lock whose line doesn't
+  parse (empty, free text, a bad date) still holds the watch to observing, but it raises `window_lock_malformed`
+  and is taken to end 4 hours after the file was written (its mtime), so it goes stale like any other lock. It also only observes while any `kdcube refresh|start|stop|reload|bundle`,
   `docker compose` or `docker build` process runs on the host. That's an implicit window: another team may be
   mid-refresh.
 - **A pass under a window never counts.** The consecutive-pass counters start again at zero on every window pass, so

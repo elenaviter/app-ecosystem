@@ -118,9 +118,9 @@ takes it away. Merging into the main branch still goes through review. A push
 that the key cannot carry fails and names the key's answer; it is never retried
 any other way.
 
-## 3. Log the coding agent in
+## 3. Log each coding account in
 
-Once per runtime, in your own SSH session on that machine.
+In your own SSH session on that machine, once per account home.
 
 For Claude Code:
 
@@ -132,8 +132,25 @@ claude
 Choose the account, open the URL it prints in any browser, approve, and paste
 the code back.
 
-For Codex, run `codex login --device-auth`, open the address it prints on any
-device, enter the code, then run `codex login status`.
+For each Codex account, use its email as the account folder. The board's **Set up
+on a machine** dialog fills this in for you. If working from a terminal, run:
+
+```bash
+ACCOUNT=<your Codex account email>
+mkdir -p "$HOME/.codex-accounts/$ACCOUNT"
+pb procedure install --target codex --codex-home "$HOME/.codex-accounts/$ACCOUNT"
+env CODEX_HOME="$HOME/.codex-accounts/$ACCOUNT" codex login status || \
+  env CODEX_HOME="$HOME/.codex-accounts/$ACCOUNT" codex login --device-auth
+```
+
+When sign-in is needed, open the address Codex prints on any device and enter
+the code. Start that account's agent with the same `CODEX_HOME`. `pb procedure
+verify --target codex --codex-home "$HOME/.codex-accounts/$ACCOUNT"` checks that
+its worker skill is in the account's own home.
+From an agent started with that `CODEX_HOME`, a plain `pb procedure verify
+--target codex` checks the same home.
+The sign-in command is `codex login --device-auth`, after setting `CODEX_HOME`
+for the chosen account.
 
 The host procedure installs Codex at `~/.local/node/bin/codex`. The relay uses
 that executable directly and supplies its directory to the queued command, so
@@ -146,16 +163,16 @@ login, open this connection from the operator's machine and keep it open:
 ssh -L 1455:localhost:1455 -i <key> <user>@<host>
 ```
 
-In that remote shell run `codex login`, then open its printed URL in the local
-browser. The browser callback returns through the tunnel. Finish with
-`codex login status`.
+In that remote shell run `env CODEX_HOME="$HOME/.codex-accounts/$ACCOUNT" codex login`,
+then open its printed URL in the local browser. The browser callback returns
+through the tunnel. Finish with `env CODEX_HOME="$HOME/.codex-accounts/$ACCOUNT" codex login status`.
 
 **Why you:** it signs in to your (or your teammate's) coding-agent account, and
 the account owner approves that in a browser.
 
-**What it means:** every agent of that runtime under the Linux user works under
-that account and its usage counts against it. The login survives a reboot. It
-stays until someone runs `/logout` in Claude Code or `codex logout` for Codex.
+**What it means:** agents that use the same account home share that account and
+its usage. The login survives a reboot. It stays until someone runs `/logout`
+in Claude Code or `codex logout` for Codex in that account home.
 
 ## 4. Unlock the machine's password store, and keep that password
 
@@ -168,6 +185,12 @@ window. This machine has no screen, so you type it over SSH instead.
 shows nothing while you type; press Enter. The first time, it creates the store
 with that password. It also restarts the machine's password-store service, so
 that the unlocked store is the one the agents use.
+
+**With a pb that has it, one command does all of it:** `pb keyring unlock`. It
+asks for the password (nothing is shown), unlocks the store so it stays open
+after you close the terminal, checks it, and restarts the relay. From your own
+computer: `ssh -t <user>@<machine> <its pb path> keyring unlock`. On an older pb,
+use the line below.
 
 ```bash
 printf 'Password store password (not shown): '; read -rs P; echo; if [ -n "$P" ]; then systemctl --user stop gnome-keyring-daemon.socket gnome-keyring-daemon.service 2>/dev/null; pkill -u "$USER" -x gnome-keyring-d; printf %s "$P" | gnome-keyring-daemon --replace --unlock --components=secrets >/dev/null; echo "done; now run the check"; else echo "the password is empty; nothing changed"; fi; unset P
@@ -398,3 +421,9 @@ the revoke sheet ([add a worker host](../packages/project-board/src/project_boar
 "Remove old deploy keys"): for each block, open the repository's deploy keys,
 delete the key with the title and fingerprint it names, and tell your agent,
 which then removes the key file and its SSH block. Nothing else changes.
+
+### Repair a PM Center hook with a missing target
+
+If `pb status` reports a PM Center hook with a missing script, run the
+reinstall command it prints from the worker's project workspace. The
+command repairs broken PM Center wrappers using the installed package.

@@ -94,10 +94,23 @@ new host
     ├── .kdcube/          (700)        selectors, snapshots, relay state, logs, mailboxes
     ├── src/app-ecosystem              the public clone the client is built from, read only
     ├── .config/systemd/user/kdcube-problem-board-relay-*.service
+    ├── .kdcube/pb/projects/<project id>/   (700) one per project this machine is switched on for
+    │   ├── tools/                     the programs that project's utilities need here, shared, never system-wide
+    │   └── scratch/                   disposable files that project's agents share here, cleaned after 7 days
     └── workspaces/       (700)
         ├── <workspace-1>/             one agent, its own clones
         └── <workspace-2>/             another agent, its own clones
 ```
+
+**Each project has its own folder on the machine** (W1245). The relay makes
+`~/.kdcube/pb/projects/<project id>/tools` and `.../scratch` for every project the
+machine is switched on for. A utility's setup step installs its program into
+`tools/`, never system-wide and never into an agent's own folder. `scratch/`
+holds working files the project's agents share on this machine; the relay
+removes anything nobody changed for 7 days, at most once an hour, and never
+follows a link out of it. `pb status` shows each project's tools and scratch
+size. Project data stays in git, and each agent's own work stays in its
+workspace.
 
 **The client release is selected once per host.** `releases/current` selects
 one complete environment used by `~/.local/bin/pb` and every relay definition
@@ -323,17 +336,9 @@ The endpoint is the one the first machine uses (its `relay.json`,
 `target.endpoint`). It is the deployment's public address and is never written
 into shared documents.
 
-**If a project coordinator will run on this machine** (optional): the operator
-runs, once, `pb host configure --add-control-kind project.file.edit`. A person editing a
-project file on the card has the edit applied by the coordinator's relay, and a
-machine accepts such edits only after this opt-in; until then the card refuses
-the edit and names this command. It is per machine (the relay's receiver
-policy), and one run covers every project coordinated here. The edit's pull
-request opens under the coordinator owner's GitHub key, so `gh` must be
-installed on this machine (step 1); it needs no sign-in. Use
-`--add-control-kind`, never `--allow-control-kind`, which replaces the whole
-list and would refuse mail, requests and pings. Then restart the relay (a
-coordinated runtime action) so it reads the new policy.
+**Project-file edits made on the board** need nothing on this machine: the
+project's PM Center serving machine applies them, under its own Card's GitHub
+key.
 
 **Known gap (W261):** `pb` creates `~/.kdcube` readable by the home directory's
 group, which let another user list the mailboxes and relay configuration on the
@@ -475,6 +480,8 @@ is theirs: once when the host is set up, and **again after every reboot**.
 Until it is unlocked, no agent on the host can authorize or reach the board.
 
 **Unlock** (also the first time: then it creates the store with the password typed):
+
+**With a pb that has it (`pb keyring --help` answers), run `pb keyring unlock`** (W1236). It asks for the password (nothing is shown), unlocks the store so it stays open after the terminal closes, checks that pb sees it usable, and restarts this machine's relay. From the person's own computer it is one line: `ssh -t <user>@<machine> <the machine's pb path> keyring unlock`. It never resets a store. On an older pb, the line below does the unlock by hand:
 
 ```bash
 printf 'Password store password (not shown): '; read -rs P; echo; if [ -n "$P" ]; then systemctl --user stop gnome-keyring-daemon.socket gnome-keyring-daemon.service 2>/dev/null; pkill -u "$USER" -x gnome-keyring-d; printf %s "$P" | gnome-keyring-daemon --replace --unlock --components=secrets >/dev/null; echo "done; now run the check"; else echo "the password is empty; nothing changed"; fi; unset P
@@ -656,16 +663,10 @@ backdoor"): `gh` is never signed in with a machine account for agents. An owner
 with no GitHub key links GitHub on My Card; until then their agents cannot push
 or open pull requests, and say so with the grant step.
 
-**Card edits on the coordinator's machine.** A project-file edit made on the
-card is applied by the coordinator's relay, a service (a LaunchAgent on macOS,
-a systemd user service on Linux) that opted in with
-`pb host configure --add-control-kind project.file.edit` (step 3). It pushes the
-edit's branch and opens its pull request under the **coordinator owner's**
-GitHub key, so `gh` must be installed on that machine. The relay finds gh by its
-absolute path (its own `PATH` is short); when gh is missing, the edit's result
-says so with the places it looked, the coordinator's notice says why, and the
-coordinator opens the pull request from the compare link. No token is stored
-in a file for the service.
+**Project-file edits made on the board.** The project's PM Center serving
+machine applies them in its own clone, under its own Card's GitHub key, and
+opens a pull request through GitHub's API when the repository asks for one or
+its branch is protected. No `gh` and no opt-in are needed on any machine.
 
 ## 8. Give each agent its own workspace
 

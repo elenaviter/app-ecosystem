@@ -22,3 +22,12 @@ keywords too, so search finds it. Why: the operator, 2026-09-20, on items
 filed with a title only: "why we have entries with no description? and no
 keywords? this is unacceptable. what and where tells such work item ever
 can be created? it is wrong".
+
+An item names the product-tree nodes it touches, in one line of its
+description: `Product tree: project-board/ui/new-features, pm-center/knowledge`,
+by the tree's exact paths. Whoever takes the item adds a node that is missing.
+Why: every task starts from its node, and a journal entry, a record and a test
+already carry theirs; an item has only tags and keywords (the operator, 9 Dec
+2026: "is there habut in work item to record the product tree paths it relates
+to?"). *Current practice, 9 Dec 2026, until the board gives items a product-tree
+field.*

@@ -308,6 +308,40 @@ def _claude_unattended(loaded: HostRelayConfig | None, home: Path | None = None)
             for root in roots if Path(root).is_dir()]
 
 
+def _broken_workspace_hooks(root: Path) -> list[dict[str, str]]:
+    """Inspect installed PM Center wrappers in agent and project workspace clones."""
+    from .project_connect import PM_CENTER_HOOK_NAMES, missing_pm_center_hook_target
+
+    def clones(folder: Path, depth: int):
+        if (folder / ".git").is_dir():
+            yield folder
+            return
+        if depth:
+            try:
+                children = sorted(folder.iterdir())
+            except OSError:
+                return
+            for child in children:
+                if child.name.startswith(".") or child.name in {"wt", "rv", "scratch"}:
+                    continue
+                if not child.is_symlink() and child.is_dir():
+                    yield from clones(child, depth - 1)
+
+    issues = []
+    for clone in clones(root, 3):
+        for name in PM_CENTER_HOOK_NAMES:
+            hook = clone / ".git" / "hooks" / name
+            target = missing_pm_center_hook_target(hook)
+            if target is None:
+                continue
+            issues.append({
+                "hook": str(hook),
+                "target": str(target),
+                "fix": "pb worker connect-project",
+            })
+    return issues
+
+
 def first_run_status(
     *,
     config: str | None = None,
@@ -407,6 +441,10 @@ def first_run_status(
         "session": session,
         "next": _next_step(state, config=config_path, relay=relay, session=session),
     }
+    if loaded is not None and loaded.effective_agent_workspace_root:
+        result["machine"]["broken_pm_center_hooks"] = _broken_workspace_hooks(
+            Path(loaded.effective_agent_workspace_root)
+        )
     if prerequisites is not None:
         result["machine"]["prerequisites"] = dict(prerequisites)
         missing = list(prerequisites.get("missing") or ())

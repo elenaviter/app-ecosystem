@@ -44,12 +44,18 @@ proposal before anything changes:
   (where the project's journal lives), or `artifact`;
 - its **project files**, only those the person wants now (any can be added
   later, and a project may start with none): the project's shared, current
-  knowledge that every agent reads first. There are three purpose files, each
-  a repository alias and a path, **Instructions** (default `instructions.md`:
-  what the project is, its rules and conventions, how work is done there),
-  **Facts** (default `facts.md`: the decisions and rulings in force now) and
-  **Environment** (default `environment.md`: machines, runtimes, how to test
-  and deploy), and any further files, each with a one-line description;
+  knowledge that every agent reads first. There are five core files, each
+  a repository alias and a path, read in this order: **Direction** (default
+  `direction.md`: where the project is going and how its product must feel, in
+  the words of the people who steer it), **Instructions** (default
+  `instructions.md`: what the project is, its rules and conventions, how work
+  is done there), **Facts** (default `facts.md`: the decisions and rulings in
+  force now), **Environment** (default `environment.md`: machines, runtimes,
+  how to test and deploy) and **Architecture** (default `architecture.md`: the
+  project's product, its parts, how they talk, where their settings live and
+  which deploy each change needs; a project may leave it empty until it has a
+  product to describe), and any further files, each with a one-line
+  description;
 - a **journal**, only if the project keeps one (it is optional: history, not
   the current truth): the repository that holds it (role `journal`) and the
   **Path** inside it, for example `projects/<project-name>`. The board makes
@@ -115,7 +121,7 @@ exact list. *The agent* creates any listed file that does not exist yet in
 its repository, each section with its fact or `Not known yet`, and commits
 it; `pb worker connect-project` then names any listed file still missing.
 
-Then the **knowledge package** (W1062), in the Project dialog under **Project Core**,
+Then the **knowledge package**, in the Project dialog under **Project Center**,
 or by the agent with `pb coordinate project.knowledge.set` when its Card holds it
 and the person said yes:
 - **Location:** where the person wants the project's knowledge. The default is
@@ -131,6 +137,19 @@ and the person said yes:
   keeper to work, a host id from `hosts/hosts.yaml`. For a host location it is
   that location's host, so the board fills it in; for a git location the person
   picks one of the project's machines, or leaves it unset.
+
+Then *the agent* fills that location with the project's first data. It follows
+PM Center's skill `use-pm-center`, "Start a project"
+(`knowledge:skill:pm-center/use-pm-center`, installed with the package):
+`knowledge init` creates the project's `project.yaml`, its root product node
+and the package's built-ins. It commits and pushes them (for a git
+location), and checks with `pb worker context` that PM Center now reads ready,
+not unset or not initialized.
+
+Then *the person* names the project's **keeper**, the agent who keeps its
+knowledge from now on: under **Team**, **Roles**, "Use a knowledge keeper in
+this project", then add the agent. Until one is named, hand-overs go to the
+coordinator.
 
 The same dialog has **Voice input** for recordings and audio transcription in
 the project's Inbox composer and **Retention days** for how long activity and
@@ -196,11 +215,21 @@ The coordinator agent creates one small item, for example a one-line change
 to a README in a work repository. It assigns the item to the worker and binds
 the repository. The worker reports `working`, makes the change on a branch,
 opens a pull request and reports `completed` with what to look at. The
-coordinator reviews it and accepts it to done. You should see the item move
+coordinator, so far the only other agent, reviews it and accepts it to done.
+Once a second worker joins, reviews go to workers: the coordinator does not
+review while another qualified reviewer is on the team. You should see the item move
 through Working, Review and Done on the board.
 
+*The coordinator agent*, once the first item is done, creates the cockpit: one
+item, "Hot plan: who works on what now", in Working and never closed, whose
+latest note is the running table of who works on what. Then it schedules its
+sweep, which keeps every row of that table moving
+([keep the work moving](problem-board-worker/references/coordinator/keep-the-work-moving.md),
+"The coordinator's sweep").
+
 That is the project working: a plan, repositories every agent can reach, a
-coordinator and a worker, and one reviewed result.
+coordinator and a worker, one reviewed result, and the cockpit that keeps the
+work moving.
 
 ## A machine where another person set up pb
 

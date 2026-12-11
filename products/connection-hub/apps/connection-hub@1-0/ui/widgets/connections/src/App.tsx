@@ -7,6 +7,7 @@ import { AuthenticatorsPanel } from './features/authenticators/AuthenticatorsPan
 import { clearAuthenticatorsError, loadAuthenticators } from './features/authenticators/authenticatorsSlice';
 import { AccessMapPanel } from './features/accessMap/AccessMapPanel';
 import { DelegatedAccessPanel } from './features/delegatedAccess/DelegatedAccessPanel';
+import { oauthConsentId } from './features/delegatedAccess/oauthConsent';
 import { clearDelegatedAccessError, loadDelegatedAccess } from './features/delegatedAccess/delegatedAccessSlice';
 import { ConnectionEdgesPanel } from './features/identity/ConnectionEdgesPanel';
 import { clearIdentityError, loadConnectionEdges } from './features/identity/identitySlice';
@@ -104,6 +105,9 @@ export default function App() {
   const [claimChallengeId] = useState(claimChallengeFromLocation);
   const [widgetMode] = useState(widgetModeFromLocation);
   const telegramMiniAppMode = widgetMode === 'telegram-miniapp' || widgetMode === 'telegram_miniapp';
+  // W1181: a page that shows the device link in its own frame (Project Board's Add a machine dialog) asks, through
+  // /oauth/device's surface=card, for the consent card alone: no header, account or tabs around the card being approved.
+  const [consentCardOnly] = useState(() => widgetMode === 'card' && Boolean(oauthConsentId()));
   const [runtimeReady, setRuntimeReady] = useState(false);
   const [activeTab, setActiveTab] = useState<ConnectionsTab>(tabFromLocation);
   const [hubSummon, setHubSummon] = useState<ProviderSummon | null>(null);
@@ -450,6 +454,21 @@ export default function App() {
       <div className="page">
         <h1>Integrations</h1>
         <p className="muted">Loading…</p>
+      </div>
+    );
+  }
+
+  if (consentCardOnly && activeTab === 'delegatedAccess') {
+    return (
+      <div className="page page-consent-card">
+        {errors.map((err, i) => (
+          <div className="error" key={`${i}-${err}`} role="alert" onClick={dismissErrors}>{err}</div>
+        ))}
+        <DelegatedAccessPanel
+          key={delegatedAccessSummonNonce}
+          openParams={delegatedAccessOpenParams ?? undefined}
+          onFocusDone={() => setDelegatedAccessOpenParams(null)}
+        />
       </div>
     );
   }

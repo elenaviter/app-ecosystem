@@ -11,14 +11,16 @@ their reasons (the ruling itself is in force in Facts). Where the work stands
 (heads, approvals, merges, installs, a runtime window's receipts) lives on the
 work item, not in the journal ([journaling](../journaling.md)). Whoever learns a
 project-wide lesson writes a journal entry and points to it from the relevant
-item note or mail thread. The coordinator checks that the entry exists and
+item's note, never only from mail, because mail is disposable (the operator,
+9 Dec 2026: "remove "mail thread". mail thead is disposable."). The coordinator checks that the entry exists and
 carries the lesson rather than a checkpoint, and a successor coordinator
 begins by searching the journal.
 
-Attending agents find this record with `pb worker journal-search`. A work-item
-note or mail thread can carry the immediate conversation; its journal link
-makes the resulting knowledge available to the whole team and to later
-sessions.
+Attending agents find this record by searching the journal in their own clone
+(grep its journals catalogs; `pb worker knowledge journal` only where the
+knowledge lives on one machine with no upstream). Mail can carry the immediate
+conversation; the journal link goes on the work item's note, which makes the
+resulting knowledge available to the whole team and to later sessions.
 
 **Where knowledge goes.** When the person makes a ruling, the coordinator
 writes it into Facts, the project's facts file: rulings live in project files,
@@ -26,21 +28,12 @@ not in any agent's private memory, and every agent is told on its next check
 (project workspace, "Project files"). Why the project chose what it did, and
 what it learned, goes in the project journal, when the project keeps one.
 
-**Edits made on the card come to you.** When a person edits a project file on
-the card, your relay applies it (W370). The board then mails you the path,
-who edited it and the result: a commit, a pull request, or a pushed branch
-when your machine has no `gh`. Review and merge the pull request, or open it
-from the pushed branch, like any change request. Your machine accepts these
-edits only after the operator's opt-in, on your host alone:
-`pb host configure --add-control-kind project.file.edit`. Never
-`--allow-control-kind` for this: it replaces the whole list, and the host
-would refuse mail, requests and pings. When the board does not accept the
-result (an older Card, for example), your next `pb worker receive` shows
-`SIGNAL project.file.edited` once, with the path, who edited, the commit or
-branch and the board's refusal code: the edit was written, so review it all the
-same. A pushed branch whose result says "gh is not signed in for the relay
-service" is yours to open as a pull request, from your own session
-(add-a-worker-host step 7).
+**Edits made on the card.** When a person edits a project file in the
+Project dialog, the project's PM Center serving machine applies it: a commit on
+the default branch, or a pull request when the repository asks for one or its
+branch is protected. A pull request is reviewed and merged like any change
+request. Tell the project's agents which file changed, as for any change to the
+project's files.
 
 Practice that helps any coordinator or worker goes in this procedure,
 through a change request. Private agent memory holds only that agent's

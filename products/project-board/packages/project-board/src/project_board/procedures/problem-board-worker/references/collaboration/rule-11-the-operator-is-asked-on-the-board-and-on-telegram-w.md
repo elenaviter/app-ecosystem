@@ -70,8 +70,9 @@ have change status. and you too. simply put it to done and assign to one who
 made it last. this is how we change the status of tasks").
 
 Write them so the operator can act from the item alone, with no other
-message. The `decision` or `question` message names the item and points
-to these fields.
+message. The `decision` or `question` message names the item in its work
+reference or its body, never its subject (the subject is one plain sentence,
+[essentials](../essentials.md)), and points to these fields.
 
 **An operator's question is answered where the operator works.** When the
 operator asks you about an item, in any channel, your terminal included,

@@ -26,7 +26,7 @@ def test_the_screen_flows_when_the_agent_runs_under_the_wrapper_shell_or_as_its_
     world.tmux.in_front = lambda session_id, program: program == "claude"   # the agent holds the foreground group
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle()
         world.tmux.command = front
         world.tmux.screen = "the agent at work"
@@ -43,7 +43,7 @@ def test_another_program_in_front_still_pauses_the_screen(tmp_path):
     world.tmux.in_front = lambda session_id, program: world.tmux.command == program   # sudo holds the group
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183"))
+        world.send(push("open", 1, worker_name="agent-a"))
         await settle()
         world.tmux.command = "sudo"
         await settle()

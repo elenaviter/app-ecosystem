@@ -20,6 +20,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from connection_hub.redis_epoch import execute_epoch_transaction, redis_run_id
+
 from connection_hub.delegated_credentials.cache_io import (
     decode_cache_value,
     encode_cache_value,
@@ -78,13 +80,11 @@ class DelegatedCatalogRuntimeCache:
 
     async def read_active(self) -> CatalogDocument | None:
         pipeline = self._redis.pipeline(transaction=True)
-        pipeline.info("server")
         pipeline.get(self.active_key())
-        info, raw = await pipeline.execute()
+        current_run_id, (raw,) = await execute_epoch_transaction(pipeline)
         payload = decode_cache_value(raw)
         if payload is None:
             return None
-        current_run_id = str((info or {}).get("run_id") or "").strip()
         cached_run_id = str(payload.get("redis_run_id") or "").strip()
         if not current_run_id or cached_run_id != current_run_id:
             return None
@@ -114,8 +114,7 @@ class DelegatedCatalogRuntimeCache:
         self, document: CatalogDocument, *, ttl_seconds: int, allow_equal: bool
     ) -> bool:
         document.verify()
-        info = await self._redis.info("server")
-        run_id = str((info or {}).get("run_id") or "").strip()
+        run_id = await redis_run_id(self._redis)
         if not run_id:
             raise RuntimeError("delegated catalog Redis run id is unavailable")
         payload = {**document.to_dict(), "redis_run_id": run_id}

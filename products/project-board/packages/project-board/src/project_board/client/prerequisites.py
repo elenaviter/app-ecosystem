@@ -60,9 +60,13 @@ KEYRING_DESKTOP_FIX = (
     "keyring, log out and log in again with your password; if the store stays locked (automatic login can "
     "leave it so), unlock Login in Passwords and Keys"
 )
+# W1236 (the operator, 8 Dec 2026: "why cant that be something like pb keyring unlock"): the one command that asks the
+# password, unlocks the store so it stays open after the terminal closes, and restarts the relay. The shell line above
+# stays for a machine whose pb predates the command (add-a-worker-host step 6).
+KEYRING_UNLOCK_COMMAND = "pb keyring unlock"
 KEYRING_EITHER_FIX = (
     "on a desktop you use on its own screen, do not run an unlock line: log in there with your password, or "
-    "unlock Login in Passwords and Keys. Only on a machine you reach over ssh, run: " + KEYRING_UNLOCK_LINE
+    "unlock Login in Passwords and Keys. Only on a machine you reach over ssh, run: " + KEYRING_UNLOCK_COMMAND
 )
 LOGINCTL_OUTPUT_LIMIT = 4096
 LOGINCTL_SESSION_LIMIT = 8

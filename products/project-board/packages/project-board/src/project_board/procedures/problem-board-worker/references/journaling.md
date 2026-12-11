@@ -1,7 +1,7 @@
 ---
 id: project-board.worker-reference.journaling
 title: Journal What The Project Learned
-summary: The project journal as the project's research protocol: actionable records written at milestones, by the worker, into one running entry per feature per month (<year>/<month>/<feature path>.md), saying whether a failure does not work at all or did not work then because of stated conditions; what a record carries, how the running entry is kept readable, reading before trying, and where every other kind of knowledge goes.
+summary: The project journal as the project's research protocol: actionable records written at milestones, by the worker, into a running entry at its product-tree node, saying whether a failure does not work at all or did not work then because of stated conditions; what a record carries, how the running entry is kept readable, reading before trying, and where every other kind of knowledge goes.
 tags: [procedure, problem-board, worker, coordinator, journal, knowledge]
 keywords: [research protocol, milestone, running entry, feature path, does not work at all, did not work then, read before trying, journal entry, project wisdom, why this and not that, rejected alternatives, failure mechanism, limits and gaps, project journal, pb worker context, local_journal_directory, pb worker journal-index, pb worker journal-search, operator ruling verbatim, where knowledge goes, private memory, procedure change request, knowledge role]
 see_also:
@@ -48,14 +48,20 @@ repository with role `journal`, that role may name any repository and path;
 the common procedure never assumes a fixed home. With no journal role, there
 is no journal work: keep decisions and findings in the plan item.
 
-Author an entry in the current work item's worktree at the configured journal
-path. Reuse the item's existing worktree when it already changes the journal
-repository; otherwise make `<workspace>/wt/<item>-<journal-alias>` on a
-feature-bound branch and open a change request for the item. Never carry a
-long-lived per-agent journal worktree or branch across unrelated items. After
-the change request is merged, fast-forward your clean clone and index and
-search the merged entry there, never from a host-wide checkout
-([project-workspace](project-workspace.md), steps 5 and 6).
+Where the journals are in git, write an entry in your own clone of the journal
+repository, at the configured journal path, on a branch, and open a pull request
+with only the entry and its index ("Write and index an entry" below). Use the
+item's worktree when the item already changes the journal repository; otherwise
+make `<workspace>/wt/<item>-<journal-alias>` on a branch of its own. Never carry a
+long-lived per-agent journal worktree or branch across unrelated items, and never
+write an entry in a host-wide checkout. Once the pull request is merged,
+fast-forward your clean clone and index and search the entry there
+([project-workspace](project-workspace.md), steps 5 and 6). Only the project's
+knowledge keeper writes knowledge content (wiki, skills, ontology, changelog)
+straight to the default branch, where the project's rule allows it; a journal
+entry is not knowledge content and goes by pull request (the operator, 8 Dec 2026).
+Where the knowledge lives on one machine with no upstream, write through the
+serving machine instead.
 
 ## When to write: at milestones
 
@@ -87,9 +93,10 @@ a later agent:
 A status, a head, a merge, an install or an approval is not a reason for an
 entry: progress and the release ledger live on the work item, in its notes and
 reports. A long item may need several entries or one; a routine item may need
-none. Indexing comes after the journal change is merged and the clean clone is
-fast-forwarded. An unmerged entry is intentionally absent from that clone, so
-`journal_entry_not_found` before merge is not an indexing failure.
+none. Indexing comes after the entry's pull request is merged and your clean
+clone is fast-forwarded. An unmerged entry is intentionally absent from the
+default branch, so `journal_entry_not_found` before the merge is not an indexing
+failure.
 
 ## What a record carries
 
@@ -121,36 +128,26 @@ Keep commit and change-request refs to what a reader needs to find the
 evidence. Leave out what nobody will need, and do not invent sections to fill
 a template: a short entry with one real lesson beats a long checkpoint.
 
-## The running entry: one per feature per month
+## The running entry
 
-Records go into the feature's **running entry for the month**:
+Name a new entry `journals/<node>/<YYYY>/<MM>/<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md`.
+The timestamp is the UTC time the entry started. Use its year and month for
+the subfolders below the product-tree node. Use the originating work item's
+key in lowercase, such as `w304`, and a short subject that will help readers
+find the entry. In front matter, list the originating item first in
+`work_items`, followed by each additional item the entry spans. The knowledge
+model (`knowledge:wiki:knowledge/model`), “Journals,” defines the fields.
 
-- **Path:** `<journal root>/<year>/<month>/<feature path>.md`, for example
-  `2026/12/voice/transcription-service.md`. The month is two digits. The
-  feature path is the feature's place in the project, nested as deep as needed;
-  when the project has a knowledge package it follows the tree where that
-  feature's knowledge lives, otherwise the project's own folders (operator,
-  2026-12-01: "feature is already a path. we are talking about in scope of some
-  project"). The path names the feature; the file name may also carry a date
-  (operator, 2026-12-01: "file name can contain date. no problem. i do nto
-  care").
-- **In a PM Center journals node** (a journal home at
-  `<project>/data/journals/<tree path>`; `pb worker context` names it in the
-  authoring rule), the folders are the product tree's nodes, never year or month
-  folders: PM Center refuses a file whose folder is not a node. Write the entry
-  in the folder of the feature's node, the journal home itself unless the feature
-  has a deeper node, with the month in its file name: `<feature>-<YYYY-MM>.md`.
-- **First look for this month's entry.** Before writing, check whether the
-  feature's path already exists in the current month's folder. If it does, add
-  your records to it: one entry holds many records over the month. If not, the
-  first record of the month starts it. The earlier months sit at the same
-  feature path under their own month folders; nothing is copied forward by
-  rule (operator, 2026-12-01, declining a carried-over status: "why? that
-  infomration can be foud from prev month.").
+Before writing, search the node's `catalog-journals.txt` for a running entry
+on the subject. The catalog covers the date subfolders and lists the node,
+date, work items, and file. If you find the entry, add your records to it
+and update its `updated_at`. Keep the original file name and link as the
+entry grows across months and work items.
+
 - **A picture of the past is a record like any other.** When the person and
   the worker form the current picture of a feature from several earlier
   records, they may record that picture at the milestone, as a record in the
-  current month's entry, saying what it is based on (which entries, which
+  running entry, saying what it is based on (which entries, which
   discussions), so the next reader can start
   from it instead of rereading all the history. It is not a duty; the earlier
   entries stay as they are (operator, 2026-12-01: "actually i think we can
@@ -158,7 +155,7 @@ Records go into the feature's **running entry for the month**:
   reread all the history"; then "buyt this is not a duty. its simply how one
   see the picture they work with now. what they read for that? entires a,b,c
   and also our discussions now").
-- **The same entry is updated many times over the month:** a milestone adds
+- **The same entry can be updated many times:** a milestone adds
   records; a correction rewrites a record that turned out wrong, in place; a
   summary shortens a part written too long. It is neither append-only nor
   always rewritten; git keeps the earlier text. A summary keeps each rejected
@@ -198,29 +195,43 @@ practice becomes a change to that project's files (operator, 2026-10-01).
 
 ## Write and index an entry
 
-- Write or update the feature's running entry at `<journal root>/<year>/<month>/<feature path>.md` in the current item's worktree, as an ordinary file edit; a milestone's records go into the repository as one change request. Lead with the lesson; keep the
+- **Where the project's journals are in git** (most projects), write the feature's running entry with git, like code, in your own clone of that repository.
+  1. Pull the default branch first. Follow [The running entry](#the-running-entry) to find or start the entry. Use the complete front matter from “Journals” in the knowledge model.
+  2. Commit with the project's knowledge index rebuilt into the same commit. The PM Center package's commit hook does this once installed in the clone (`knowledge/hooks/install` in the package folder); without it, run the index update yourself.
+  3. Work on a branch, push it and open a pull request with only those files, as for code. Each agent writes in its own copy of the data. The index is rebuilt when the data is updated, never on a read, and it is split by product-tree folder, so entries on different nodes touch different index files and a conflict stays small. When the default branch moved, rebase; where the package's hooks are installed, the post-rewrite hook rebuilds the index after the rebase, and otherwise take the default branch's index files, rebuild the index and continue.
+  Anything else (a page, a skill, code) never rides along: it goes as its own change. Only the project's knowledge keeper writes knowledge content (wiki, skills, ontology, changelog) straight to the default branch, where the project's rule allows it.
+- **Where the project's knowledge lives on one machine with no upstream,** write through the serving machine instead ([Work through PM Center](pm-center.md)). `pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>` creates an entry on the serving machine, and `pb worker knowledge journal-write --path <path> --version <version from journal-read> --edits <edits.json>` adds records to it. It commits the entry with the index. A serving machine that still uses monthly names may return a legacy path. Use the returned path and version for edits. Move a legacy entry through the coordinated migration so its inbound links move with it.
+- Lead with the lesson; keep the
   mechanism, the rejected alternatives and why, the operator's exact ruling and
-  the evidence that proves it; no empty sections or generic tags. One front-matter template, no project-specific additions:
-  `entry_ref` (`work:journal:<created-at>:<entry-id>:<semantic-name>`, semantic
-  name at most 64 characters of `a-z0-9-`, else `journal_entry_ref_invalid`),
-  this exact `project_ref`, `title`, `summary`, `keywords`, `see_also`,
-  `recorded_at` (when the month's entry was started) and `updated_at` (its last
-  change), both in UTC from `date -u`, never `date`. `<created-at>` names
-  `recorded_at`; the entry keeps its `entry_ref` through every update and move.
+  the evidence that proves it; no empty sections or generic tags. One front-matter template, no project-specific
+  additions: every field, and the form of `entry_ref`, is in the knowledge model (`knowledge:wiki:knowledge/model`), "Journals".
+  `entry_ref` is `work:journal:<created-at>:<entry-id>:<semantic-name>`, its
+  semantic name at most 64 characters of `a-z0-9-`, else `journal_entry_ref_invalid`.
+  Take times in UTC (`date -u`, never `date`), and quote the dates; the entry keeps
+  its `entry_ref` through every update and move.
   Entries written before this layout keep their timestamped file names, which
   other records cite as addresses: [collaboration](collaboration.md), finding ten.
-- After the journal change request is merged, fetch and fast-forward the clean journal clone, then run `pb worker journal-index --project-ref ... --repository-journal-ref ...`; an unmerged entry correctly returns `journal_entry_not_found`. The command does not rewrite the file and returns its index, validation and receipt steps.
+- An entry is indexed for the board's journal search once it is on the default branch: fetch and fast-forward the clean journal clone, then run `pb worker journal-index --project-ref ... --repository-journal-ref ...`; an unmerged entry correctly returns `journal_entry_not_found`. The command does not rewrite the file and returns its index, validation and receipt steps.
   After interruption, inspect with `pb worker journal-index-status --project-ref ... --operation-id ...`, then run `pb worker journal-index-resume --operation-id ...` for the first incomplete step. Status is observation only: it does not rebuild, enqueue, or repair. Do not rerun the original command to guess what happened.
   For a pre-ledger validation use `journal-index-status --project-ref ... --outbox-id ... --repository-journal-ref ...`; it distinguishes an accepted plan revision from an absent receipt.
-  Search with `pb worker journal-search --query ...` (`--project-ref ...` to name the project explicitly); legacy files remain searchable under a path-derived identity and status names compatibility issues.
+  `pb worker journal-search --query ...` searches the board's older index of change-request entries; legacy files remain searchable there under a path-derived identity and status names compatibility issues.
 - An entry you amended under the same `entry_ref` is indexed again, after its change merged, with `pb worker journal-index ... --update`. Put `Journal-Update: <entry_ref>` and `Journal-Worker: <your stable worker name>` together in the commit message's final paragraph. A real replacement is a new entry with `supersedes_ref` instead. `pb worker journal-history --repository-journal-ref ...` shows the entry's published versions from Git ([projects, runtimes and refs](repo:app-ecosystem/products/project-board/docs/projects-runtimes-and-refs.md), "Update or supersede").
 
 ## Finding what the project already knows
 
-Before trying something on a named subject, search the journal of the project you attend:
+Before trying something on a named subject, search the journal of the project you attend like code, in your own
+clone, pulled: grep its journals catalogs, then open only the entries that match.
 
 ```bash
-pb worker journal-search --query '<subject>'
+grep -ri <subject> <your data folder>/index --include='catalog-journals.txt'        # one line per entry, with its node
+grep -ril <subject> <your data folder>/journals                                     # the entries themselves
+```
+
+Only where the project's knowledge lives on one machine with no upstream, search through its serving machine
+(every declared journal, the older folders included):
+
+```bash
+pb worker knowledge journal <subject>        # then: pb worker knowledge journal-read <path>
 ```
 
 Read what it returns before deciding; a ruling found there binds as much as

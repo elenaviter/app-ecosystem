@@ -302,6 +302,35 @@ def _render_result(result: Any, flags: list[str]) -> list[str]:
         lines.extend(_BODY_INDENT + line for line in str(message.get("body") or "").splitlines())
         lines.extend(_flatten({"attachments": message.get("attachments") or []}, prefix=""))
         return lines
+    if schema == "problem-board.knowledge-read.v1":
+        # W1218: the serving machine's answer as readable lines; the raw answer stays in --format json.
+        head = "knowledge {} · {} · served by {} · {} ms".format(
+            result.get("action") or "-", result.get("project_ref") or "-", result.get("served_by") or "-",
+            result.get("elapsed_ms", "?"))
+        if result.get("source_commit"):
+            head += f" · commit {str(result['source_commit'])[:12]}"
+        extra = []
+        if result.get("version"):
+            extra.append(f"version: {result['version']}")
+        if result.get("keeper_handoff"):
+            extra.append(f"keeper hand-off: {result['keeper_handoff']}")
+        if result.get("searched"):
+            extra.append("searched: " + " · ".join(str(source) for source in result["searched"]))
+        return [head, *extra, ""] + str(result.get("text") or "").splitlines()
+    if schema == "problem-board.person-waits.v1":
+        # W1254: this agent's requests that wait on a person, one line each.
+        head = "waits · {} · {} · {} open".format(result.get("project_ref") or "-", result.get("worker_name") or "-",
+                                                 sum(1 for w in result.get("waits") or [] if w.get("state") == "open"))
+        return [head, ""] + str(result.get("text") or "").splitlines()
+    if schema == "problem-board.team-commands.v1":
+        # W1250: the project's own commands, one line each, then what was refused and why.
+        head = "commands · {} · served by {} · {} utilities read · {} ms".format(
+            result.get("project_ref") or "-", result.get("served_by") or "-", result.get("utilities_read", 0),
+            result.get("elapsed_ms", "?"))
+        if result.get("source_commit"):
+            head += f" · commit {str(result['source_commit'])[:12]}"
+        more = ["(more utility records than one list reads; the rest are not shown)"] if result.get("more") else []
+        return [head, ""] + str(result.get("text") or "").splitlines() + more
     if schema == "problem-board.first-run-status.v1":
         return _render_first_run_status(result)
     if _is_procedure_verify(result) and not result.get("detail"):
@@ -447,6 +476,15 @@ def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
+def _megabytes(value: Any) -> str:
+    """A byte count as people read it: one decimal in MB, "0 MB" for none."""
+    try:
+        number = int(value or 0)
+    except (TypeError, ValueError):
+        number = 0
+    return "0 MB" if number <= 0 else f"{number / 1_000_000:.1f} MB"
+
+
 def _render_first_run_status(result: Mapping[str, Any]) -> list[str]:
     """The machine and session verdict a recovery decision needs (W563).
 
@@ -526,6 +564,8 @@ def _render_first_run_status(result: Mapping[str, Any]) -> list[str]:
             if profile.get("workspace_trusted") is False:
                 off.append("workspace trust")
             lines.append(f"claude profile {profile.get('config_dir')}: can stop at a prompt ({', '.join(off)}) · fix: {profile.get('fix')}")
+    for issue in machine.get("broken_pm_center_hooks") or []:
+        lines.append(f"PM Center hook {issue['hook']}: missing {issue['target']} · fix: {issue['fix']}")
     prerequisites = _mapping(machine.get("prerequisites"))
     checked = [item for item in prerequisites.get("checked") or [] if isinstance(item, Mapping)]
     keyring = next((item for item in checked if item.get("name") == "keyring"), {})
@@ -544,6 +584,12 @@ def _render_first_run_status(result: Mapping[str, Any]) -> list[str]:
     target = _mapping(machine.get("default_target"))
     if target:
         lines.append(f"target: {target.get('target_id') or '-'} · host {target.get('host_id') or '-'}")
+    folders = result.get("project_folders")
+    if isinstance(folders, list) and folders:
+        # W1245: each project's own folder on this machine, its tools and its scratch, sized
+        lines.append("project folders: " + " · ".join(
+            f"{row.get('project') or '-'} tools {_megabytes(row.get('tools_bytes'))} scratch {_megabytes(row.get('scratch_bytes'))}"
+            for row in folders if isinstance(row, dict)))
     # Who must approve the next step is the deciding fact in a recovery:
     # relay install, restart and source selection are the operator's (Ops,
     # review of 1ffd4a22).
@@ -1035,6 +1081,9 @@ def _render_worker_context(result: Mapping[str, Any]) -> list[str]:
         "project_environment_ref",
         "local_project_environment",
         "project_environment_state",
+        "project_architecture_ref",
+        "local_project_architecture",
+        "project_architecture_state",
         "project_files_revision",
         "project_files_editable",
         "repositories_revision",
@@ -1043,7 +1092,6 @@ def _render_worker_context(result: Mapping[str, Any]) -> list[str]:
             lines.append(f"{key} = {result[key]}")
 
     for key in (
-        "project_goal",
         "workspace_note",
         "project_note",
         "journal_error_code",
@@ -2999,6 +3047,12 @@ def _render_plan_item(operation: str, item: Mapping[str, Any]) -> list[str]:
         lines.append(f"summary: {_preview(summary, maximum_bytes=_ITEM_PROSE_BYTES)}")
     if _present(description):
         lines.append(f"description preview: {_preview(description, maximum_bytes=_ITEM_PROSE_BYTES)}")
+    nodes = [str(node) for node in item.get("product_tree") or [] if str(node or "").strip()]
+    if nodes:
+        # W1241 decision B: the item's places on the product tree, the first its main node, by tree path
+        prefix = "knowledge:ontology:product-tree/"
+        lines.append("product tree: " + ", ".join(node[len(prefix):] if node.startswith(prefix) else node
+                                                   for node in nodes))
     if item.get("note_count"):
         lines.append(
             "notes: {} · read: pb coordinate plan.notes.list --object-ref <project-ref> "

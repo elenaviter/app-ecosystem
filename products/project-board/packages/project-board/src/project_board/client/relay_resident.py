@@ -34,9 +34,12 @@ from typing import Any, Awaitable, Callable, Mapping
 
 from ..contract.errors import DomainError
 from ..contract.resident_view import RESIDENT_VIEW_INPUT_EVENT, RESIDENT_VIEW_INPUT_MAX_BYTES
+from . import card_link
 from . import machine_folders
 from . import machine_index
 from . import relay_core_view
+from . import relay_journal_write
+from . import relay_project_files
 from .host_config import is_inside
 from .io import atomic_write_json, exclusive_lock, read_json, utc_now
 
@@ -78,6 +81,11 @@ NOT_CHOSEN_BACKOFF_SECONDS = 300.0
 # every 5 minutes; the board wakes it at once (``stand_in``) when the chosen machine is off. The stand-in is handed
 # back the same way: its next renew is refused with this code, never by a release (which disconnects the Card).
 STANDBY_CODE = "work_core_view_serving_standby"
+# W1228: a newer process of this same resident Card took the lease over (the board's answer to a stale token). This
+# process keeps its own token and waits; registering afresh would take the lease back and flap at every renewal
+# (claude-test's review of kdcube/applications #1998). It retries at the normal interval, so it takes over within the
+# lease's 90 s once the newer process is gone.
+SUPERSEDED_CODE = "work_core_view_resident_superseded"
 STANDBY_SECONDS = 300.0
 CLONE_MAX_BYTES = 2 * 1024 ** 3
 FETCH_MIN_INTERVAL_SECONDS = 60.0
@@ -359,9 +367,14 @@ def parse_input(event: Any) -> ResidentInput | None:
     except Exception:  # noqa: BLE001 - unmeasurable is refused, never logged
         raise relay_core_view.CoreViewError("core_view_input_invalid", "The pushed input cannot be measured.",
                                             step="input") from None
-    if size > RESIDENT_VIEW_INPUT_MAX_BYTES:
-        raise relay_core_view.CoreViewError("core_view_input_too_large", "The pushed input is larger than 16 KB.",
-                                            step="input")
+    # W1218 part 2: an agent's journal write carries its entry, so it may be larger; every read keeps 16 KB.
+    tool = str(payload.get("tool") or "")[:64]
+    limit = relay_journal_write.WRITE_INPUT_MAX_BYTES if tool == relay_journal_write.JOURNAL_WRITE_TOOL \
+        else relay_project_files.WRITE_INPUT_MAX_BYTES if tool == relay_project_files.FILE_WRITE_TOOL \
+        else RESIDENT_VIEW_INPUT_MAX_BYTES
+    if size > limit:
+        raise relay_core_view.CoreViewError("core_view_input_too_large", "The pushed input is larger than this "
+                                            "machine takes.", step="input")
     try:
         revision: int | None = int(refs["card_revision"]) if str(refs.get("card_revision") or "") else None
     except (TypeError, ValueError):
@@ -777,11 +790,13 @@ class ResidentServer:
     mismatches: int = 0
     last_waiting: str = ""   # the "not the serving machine" code the mismatch count is for
     standby: bool = False
+    superseded: str = ""     # W1228: the token this process presents while a newer process of its Card serves
     _register_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _reads: set[asyncio.Task[Any]] = field(default_factory=set)
     _slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_READS))
     _clones: ResidentClones | None = None
     _woken: asyncio.Event = field(default_factory=asyncio.Event)
+    _release_generation: int = 0
     _sync: asyncio.Task[None] | None = None
     _folder_requests: int = 0
     _warmed: str = ""
@@ -827,17 +842,32 @@ class ResidentServer:
         """Register, or renew with the last token; the answer replaces the lease. Refusals keep their code."""
 
         async with self._register_lock:
+            generation = self._release_generation
             payload: dict[str, Any] = {"host_id": self.host_id, "places": [dict(row) for row in self.places]}
             report = self._onboarding_report
             if report is not None:
                 payload["onboarding"] = dict(report)
-            kept = self.lease.renew_token if self.lease is not None else self._kept_token()
+            kept = (self.lease.renew_token if self.lease is not None
+                    else self.superseded or self._kept_token())
             if kept:
                 payload["renew_token"] = kept
             try:
                 answer = await self._answer_within(self.call(REGISTER_ACTION, payload), REGISTER_TIMEOUT_SECONDS)
                 lease = ResidentLease.from_answer(answer if isinstance(answer, Mapping) else {})
+                if generation != self._release_generation:
+                    raise DomainError("work_resident_released_locally", "This project stopped serving here.",
+                                      status=409)
             except DomainError as exc:
+                if exc.code == SUPERSEDED_CODE:
+                    # A newer process of this Card serves: this one stops serving and waits with its own token; the
+                    # kept file is the newer process's now, so it is neither read nor cleared (W1228).
+                    if not self.superseded:
+                        LOGGER.info("Problem Board resident outcome=superseded code=%s step=register project=%s "
+                                    "relay=%s", SUPERSEDED_CODE, self.project_ref, self.relay_label)
+                    self.lease = None
+                    self.superseded = kept
+                    self.last_code = exc.code
+                    raise
                 if exc.code in {"work_core_view_resident_conflict", "work_core_view_serving_host_mismatch", STANDBY_CODE,
                                 "work_core_view_no_serving_host", "work_core_view_resident_card_required",
                                 "work_core_view_resident_operation_missing", "work_core_view_serving_host_invalid"}:
@@ -855,6 +885,7 @@ class ResidentServer:
             moved = self.lease is None or self.lease.knowledge.get("location") != lease.knowledge.get("location")
             self.lease = lease
             self.last_code = ""
+            self.superseded = ""
             self._keep_token(lease.renew_token)
             (LOGGER.info if changed else LOGGER.debug)(
                 "Problem Board resident outcome=registered code=- step=register project=%s relay=%s revision=%d",
@@ -864,6 +895,14 @@ class ResidentServer:
                 # it (a changed list registers again now), without waiting for the warm
                 self._note_place("content", await asyncio.to_thread(self._content_refusal, dict(lease.knowledge)))
             return lease
+
+    def stop_serving(self) -> None:
+        """A release ends this project's live lease, including a register answer already in flight."""
+
+        self._release_generation += 1
+        self.lease = None
+        self._keep_token("")
+        self.wake()
 
     @staticmethod
     async def _answer_within(call: Awaitable[Any], seconds: float) -> Any:
@@ -952,7 +991,8 @@ class ResidentServer:
                     1 if waiting else 0)
                 self.last_waiting = exc.code if waiting else ""
                 delay = RETRY_SECONDS
-                if exc.code != STANDBY_CODE:
+                waiting_on_self = exc.code in (STANDBY_CODE, SUPERSEDED_CODE)   # W1228: no failure, no back-off
+                if not waiting_on_self:
                     self._failing = exc.code
                 if exc.code != STANDBY_CODE:
                     self.standby = False   # a stand-by period ends with any other answer; the next one logs again
@@ -1076,7 +1116,8 @@ class ResidentServer:
             request = relay_core_view.CoreViewRequest(request_id=f"warm-{uuid.uuid4().hex[:12]}",
                                                       tool="viewer_bootstrap", input={})
             answer = await relay_core_view.answer_read(request, source, relay_core_view.package_paths(),
-                                                       state_root=self.state_root)
+                                                       state_root=self.state_root,
+                                                       timeout=relay_core_view.WARM_TIMEOUT_SECONDS)
             if answer.get("isError"):
                 # A viewer that served a refusal (a stale index, say) prepared nothing: the warm failed, with the
                 # viewer's own code, so reads show that reason, never "getting ready" (review of #1166).
@@ -1185,6 +1226,15 @@ class ResidentServer:
                                    "This machine is answering many console reads; try again in a moment.", "queue",
                                    time.monotonic()))
             return True
+        if parsed.tool == relay_journal_write.JOURNAL_WRITE_TOOL:
+            # W1218 part 2: an agent's journal write (the board admits it only from an agent attending the project).
+            self._spawn(self.journal_write(parsed))
+            return True
+        if parsed.tool in relay_project_files.FILE_TOOLS:
+            # The project's files, viewed and edited in the Project dialog (the board admits them only from a person
+            # who may view or edit them, and names the person itself).
+            self._spawn(self.project_file(parsed))
+            return True
         self._spawn(self.serve(parsed))
         return True
 
@@ -1271,6 +1321,12 @@ class ResidentServer:
                     reuse_only=relay_core_view.reuse_only_supported() and not self._warm_failed)
             if relay_core_view.snapshot_not_ready(answer):
                 self.warm_soon()
+            if read.tool == "journal_read" and isinstance(answer, Mapping):
+                # W1218 part 2: the entry's version (sha256 of its bytes at this commit), so the agent can edit it.
+                version = await asyncio.to_thread(relay_journal_write.entry_version_at, source.repositories or {},
+                                                  source.source_pins or {}, answer)
+                if version:
+                    answer = {**answer, "_meta": {**dict(answer.get("_meta") or {}), "pb_entry_version": version}}
             size = relay_core_view.answer_bytes(answer)
             if source.snapshot_root and not relay_core_view.reuse_only_supported():
                 await asyncio.to_thread(prune_pins, Path(source.snapshot_root))
@@ -1302,6 +1358,211 @@ class ResidentServer:
         relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,
                                     request=read.request_id, commit=commit, answer_size=size,
                                     elapsed_ms=int((time.monotonic() - started) * 1000), steps=steps)
+        return True, ""
+
+    async def journal_write(self, read: ResidentInput) -> tuple[bool, str]:
+        """W1218 part 2: apply one agent's journal write to the project's journal and answer with where it landed."""
+
+        started = time.monotonic()
+        step, commit = "lease", ""
+        try:
+            if self.lease is None or (read.card_revision is not None
+                                      and read.card_revision != self.lease.card_revision):
+                await self.register()
+            step = "location"
+            source = self._settled(await self.source())
+            pins = dict(source.source_pins or {})
+            core = pins.get("core") if isinstance(pins.get("core"), Mapping) else None
+            host_source = not source.builtin and str((self.lease.knowledge if self.lease else {}).get(
+                "kind") or "") == "host"
+            if source.builtin or (core is None and not host_source):
+                raise relay_core_view.CoreViewError("journal_write_not_set_up",
+                                                    "PM Center isn't set up for this project, so it has no journal.",
+                                                    step="location")
+            repositories = dict(source.repositories or {})
+            if host_source:
+                settings = await asyncio.to_thread(relay_core_view._project_settings, source.project_root)
+            else:
+                settings = await self._settings_at(Path(repositories[str(core["repository"])]), str(core["commit"]),
+                                                   str(core.get("path") or "."))
+            roots = [row for row in (settings.get("journals") or []) if isinstance(row, Mapping)]
+            step = "write"
+            root = relay_journal_write.pick_root(roots, read.input)
+            if host_source and not root.get("repository") and not root.get("host"):
+                path = PurePosixPath(str(root["path"]))
+                if path.is_absolute() or ".." in path.parts or path.parts[:1] == ("~",):
+                    raise relay_core_view.CoreViewError(
+                        "journal_write_root_unreadable", "The journal must be inside the project folder.", step="write")
+                result = await relay_journal_write.write_on_machine(
+                    folder=source.project_root, root={**root, "host": self.host_id}, value=read.input,
+                    project_ref=self.project_ref, request_id=read.request_id)
+            elif str(root.get("host") or ""):
+                if str(root["host"]) != self.host_id:
+                    raise relay_core_view.CoreViewError("journal_write_root_elsewhere",
+                                                        "This journal is kept on another machine.", step="write")
+                folder = Path(os.path.expanduser("~")) if str(root["path"]).startswith("~") else Path("/")
+                if host_source:
+                    self._host_folder(str(root["path"]))
+                result = await relay_journal_write.write_on_machine(
+                    folder=folder, root={**root, "path": str(root["path"]).lstrip("~/").lstrip("/")},
+                    value=read.input, project_ref=self.project_ref, request_id=read.request_id)
+            else:
+                label = str(root.get("repository") or "")
+                clone = repositories.get(label)
+                repository = self._repository_for(label) or (
+                    relay_core_view._github_repository(str((self.lease.knowledge if self.lease else {}).get(
+                        "repository") or "")) if core is not None and label == str(core["repository"]) else "")
+                if not clone or not repository:
+                    raise relay_core_view.CoreViewError("journal_write_root_unreadable",
+                                                        "This machine has no copy of the journal's repository.",
+                                                        step="write")
+                program, package_root = "", ""
+                with contextlib.suppress(Exception):
+                    from .push_index_check import knowledge_program
+
+                    program = knowledge_program()
+                    package_root = str(relay_core_view.package_paths().get("package_root") or "")
+                result = await relay_journal_write.write_in_repository(
+                    clone=Path(clone), repository=repository, root=root, value=read.input,
+                    state_root=self.state_root, project_id=self.project_id, project_ref=self.project_ref,
+                    request_id=read.request_id, token=self.token_for(repository), program=program,
+                    package_root=package_root)
+                commit = str(result.get("commit") or "")
+            step = "publish"
+            answer = {"structuredContent": result,
+                      "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
+            await self._governed(relay_core_view.PUBLISH_ACTION,
+                                 {"request_id": read.request_id, "answer": answer, "source_commit": commit},
+                                 "publish")
+        except relay_core_view.CoreViewError as exc:
+            return await self._fail(read, exc.code, exc.reason, exc.step, started, commit)
+        except DomainError as exc:
+            if step == "publish":
+                return False, exc.code
+            code = exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "") else "journal_write_failed"
+            reason = str(exc) or "The entry could not be written."
+            current = str((exc.details or {}).get("version") or "")
+            if current:
+                # The agent re-reads and redoes its edits against this version (W1218 part 2).
+                reason = f"{reason} Current version: {current}"
+            return await self._fail(read, code, reason, step, started, commit)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - every write ends with a code
+            LOGGER.warning("Problem Board resident outcome=failed code=journal_write_failed step=%s project=%s "
+                           "request=%s relay=%s error=%s", step, self.project_ref, read.request_id,
+                           self.relay_label, type(exc).__name__)
+            return await self._fail(read, "journal_write_failed", "The entry could not be written.", step, started,
+                                    commit)
+        relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,
+                                    request=read.request_id, commit=commit,
+                                    elapsed_ms=int((time.monotonic() - started) * 1000))
+        return True, ""
+
+    async def project_file(self, read: ResidentInput) -> tuple[bool, str]:
+        """View or edit one of the project's files in this machine's own clone of its repository."""
+
+        started = time.monotonic()
+        step, commit = "lease", ""
+        try:
+            if self.lease is None or (read.card_revision is not None
+                                      and read.card_revision != self.lease.card_revision):
+                await self.register()
+            step = "location"
+            core_path = ""
+            catalog = read.tool in (relay_project_files.FILES_LIST_TOOL, relay_project_files.FILES_WRITE_TOOL)
+            # W1318: a file the board admitted only by its place in the data folder must be on the catalog
+            by_catalog = not catalog and str(read.input.get("listed") or "") == "catalog"
+            if catalog or by_catalog:
+                # W1318: the list is the data place's own catalog (project-files.yaml), read and written where the
+                # card's knowledge lives, never at a path the request names
+                knowledge = dict(self.lease.knowledge) if self.lease else {}
+                if str(knowledge.get("kind") or "") != "git":
+                    raise relay_core_view.CoreViewError(
+                        "project_files_place_not_git", "This project's knowledge isn't in a repository, so its "
+                        "files are listed from the project's card for now.", step="location")
+                alias = relay_project_files.clean_alias(knowledge.get("alias"))
+                core_path = relay_project_files.clean_path(knowledge.get("path") or ".") \
+                    if str(knowledge.get("path") or ".") not in ("", ".") else ""
+                path = ""
+                if by_catalog:
+                    if relay_project_files.clean_alias(read.input.get("alias")) != alias:
+                        raise relay_project_files._refuse("project_file_not_listed",
+                                                          "Only a file on the project's list can be opened here.")
+                    path = relay_project_files.clean_path(read.input.get("path"))
+            else:
+                alias = relay_project_files.clean_alias(read.input.get("alias"))
+                path = relay_project_files.clean_path(read.input.get("path"))
+            source = self._settled(await self.source())
+            clone = dict(source.repositories or {}).get(alias)
+            repository = self._repository_for(alias)
+            if not clone or not repository:
+                raise relay_core_view.CoreViewError("project_file_repository_unreadable",
+                                                    "This machine has no copy of that file's repository.",
+                                                    step="location")
+            if by_catalog:
+                step = "listed"
+                await relay_project_files.require_listed(
+                    clone=Path(clone), repository=repository, core_path=core_path, path=path,
+                    state_root=self.state_root, project_id=self.project_id, token=self.token_for(repository))
+            if read.tool == relay_project_files.FILES_LIST_TOOL:
+                step = "read"
+                result = await relay_project_files.list_files(
+                    clone=Path(clone), repository=repository, core_path=core_path, state_root=self.state_root,
+                    project_id=self.project_id, token=self.token_for(repository))
+            elif read.tool == relay_project_files.FILE_READ_TOOL:
+                step = "read"
+                result = await relay_project_files.read_file(
+                    clone=Path(clone), repository=repository, path=path, state_root=self.state_root,
+                    project_id=self.project_id, token=self.token_for(repository))
+            else:
+                step = "write"
+                program, package_root = "", ""
+                with contextlib.suppress(Exception):
+                    from .push_index_check import knowledge_program
+
+                    program = knowledge_program()
+                    package_root = str(relay_core_view.package_paths().get("package_root") or "")
+                if read.tool == relay_project_files.FILES_WRITE_TOOL:
+                    result = await relay_project_files.write_catalog(
+                        clone=Path(clone), repository=repository, core_path=core_path, files=read.input.get("files"),
+                        base_commit=read.input.get("base_commit"), policy=str(read.input.get("file_edits") or ""),
+                        requested_by=str(read.input.get("author") or ""), state_root=self.state_root,
+                        project_id=self.project_id, project_ref=self.project_ref, request_id=read.request_id,
+                        token=self.token_for(repository), program=program, package_root=package_root)
+                else:
+                    result = await relay_project_files.write_file(
+                        clone=Path(clone), repository=repository, path=path,
+                        base_version=str(read.input.get("version") or ""),
+                        content=str(read.input.get("content") or ""), policy=str(read.input.get("file_edits") or ""),
+                        requested_by=str(read.input.get("author") or ""), state_root=self.state_root,
+                        project_id=self.project_id, project_ref=self.project_ref, request_id=read.request_id,
+                        token=self.token_for(repository), program=program, package_root=package_root)
+            commit = str(result.get("commit") or "")
+            step = "publish"
+            answer = {"structuredContent": result,
+                      "content": [{"type": "text", "text": str(result.get("outcome") or "read")}]}
+            await self._governed(relay_core_view.PUBLISH_ACTION,
+                                 {"request_id": read.request_id, "answer": answer, "source_commit": commit},
+                                 "publish")
+        except relay_core_view.CoreViewError as exc:
+            return await self._fail(read, exc.code, exc.reason, exc.step, started, commit)
+        except DomainError as exc:
+            if step == "publish":
+                return False, exc.code
+            code = exc.code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", exc.code or "") else "project_file_failed"
+            return await self._fail(read, code, str(exc) or "The file could not be read here.", step, started, commit)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - every request ends with a code
+            LOGGER.warning("Problem Board resident outcome=failed code=project_file_failed step=%s project=%s "
+                           "request=%s relay=%s error=%s", step, self.project_ref, read.request_id,
+                           self.relay_label, type(exc).__name__)
+            return await self._fail(read, "project_file_failed", "The file could not be read or saved here; try "
+                                    "again.", step, started, commit)
+        relay_core_view.log_outcome("answered", "", "publish", project=self.project_ref, tool=read.tool,
+                                    request=read.request_id, commit=commit,
+                                    elapsed_ms=int((time.monotonic() - started) * 1000))
         return True, ""
 
     async def _counted_folders(self, read: ResidentInput) -> tuple[bool, str]:
@@ -1388,8 +1649,9 @@ class ResidentServer:
         knowledge = dict(lease.knowledge) if lease else {}
         kind = str(knowledge.get("kind") or "")
         if not kind or not str(knowledge.get("location") or knowledge.get("path") or knowledge.get("alias") or ""):
-            # The operator: "Show the package's built-in content until a project's own Core is adopted".
-            return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]))
+            # No location yet: the board's own pages under "not set up" (W1219 step 2b), else the package's fixture.
+            return relay_core_view.builtin_source(Path(relay_core_view.package_paths()["package_root"]),
+                                                  snapshot_root=Path(self.state_root) / "not-set-up")
         if kind == "host":
             if index_machine and lease is not None and lease.onboarding:
                 # W1174 part 1: a new project's first pages, once, before the folder is read (it may not exist yet)
@@ -1599,9 +1861,11 @@ class ResidentServer:
         program = str(paths.get("knowledge") or "")
         if not program:
             return "knowledge_program_missing"
+        # A project has no goal any more (removed 9 Dec 2026): its knowledge base starts with its title as the
+        # summary, never "Unset".
+        title = str(values.get("title") or name)[:200]
         args = [program, "onboard", "--package", str(paths["package_root"]), "--folder", str(resolved),
-                "--name", name, "--title", str(values.get("title") or name)[:200],
-                "--summary", str(values.get("goal") or "")[:1000], "--namespace", namespace,
+                "--name", name, "--title", title, "--summary", title, "--namespace", namespace,
                 "--date", time.strftime("%Y-%m-%d", time.gmtime())]
         try:
             done = self.run_program(args, capture_output=True, text=True, timeout=ONBOARDING_TIMEOUT_SECONDS,
@@ -1934,13 +2198,16 @@ class ResidentRunner:
     def __init__(self, *, connector: Any, direct: Callable[..., Awaitable[Any]],
                  direct_session: Callable[[Any, Any], Any] | None = None,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-                 on_card_ended: Callable[[Any, "ResidentConfig"], Awaitable[None]] | None = None) -> None:
+                 on_card_ended: Callable[[Any, "ResidentConfig"], Awaitable[None]] | None = None,
+                 on_link: Callable[[Any, ResidentChannel, card_link.CardLinkNotice], tuple[bool, str, str]] | None = None
+                 ) -> None:
         self._connector = connector
         self._direct = direct
         self._direct_session = direct_session
         self._sleep = sleep
         # W1165: what the relay does once a resident's Card is revoked (leave residents.json, drop the local Card).
         self._on_card_ended = on_card_ended
+        self._on_link = on_link
         self._tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
         # The residents whose Card ended: never started again by this relay, even if forgetting them failed.
         self._ended: set[tuple[str, str]] = set()
@@ -1959,6 +2226,39 @@ class ResidentRunner:
                 self._reconnect.pop(key, None)   # the next reconcile starts it again
             return False
         server.wake()
+        return True
+
+    def release(self, project_ref: str) -> bool:
+        """Stop this project's reads now; its next register learns whether it is stand-by. Keep its Card."""
+
+        server = self.servers.get(project_ref)
+        if server is None:
+            return False
+        server.stop_serving()
+        return True
+
+    def on_input(self, host: Any, channel: ResidentChannel, server: ResidentServer,
+                 event: Mapping[str, Any]) -> bool:
+        """The resident Card's one hook takes viewer input and board link pushes for its project."""
+
+        try:
+            link = card_link.resident_push_notice(event)
+        except DomainError as exc:
+            LOGGER.warning("Problem Board resident link outcome=refused code=%s step=input project=%s",
+                           exc.code, server.project_ref)
+            return True
+        if link is None:
+            return server.on_input(event)
+        if link.project_ref != server.project_ref:
+            return False   # another project's resident hook owns it
+        if self._on_link is None:
+            LOGGER.warning("Problem Board resident link outcome=refused code=work_relay_card_link_unavailable "
+                           "step=input project=%s", server.project_ref)
+            return True
+        handled, _summary, code = self._on_link(host, channel, link)
+        LOGGER.log(logging.INFO if handled else logging.WARNING,
+                   "Problem Board resident link outcome=%s code=%s step=input project=%s action=%s link=%s",
+                   "taken" if handled else "refused", code or "-", server.project_ref, link.action, link.link_id)
         return True
 
     def reconcile(self, host: Any, config_path: str | Path, state_root: Path,
@@ -2059,7 +2359,8 @@ class ResidentRunner:
                         state_root=state_root, relay_label=channel.worker_name,
                         allowed_roots=() if resident.slot_host else tuple(getattr(host, "allowed_roots", ()) or ()))
                     self.servers[resident.project_ref] = server
-                    client.set_event_hook(server.hook_key, server.on_input)
+                    client.set_event_hook(server.hook_key,
+                                          lambda event: self.on_input(host, channel, server, event))
                     try:
                         await server.run()
                     finally:

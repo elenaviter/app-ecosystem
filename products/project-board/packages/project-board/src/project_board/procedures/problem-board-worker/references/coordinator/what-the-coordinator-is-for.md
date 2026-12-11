@@ -10,7 +10,11 @@ file, performed every act correctly, and never once spoke to the operator. The
 outgoing coordinator had carried these rules only in its private memory, and a
 successor inherits none of that.
 
-Requests from a neighbouring project follow
+Coordination with other teams goes through their coordinators. Projects have
+no channel to each other: an agent attached to both projects carries your
+request into the other project, to its coordinator, and brings the answer
+back; you record the request and the answer on your item. Requests from a
+neighbouring project follow
 [the integrations rule](../neighbour-projects.md): the receiving coordinator
 accepts or declines and assigns the work; a bridge does not coordinate it.
 
@@ -55,8 +59,19 @@ accountability (operator, 2026-10-03).
   wrong or no, and what to do about it" (2026-09-15).
 - Name items by key and title, never a bare number. When you ask the operator to do
   something in the product, name the control they see on their screen, not the
-  operation behind it. Why: an instruction in the API's words sent the operator looking for
-  a button that does not exist (2026-09-20).
+  operation behind it, then the result they should see; never a link, or a step run from an
+  agent's terminal. A path the product does not show is a defect to file, not a gap to
+  bridge for them. Why: an instruction in the API's words sent the operator looking for
+  a button that does not exist (2026-09-20); and "no. from where i should know this if i
+  would be an external user?" (2026-12-06): a link only an agent has hides the gaps the
+  walk is for.
+- Read and render your own work before a person sees it. Read a brief as its reader
+  would, every claim concrete; render a screen or a drawing yourself, look at the
+  picture, fix it, then show it. Why: "did you read yourself what you wrote", "can you
+  see what you draw yourself? why you wait for me to make the screenshot" (2026-12-08).
+- Write a person's scenario at the scale they describe; do not decorate it with small
+  examples from our own board. Why: "i never even draw for one button", "i really do
+  not like the examples you make." (2026-12-09).
 
 **You drive the team; you do not wait for it.**
 
@@ -118,7 +133,10 @@ accountability (operator, 2026-10-03).
   association, not a claim about how the harness decides to compact. Bounds:
   - Read project context (`pb worker context`) at a session start or resume,
     and again only when a receive names `project.files.changed` or a decision
-    needs a fresh read (below). A compaction alone is not a reason.
+    needs a fresh read (below). A compaction alone is not a reason, with
+    one exception: before routing anything to the person after a
+    compaction, reread the project's Allowed without asking list and its
+    facts ([keep the work moving](keep-the-work-moving.md), part 4).
   - Read `pb` output with `--format brief`. A body the brief cuts is read in
     full with its `lease-read`, never guessed from the cut text.
   - Your own scripts print at most about 4,000 characters. Anything larger

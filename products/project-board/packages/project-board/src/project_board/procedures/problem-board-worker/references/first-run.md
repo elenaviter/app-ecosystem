@@ -405,6 +405,9 @@ backdoor"): no deploy key, SSH route or other credential stands in for the
 key, even when this machine's SSH would reach the repository.
 
 - `reachable`: cloned over HTTPS with the key, or fetched and fast-forwarded.
+  A clone on another branch than the default one, or detached, is only fetched
+  and stays where it is (`action: fetched`, `left_on`); the command never
+  switches your branch.
 - `needs_github_grant`: a GitHub repository this project's key does not serve
   yet. Nothing is cloned. Its `reason` is the grant step, with the key's own
   answer: tell the person that one step, in one line (the dialog then shows
@@ -418,10 +421,7 @@ key, even when this machine's SSH would reach the repository.
   a history that does not fast-forward. Nothing is forced; tell the
   coordinator.
 
-If this agent will coordinate the project, its machine needs one opt-in, once
-per machine, by the operator: `pb host configure --add-control-kind project.file.edit`
-(add-a-worker-host step 3). Without it the card refuses file edits and names
-the command. The operator also presses **Fit to role** on this agent's row in
+If this agent will coordinate the project, the operator presses **Fit to role** on this agent's row in
 **Team > Agents**, and checks that its receipts say applied: it gives its Card the coordinator shape (the coordinator
 profile).
 

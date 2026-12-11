@@ -162,10 +162,10 @@ def test_an_open_asking_for_the_stream_sends_through_the_stream_route(tmp_path):
     async def route(project_ref, action, payload):
         streamed.append(dict(payload))
 
-    world.host.stream_for = lambda name: route if name == "claude-w1183" else None
+    world.host.stream_for = lambda name: route if name == "agent-a" else None
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
         await settle(0.2)
         await world.host.aclose()
 
@@ -173,6 +173,39 @@ def test_an_open_asking_for_the_stream_sends_through_the_stream_route(tmp_path):
     assert streamed and streamed[0]["state"] == "screen" and streamed[0]["seq"] == 1
     assert base64.b64decode(streamed[0]["data"]).startswith(b"\x1b[H\x1b[2J")
     assert not world.frames()        # no screen copies for a streamed terminal
+
+
+def test_every_stream_message_carries_its_opening_id_and_a_restarted_relay_sends_a_new_one(tmp_path):
+    """W1258, the keeper's review of #2098: delivery is at least once, so the page can't tell a restarted stream from a
+    late copy of the old first screen by its number. Each opening of the terminal has its own stream id, sent with
+    every stream message; a restarted relay (a new TerminalHost) opening it again uses a new one."""
+
+    from test_w1183_machine_terminal import push, run, settle
+
+    def opening():
+        world = _world(tmp_path / f"w{len(ids)}")
+        streamed = []
+
+        async def route(project_ref, action, payload):
+            streamed.append(dict(payload))
+
+        world.host.stream_for = lambda name: route if name == "agent-a" else None
+
+        async def go():
+            world.send(push("open", 1 if not ids else 7, worker_name="agent-a", mode="stream"))
+            await settle(0.2)
+            await world.host.aclose()
+
+        run(go())
+        assert streamed and streamed[0]["state"] == "screen"
+        assert len({m["stream"] for m in streamed}) == 1, streamed     # one id for every message of the opening
+        assert all(len(m["stream"]) <= 64 and m["stream"].replace("-", "").replace("_", "").isalnum() for m in streamed)
+        ids.append(streamed[0]["stream"])
+
+    ids: list[str] = []
+    opening()
+    opening()                        # the relay restarted: the board's renewal opens the terminal again
+    assert ids[0] != ids[1]
 
 
 class _PipeTmux:
@@ -241,7 +274,7 @@ def test_without_a_data_bus_socket_the_panel_is_told_once_and_nothing_streams_by
     world.host.stream_for = lambda name: no_socket
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
         await settle(0.6)
         await world.host.aclose()
 
@@ -261,7 +294,7 @@ def test_a_busy_pane_refuses_the_terminal_with_its_reason(tmp_path):
     world.host.stream_for = lambda name: None
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
         await settle(0.2)
         await world.host.aclose()
 
@@ -270,7 +303,9 @@ def test_a_busy_pane_refuses_the_terminal_with_its_reason(tmp_path):
     assert not world.frames()
 
 
-def test_two_terminals_of_one_pane_share_its_pipe_and_the_last_one_closes_it(tmp_path):
+def test_one_pane_has_one_terminal_its_pipe_starts_once_and_ends_with_it(tmp_path):
+    """One agent session, one terminal: the pane's output is captured once and goes to that terminal only; leaving the
+    stream closes the pipe."""
     world = _world(tmp_path)
     started, closed = [], []
     world.tmux.pipe = lambda session_id, command: (started if command else closed).append(session_id) or True
@@ -283,14 +318,151 @@ def test_two_terminals_of_one_pane_share_its_pipe_and_the_last_one_closes_it(tmp
     host = world.host
 
     async def go():
-        a, b = Viewer("term_aaaaaaaaaaaa"), Viewer("term_bbbbbbbbbbbb")
-        for viewer in (a, b):
-            host.terminals[viewer.terminal_id] = viewer
-            assert host._start_stream(viewer) == ""
-        assert started == ["$9"]                      # one pipe for both
+        a = Viewer("term_aaaaaaaaaaaa")
+        host.terminals[a.terminal_id] = a
+        assert host._start_stream(a) == ""
+        assert started == ["$9"] and host._streams["$9"]["terminals"] == {a.terminal_id}
         host._leave_stream(a)
-        assert closed == []                           # b still follows it
-        host._leave_stream(b)
         assert closed == ["$9"]
 
     asyncio.run(go())
+
+
+# ---- W1183 S5: the stream says its last seq once it is quiet ------------------------------------------------------
+
+class _Clock:
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def test_a_quiet_stream_says_its_last_seq_once_after_the_quiet_bound_and_takes_no_seq():
+    clock = _Clock()
+    q, sent = _queue(clock=clock)
+
+    async def go():
+        await q.flush()                        # the screen, seq 1
+        q.add(b"one\r\n")
+        await q.flush()                        # output, seq 2
+        clock.now += ts.TAIL_QUIET_SECONDS - 0.01
+        await q.flush()
+        assert [p["state"] for p in sent] == ["screen", "output"], "not yet quiet long enough"
+        clock.now += 0.02
+        await q.flush()
+        await q.flush()                        # due once: a second flush says nothing more
+        q.add(b"two\r\n")
+        await q.flush()
+
+    asyncio.run(go())
+    assert [p["state"] for p in sent] == ["screen", "output", "tail", "output"]
+    tail = sent[2]
+    assert tail["seq"] == 2 and "data" not in tail and set(tail) == {"state", "seq", "at_ms"}
+    assert sent[3]["seq"] == 3, "the tail took no seq: the next piece follows on"
+
+
+def test_while_output_flows_no_tail_is_said_and_a_quiet_stream_repeats_it_only_after_the_repeat_bound():
+    clock = _Clock()
+    q, sent = _queue(clock=clock)
+
+    async def go():
+        await q.flush()
+        for _ in range(5):                     # a piece every half second: never quiet for the bound
+            clock.now += ts.TAIL_QUIET_SECONDS / 2
+            q.add(b"x")
+            await q.flush()
+        assert not [p for p in sent if p["state"] == "tail"]
+        clock.now += ts.TAIL_QUIET_SECONDS
+        await q.flush()
+        clock.now += ts.TAIL_REPEAT_SECONDS - 0.01
+        await q.flush()
+        clock.now += 0.02
+        await q.flush()
+
+    asyncio.run(go())
+    tails = [p for p in sent if p["state"] == "tail"]
+    assert [p["seq"] for p in tails] == [6, 6], "said once when quiet, again only after the repeat bound"
+    assert q.tail_in() == pytest.approx(ts.TAIL_REPEAT_SECONDS)
+
+
+def test_no_tail_before_anything_was_sent_while_paused_or_while_a_screen_is_due():
+    clock = _Clock()
+    q, sent = _queue(clock=clock)
+    assert q.tail_in() is None                 # nothing sent yet
+
+    async def go():
+        await q.flush()
+        q.pause()
+        clock.now += ts.TAIL_REPEAT_SECONDS * 2
+        await q.flush()
+        assert q.tail_in() is None
+        q.resume()                             # a whole screen is due first
+        assert q.tail_in() is None
+
+    asyncio.run(go())
+    assert [p["state"] for p in sent] == ["screen"]
+
+
+def test_a_tail_the_carrier_refuses_stops_the_flush_like_any_send():
+    clock = _Clock()
+    answers = []
+
+    async def send(payload):
+        answers.append(payload["state"])
+        return payload["state"] != "tail"
+
+    async def full():
+        return {"raw": b"S", "cols": 80, "rows": 24, "cursor_x": 0, "cursor_y": 0}
+
+    q = ts.ChunkQueue(send=send, full_screen=full, clock=clock, wall=lambda: 1.5)
+
+    async def go():
+        await q.flush()
+        clock.now += ts.TAIL_QUIET_SECONDS
+        return await q.flush()
+
+    assert asyncio.run(go()) is False and answers == ["screen", "tail"]
+
+
+def test_a_quiet_streamed_terminal_the_board_forgot_ends_when_another_open_is_refused(tmp_path):
+    """The lock seen live: the agent's channel reconnected, the board ended its terminal but the close never reached
+    the relay, and the agent's pane stayed quiet, so nothing was sent for it. The next open (a new id) is refused, and
+    asks the one held for a whole screen at once: the board's not_found ends it, and the board's renewal then opens."""
+    from project_board.contract.errors import DomainError
+    from test_w1183_machine_terminal import World, push, run, settle
+
+    world = World(tmp_path)
+    world.host.host.field_root = str(tmp_path)
+    world.tmux.pipe = lambda session_id, command: True
+    world.tmux.pane_piped = lambda session_id: False
+    world.tmux.in_front = lambda session_id, program: True
+    forgotten, streamed = set(), []
+    first, second = "term_abcdefgh1234", "term_zyxwvuts9876"
+
+    async def route(project_ref, action, payload):
+        streamed.append(dict(payload))
+        if payload["terminal_id"] in forgotten:
+            raise DomainError("work_agent_terminal_not_found", "gone")
+
+    world.host.stream_for = lambda name: route if name == "agent-a" else None
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
+        await settle(0.2)
+        assert set(world.host.terminals) == {first}
+        sent = len(streamed)
+        await settle(0.3)
+        assert len(streamed) == sent, "a quiet pane sends nothing"
+        forgotten.add(first)
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", terminal_id=second))
+        await settle(0.3)
+        assert [p.get("code") for p in world.published if p.get("state") == "refused"] == [
+            "work_agent_terminal_already_open"]
+        assert first not in world.host.terminals, "asked for a screen, the board said not_found, it ended"
+        world.send(push("open", 2, worker_name="agent-a", mode="stream", terminal_id=second))
+        await settle(0.2)
+        assert set(world.host.terminals) == {second}
+        await world.host.aclose()
+
+    run(go())

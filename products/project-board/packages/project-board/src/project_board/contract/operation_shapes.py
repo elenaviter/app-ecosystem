@@ -54,6 +54,10 @@ PLAN_ITEM_CHANGE_FIELDS: dict[str, Any] = {
     "review_requirement": {"kind": "qualified | operator"},
     "cancelled_at": "timestamp",
     "cancelled_by": "principal",
+    # W1241 decision B (operator, 8 Dec 2026: "sometimes the work can fall into multiple paths"): the item's places
+    # on the project's product tree. The board checks the form only; the tree lives in git.
+    "product_tree": ("list of product-tree node ids, knowledge:ontology:product-tree/<tree path>; at most 8, no "
+                     "repeats, the first is the item's main node; an empty list clears them"),
 }
 # Identity, authored position and the assignee: each has its own operation.
 PLAN_ITEM_IMMUTABLE_FIELDS: tuple[str, ...] = ("item_id", "item_ref", "item_key", "ordinal", "assignee")
@@ -62,7 +66,8 @@ PLAN_ITEM_IMMUTABLE_FIELDS: tuple[str, ...] = ("item_id", "item_ref", "item_key"
 # initial status; later status changes use their owning lifecycle operation.
 PLAN_ITEM_CREATE_FIELDS: dict[str, Any] = {
     name: PLAN_ITEM_CHANGE_FIELDS[name]
-    for name in ("title", "description", "acceptance", "tags", "keywords", "depends_on", "attachment_refs")
+    for name in ("title", "description", "acceptance", "tags", "keywords", "depends_on", "attachment_refs",
+                 "product_tree")
 }
 PLAN_ITEM_CREATE_FIELDS["status"] = "string: initial lifecycle status (optional)"
 PLAN_ITEM_CREATE_FIELDS["item_key"] = (
@@ -280,6 +285,16 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
             'operation': 'canonical operation id of the original request',
             'idempotency_key': 'the original request\'s idempotency key',
             'request_hash': 'transport_request_hash of the original action, object_ref and payload',
+        },
+    },
+    'project.mail.files': {
+        'description': "W1282: a project mail's files belong to the project: list one mail's files by its "
+                       'message ref, live or archived, whoever it was sent to; with file_ref, one signed link '
+                       'to that file, bound to the caller. Every read is recorded.',
+        'object_ref': 'work:project:<project_id>',
+        'payload': {
+            'message_ref': "the mail's work:mail ref, as its sender and recipient know it",
+            'file_ref': 'optional: one file_ref the listing named, for its signed link',
         },
     },
     'work.attachment.link': {
@@ -563,19 +578,17 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
     'machine.list': {   'description': "A signed-in person's machines, On or Off, with their projects (W1174).",
                         'object_ref': 'work:machine:self',
                         'payload': {}},
-    'machine.remove': {   'description': "The owner removes a machine: its Card is refused at once and revoked, and it is detached everywhere (W1174).",
+    'machine.remove': {   'description': "An account removes its own registration of a machine: its Card is refused at once and revoked, and it is detached everywhere; other accounts' registrations stay (W1174, W1301).",
                           'object_ref': 'work:machine:self',
-                          'payload': {'host_id': "the machine's host id from machine.list (or another person's on it, to take them off)"}},
-    'machine.person.approve': {   'description': "The machine's owner lets another person who asked use it; until then nothing reaches that person's machine Card (W1177).",
-                                  'object_ref': 'work:machine:self',
-                                  'payload': {'host_id': "the other person's host id on the machine, from machine.list people"}},
-    'machine.agent.request': {   'description': "The machine's owner asks its relay to run a new agent in a project, resume one of their agents, or stop one; never argv, a path or a flag (W1177).",
+                          'payload': {'host_id': "the machine's host id from machine.list (your own registration only)"}},
+    'machine.agent.request': {   'description': "The machine's owner asks its relay to run a new agent in a project, resume one of their agents, stop one, or cancel a Run still signing in; never argv, a path or a flag (W1177).",
                                  'object_ref': 'work:machine:self',
                                  'payload': {   'account': "the email of the account the new agent runs as, one set up and signed in on that machine (run only; the machine checks it)",
-                                                'action': 'run | resume | stop',
+                                                'action': 'run | resume | stop | cancel',
                                                 'host_id': "the machine's host id from machine.list",
                                                 'kind': 'claude-code | codex (run only)',
                                                 'project_ref': 'work:project:<project_id>',
+                                                'run_request_id': "the Run's request id (cancel only: ends that Run while its sign-in is still open)",
                                                 'sign_in': 'true to sign the account in on that machine first, in the new agent\'s own terminal (run only; never on another person\'s machine)',
                                                 'worker_name': "the agent's stable worker name (resume and stop)"}},
     'machine.agent.report': {   'description': "The machine Card reports how a request it received ended: running, stopped, or refused with its code (W1177).",
@@ -624,6 +637,7 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                                         'data': 'base64 of the raw bytes: the whole screen (screen) or the output as it came, at most 4096 bytes (output)',
                                                         'bytes': 'the raw length of data (screen, output)',
                                                         'at_ms': "the relay's wall-clock ms when it read the bytes, for timing only (screen, output)",
+                                                        'stream': "the relay's id for this opening of the terminal, new when a restarted relay opens it again (screen, output; W1258)",
                                                         'cols': 'the pane width (frame)',
                                                         'rows': 'the pane height (frame)',
                                                         'cursor_x': "the cursor's column, from 0 (frame, optional)",
@@ -661,6 +675,15 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
     'project.machine.settings.report': {   'description': "A machine's relay reports (W1091) a settings request's outcome and the settings it now holds, with an agent's own Card on that machine. Never a path, credential or other host detail.",
                    'object_ref': 'work:project:<project_id>',
                    'payload': {'request_id': 'the request the board sent', 'host_id': "this machine's host id", 'state': 'applied|refused', 'code': 'the refusal code (refused)', 'host_label': 'the name it now holds', 'transcribe': 'the transcribe switch it now holds (true/false)'}},
+    'project.utility.secrets.request': {   'description': "Ask for the project secrets a utility reads, at its code's digest. A project admin approves that utility, those names and that digest in the Project dialog; an approval at the same digest and names is returned unchanged. pb worker run-utility sends it; names and digests only.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {'utility_id': 'knowledge:record-utility:<path>', 'code': "the record's code reference (repo:... or machine:...)", 'digest': 'git:<object id> of the code path, or sha256:<hex> of a machine file', 'secrets': 'the secret names the record declares (1-20)'}},
+    'project.utility.secrets.issue': {   'description': "Only pb worker run-utility: the approved project secrets for one run. pb coordinate refuses it.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {'utility_id': 'knowledge:record-utility:<path>', 'digest': 'the code digest the approval names'}},
+    'project.person_waits.list': {   'description': "W1254: the calling agent's own requests that wait on a person in the project, newest first: each wait's kind, state (open, approved, refused, answered, withdrawn, expired, superseded), subject (names only), reminders and answer. Never another agent's. pb worker waits sends it.",
+                   'object_ref': 'work:project:<project_id>',
+                   'payload': {}},
     'transcriber.job.claim': {   'description': "A transcriber agent takes the transcription job the board offered to its machine. Answers {state: applied, dispatch: {schema: pb.transcriber.dispatch.v1, dispatch_id, lease_id, lease_expires_at, lease_seconds_remaining, job_id, filename, content_type, language, context, recording_url}} or {state: unchanged, dispatch: null}. recording_url is a short-lived download: never print or log it.",
                    'object_ref': 'work:project:<project_id>',
                    'payload': {}},
@@ -1319,7 +1342,10 @@ PROBLEM_BOARD_OPERATION_REQUIRED: dict[str, tuple[str, ...]] = {
     "project.role.handover.read": ("handover_ref",),
     "project.role.handover.decide": ("handover_ref", "decision", "expected_revision"),
     "transcriber.job.result": ("dispatch_id", "lease_id", "outcome"),
+    "project.utility.secrets.request": ("utility_id", "code", "digest", "secrets"),
+    "project.utility.secrets.issue": ("utility_id", "digest"),
     "work.attachment.link": ("file_ref",),
+    "project.mail.files": ("message_ref",),
     "assignment.assign": ("idempotency_key",),
     "assignment.return": ("idempotency_key",),
     "plan.item.create": ("item", "idempotency_key"),
@@ -1416,8 +1442,8 @@ _ACCEPTED_UNDESCRIBED_FIELDS: dict[str, frozenset[str]] = {
     "worker.heartbeat": frozenset({
         "agent_session_times", "assignment_files", "console_messages", "disk_usage", "known_reply",
         "known_reply_digest", "known_team_revision", "project_record", "reply_protocol",
-        "store_reads", "store_reads_changed", "team_protocol", "worker_alias_request",
-        "workspace_report",
+        "store_reads", "store_reads_changed", "team_protocol", "team_wanted", "worker_alias_request",
+        "work_measures", "workspace_report",
     }),
     "worker.publish": frozenset({"repository_urls", "worker_name"}),
     "worker.rename": frozenset({"worker_name"}),

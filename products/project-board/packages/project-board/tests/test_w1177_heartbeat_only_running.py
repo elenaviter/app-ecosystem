@@ -73,6 +73,25 @@ def test_an_agent_started_from_a_folder_inside_its_workspace_runs():
     assert _runs([(11, "claude --add-dir x")], cwds={11: WS + "-other"}) is False
 
 
+def test_the_codex_clis_background_server_is_no_agent():
+    """People could not start agents from the board (9 Dec 2026). Codex CLI 0.175 starts its own
+    background server (`codex app-server --managed-daemon`, and `codex app-server daemon pid-update-loop` watching it);
+    counted as the Codex app's server it made every Codex agent on the machine unknown, so an agent with no process kept
+    its heartbeat and read "Running in a terminal" with no Start."""
+    daemon = [(30, "/u/.codex/packages/app-server-daemon/releases/0.175.0/bin/codex app-server daemon pid-update-loop"),
+              (31, "/u/.codex/packages/app-server-daemon/releases/0.175.0/bin/codex app-server --listen unix:// "
+                   "--analytics-default-enabled --managed-daemon")]
+    assert _runs(daemon, runtime="codex", cwds={30: WS, 31: WS}) is False     # even started from its folder
+    other = (40, "/usr/local/bin/codex resume 01a2-other -C /elsewhere/agent")
+    assert _runs([*daemon, other], runtime="codex") is False
+    assert _runs([*daemon, other, (41, f"codex resume {SID} -C {WS}")], runtime="codex") is True
+    # this client's own quota and wake probe is no agent either (it runs for a moment, often)
+    probe = (50, "/usr/local/lib/node_modules/@openai/codex/vendor/bin/codex app-server --stdio")
+    assert _runs([*daemon, probe, other], runtime="codex") is False
+    # the Codex app's own server still can't be told apart from this agent (unknown keeps the heartbeat)
+    assert _runs([*daemon, (20, "codex app-server")], runtime="codex", cwds={20: "/"}) is None
+
+
 def test_a_codex_app_server_naming_no_folder_is_unknown_not_gone():
     # claude-e-main's review of #1276: an app's single server process may be this agent; never show Resume for it.
     assert _runs([(20, "codex app-server")], runtime="codex", cwds={20: "/"}) is None

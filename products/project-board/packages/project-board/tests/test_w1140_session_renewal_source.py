@@ -128,3 +128,39 @@ def test_without_an_expiry_reader_the_credential_is_built_as_before():
     )
 
     assert asyncio.run(source(_attempt(1))) == {"bearer": "clock"}
+
+
+
+def test_a_renewal_whose_mint_failed_mints_on_the_next_ask():
+    # The client now mints before it drops the socket and asks again, at least 30 s apart, when that failed; the
+    # failed ask must not use up the renewal.
+    calls: list[str] = []
+
+    async def refresh_bearer() -> str:
+        calls.append("refresh")
+        if len(calls) == 1:
+            raise ConnectionError("hub down")
+        return "minted"
+
+    async def resolve_bearer() -> str:
+        calls.append("resolve")
+        return "clock"
+
+    source = relay_admission.reconnect_credential_source(
+        resolve_bearer=resolve_bearer,
+        refresh_bearer=refresh_bearer,
+        credential=lambda bearer, session_expires_at=0: {"bearer": bearer},
+        profile="problem-board-codex-one",
+    )
+
+    async def run():
+        try:
+            await source(_attempt(1, 0, renewal=True))
+        except ConnectionError:
+            pass
+        else:
+            raise AssertionError("the failed mint was not raised")
+        return await source(_attempt(1, 0, renewal=True))
+
+    assert asyncio.run(run()) == {"bearer": "minted"}
+    assert calls == ["refresh", "refresh"]

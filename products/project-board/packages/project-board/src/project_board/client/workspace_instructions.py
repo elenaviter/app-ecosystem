@@ -41,8 +41,9 @@ LEGACY_LINK = Path(".problem-board") / "project-instructions.md"
 CLAUDE_RUNTIMES = frozenset({"claude-code"})
 # The project's direction file (the goal and how the product must feel, in the words of the people who steer it) is
 # imported first, before the instructions: the coordinator's product change of 4 Dec 2026, which added the purpose.
+# The product's architecture is the fifth, imported last (operator, 9 Dec 2026: "add it actually to core files").
 PURPOSES = (("direction", "Direction"), ("instructions", "Instructions"), ("facts", "Facts"),
-            ("environment", "Environment"))
+            ("environment", "Environment"), ("architecture", "Architecture"))
 _KNOWN_PURPOSES = frozenset(purpose for purpose, _label in PURPOSES)
 
 
@@ -50,11 +51,23 @@ def _present(files: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return [row for row in files if str(row.get("state") or "") == "present" and row.get("alias") and row.get("path")]
 
 
-def render_body(files: Iterable[Mapping[str, Any]], runtime_kind: str) -> str:
-    """The block for the files present in this agent's clones; "" when there are none."""
+def _unread(files: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """W1302: files the board's copy could not give, each shown with its code, never dropped."""
 
+    return [row for row in files if str(row.get("state") or "") == "unread" and row.get("code") and row.get("path")]
+
+
+def render_body(files: Iterable[Mapping[str, Any]], runtime_kind: str) -> str:
+    """The block for the files present (in this agent's clones, or W1305 the board's copy); "" when there are none.
+
+    W1305: a row read from the board's copy carries ``import_path`` (its body in the view, W1318), imported in place
+    of the clone's path; the heading keeps the Card's path. A row the copy could not give is a line with its code.
+    """
+
+    files = list(files)
     present = _present(files)
-    if not present:
+    unread = _unread(files)
+    if not present and not unread:
         return ""
     claude = runtime_kind in CLAUDE_RUNTIMES
     lines = [
@@ -62,20 +75,34 @@ def render_body(files: Iterable[Mapping[str, Any]], runtime_kind: str) -> str:
         "",
         "Read the project's own files before you work. Paths are in this workspace.",
     ]
+    if any(row.get("import_path") for row in present):
+        commit = next(str(row.get("source_commit") or "") for row in present if row.get("import_path"))
+        lines.append(f"The project's own files are read from the board's copy at `{commit[:12]}`, without their "
+                     "front matter; your clone is for searching and editing.")
     for purpose, label in PURPOSES:
         row = next((item for item in present if item.get("purpose") == purpose), None)
         if row is None:
+            missed = next((item for item in unread if item.get("purpose") == purpose), None)
+            if missed is not None:
+                lines += ["", f"## {label}: `{missed['alias']}/{missed['path']}`",
+                          f"Not read: {missed.get('reason') or 'the file could not be read'} ({missed['code']})."]
             continue
         local = f"{row['alias']}/{row['path']}"
+        source = str(row.get("import_path") or local)
         lines += ["", f"## {label}: `{local}`"]
-        lines.append(f"@{local}" if claude else f"Read `{local}` at the start of every session.")
+        lines.append(f"@{source}" if claude else f"Read `{source}` at the start of every session.")
     # A purpose this client does not know yet (a newer board) is still read, as a further file, never dropped.
     further = [item for item in present if item.get("purpose") not in _KNOWN_PURPOSES]
-    if further:
+    further_unread = [item for item in unread if item.get("purpose") not in _KNOWN_PURPOSES]
+    if further or further_unread:
         lines += ["", "## Further files (read one when its description fits the task)"]
         for row in further:
             description = str(row.get("description") or "").strip()
-            lines.append(f"- `{row['alias']}/{row['path']}`" + (f": {description}" if description else ""))
+            source = str(row.get("import_path") or f"{row['alias']}/{row['path']}")
+            lines.append(f"- `{source}`" + (f": {description}" if description else ""))
+        for row in further_unread:
+            lines.append(f"- `{row['alias']}/{row['path']}`: not read, {row.get('reason') or 'unreadable'} "
+                         f"({row['code']})")
     return "\n".join(lines)
 
 

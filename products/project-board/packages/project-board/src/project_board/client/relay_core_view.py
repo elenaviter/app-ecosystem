@@ -47,13 +47,14 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import tarfile
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Iterable, Mapping
 
 import yaml
 
@@ -67,6 +68,10 @@ CORE_VIEW_CAPABILITY = "core-view"
 PUBLISH_ACTION = "project.core.view.publish"
 FAIL_ACTION = "project.core.view.fail"
 CORE_VIEW_TIMEOUT_SECONDS = 30
+# The resident's warm prepares a whole commit's snapshot in the background, which no person waits for: on 8 Dec 2026
+# a full rebuild took 22-29 s on dev-main, and two warms were killed at the read's 30 s before the third finished. A
+# warm gets its own limit; a person's read keeps the read's.
+WARM_TIMEOUT_SECONDS = 300.0
 GIT_TIMEOUT_SECONDS = 60
 # The board refuses an answer above 1 MiB; one above that is not sent.
 CORE_VIEW_MAX_ANSWER_BYTES = 1_048_576
@@ -80,7 +85,9 @@ SNAPSHOT_KEEP_SECONDS = 600
 # skill or page a running session loaded from it stays readable.
 CONTEXT_KEEP_SECONDS = 24 * 3600
 # Only what the agents' context reads, relative to the Core folder; each is archived only when present at the commit.
-CONTEXT_PATHS = (PurePosixPath("data/project.yaml"), PurePosixPath("data/wiki/project"), PurePosixPath("data/skills"))
+# W1318: project-files.yaml, the project's file list, is read from the same copy on every machine.
+CONTEXT_PATHS = (PurePosixPath("data/project.yaml"), PurePosixPath("data/wiki/project"), PurePosixPath("data/skills"),
+                 PurePosixPath("data/project-files.yaml"))
 # W1190: the package's built-in skills, read where the data place binds its built-ins (``project.yaml`` ``builtins:
 # {repository, path}``), never from the public wheel (the operator, 6 Dec 2026, kdcube/applications #1700: "i really
 # do not want to make this open source"). Read only when that repository is the one this view is read from, at the
@@ -106,7 +113,12 @@ NATIVE_TOOLS = frozenset({
 # Journals in PM Center (operator, 5 Dec 2026: "simply do this directly in the knowledge base tree"): the viewer's
 # journal reads, a page of entries and one entry. Their arguments go through unchanged, as a native tool's do.
 JOURNAL_TOOLS = frozenset({"journal_search", "journal_read"})
-CORE_VIEW_TOOLS = OP_TOOLS | EMPTY_TOOLS | NATIVE_TOOLS | JOURNAL_TOOLS
+# W1309: the changelog in PM Center, read by New Features and the console's Changelog area. A product's days, one
+# day with its neighbours (and its picture when it fits one answer), one chunk of a larger picture, and one chunk of a
+# day's short film. Read-only, arguments through unchanged; an answer still passes CORE_VIEW_MAX_ANSWER_BYTES like every
+# other read.
+CHANGELOG_TOOLS = frozenset({"changelog_days", "changelog_day", "changelog_picture", "changelog_film"})
+CORE_VIEW_TOOLS = OP_TOOLS | EMPTY_TOOLS | NATIVE_TOOLS | JOURNAL_TOOLS | CHANGELOG_TOOLS
 
 _REQUEST_ID = re.compile(r"^cv_[0-9a-f]{8,64}$")
 _PROJECT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -812,6 +824,52 @@ class CoreContext:
     builtins_place: str = ""
 
 
+def host_context_snapshot(*, folder: Path, allowed_roots: Iterable[str], state_root: Path,
+                          project_id: str) -> CoreContext:
+    """Copy the project context from a folder approved by the local host."""
+    try:
+        folder = folder.expanduser().resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        raise CoreViewError("core_view_location_missing",
+                            "The project's folder isn't on this machine yet.", step="location") from None
+    if not folder.is_dir():
+        raise CoreViewError("core_view_location_missing",
+                            "The project's folder isn't on this machine yet.", step="location")
+    roots = [Path(root).expanduser().resolve() for root in allowed_roots if root]
+    if not any(folder.is_relative_to(root) for root in roots):
+        raise CoreViewError("core_view_location_outside_roots",
+                            "The card's host folder is outside this machine's approved roots.", step="location")
+
+    project_state = state_root / "context" / project_id
+    project_state.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".host.", dir=project_state) as temporary:
+        building = Path(temporary)
+        digest = hashlib.sha256()
+        for relative in CONTEXT_PATHS:
+            source = folder / relative
+            if not source.exists() or source.resolve() != source:
+                continue
+            candidates = [source]
+            if source.is_dir():
+                candidates.extend(sorted(source.rglob("*")))
+            for candidate in candidates:
+                path = candidate.relative_to(folder)
+                if candidate.is_symlink() or candidate.resolve() != candidate:
+                    continue
+                target = building / path
+                if candidate.is_file():
+                    data = candidate.read_bytes()
+                    digest.update(str(path).encode() + b"\0" + hashlib.sha256(data).digest())
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+        key = "host-" + digest.hexdigest()
+        target = project_state / key
+        with _locked(project_state / ".lock"):
+            if not target.is_dir():
+                building.rename(target)
+    return CoreContext(data_root=target / PACKAGE_DATA, view_root=target, commit="", branch="")
+
+
 def _context_key(expected_repository: str, core_path: str, commit: str) -> str:
     # Review of the B2 design: a view is the repository, the Core folder and the commit together, so a location
     # switch at the same commit never reuses another folder's view.
@@ -907,6 +965,55 @@ def _build_view(archive: bytes | None, project_state: Path, commit: str, target:
         shutil.rmtree(building, ignore_errors=True)
 
 
+# W1305: the Card's files in the view, each as its body only (W1318), under the view's own folder.
+VIEW_FILES = ".project-files"
+_FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+_FILE_PATH = re.compile(r"^[A-Za-z0-9@._+-]+(?:/[A-Za-z0-9@._+-]+)*$")
+
+
+def file_body(text: str) -> str:
+    """A project file's text without its front matter (W1318): what an agent reads, not what a program reads."""
+
+    match = _FRONT_MATTER.match(text)
+    return text[match.end():].lstrip("\r\n") if match else text
+
+
+def view_file_body(view: CoreContext, clone: Path, path: str) -> tuple[Path | None, str]:
+    """W1305: the body of ``path`` of the view's repository at the view's commit, kept in the view; (None, code).
+
+    Read from the clone's objects at that commit (the view's own fetch put them there), never from its working
+    tree, and written once into the view, which is pinned to that commit: a later read reuses it, and the view's
+    prune removes it with the view. The caller holds the workspace lock.
+    """
+
+    if not _FILE_PATH.fullmatch(path) or ".." in PurePosixPath(path).parts:
+        return None, "project_file_path_invalid"
+    target = view.view_root / VIEW_FILES / Path(*PurePosixPath(path).parts)
+    if target.is_file():
+        return target, ""
+    try:
+        shown = subprocess.run(["git", "-C", str(clone), "show", f"{view.commit}:{path}"], capture_output=True,
+                               timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None, "project_file_read_failed"
+    if shown.returncode != 0:
+        return None, "project_file_not_at_commit"
+    try:
+        text = shown.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "project_file_not_text"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(file_body(text))
+        os.replace(temporary, target)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    return target, ""
+
+
 # W1190 C: how often a relay looks for a newer commit of an agent's data place, and the file it notes it in.
 CONTEXT_CHECK_SECONDS = 600
 NEWEST_FILE = "newest"
@@ -947,6 +1054,8 @@ def context_behind(state_root: Path, project_id: str) -> tuple[str, str] | None:
         key = (project_state / "current").read_text(encoding="utf-8").strip()
         newest = (project_state / NEWEST_FILE).read_text(encoding="utf-8").strip()
     except OSError:
+        return None
+    if key.startswith("host-"):
         return None
     seen = key.rpartition("-")[2]
     if not _COMMIT.fullmatch(seen) or not _COMMIT.fullmatch(newest) or seen == newest:
@@ -1242,10 +1351,50 @@ def _config_from_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     return config
 
 
-def builtin_source(package_root: Path) -> CoreSource:
-    """The package's built-in content: its console fixture (0.2.2 and later; ``package_paths`` refuses a package
-    without one, core_view_package_too_old)."""
+def not_set_up_supported() -> bool:
+    """Whether the installed viewer takes ``not_set_up`` (W1219 step 2b): its ``capabilities()`` names
+    ``not_set_up_mode``."""
 
+    try:
+        module = importlib.import_module(PACKAGE_MODULE)
+        return "not_set_up_mode" in tuple(getattr(module, "capabilities", lambda: ())())
+    except Exception:  # noqa: BLE001 - an older viewer would refuse the key: it keeps today's behaviour
+        return False
+
+
+_NOT_SET_UP_LOGGED = ""   # the board copy whose not_set_up outcome was last logged at INFO
+
+
+def builtin_source(package_root: Path, *, snapshot_root: str | Path = "") -> CoreSource:
+    """What a project with no PM Center location is served.
+
+    W1219 step 2b (the keeper's design, 8 Dec 2026: "a viewer mode, not a fixture"): when the installed viewer takes
+    ``not_set_up`` and this machine holds the board's copy of the built-ins, the viewer serves no project scope, only
+    the board's own pages, and the console says PM Center isn't set up. Otherwise (an older viewer, or no copy yet)
+    the package's console fixture, as before (0.2.2 and later; ``package_paths`` refuses a package without one,
+    core_view_package_too_old)."""
+
+    global _NOT_SET_UP_LOGGED
+    board = builtins_fallback_folder() if not_set_up_supported() else ""
+    if board and snapshot_root:
+        # One folder per copy (claude-test's review of #1333): a newer copy never prunes a folder a read still uses.
+        folder = Path(snapshot_root) / Path(board).parent.name[:16]
+        try:
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError as exc:
+            _NOT_SET_UP_LOGGED = ""   # the next success is said at INFO, so the log shows the recovery (claude-test)
+            LOGGER.warning("Problem Board core view outcome=failed code=core_view_not_set_up_folder step=source error=%s",
+                           type(exc).__name__)
+        else:
+            # Every console read asks for its source: the outcome is logged at INFO once per copy in use, then at DEBUG
+            # (it was ~2,800 identical INFO lines a day on dev-main, 8 Dec 2026); a failure above is logged every time.
+            level = logging.INFO if _NOT_SET_UP_LOGGED != board else logging.DEBUG
+            _NOT_SET_UP_LOGGED = board
+            LOGGER.log(level, "Problem Board core view outcome=not_set_up code=- step=source builtins=machine_copy "
+                              "copy=%s", Path(board).parent.name[:12])
+            return CoreSource(project_root=Path(board), source_commit="", builtin=True,
+                              config_base={"not_set_up": True, "builtins_fallback": board},
+                              snapshot_root=str(folder))
     fixture = package_root / CONSOLE_FIXTURE
     shipped = _console_fixture(package_root)
     if shipped is None:
@@ -1259,9 +1408,42 @@ def builtin_source(package_root: Path) -> CoreSource:
 VIEWER_PIN_KEYS = ("core", "results")
 
 
+# W1219: where this machine keeps the board's copy of PM Center's built-ins (builtins_cache), set by the relay when it
+# starts; None outside a relay.
+BUILTINS_ROOT: Path | None = None
+
+
+def builtins_fallback_supported() -> bool:
+    """Whether the installed viewer takes ``builtins_fallback`` (W1219): its ``capabilities()`` names it."""
+
+    try:
+        module = importlib.import_module(PACKAGE_MODULE)
+        return "builtins_fallback" in tuple(getattr(module, "capabilities", lambda: ())())
+    except Exception:  # noqa: BLE001 - an older viewer would refuse the key: it is not sent
+        return False
+
+
+def builtins_fallback_folder() -> str:
+    """The data folder of the board's built-ins this machine holds, when the viewer takes it; else ""."""
+
+    if BUILTINS_ROOT is None or not builtins_fallback_supported():
+        return ""
+    from .builtins_cache import current_folder
+
+    folder = current_folder(BUILTINS_ROOT)
+    return str(folder) if folder is not None and (folder / "builtins-index" / "manifest.json").is_file() else ""
+
+
 def viewer_config(source: CoreSource, package_root: Path, *, reuse_only: bool = False) -> dict[str, Any]:
     config = {**dict(source.config_base), "package_root": str(package_root), "project_root": str(source.project_root)}
-    if reuse_only and (source.source_pins or source.snapshot_root):
+    fallback = builtins_fallback_folder()
+    if fallback and not source.builtin:
+        # W1219: the board's built-ins serve the built-in branch when the project's own setting gives none this
+        # machine can read; the project's setting wins whenever it resolves (the viewer decides, and logs which).
+        config["builtins_fallback"] = fallback
+    if reuse_only and not source.builtin and (source.source_pins or source.snapshot_root):
+        # (claude-test's review of #1333) the not-set-up view has no commit or machine digest, so no background warm
+        # prepares it: a person's read builds its small scaffold itself rather than waiting for one that never comes
         # a person's read only reads what the background build prepared; it never copies or derives (W1166)
         config["snapshot_reuse_only"] = True
     if source.source_pins:
@@ -1296,9 +1478,46 @@ async def _read_response(stdout: asyncio.StreamReader, wanted: int) -> dict[str,
             return dict(message)
 
 
+_INDEX_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _bootstrap_index(result: Mapping[str, Any]) -> Any:
+    """The index pin a ``viewer_bootstrap`` result names (structured, or its JSON text), else None. Only a pin of the
+    viewer's own shape is passed on: a relative path with no ``..`` and a 64-hex sha256 (a note on #1323)."""
+
+    pin = _bootstrap_pin(result)
+    if not isinstance(pin, Mapping):
+        return None
+    path, sha = str(pin.get("path") or ""), str(pin.get("sha256") or "")
+    parts = PurePosixPath(path).parts
+    if not path or path.startswith("/") or ".." in parts or not _INDEX_SHA.fullmatch(sha):
+        LOGGER.warning("Problem Board core view outcome=refused code=core_view_index_invalid step=viewer")
+        return None
+    return {"path": path, "sha256": sha}
+
+
+def _bootstrap_pin(result: Mapping[str, Any]) -> Any:
+    """The raw ``index`` a ``viewer_bootstrap`` result carries, else None."""
+
+    content = result.get("structuredContent")
+    if not isinstance(content, Mapping):
+        for block in result.get("content") or []:
+            if isinstance(block, Mapping) and block.get("type") == "text":
+                try:
+                    content = json.loads(str(block.get("text") or ""))
+                except ValueError:
+                    content = None
+                break
+    return content.get("index") if isinstance(content, Mapping) else None
+
+
 async def call_viewer(executable: str, config_path: Path, tool: str, arguments: Mapping[str, Any], *,
-                      cwd: Path, timeout: float | None = None) -> dict[str, Any]:
-    """One ``tools/call`` over MCP stdio; the result object unchanged. The process is killed on timeout."""
+                      cwd: Path, timeout: float | None = None, fill_index: bool = False) -> dict[str, Any]:
+    """One ``tools/call`` over MCP stdio; the result object unchanged. The process is killed on timeout.
+
+    ``fill_index`` (W1218): a knowledge read that names no index pin (an agent's ``pb worker knowledge``, which can't
+    know it) gets the one this viewer serves, read with ``viewer_bootstrap`` first in the same session, as the
+    console reads it once and sends it with every read."""
 
     timeout = CORE_VIEW_TIMEOUT_SECONDS if timeout is None else timeout
 
@@ -1326,9 +1545,24 @@ async def call_viewer(executable: str, config_path: Path, tool: str, arguments: 
             raise CoreViewError("core_view_viewer_error", "The Project Core viewer refused to start the session.",
                                 step="viewer")
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": dict(arguments)}})
+        call_arguments = dict(arguments)
+        number = 2
+        if fill_index:
+            send({"jsonrpc": "2.0", "id": number, "method": "tools/call",
+                  "params": {"name": "viewer_bootstrap", "arguments": {}}})
+            await process.stdin.drain()  # type: ignore[union-attr]
+            booted = await _read_response(process.stdout, number)  # type: ignore[arg-type]
+            index = _bootstrap_index(booted.get("result") or {}) if isinstance(booted.get("result"), Mapping) else None
+            if index is None:
+                raise CoreViewError("core_view_index_unknown",
+                                    "PM Center on this machine named no index to read; try again in a moment.",
+                                    step="viewer")
+            call_arguments["index"] = index
+            number = 3
+        send({"jsonrpc": "2.0", "id": number, "method": "tools/call",
+              "params": {"name": tool, "arguments": call_arguments}})
         await process.stdin.drain()  # type: ignore[union-attr]
-        return await _read_response(process.stdout, 2)  # type: ignore[arg-type]
+        return await _read_response(process.stdout, number)  # type: ignore[arg-type]
 
     try:
         response = await asyncio.wait_for(exchange(), timeout)
@@ -1372,8 +1606,11 @@ async def answer_read(request: CoreViewRequest, source: CoreSource, paths: Mappi
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             json.dump(viewer_config(source, package_root, reuse_only=reuse_only), stream)
-        answer = await call_viewer(paths["project_viewer"], config_path, request.tool, tool_arguments(request),
-                                   cwd=state_root, timeout=timeout)
+        arguments = tool_arguments(request)
+        answer = await call_viewer(paths["project_viewer"], config_path, request.tool, arguments,
+                                   cwd=state_root, timeout=timeout,
+                                   fill_index=request.tool in NATIVE_TOOLS and request.tool != "knowledge_snapshot"
+                                   and request.tool != "viewer_artifact_chunk" and "index" not in arguments)
     finally:
         config_path.unlink(missing_ok=True)
     if answer_bytes(answer) > CORE_VIEW_MAX_ANSWER_BYTES:

@@ -3,7 +3,7 @@ id: project-board.skill-reference.project-workspace
 title: Set Up A Project Workspace
 summary: How a worker sets up its workspace for a project it attends, from the project's record on its host, the journal repository included, each repository at its declared branch in a folder named by its alias, and why every project page and journal entry is read from that clone and nowhere else.
 tags: [procedure, problem-board, worker, workspace, repositories, attendance]
-keywords: [project files, project_files, project_files_editable, project.files.edit, project.files.changed, project_goal, project_card, journal_state none, pb worker connect-project, needs_github_grant, pull_requests, github_key, pb worker git-credential, pb worker gh, pb worker context, project_on_this_host, commit_identity, user.email, --set-identity, journal_clone, journal_home_commit, own clone, repositories, alias, branch, path, role journal, clone, fetch, fast-forward, deploy key, project card, attendance]
+keywords: [project files, project_files, project_files_editable, project.files.edit, project.files.changed, project_card, journal_state none, pb worker connect-project, needs_github_grant, pull_requests, github_key, pb worker git-credential, pb worker gh, pb worker context, project_on_this_host, commit_identity, user.email, --set-identity, journal_clone, journal_home_commit, own clone, repositories, alias, branch, path, role journal, clone, fetch, fast-forward, deploy key, project card, attendance]
 see_also:
   - ./identity-and-authorization.md
   - ./collaboration.md
@@ -255,6 +255,11 @@ there, and the list of further files with their one-line descriptions:
 - `project_environment_ref`, `local_project_environment`,
   `project_environment_state`: **Environment**, machines, runtimes, how to
   test and deploy.
+- `project_architecture_ref`, `local_project_architecture`,
+  `project_architecture_state`: **Architecture**, the project's product: its
+  parts, how they talk, where their settings live, and which deploy each change
+  needs. A project may leave it empty; when it is set, the managed AGENTS.md
+  block imports it last, and a change that touches a part reads it first.
 - `project_files`: the further files, each with `ref`, `description`,
   `local_path` and `state`.
 
@@ -275,6 +280,25 @@ them before you go on. One edit changes what every agent on every machine
 does. A content change counts once your clone has it, so fetch as step 2 says
 when you resume.
 
+**Then say what you will change.** After a re-read the coordinator asked for (a
+changed project file, a new revision of this skill), answer the coordinator in
+one short mail: what you will change in your duties or in the files you keep
+because of it, each with the file it comes from, or "nothing changes". The
+coordinator collects the answers on the item that asked for the re-read and
+reads them against what the change meant; a wrong reading becomes a fix in the
+kit, never a one-off explanation. Why: the operator, 9 Dec 2026: "and then
+"attestate" them. to see what they are going to change in their process now
+(wha tthey are going to add in the duites/files, if anything)". *Lasting
+practice, 9 Dec 2026.*
+
+**Read the current text, and say which.** Before the re-read, bring your clone
+to its default branch (`git pull --ff-only`); the answer names the commit you
+read at (`git rev-parse --short HEAD`), so a reading of old text shows at once.
+A clone on a work branch, or with edits of yours, is left as it is: fetch, read
+with `git show origin/<default>:<path>`, and name `origin/<default>`'s commit.
+Why: on 9 Dec 2026 an agent of another team attested against an old copy and
+quoted a line that was gone (W1318). *Lasting practice, 9 Dec 2026.*
+
 **Editing them.** When the person makes a ruling, the coordinator writes it
 into Facts: rulings live in project files, not in any agent's private memory.
 With `project_files_editable: true` (your Card holds `project.files.edit`),
@@ -283,13 +307,12 @@ pull request, or a direct commit where the project allows it. Without it,
 propose the change to the coordinator by mail: the file, the change and why.
 
 A person may also edit a project file on the card. The board never writes
-it: the coordinator's relay applies the edit in the coordinator's clone, in a
-worktree from the branch, and refuses it when the file changed since the
-person opened it. It commits as the coordinator ("Project file <path>: edited
-by <person> on the board") and pushes by the repository's `file_edits`
-setting on the card: a direct commit for a local repository, a pull request
-for a remote one. Every agent is then told on its next check, as for any
-change.
+it: the project's PM Center serving machine applies the edit in its own clone,
+on the newest default branch, and refuses it when the file changed since the
+person opened it, showing the newer version so they can reapply their change.
+It commits naming the person and pushes by the repository's `file_edits`
+setting on the card: a direct commit, or a pull request (also when the branch
+is protected). Every agent is then told, as for any change.
 
 **How this differs from a journal:** project files are the current truth
 (what applies now), and every project has them. A journal is history (what
@@ -302,19 +325,22 @@ still means a journal the project declares that this agent cannot read yet
 
 **A board that predates project files** sends no list: `project_files` is
 absent, and the purpose refs come from the journal home as before
-(`project_card: unknown`, or `known` with the goal and facts of 2026.09.29.1142).
+(`project_card: unknown`, or `known` with the facts of 2026.09.29.1142).
 
 ## 5. Project state comes from your clone, and nothing else
 
 `pb worker context` reads the project's journal home and every page in it
 (setup, facts, environment, instructions, runtime profiles) from your own
 clone, `<workspace>/<alias>/<path>`, for every worker, coordinator included.
-Merged journal entries are indexed there by `pb worker journal-index`,
+You search and read the project's knowledge and journal here too, like code:
+grep the index catalogs, then open only the files that match ([Work through PM
+Center](pm-center.md)). Merged journal entries are indexed there by `pb worker journal-index`,
 `pb worker journal-search` searches them, and a journal view you serve to the
-board is read from there. Entries are authored on an item's branch in its
-worktree, never in this clean clone. After the journal change request is
-merged, fetch and fast-forward the clean clone before indexing; an unmerged
-entry correctly returns `journal_entry_not_found`. No host-wide checkout is
+board is read from there. Where the journals are in git, you write an entry in
+your own clone on a branch, in an item worktree (step 6), never in this clean
+clone, and send it as a pull request ([journaling](journaling.md), "Write and
+index an entry"). After it is merged, fetch and fast-forward the clean clone
+before indexing; an unmerged entry correctly returns `journal_entry_not_found`. No host-wide checkout is
 ever a source, however current it looks: another worker's or a person's
 checkout lags, or carries edits you cannot see, and a page read there looks
 like no page.
@@ -382,8 +408,10 @@ disturb the work in hand, and a disk does not fill with forgotten copies
 - **Writing tools run in an item worktree, never in the clean clone.** `pb plan sync`
   and `pb plan import` resolve the journal home from `pb worker context`,
   which is the clean clone. Until they take an explicit journal path, run them
-  from the item's repository worktree with that path (including its item-scoped
-  journal worktree when the journal repository is otherwise not in the item).
+  from the item's repository worktree with that path. A journal entry itself is
+  written on a branch in the item's worktree, or in its own journal worktree when
+  the item does not otherwise change the journal repository, and goes as a pull
+  request ([journaling](journaling.md)).
   `scripts/release-pb` runs in its
   own `wt/release-<version>` tree from `origin/main`.
 

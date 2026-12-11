@@ -59,7 +59,8 @@ def test_sign_in_makes_the_claude_folder_and_runs_login_check_and_clear_before_t
     steps = (f"cd ~/.kdcube/pb/workspaces/ana@mint && tmux set-option @pb_signing_in 1 "
              f"&& env CLAUDE_CONFIG_DIR='{profile}' claude auth login --claudeai --email '{EMAIL}' "
              f"&& pb machine account-check claude-code '{EMAIL}' && tmux set-option @pb_signing_in 0 "
-             f"&& tmux clear-history && clear && env CLAUDE_CONFIG_DIR='{profile}' claude --add-dir ~/.kdcube/pb/workspaces ")
+             f"&& tmux clear-history && clear && env CLAUDE_CONFIG_DIR='{profile}' "
+             "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --add-dir ~/.kdcube/pb/workspaces ")
     assert steps in window
     [row] = machine_agents.Record(Path(host.field_root) / "machine-agents.json").read().values()
     assert row["sign_in_until"] > 0
@@ -286,7 +287,9 @@ def test_a_run_without_sign_in_is_never_held(tmp_path, _home_and_stub_tmux):
     assert runner.held_sign_ins() == {}
 
 
-def test_the_machines_connection_is_open_only_while_a_sign_in_is_held_and_closes_with_it(tmp_path, monkeypatch):
+def test_the_machines_connection_carries_a_sign_in_only_while_one_is_held_and_stays_open(tmp_path, monkeypatch):
+    """W1177 pushed control: the machine Card's live connection is kept for as long as the relay runs (it carries the
+    board's wake); a held sign-in's input rides it only while the sign-in is held, and ends with it."""
     import asyncio
     import contextlib
     from types import SimpleNamespace
@@ -301,9 +304,16 @@ def test_the_machines_connection_is_open_only_while_a_sign_in_is_held_and_closes
     hooks: dict = {}
     ended: list[bool] = []
 
+    sent: list[tuple] = []
+
     class Client:
+        connected = True
+
         def set_event_hook(self, key, hook):
             hooks[key] = hook
+
+        async def action(self, *, object_ref, action, payload):
+            sent.append((object_ref, action, payload))
 
     @contextlib.asynccontextmanager
     async def connector(host, channel, *, replacement_epoch):
@@ -321,22 +331,185 @@ def test_the_machines_connection_is_open_only_while_a_sign_in_is_held_and_closes
     async def direct(host, channel, action, object_ref, payload):
         calls.append((channel.profile, action, object_ref))
 
-    owner = SimpleNamespace(connector=connector, _terminal_routes={}, _terminal_host=lambda host: terminals,
-                            _machine_direct_call=direct)
+    owner = SimpleNamespace(connector=connector, _terminal_routes={}, _terminal_streams={},
+                            _terminal_host=lambda host: terminals,
+                            _machine_direct_call=direct, _machine_stream_retry={}, _sign_in_poke=None,
+                            _on_machine_wake=lambda event: False, _on_builtins=lambda event: False,
+                            MACHINE_STREAM_HEALTH_SECONDS=0.01,
+                            _machine_stream_lost=lambda client: False)
     host = SimpleNamespace(host_id="studio")
 
     async def go():
         task = asyncio.get_running_loop().create_task(
-            relay.ProblemBoardRelaySupervisor._run_sign_in_stream(owner, host, "machine-profile"))
+            relay.ProblemBoardRelaySupervisor._run_machine_stream(owner, host, "machine-profile", first=True))
         await asyncio.sleep(0.05)
         assert opened == ["machine-profile"]
         assert hooks[machine_terminal.SIGN_IN_KEY] is terminals.on_sign_in_input
+        assert [key for key in hooks if key.startswith("machine:wake:")]          # the wake rides it always
         await owner._terminal_routes[machine_terminal.SIGN_IN_KEY]("work:project:p1", machine_terminal.SCREEN_ACTION,
                                                                      {})
         assert calls == [("machine-profile", machine_terminal.SCREEN_ACTION, "work:project:p1")]
+        # the sign-in's terminal opens in stream mode like every terminal: its output rides this same connection
+        await owner._terminal_streams[machine_terminal.SIGN_IN_KEY](
+            "work:project:p1", machine_terminal.SCREEN_ACTION, {"terminal_id": "t1", "stream": "s1"})
+        assert sent == [("work:project:p1", machine_terminal.SCREEN_ACTION, {"terminal_id": "t1", "stream": "s1"})]
         held[0] = {}                                       # the login is done
-        await asyncio.wait_for(task, 1)
+        await asyncio.sleep(0.05)
+        assert not task.done(), "the connection stays open for the wake"
         assert hooks[machine_terminal.SIGN_IN_KEY] is None
         assert machine_terminal.SIGN_IN_KEY not in owner._terminal_routes and ended == [True]
+        assert machine_terminal.SIGN_IN_KEY not in owner._terminal_streams
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert all(hooks[key] is None for key in hooks if key.startswith("machine:wake:"))
 
     asyncio.run(go())
+
+
+def test_a_held_sign_ins_routes_go_when_the_machines_connection_ends(tmp_path, monkeypatch):
+    """The end-of-connection path (lost, refused, revoked or the relay stopping): with a sign-in still held, both the
+    screen route and the stream route of the sign-in are gone once the machine stream ends, and the sign-ins end."""
+    import asyncio
+    import contextlib
+    from types import SimpleNamespace
+
+    from project_board.client import machine_terminal, relay
+
+    monkeypatch.setattr(machine_agents.AgentRunner, "__init__", lambda self, host: None)
+    monkeypatch.setattr(machine_agents.AgentRunner, "held_sign_ins", lambda self: {"ar_signin12345": {}})
+    monkeypatch.setattr(machine_terminal, "HELD_CHECK_SECONDS", 0.01)
+    ended: list[bool] = []
+
+    class Client:
+        connected = True
+
+        def set_event_hook(self, key, hook):
+            pass
+
+        async def action(self, *, object_ref, action, payload):
+            return None
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        yield Client()
+
+    async def end():
+        ended.append(True)
+
+    async def direct(host, channel, action, object_ref, payload):
+        return None
+
+    terminals = SimpleNamespace(on_sign_in_input=lambda event: True, end_sign_ins=end)
+    owner = SimpleNamespace(connector=connector, _terminal_routes={}, _terminal_streams={},
+                            _terminal_host=lambda host: terminals, _machine_direct_call=direct,
+                            _machine_stream_retry={}, _sign_in_poke=None, _on_machine_wake=lambda event: False,
+                            _on_builtins=lambda event: False, MACHINE_STREAM_HEALTH_SECONDS=0.01,
+                            _machine_stream_lost=lambda client: False)
+
+    async def go():
+        task = asyncio.get_running_loop().create_task(relay.ProblemBoardRelaySupervisor._run_machine_stream(
+            owner, SimpleNamespace(host_id="studio"), "machine-profile", first=True))
+        await asyncio.sleep(0.05)
+        assert machine_terminal.SIGN_IN_KEY in owner._terminal_routes
+        assert machine_terminal.SIGN_IN_KEY in owner._terminal_streams
+        task.cancel()                                      # the connection ends while the sign-in is still held
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert machine_terminal.SIGN_IN_KEY not in owner._terminal_routes
+        assert machine_terminal.SIGN_IN_KEY not in owner._terminal_streams
+        assert ended, "the held sign-ins end with the connection"
+
+    asyncio.run(go())
+
+
+# A Run still signing in is ended from the board by that Run's request id (the operator, 10 Dec 2026 07:56Z: "this row
+# is frozen. i cannot change nothing in it and i cannot stop it."), under the lapse's own checks.
+def _cancel(runner, run_request_id="r1"):
+    return runner.handle({"request_id": "c1", "action": "cancel", "run_request_id": run_request_id})
+
+
+def _signing(tmp_path, mark="1"):
+    host, _channel, program = _host(tmp_path, runtime="claude-code")
+    tmux = FakeTmux()
+    runner = _runner_with(host, tmux, program)
+    _run(runner, "claude-code", "ana@mint", sign_in=True)
+    [(sid, session)] = tmux.sessions.items()
+    session["options"] = {machine_agents.SIGNING_OPTION: mark}
+    return host, tmux, runner, sid
+
+
+@pytest.mark.parametrize("mark", ["1", machine_agents.OTHER_ACCOUNT])
+def test_cancel_kills_a_run_still_signing_in_by_its_id_at_once(tmp_path, _home_and_stub_tmux, mark):
+    host, tmux, runner, sid = _signing(tmp_path, mark)
+    assert _cancel(runner) == {"request_id": "c1", "state": "stopped"}
+    assert sid not in tmux.sessions and ["tmux", "kill-session", "-t", sid] in tmux.calls
+    assert machine_agents.Record(Path(host.field_root) / "machine-agents.json").read() == {}
+
+
+def test_cancel_leaves_a_run_past_its_sign_in_to_stop(tmp_path, _home_and_stub_tmux):
+    _host_, tmux, runner, sid = _signing(tmp_path, "0")                  # the account check passed: the agent runs
+    assert _cancel(runner) == {"request_id": "c1", "state": "refused", "code": "work_agent_cancel_not_signing"}
+    assert sid in tmux.sessions and not any(call[:2] == ["tmux", "kill-session"] for call in tmux.calls)
+
+
+def test_cancel_touches_nothing_for_another_run_or_a_reused_id(tmp_path, _home_and_stub_tmux):
+    host, tmux, runner, sid = _signing(tmp_path)
+    assert _cancel(runner, "r2")["code"] == "work_agent_cancel_not_signing"
+    record = machine_agents.Record(Path(host.field_root) / "machine-agents.json")
+    [(key, row)] = record.read().items()
+    record.put(key, {**row, "name": "someone-else"})                       # the id names another session now
+    assert _cancel(runner)["code"] == "work_agent_cancel_not_signing"
+    assert sid in tmux.sessions and not any(call[:2] == ["tmux", "kill-session"] for call in tmux.calls)
+
+
+@pytest.mark.parametrize("raw", [{"request_id": "c1", "action": "cancel"},
+                                 {"request_id": "c1", "action": "cancel", "run_request_id": "bad id; rm"}])
+def test_a_cancel_names_a_valid_run(raw):
+    with pytest.raises(machine_agents.DomainError) as caught:
+        machine_agents.request_from(raw)
+    assert caught.value.code == "work_agent_request_invalid"
+    assert machine_agents.request_from({"request_id": "s1", "action": "stop", "run_request_id": "r1"}).run_request_id == ""
+
+
+# The operator's Run at 08:14Z on 10 Dec 2026 was refused with work_agent_run_folder_taken: the 07:42Z Run's sign-in had
+# lapsed and left the folder Run made for it. A Run that ends in its sign-in removes that folder when it holds only its
+# own join file, and the same name runs again.
+def _folder(alias="ana@mint"):
+    return Path.home() / ".kdcube" / "pb" / "workspaces" / alias
+
+
+def test_a_lapsed_sign_in_removes_its_own_folder_and_the_name_runs_again(tmp_path, _home_and_stub_tmux):
+    host, _channel, program = _host(tmp_path, runtime="claude-code")
+    tmux = FakeTmux()
+    now = [1000.0]
+    runner = _runner_with(host, tmux, program, wall=lambda: now[0])
+    _run(runner, "claude-code", "ana@mint", sign_in=True)
+    [(sid, session)] = tmux.sessions.items()
+    session["options"] = {machine_agents.SIGNING_OPTION: "1"}
+    assert sorted(p.name for p in _folder().iterdir()) == [machine_agents.JOIN_FILE]
+    now[0] += machine_agents.SIGN_IN_SECONDS + 1
+    assert runner.lapse_sign_ins() == 1 and not _folder().exists()
+    again = runner.handle({"request_id": "r2", "action": "run", "alias": "ana@mint", "kind": "claude-code",
+                           "account": EMAIL, "join_id": JOIN, "sign_in": True})
+    assert again == {"request_id": "r2", "state": "running"}
+
+
+def test_a_cancelled_sign_in_removes_its_own_folder(tmp_path, _home_and_stub_tmux):
+    _host_, _tmux, runner, _sid = _signing(tmp_path)
+    assert _cancel(runner)["state"] == "stopped" and not _folder().exists()
+
+
+def test_a_folder_with_anything_else_in_it_is_kept(tmp_path, _home_and_stub_tmux):
+    _host_, _tmux, runner, _sid = _signing(tmp_path)
+    (_folder() / "notes.md").write_text("mine", encoding="utf-8")
+    assert _cancel(runner)["state"] == "stopped"
+    assert sorted(p.name for p in _folder().iterdir()) == [machine_agents.JOIN_FILE, "notes.md"]
+
+
+def test_only_a_direct_child_of_the_agent_folder_is_ever_removed(tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / machine_agents.JOIN_FILE).write_text("x", encoding="utf-8")
+    machine_agents.AgentRunner._drop_unused_folder({"folder": str(outside)})
+    assert (outside / machine_agents.JOIN_FILE).exists()

@@ -69,7 +69,8 @@ def test_prepare_sets_the_new_version_everywhere_and_leaves_no_old_one(tmp_path:
 
     changed = release_pb.apply_version(root, current, new, "What changed.\n\n- one\n- two")
 
-    assert release_pb.version_files(root, current) == []
+    # Only a client or pm-center pin that shares the old version may still name it (they move when they publish).
+    assert release_pb.still_names(root, current) == []
     names = {str(path.relative_to(root)) for path in changed}
     for package in release_pb.SET:
         assert f"{package.path}/pyproject.toml" in names
@@ -130,6 +131,42 @@ def test_the_sweep_refuses_to_move_the_cli_version(tmp_path: Path) -> None:
                          encoding="utf-8")
     with pytest.raises(release_pb.ReleaseError, match="a CLI release sets it"):
         release_pb.apply_version(root, current, "2099.01.02.0304", "What changed.")
+
+
+def test_the_client_and_pm_center_pins_keep_their_own_version_when_the_set_shares_it(tmp_path: Path) -> None:
+    """The set's old version equal to the published client's (2026.12.10.0431 was both): the sweep moved the pin to an
+    unpublished client and pip found none. The client and pm-center pins move only when those packages publish."""
+
+    root = _copy_of_the_set(tmp_path)
+    current = release_pb.read_version(root)
+    pyproject = root / "products/project-board/packages/project-board/pyproject.toml"
+    text = pyproject.read_text(encoding="utf-8")
+    text = re.sub(r"(project-board-client==)\d{4}\.\d{2}\.\d{2}\.\d{4}", rf"\g<1>{current}", text)
+    text = re.sub(r"(pm-center==)\d{4}\.\d{2}\.\d{2}\.\d{4}", rf"\g<1>{current}", text)
+    pyproject.write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "pins share the set version")
+    assert release_pb.client_pin(root) == current and release_pb.pm_center_pin(root) == current
+    new = "2099.01.02.0304"
+
+    release_pb.apply_version(root, current, new, "What changed.")
+
+    assert release_pb.client_pin(root) == current, "the client pin moved with the set"
+    assert release_pb.pm_center_pin(root) == current, "the pm-center pin moved with the set"
+    after = pyproject.read_text(encoding="utf-8")
+    assert f'version = "{new}"' in after and f"connection-hub[client]>={new}" in after
+    assert release_pb.still_names(root, current) == []
+
+
+def test_the_sweep_keeps_only_an_exact_client_or_pm_center_pin() -> None:
+    old, new = "2026.12.10.0431", "2099.01.02.0304"
+    text = (f'version = "{old}"\n"project-board-client=={old}; x"\n"pm-center=={old}; y"\n'
+            f'"other-project-board-client=={old}; z"\nproject-board-client {old} in prose\n')
+    swept = release_pb.sweep_text(text, old, new)
+    assert f'version = "{new}"' in swept
+    assert f'"project-board-client=={old}; x"' in swept and f'"pm-center=={old}; y"' in swept
+    assert f'"other-project-board-client=={new}; z"' in swept, "only the exact package name is kept"
+    assert f"project-board-client {new} in prose" in swept
 
 
 def test_the_release_opening_says_the_cli_is_not_released() -> None:
@@ -610,3 +647,80 @@ def test_prepare_and_publish_check_pm_center_first() -> None:
     publish = source[source.index("def publish("):source.index("def on_pypi(")]
     assert prepare.index("require_pm_center_published()") < prepare.index("pick_python(")
     assert publish.index("require_pm_center_published()") < publish.index("github_route(args)")
+
+
+# The Go client (project-board-client) is published by applications only when it changes; pb pins the newest
+# published client, at the client's own version, never necessarily the set's.
+
+def test_project_board_pins_one_go_client_at_a_date_time_version() -> None:
+    assert re.fullmatch(r"\d{4}\.\d{2}\.\d{2}\.\d{4}", release_pb.client_pin(REPOSITORY_ROOT))
+
+
+def test_a_set_release_needs_no_new_go_client(monkeypatch) -> None:
+    # A set at any version goes with the client already pinned and published: the check takes no set version and
+    # asks PyPI only for the pinned client.
+    pinned = release_pb.client_pin(REPOSITORY_ROOT)
+    asked: list[tuple[str, str]] = []
+    monkeypatch.setattr(release_pb, "on_pypi", lambda name, version: asked.append((name, version)) or True)
+    assert release_pb.require_client_published(REPOSITORY_ROOT) == release_pb.canonical(pinned)
+    assert asked == [("project-board-client", pinned)]
+    source = SCRIPT.read_text(encoding="utf-8")
+    verify = source[source.index("def verify("):source.index("def add_scratch(")]
+    assert 'f"{CLIENT}=={canonical(version)}"' not in verify and "client_pin()" not in verify
+    assert "installed_client_pin(bin_dir)" in verify
+
+
+def test_verify_reads_the_client_pin_from_the_installed_release(tmp_path: Path) -> None:
+    # The pin comes from the installed project-board's metadata, so verifying an older release from a checkout
+    # whose main has since moved the pin checks the older release's own client.
+    site = tmp_path / "site"
+    dist = site / "project_board-2026.12.8.1135.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: project-board\nVersion: 2026.12.8.1135\n"
+        "Requires-Dist: mcp==2.0.0\n"
+        'Requires-Dist: project-board-client==2026.12.07.1612; sys_platform == "linux"\n', encoding="utf-8")
+    (tmp_path / "python").write_text(
+        f"#!/bin/sh\nPYTHONPATH={site} exec {sys.executable} \"$@\"\n", encoding="utf-8")
+    (tmp_path / "python").chmod(0o755)
+    assert release_pb.installed_client_pin(tmp_path) == "2026.12.7.1612"
+    (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: project-board\nVersion: 1\n", encoding="utf-8")
+    with pytest.raises(release_pb.ReleaseError, match="requires no project-board-client"):
+        release_pb.installed_client_pin(tmp_path)
+
+
+def test_a_go_client_not_on_pypi_is_refused(monkeypatch) -> None:
+    pinned = release_pb.client_pin(REPOSITORY_ROOT)
+    monkeypatch.setattr(release_pb, "on_pypi", lambda name, version: False)
+    with pytest.raises(release_pb.ReleaseError, match="project-board-client-wheels"):
+        release_pb.require_client_published(REPOSITORY_ROOT)
+
+
+def test_the_pinned_go_client_on_pypi_lets_the_set_go(monkeypatch) -> None:
+    pinned = release_pb.client_pin(REPOSITORY_ROOT)
+    monkeypatch.setattr(release_pb, "on_pypi", lambda name, version: (name, version) == ("project-board-client", pinned))
+    assert release_pb.require_client_published(REPOSITORY_ROOT) == release_pb.canonical(pinned)
+
+
+def test_a_project_board_without_a_go_client_pin_is_refused(tmp_path: Path) -> None:
+    pyproject = tmp_path / "products/project-board/packages/project-board/pyproject.toml"
+    pyproject.parent.mkdir(parents=True)
+    for text in ('dependencies = ["mcp==2.0.0"]\n', 'dependencies = [\'project-board-client==0.1.0; sys_platform == "linux"\']\n'):
+        pyproject.write_text(text, encoding="utf-8")
+        with pytest.raises(release_pb.ReleaseError, match="exactly one project-board-client=="):
+            release_pb.client_pin(tmp_path)
+
+
+def test_the_go_client_check_is_said_not_skipped_where_it_has_no_wheel(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(release_pb, "pm_center_platform", lambda: False)
+    assert "not run" in release_pb.check_client_runs(tmp_path)
+
+
+def test_prepare_and_publish_check_the_go_client_first() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    prepare = source[source.index("def prepare("):source.index("def release_commit(")]
+    publish = source[source.index("def publish("):source.index("def on_pypi(")]
+    assert prepare.index("require_client_published()") < prepare.index("pick_python(")
+    assert publish.index("require_client_published()") < publish.index("github_route(args)")
+    verify = source[source.index("def verify("):source.index("def add_scratch(")]
+    assert "check_client_runs(bin_dir)" in verify and "check_client_runs(smoke)" in source

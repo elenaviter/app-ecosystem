@@ -32,6 +32,33 @@ MAX_ARG_BYTES = 512
 MAX_CWD_BYTES = 1024
 MAX_WALK = 16
 RUNTIME_NAMES = {"claude-code": "claude", "codex": "codex"}
+# Codex's own servers (a shared app-server daemon serves several sessions and runs their commands): never an agent's start
+# line, and never the process a session is bound to (W1356).
+CODEX_SERVER_COMMANDS = frozenset({"app-server", "mcp-server", "exec", "daemon"})
+# Codex's options that take their value as the next word ("--name=value" is one word), from `codex --help` (0.175.0):
+# skipped when finding the subcommand
+CODEX_VALUE_OPTIONS = frozenset({
+    "-a", "--ask-for-approval", "-c", "--config", "-C", "--cd", "-i", "--image", "-m", "--model", "-p", "--profile",
+    "-s", "--sandbox", "--add-dir", "--disable", "--enable", "--env", "--local-provider", "--remote",
+    "--remote-auth-token-env"})
+
+
+def is_codex_server(argv: Sequence[str]) -> bool:
+    """Whether a Codex command line is one of Codex's servers rather than a person's session."""
+
+    # only the subcommand, the first word after the program that is neither an option nor an option's value: a prompt
+    # word such as "exec" after "codex resume <id>" never makes a person's session read as a server, and "-m gpt-5
+    # exec" or "-c k=v app-server" still does
+    words, index = [str(arg) for arg in list(argv)[1:]], 0
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            index += 1
+            break
+        if not word.startswith("-"):
+            break
+        index += 2 if word in CODEX_VALUE_OPTIONS else 1
+    return index < len(words) and words[index] in CODEX_SERVER_COMMANDS
 _SECRET_NAME = re.compile(r"(token|secret|key|password|passwd|credential)", re.IGNORECASE)
 # A bare credential: 32+ base64/hex-like characters with letters and digits,
 # no dot (paths, hosts and config keys carry one), optional "=" padding.
@@ -95,6 +122,37 @@ class Probes:
             if line.startswith("n/"):
                 return line[1:]
         return ""
+
+    def lock_held(self, path: Path) -> bool | None:
+        """W1217: whether some process holds a lock on ``path``, read only (this never takes the lock).
+
+        Linux reads /proc/locks for the file's inode; elsewhere ``lsof`` lists the processes that have the
+        file open (Codex opens its thread-writer lock only to hold it). None when neither can be read."""
+
+        try:
+            info = path.stat()
+        except OSError:
+            return False
+        locks = self.proc / "locks"
+        if locks.is_file():
+            try:
+                lines = locks.read_text().splitlines()
+            except OSError:
+                return None
+            # Matched on the inode: /proc/locks names the filesystem's device, which on a btrfs subvolume isn't the
+            # st_dev that stat reports, and a held lock read as free would show a running agent as absent.
+            for line in lines:
+                for field in line.split():
+                    parts = field.split(":")
+                    if len(parts) == 3 and parts[2].isdigit() and int(parts[2]) == info.st_ino:
+                        return True
+            return False
+        result = self.run(["lsof", "-t", "--", str(path)])
+        if result is None:
+            return None
+        if result.stdout.strip():
+            return True
+        return False if result.returncode == 1 else None
 
     def tmux_session(self) -> str:
         if not self.env.get("TMUX"):
@@ -233,6 +291,11 @@ def capture(runtime_kind: str, *, probes: Probes | None = None, start_pid: int |
             return {}
         argv = probes.argv(pid)
         if _is_runtime(argv, name):
+            if runtime_kind == "codex" and is_codex_server(_without_node(argv, name)):
+                # W1356: the agent's commands run under Codex's shared app-server daemon, which isn't its start line;
+                # recording it gave every Codex agent the daemon's line, folder and tmux session. Nothing is recorded,
+                # and Resume rebuilds the line from the agent's own folder.
+                return {}
             cwd = probes.cwd(pid)
             return {
                 "argv": sanitize(_without_node(argv, name), runtime_kind),
@@ -270,6 +333,9 @@ def capture_session_binding(
     if not name:
         return binding
     probes = probes or Probes()
+    if runtime_kind == "codex":
+        # W1217: a thread in a shared Codex process has no process of its own; its writer lock says whether it is open.
+        binding["codex_home"] = str(Path(probes.env.get("CODEX_HOME") or Path.home() / ".codex").expanduser())
     inherited = {value for key in RUNTIME_SESSION_ENV[runtime_kind] if (value := probes.env.get(key))}
     if inherited and inherited != {session_id}:
         return binding
@@ -289,7 +355,7 @@ def capture_session_binding(
                 continue
         command = _without_node(argv, name)
         # A shared server can keep running after the addressed thread closes.
-        if runtime_kind == "codex" and any(arg in {"app-server", "mcp-server", "exec", "daemon"} for arg in command[1:]):
+        if runtime_kind == "codex" and is_codex_server(command):
             break
         selected = _selected_native_id(runtime_kind, command)
         if (selected and selected != session_id) or (not inherited and not selected):
@@ -300,9 +366,31 @@ def capture_session_binding(
     return binding
 
 
+_THREAD_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$")
+
+
+def codex_thread_state(codex_home: str, thread_id: str, *, probes: Probes | None = None) -> str:
+    """W1217: a Codex thread is running while a process holds ``thread-writer-locks/<thread id>.lock``.
+
+    Codex keeps that file only for an open thread and holds an exclusive flock on it (claude-e-main, dev-main,
+    8 Dec 2026). No file, or a file nobody holds, is absent. No lock folder at all, or a lock table that can't be
+    read, is unknown, so a running agent never reads absent on a Codex that keeps no such locks."""
+
+    if not codex_home or not _THREAD_ID.match(thread_id or ""):
+        return "unknown"
+    folder = Path(codex_home) / "thread-writer-locks"
+    if not folder.is_dir():
+        return "unknown"   # a Codex without writer locks, or another home: no evidence either way
+    held = (probes or Probes()).lock_held(folder / f"{thread_id}.lock")
+    return "unknown" if held is None else "running" if held else "absent"
+
+
 def observe_session(binding: Mapping[str, Any], *, probes: Probes | None = None) -> str:
     pid, original = binding.get("pid"), binding.get("start")
     if type(pid) is not int or pid <= 1 or not isinstance(original, str) or not original:
+        codex_home = binding.get("codex_home")
+        if isinstance(codex_home, str) and codex_home:
+            return codex_thread_state(codex_home, str(binding.get("session_id") or ""), probes=probes)
         return "unknown"
     observed, state = (probes or Probes()).process(pid)
     if observed and observed != original:
@@ -310,4 +398,4 @@ def observe_session(binding: Mapping[str, Any], *, probes: Probes | None = None)
     return state
 
 
-__all__ = ["Probes", "capture", "capture_session_binding", "observe_session", "sanitize"]
+__all__ = ["Probes", "capture", "capture_session_binding", "codex_thread_state", "observe_session", "sanitize"]

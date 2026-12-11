@@ -25,6 +25,8 @@ revision (W449).
 | plan a batch, dispatch or reroute | [Plan every batch with a roles table](coordinator/plan-every-batch-with-a-roles-table-and-dispatch-from-it.md), [Route](coordinator/route.md) |
 | decide on a submission | [Accept, return, cancel](coordinator/accept-return-cancel.md) |
 | merge or ship a batch | [Merge](coordinator/accept-return-cancel.md#merge) |
+| ask someone to journal, or switch, stop or finish their work | [When to write](journaling.md#when-to-write-at-milestones) and [Where knowledge goes](journaling.md#where-knowledge-goes) |
+| merge new or moved knowledge | Open the product tree page in [PM Center](pm-center.md#look-things-up) (`knowledge:wiki:board/the-product-tree`). Read rule 2 in **The rules** and **Who does what**. |
 | run a reload, refresh or client switch | [Reload, refresh, restart](coordinator/reload-refresh-restart.md) |
 | ask anyone for a live test or check | [The product lifecycle](product-lifecycle.md), step 5 then step 6 |
 | restart a machine | [A machine restart freezes every agent on it](runtime-actions.md#a-machine-restart-freezes-every-agent-on-it) |

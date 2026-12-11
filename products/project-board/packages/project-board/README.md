@@ -398,9 +398,9 @@ setup, repositories and a second agent included: tell it "I want to create
 a project and connect you and other agents to it, help me" ([create a
 project][create-a-project]).
 
-The machine where a project's coordinator runs applies the file edits people
-make on the board, after one opt-in, once per machine: `pb host configure --add-control-kind project.file.edit`.
-Until then the board refuses those edits and names the command.
+The file edits people make on the board are applied by the project's PM Center
+serving machine, the one chosen in the Project dialog; no other machine needs an
+opt-in for them.
 
 **9. Check it works.** *You.*
 
@@ -465,3 +465,31 @@ The board itself runs in a KDCube deployment and is not part of this package.
 [add-a-machine]: https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/docs/add-a-machine.md
 [enroll]: https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/packages/project-board/src/project_board/procedures/enroll-an-agent.md
 [first-time-setup]: https://github.com/elenaviter/app-ecosystem/blob/main/products/project-board/packages/project-board/src/project_board/procedures/first-time-setup.md
+
+### Measuring client test coverage
+
+Install the package with its test extras and Coverage.py 7.10 or later in a
+test environment. From this directory, run
+`sh scripts/measure-coverage.sh /path/to/new-report-directory`. Set `PYTHON`
+to the environment's interpreter if needed. The script runs pytest with four
+workers and collects line and branch coverage from Python subprocesses.
+The report includes the source commit and tree, test exit status, and
+per-module counts in `coverage.json`. A failing suite still produces coverage
+when data is available, and the script preserves the failing exit status.
+
+The runner has no test timeout. Monitor `pytest.txt`. If progress stops,
+identify the stalled xdist worker before stopping that worker by PID.
+xdist reports the interrupted test and continues with a replacement worker.
+
+Coverage instrumentation can change test outcomes. For example, subprocess
+coverage changed the diagnostic in `test_w933_hashlib_prerequisite.py`.
+Compare failures by test name and rerun them without instrumentation before
+drawing conclusions about the plain suite.
+
+See the [measured coverage report](../../docs/client-test-coverage.md) for
+both runs and the per-module results.
+
+To check the wiki command reference against this checkout, set
+`PB_COMMAND_REFERENCE` to the checked-out reference Markdown and run
+`python -m pytest tests/test_command_reference.py`. The check compares the
+parser's command paths to the command column of the reference tables.

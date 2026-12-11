@@ -1,9 +1,9 @@
 ---
 id: project-board.worker-reference.pm-center
 title: Work Through PM Center
-summary: Enter the project's PM Center (knowledge base, tests, Lab, all on the product tree), find resources on their product-tree node, and hand changes back to their one owning home. Reads are served by the serving machine; the keeper writes; the Lab runs.
+summary: What PM Center is (the knowledge base, Tests and the Lab on the product tree, with the board's common part shipped in the package), how to look things up like code in your own clone (the serving machine only for knowledge with no upstream), how to write (journal entries yourself, on a branch with a pull request where the journals are in git, everything else as a hand-off to the keeper), and how a project with no PM Center yet starts one.
 tags: [procedure, problem-board, knowledge, pm-center]
-keywords: [PM Center, Project Management Center, knowledge base, Tests, Lab, read-first, context view, skills, product tree, serving machine, keeper, one home, committed index, journal binding, project.yaml, core_unreadable, core_instructions_missing]
+keywords: [PM Center, Project Management Center, knowledge base, Tests, Lab, product tree, own clone, grep, catalog, builtins-index, serving machine, no upstream, pb worker knowledge, search, read, browse, journal, journal-write, hand-off, keeper, Start a project, core_unreadable, core_not_initialized]
 see_also:
   - knowledge-keeper.md
   - journaling.md
@@ -12,160 +12,142 @@ see_also:
 
 # Work Through PM Center
 
-Read this when starting project work, finding a resource, integrating a handover,
-or setting up a project's knowledge. **PM Center, the Project Management Center,
-is the index of where the project's resources are.** It has three parts, and all
-of them follow the project's product tree:
+## What PM Center is
 
-- the **knowledge base**: wiki, ontology, skills, procedures and project data
-  (operations, environments and hosts are one more branch of the tree), embedded
-  in the project's repository or linked from another one;
-- **Tests**, placed on the same tree, each with its history;
-- the **Lab**, where experiments run.
+PM Center is where a project keeps what it knows, in three parts that all follow
+the project's **product tree**:
 
-Each tree node gathers one aspect of the product: its documentation, procedures,
-skills, tests and experiments, and links to the related nodes. Keep one editable
-home for each thing. The package ships as `pm-center` (PM Center) and imports as
-`pm_center`. Preserve current client fields, program/package identifiers and
-saved locations until their coordinated compatibility transition; do not rename
-them as a documentation shortcut.
+- the **knowledge base**: how the product works now (wiki), the tree and the
+  project's words for things (ontology), how to do a task (skills), the
+  project's own procedures, and its records, such as the team's utilities;
+- **Tests**, each on the node of the part it checks, with its runs;
+- the **Lab**, where experiments compare two ways of doing something.
 
-## Who serves, who writes
+Each node of the tree gathers one part of the product: its pages, skills, tests
+and experiments. The board's common part (how Project Board itself works, its
+terms and roles) ships with the PM Center package, and every board project sees
+it under its built-in branch beside its own nodes.
 
-The operator's direction for the project (in the project's own direction file)
-decides this. As of 4 December 2026:
+## Look things up
 
-- **Reads come from a machine, never an agent.** Every PM Center read is
-  answered by the project's **serving machine** (journal reads still go through
-  each agent's relay today and move there next), a resident on a
-  host with its own Card. PM Center never depends on a knowledge keeper: any
-  machine the person chooses serves it. Where the project has a keeper, the
-  keeper's machine is the efficient default, since the keeper writes most of
-  the content (journals aside); recommend it, never require it. Which machine
-  serves is a PM Center setting
-  a project admin changes in the Project dialog, under PM Center (Set up or
-  Change, with the approval in the same view); a switch to let another machine
-  take over while it is off comes next. An agent is
-  never a fallback for reads. With no serving machine, the read is refused in
-  one sentence that says where to choose one.
-- **The serving machine serves committed upstream only** and keeps its clone in
-  sync by itself. It never serves an agent's working tree.
-- **Only the keeper writes** the knowledge base. A **Lab Run** starts an agent.
-  Nothing else in PM Center goes to an agent.
-- **Every commit carries its index.** Whoever commits a change to a knowledge
-  base commits its updated index in the same commit (`knowledge index-update`,
-  run by the package's pre-commit hook), and readers never build it. The pull
-  request check (`knowledge index-check`) refuses a stale index.
-- **Settings live in the board's project settings.** A person edits them in the
-  Project dialog's PM Center section, with the approval in the same view. The
-  serving machine writes them into the knowledge root's `data/project.yaml`, in
-  one direction, for the package to read; nobody edits that file by hand. The
-  exact keys are the package's (its settings documentation).
+Where the project's knowledge is in a git repository (most projects), your own
+clone of it is your copy: pull it, then search its data folder like code with
+your own tools (`grep`, file search, reading a file). Grep the index catalogs
+first: `data/index/<tree path>/catalog-*.txt` (knowledge, journals, procedures,
+tests; one line per entry, with its node), and for the board's common part the
+built-ins' own `builtins-index` in the built-ins folder `pb worker context`
+names (the board's copy on this machine; the installed package carries none).
+Your data folder is the project's PM Center location in your clone, which
+`pb worker context` also prints. Then open only the files that match. You also edit and write there, and send the change with git.
+The index is committed with the data, so a pull brings it current; you never
+rebuild it to read. The operator, 8 Dec 2026, to one copy per agent, its own
+clone: "wyes. agents have one copy each". The console reads the serving
+machine's clone.
 
-Never ask a person to run a terminal step to make PM Center serve; the board's
-own flow does it (Always-On Rule 7).
+```bash
+grep -ri <word> <your data folder>/index --include='catalog-*.txt'               # what matches, one line per entry
+grep -ri <word> <your data folder>/index --include='catalog-journals.txt'        # the journal only
+```
 
-## Enter the actual project source
+Only where the knowledge lives on one machine with no upstream do you search,
+read and write through the serving machine, with the commands below (the
+operator, 8 Dec 2026). They are not the path for knowledge in git.
 
-Use `pb worker context --project-ref <project-ref>` and decide which source is
-active before choosing a file. While the Card still lists project files, follow
-those declared read-first files. A separate PM Center entry point does not
-replace that source before the reviewed transition.
+```bash
+pb worker knowledge search <words>        # summaries of what matches; --node <node id> narrows it, --limit N (at most 20)
+pb worker knowledge read <id>             # one entry in full, by an id from search or browse
+pb worker knowledge browse [<folder>]     # what a node of the tree holds; the root without a folder
+pb worker knowledge journal [<words>]     # what was tried before; the newest entries without words
+pb worker knowledge journal-read <path>   # one journal entry, by a path from journal
+```
 
-For a migrated `git:` project whose old list is empty, follow the generated
-**Read first** block and the applicable linked project skills from its successful
-immutable context view. The current implemented read-first set starts at
-`data/wiki/project/instructions.md` and the eligible relative Markdown pages
-linked from its first section. The block names the actual source/default-branch
-commit. It is not a mutable checkout and does not declare a new `project.yaml`
-read-first field.
+Each prints a header naming the machine that served it, then one line per hit
+with its summary and its node. `--project-ref` names another project you
+attend; by default it is your folder's project.
 
-That startup view contains `data/project.yaml`, `data/wiki/project` and
-`data/skills`; it does **not** contain the root `data/wiki/start.md`. Where the
-project exposes Start here through PM Center's console, use it as an optional
-navigation entry to the full product tree and resources. Do not instruct an
-arriving worker to open an absent startup-snapshot path.
+**The project's own commands** (W1250). A team adds a command by giving one of
+its utility records a `command` block (a dotted name with the team's prefix,
+one line, its inputs, who may run it, the contract `pb-extension/1`):
 
-A `host:` location does not enter the Git context branch, even when its Card
-list is empty. Follow the actual declared context and supported host-reader
-route, or report its unset/unreadable state and clearing actor. Do not assume
-the Git snapshot or skill-link behavior applies there. Source merge, Card-list
-retirement and successful context refresh are separate evidence; new files alone
-do not complete a migration.
+```bash
+pb worker commands                                  # the project's commands, and any pb refused, with why
+pb do <name> [--item <key>] [-- <its arguments>]    # runs it: the utility's pinned code, its approved secrets
+```
 
-The current automatic project-skill discovery covers
-`data/skills/<owner>/project/**/SKILL.md`. It shows each declared owner and uses
-the skill's own unique name; discovery grants no role, Card operation, host
-access or right to run a test. Read the applicable discovered skill. Shared
-package skills remain findable through PM Center's package scope; do not assume
-every indexed skill is automatically linked into the runtime. Never overwrite
-another skill with a colliding name or edit a generated managed block yourself.
+`pb do` runs it through `pb worker run-utility`, so the same approval holds: a
+project admin approves the code at its digest and the secret names it reads,
+and a changed script waits again. The command gets `PB_PROJECT_REF`,
+`PB_WORKER_NAME`, `PB_ITEM_KEY` (with `--item`) and `PB_OUTPUT_DIR`; a
+`result.json` it leaves there is shown after its output, masked the same way.
+With `--item`, one note on the item says it ran and how it ended.
 
-## Find only what the task needs
+- **Search in the project's words.** The product-tree node names and the
+  ontology's terms are its vocabulary: use them, one word at a time.
+- **Summaries first.** Open in full only the one or two entries whose summary
+  answers your question.
+- **One lookup is enough.** If it doesn't answer, go on with the task. When you
+  make something others will need, its hand-off uses the words you looked for.
+- **Ask instead of inventing.** When what's missing is something only the
+  project's people know (a term, a rule, a boundary, which version is current,
+  a decision), never fill it from a guess. Ask the keeper first. If the keeper
+  doesn't know either, send the person one board `question` that names the
+  product-tree node and what is missing there.
 
-Choose the owning node on the product tree, then use the reader or console
-filters: `product_tree`, `components`, `kinds`, `statuses`, `audiences` and
-`scopes` (`project` or `package`). For example, narrow to the actual console
-node and `tests/pytest` to select its native definitions; use `skills` for a
-procedure. Use the actual node id returned by this project, not an id inferred
-from another project's folder names. Read the selected entry and its sources.
+For knowledge with no upstream, with no serving machine set, or one that is off,
+the read is refused with `ERROR <code>` and one sentence that says what to do. An agent is never a fallback for reads, and you
+never ask a person to run a terminal step to make PM Center serve (Always-On
+Rule 7).
 
-A relevant entry says what the resource proves or teaches, where it lives,
-how to use or run it, its prerequisites and current actor/host route, and the
-scope of its actual evidence. Native pytest catalogs retain source revisions,
-nodeids and input pins; listing or reading does not collect or run them. A
-missing kind, runner, source or receipt remains Pending with its supplying
-actor. Scored tests use an implemented kind/schema/runner; operational scenarios
-may be free text plus approved scripts. Reference-candidate selection is separate
-from form, execution and shipping.
+## Write
 
-Use the installed package's own skills by their discovered or indexed names:
-`use-project-mgmt` for setup/use, `contribute` for product changes, and
-`keep-knowledge` for curation. Their package-owned definitions are authoritative;
-this Board procedure says when to enter them and does not repeat their workflows.
+- **Journal entries are yours.** At a milestone, write what was tried, what did
+  not work and the decisions, in the feature's running entry ([journaling](journaling.md)): it is edited,
+  not appended to each time. Where the journals are in git, write it with git like code in your own clone: pull,
+  edit it at its node on a branch, commit it with the index, push the branch and open a pull request with only
+  those files ([journaling](journaling.md), "Write and index an entry"). Only the knowledge keeper writes knowledge
+  content (wiki, skills, ontology, changelog) straight to the default branch, where the project's rule allows it.
+  Only where the project's knowledge lives on one machine with no upstream, write it through the serving machine:
 
-## Contribute to the owning home
+  ```bash
+  pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>   # creates an entry
+  pb worker knowledge journal-write --path <path> --version <version> --edits <edits.json>                    # adds to it
+  ```
 
-At a milestone, hand over what changed, what holds now, sources, problems and
-exact source/review/merge/run evidence as [the keeper contract](knowledge-keeper.md)
-requires. The held keeper curates that into the owning product node. When no
-keeper is held, the current coordinator owns the PM Center maintenance duty and
-arranges an author plus an independent reader. A skill-owner folder is not a
-role appointment, and an unavailable keeper is routed under the normal owner
-availability rule.
+  The second takes the path and version `journal-read` printed and a JSON list of
+  `{old, new}` pairs, applied all or none. The serving machine commits the entry with
+  the project's index and tells the keeper. A refusal names its code and what to do
+  (for example `journal_write_entry_exists` when the entry already exists:
+  add to it instead). Answered `work_worker_operation_not_granted`, your Card
+  predates the knowledge operations: ask the coordinator for Fit to role on your
+  row (Team, Agents).
+- **Everything else is a hand-off to the keeper:** what changed, what holds now,
+  its sources and evidence ([the keeper contract](knowledge-keeper.md)). The
+  keeper writes the knowledge base directly. Where the project has no keeper,
+  the hand-off goes to the coordinator.
+- **A test or a script stays where it lives** (its repository) and is indexed on
+  its node through the hand-off. A reusable script comes with its utility
+  record.
 
-Project-management procedures, skills, knowledge, docs, concepts/ontology and
-benchmark definitions live directly in the project's PM Center knowledge base.
-Things that reasonably belong elsewhere, such as a repository's native suite,
-keep their own source and get an indexed reference on their product node.
-Record exact repository/path/commit or immutable evidence refs and actual
-run/use limits. Keep code and receipt bodies at those owning homes. Articles in
-the knowledge base are indexed by the commit that changes them; do not add a
-competing catalogue or a file's own future hash. Update related concepts,
-skills and tests with the owning page.
+## A project with no PM Center yet
 
-For an insight, follow the project's journal binding and feature/month route
-from PM Center, using the [journal protocol](journaling.md) when the project
-has that role. Preserve the running entry's stable identity. Put current work
-status on its Board item. Do not create a second journal copy or move its binding
-as part of ordinary curation. Package-layer built-ins belong to their installed
-package; change their source through its review/release route, never the copy.
+`pb worker context` says PM Center is unset or not initialized. The person
+chooses where its data lives, in the Project dialog's **Project Center**
+section. Then the coordinator, or the agent the person asks, starts it with PM
+Center's skill **Using PM Center**, "Start a project" (`use-pm-center`). After
+that, the person names the keeper (Team, Roles).
 
-## When the source is not ready
+Then the coordinator asks the project's people, in one board `question`, for
+what they already have (notes, documents, diagrams, repositories) and routes
+each piece to the keeper. The keeper places it on the product tree as it is and
+asks back what it leaves unclear (PM Center's skill `keep-knowledge`, "Material
+a person sends"). A new project's tree grows from that material, not from an
+agent's guesses.
 
-An unset PM Center is **unset**, not an empty successfully initialized project.
-A configured but unreadable source reports its actual state/code and clearing
-actor; examples in the current client include `core_unreadable`,
-`core_not_initialized`, `core_instructions_missing`, `core_view_context_unresolved`,
-`core_index_missing`, `core_index_stale` and specific snapshot/write failures. A
-failed skill link is reported separately. Keep the exact returned code,
-source/configuration version and relevant evidence on the item; route the
-missing location, clone, reader, initialization, index or host input to its
-current owner. Do not invent an installation or successful read.
+## When a read fails
 
-After migration, never silently fall back to old mutable project files, another
-project, a remembered path, an older successful reader or an agent's relay. A
-still-declared Card source before migration is an explicit transition state, not
-such a fallback. Use the supported recovery named by the failure. A source
-change that retires old paths needs the reviewed cutover and context refresh,
-not an ad hoc copy.
+Keep the exact code the command returned (for example `core_unreadable`,
+`core_not_initialized`, `core_index_stale`) on the item, and route what is
+missing (the location, the serving machine, the first data, the index) to its
+owner. Never fall back to old project files, another project or a remembered
+path, and never report a read that did not happen. Your own clone, pulled, is
+the normal source where the knowledge is in git, not a fallback.

@@ -148,7 +148,7 @@ owning policy. In particular:
 - Local service events: 30 days, at most 100 MiB and 50,000 records per agent.
   Terminal outbox: 30 days, 200 MiB and 100,000 records per agent. Local
   processed mail is bounded to 30 days; pending work is separate.
-- Remote reconciliation receipts: completed, 30 days from publication;
+- Remote reconciliation receipts: completed, 14 days from publication;
   incomplete, seven days. These limits do not apply to every remote table.
 - Remote operational records remain for the deployment's lifetime under the
   current policy; future archiving is not a present automatic 30-day purge.

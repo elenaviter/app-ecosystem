@@ -5,6 +5,11 @@ operation's object and payload. ``pb coordinate <operation> --contract``
 prints that entry with a copyable command, and every call is checked against
 it before the Card relay is used: a misplaced or missing field is one local
 error that shows the corrected shape, and nothing is sent.
+
+The board is the authority on which operations exist: its catalog is
+its own configuration and changes with a board reload. This copy is the
+client's, so an operation it does not name is sent and the board decides,
+never refused here; a ``pb`` release is never needed for a new operation.
 """
 
 from __future__ import annotations
@@ -27,7 +32,8 @@ def _unknown_operation(operation: str) -> DomainError:
     return DomainError(
         "work_coordinate_operation_unknown",
         (
-            f"{operation or '(none)'} is not a canonical Project Board operation."
+            f"This pb's copy of the operation catalog does not name {operation or '(none)'}; "
+            "the board may (its catalog changes with a board reload): call it, and the board decides."
             + (" Did you mean " + " or ".join(close) + "?" if close else "")
         ),
         status=400,
@@ -47,10 +53,16 @@ def coordinate_contract(operation: str) -> dict[str, Any]:
 def require_coordinate_shape(
     operation: str, object_ref: str, payload: Mapping[str, Any]
 ) -> None:
-    """Refuse a call whose shape the catalog already shows is wrong."""
+    """Refuse a call whose shape the catalog already shows is wrong.
 
-    if operation not in PROBLEM_BOARD_OPERATION_SHAPES:
+    An operation this copy does not name is the board's to judge: it is
+    sent unchecked, and the board refuses it if it has no such operation.
+    """
+
+    if not operation:
         raise _unknown_operation(operation)
+    if operation not in PROBLEM_BOARD_OPERATION_SHAPES:
+        return
     problems = operation_call_problems(operation, object_ref, payload)
     if not problems:
         return
