@@ -85,10 +85,10 @@ def test_it_joins_the_offered_room_and_the_screen_goes_over_it_not_the_board(tmp
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.2)
         assert client.joined == [ROOM["room_id"]]
-        assert world.asked[0] == ("claude-w1183", "work:project:p1")
+        assert world.asked[0] == ("agent-a", "work:project:p1")
         pieces = client.pieces()
         assert pieces and pieces[0]["state"] == "screen" and pieces[0]["terminal_id"] == TID
         assert base64.b64decode(pieces[0]["data"]) and pieces[0]["stream"] == world.host.terminals[TID].stream_id
@@ -107,7 +107,7 @@ def test_keys_are_typed_in_the_rooms_order_once_and_never_logged(tmp_path, caplo
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.1)
         client.hear("message", _key(2, "b"))
         client.hear("message", _key(1, TYPED_SECRET))
@@ -131,7 +131,7 @@ def test_a_missing_key_is_asked_for_once_then_skipped(tmp_path, monkeypatch, cap
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.1)
         client.hear("message", _key(2, "late"))
         await settle(0.08)
@@ -155,14 +155,14 @@ def test_a_refused_join_sends_nothing_the_boards_way_and_the_next_offer_joins_wi
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.2)
         assert client.joined and not client.pieces()
         assert not [p for p in world.board if p.get("state") in {"screen", "output"}], "nothing the board's way"
         terminal = world.host.terminals[TID]
         assert not terminal.room_joined and terminal.room_lane
         client.join_answer = {"ok": True, "role": "card", "generation": 1}
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))   # the renewal
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))   # the renewal
         await settle(0.2)
         assert terminal.room_joined and client.pieces()[0]["state"] == "screen", "a whole screen first"
         assert not [p for p in world.board if p.get("state") in {"screen", "output"}]
@@ -179,7 +179,7 @@ def test_a_piece_the_room_refuses_is_dropped_and_a_gone_room_sends_nothing_the_b
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.2)
         terminal = world.host.terminals[TID]
         assert client.pieces() and not [p for p in world.board if p.get("state") in {"screen", "output"}]
@@ -205,12 +205,12 @@ def test_a_renewal_keeps_the_room_replaces_it_or_ends_it_and_the_platform_closin
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.1)
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.05)
         assert client.joined == [ROOM["room_id"]], "the same room is not joined twice"
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=NEW_ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=NEW_ROOM))
         await settle(0.1)
         assert client.joined == [ROOM["room_id"], NEW_ROOM["room_id"]]
         terminal = world.host.terminals[TID]
@@ -219,9 +219,9 @@ def test_a_renewal_keeps_the_room_replaces_it_or_ends_it_and_the_platform_closin
         assert terminal.room_joined
         client.hear("closed", {"room_id": NEW_ROOM["room_id"], "code": "room_revoked"})
         assert not terminal.room_joined and terminal.room_id == ""
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.1)
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream"))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
         await settle(0.05)
         assert terminal.room_id == "" and not terminal.room_joined, "no room in the renewal: today's path"
         assert not terminal.room_lane, "the board's own choice, not a fallback"
@@ -237,7 +237,7 @@ def test_a_resync_from_the_page_sends_a_whole_screen_over_the_room(tmp_path):
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.15)
         before = len([p for p in client.pieces() if p["state"] == "screen"])
         client.hear("message", {"room_id": ROOM["room_id"], "from": "page",
@@ -256,7 +256,7 @@ def test_a_malformed_room_offer_is_no_room_and_the_terminal_still_opens(tmp_path
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream",
+        world.send(push("open", 1, worker_name="agent-a", mode="stream",
                         room={"room_id": "../x", "generation": True}))
         await settle(0.15)
         assert TID in world.host.terminals and not client.joined
@@ -280,10 +280,10 @@ def test_a_second_terminal_for_a_session_already_shown_is_refused_and_the_first_
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.2)
         first = world.host.terminals[TID]
-        other = push("open", 1, worker_name="claude-w1183", mode="stream", room=NEW_ROOM)
+        other = push("open", 1, worker_name="agent-a", mode="stream", room=NEW_ROOM)
         other["data"]["payload"]["terminal_id"] = "term_zzzzzzzzzzzz"
         world.send(other)
         await settle(0.2)
@@ -316,7 +316,7 @@ def test_each_browser_that_asks_gets_its_own_whole_screen_at_its_own_n_and_the_n
                 "data": {"t": "resync", "terminal_id": TID}}
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.15)
         client.hear("message", ask("m-laptop", "g1"))
         client.hear("message", ask("m-phone", "g7"))
@@ -347,7 +347,7 @@ def test_each_browser_numbers_its_own_keys_and_a_new_generation_starts_again(tmp
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.1)
         client.hear("message", _key(1, "a1", member="m-laptop"))
         client.hear("message", _key(1, "b1", member="m-phone"))
@@ -405,7 +405,7 @@ def test_the_targeted_screen_goes_only_to_the_asking_browser_and_the_room_keeps_
     world = _world(tmp_path, client)
 
     async def go():
-        world.send(push("open", 1, worker_name="claude-w1183", mode="stream", room=ROOM))
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.15)
         shared_before = [data["seq"] for _, data, _ in client.sent if data.get("t") == "piece"]
         client.hear("message", {"room_id": ROOM["room_id"], "generation": 1, "from": "page", "member_id": "m-late",
