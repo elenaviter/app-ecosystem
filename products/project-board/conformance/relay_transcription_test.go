@@ -256,9 +256,11 @@ func (b *lockedBuffer) Bytes() []byte {
 // cycle, until it is stopped. A transcription drain runs beside the channel's
 // turn, so a one-cycle relay (`--once`) ends before it.
 type runningRelay struct {
-	cmd    *exec.Cmd
-	output *lockedBuffer
-	done   chan error
+	cmd      *exec.Cmd
+	output   *lockedBuffer
+	exited   chan struct{} // closed once cmd.Wait has returned; nothing else reads the process state
+	waitErr  error         // cmd.Wait's result, written before exited is closed and read only after
+	stopOnce sync.Once
 }
 
 func (f relayFixture) startRelay(t *testing.T) *runningRelay {
@@ -270,31 +272,35 @@ func (f relayFixture) startRelay(t *testing.T) *runningRelay {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start the relay: %v", err)
 	}
-	relay := &runningRelay{cmd: cmd, output: output, done: make(chan error, 1)}
-	go func() { relay.done <- cmd.Wait() }()
+	relay := &runningRelay{cmd: cmd, output: output, exited: make(chan struct{})}
+	go func() {
+		relay.waitErr = cmd.Wait()
+		close(relay.exited)
+	}()
 	t.Cleanup(func() { relay.stop(t) })
 	return relay
 }
 
-// stop ends the relay by its own PID: SIGTERM, then SIGKILL if it outlives 20 s.
+// stop ends the relay by its own PID: SIGTERM, then SIGKILL if it outlives 20 s. It is idempotent: the first call
+// signals and waits for the goroutine running cmd.Wait to finish, and every call returns once that has happened.
 func (r *runningRelay) stop(t *testing.T) []byte {
 	t.Helper()
-	if r.cmd.ProcessState != nil || r.cmd.Process == nil {
-		return r.output.Bytes()
-	}
-	select {
-	case <-r.done:
-		return r.output.Bytes()
-	default:
-	}
-	_ = r.cmd.Process.Signal(syscall.SIGTERM)
-	select {
-	case <-r.done:
-	case <-time.After(20 * time.Second):
-		_ = r.cmd.Process.Kill()
-		<-r.done
-		t.Errorf("the relay outlived SIGTERM by 20 s")
-	}
+	r.stopOnce.Do(func() {
+		select {
+		case <-r.exited:
+			return
+		default:
+		}
+		_ = r.cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-r.exited:
+		case <-time.After(20 * time.Second):
+			_ = r.cmd.Process.Kill()
+			<-r.exited
+			t.Errorf("the relay outlived SIGTERM by 20 s")
+		}
+	})
+	<-r.exited
 	return r.output.Bytes()
 }
 
@@ -304,9 +310,8 @@ func (r *runningRelay) waitFor(t *testing.T, what string, ready func() bool) {
 	deadline := time.Now().Add(90 * time.Second)
 	for !ready() {
 		select {
-		case err := <-r.done:
-			r.done <- err
-			t.Fatalf("the relay ended while waiting for %s: %v\n%s", what, err, tail(r.output.Bytes()))
+		case <-r.exited:
+			t.Fatalf("the relay ended while waiting for %s: %v\n%s", what, r.waitErr, tail(r.output.Bytes()))
 		default:
 		}
 		if time.Now().After(deadline) {
@@ -712,7 +717,7 @@ func TestRelayPublishesPreparingWhileTheModelDownloads(t *testing.T) {
 			ready = index
 		}
 	}
-	if preparing < 0 || preparing > ready {
+	if preparing < 0 || ready < 0 || preparing >= ready { // one publication holding both is not "before"
 		t.Errorf("transcriber-preparing should come before transcriber, published %v", capabilitiesPublished(fixture))
 	}
 	downloads := 0
