@@ -601,6 +601,12 @@ events, or journals. The generator selects no model and adds no
 permission-bypass flag. The user runs the displayed command in a terminal on
 the named host.
 
+When the Board starts or resumes an agent in tmux, it uses Codex's
+`--no-alt-screen` or Claude Code's `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`.
+This lets tmux retain earlier lines for the Board terminal's scrollback.
+The setting takes effect at the next Board Run or Resume. It cannot
+recover lines the previous pane did not retain.
+
 **While the relay is offline** (W1014). After a reboot, a locked password
 store or a lost credential, the relay that would build the line is the thing
 that is down. Operator, 2026-11-05: "this is actually the "chicken and the
