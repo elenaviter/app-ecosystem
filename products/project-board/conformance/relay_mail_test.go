@@ -1,0 +1,130 @@
+package conformance
+
+import (
+	"encoding/json"
+	"os/exec"
+	"testing"
+)
+
+// runningAgent starts a stand-in for the channel's agent program for the
+// test's lifetime. A relay heartbeats a project only while the agent's program
+// runs on the machine (it reads the process table for "codex ... resume
+// <session>"); with no program it shows the agent stopped and sends nothing.
+func runningAgent(t *testing.T, session string) {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", "-c", "while :; do sleep 1; done")
+	cmd.Args = []string{"codex", "-c", "while :; do sleep 1; done", "resume", session}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the stand-in agent: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+}
+
+// A mail the worker sends waits in its outbox until the relay carries it: the
+// next cycle publishes it as mail.route on the Card's worker stream, aimed at
+// the project, with the send's idempotency key, and the board's receipt marks
+// the outbox row sent.
+func TestRelayCarriesASentMailOutOfTheOutbox(t *testing.T) {
+	fixture, worker := newAdmittedRelayFixture(t)
+	runningAgent(t, "conformance-session")
+	answers := map[string]map[string]any{
+		"worker.publish": {
+			"worker_name": worker.name, "worker_ref": "work:worker:" + worker.name, "pool_status": "active",
+			"attendances": []any{map[string]any{"project_ref": mailProject}},
+		},
+		"control.pull": {"lease_id": "", "items": []any{}},
+		"worker.heartbeat": {
+			// the project this worker attends, as the board describes it: the relay
+			// materializes it locally before it keeps its recipient directory
+			"assignment_project": map[string]any{"project_id": "mail-example", "title": "Mail example"},
+			"mail_recipients": []any{
+				map[string]any{"worker_name": worker.name, "worker_alias": "conformance"},
+				map[string]any{"worker_name": "conformance-peer", "worker_alias": "peer"},
+			},
+		},
+	}
+	// The send is refused until the board has said this worker attends the
+	// project (field_mail_sender_not_attending), and the recipient must be in
+	// the project's directory (field_worker_not_found). The first cycle learns
+	// the attendance; the second heartbeats the project, whose answer carries
+	// the directory.
+	fixture.board.bus.answer(answers)
+	for cycle := 1; cycle <= 2; cycle++ {
+		out, err := fixture.relayOnce(t)
+		if err != nil {
+			t.Fatalf("relay cycle %d: %v\n%s", cycle, err, out)
+		}
+	}
+
+	out, err := fixture.run(t, fixture.bin, "worker", "send", "--config", fixture.config,
+		"--runtime-kind", "codex", "--runtime-session-id", "conformance-session",
+		"--project-ref", mailProject, "--recipient", "conformance-peer", "--kind", "update",
+		"--subject", "conformance subject", "--body", "conformance body",
+		"--idempotency-key", "conformance-send-1")
+	var send struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			OutboxID       string `json:"outbox_id"`
+			DeliveryStatus string `json:"delivery_status"`
+		} `json:"result"`
+	}
+	if err != nil || json.Unmarshal(lastJSON(out), &send) != nil || !send.OK {
+		t.Fatalf("send should queue the mail: %v\n%s", err, out)
+	}
+	if send.Result.OutboxID == "" || send.Result.DeliveryStatus != "queued" {
+		t.Fatalf("a sent mail waits in the outbox until the relay carries it, got %s", lastJSON(out))
+	}
+
+	answers["mail.route"] = map[string]any{
+		"message_ref": "work:mail:20261211T000000000000Z:mail_conformance:conformance-subject",
+		"state":       "queued",
+	}
+	fixture.board.bus.answer(answers)
+	out, err = fixture.relayOnce(t)
+	if err != nil {
+		t.Fatalf("relay: %v\n%s", err, out)
+	}
+
+	_, _, publishes, _ := fixture.board.bus.snapshot()
+	var routed []busPublish
+	for _, message := range publishes {
+		if message.Payload["operation"] == "mail.route" {
+			routed = append(routed, message)
+		}
+	}
+	if len(routed) != 1 {
+		t.Fatalf("the relay should publish the queued mail once, published %d", len(routed))
+	}
+	route := routed[0]
+	if route.Payload["object_ref"] != mailProject {
+		t.Errorf("the mail should be routed in its project, targets %v", route.Payload["object_ref"])
+	}
+	payload, _ := route.Payload["payload"].(map[string]any)
+	if payload["recipient"] != "conformance-peer" || payload["subject"] != "conformance subject" ||
+		payload["body"] != "conformance body" || payload["kind"] != "update" {
+		t.Errorf("the routed mail should carry what was sent, got %v", payload)
+	}
+	if route.Payload["object_ref"] == mailProject && payload["idempotency_key"] != "conformance-send-1" {
+		t.Errorf("the routed mail should keep the send's idempotency key, got %v", payload["idempotency_key"])
+	}
+	if route.ObjectRef != workerPartition("conformance-card") {
+		t.Errorf("mail.route went out on %q, not the Card's worker stream", route.ObjectRef)
+	}
+
+	out, err = fixture.run(t, fixture.bin, "worker", "outbox-status", "--config", fixture.config,
+		"--runtime-kind", "codex", "--runtime-session-id", "conformance-session", "--outbox-id", send.Result.OutboxID)
+	var status struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}
+	if err != nil || json.Unmarshal(lastJSON(out), &status) != nil || !status.OK {
+		t.Fatalf("outbox-status should read the sent row: %v\n%s", err, out)
+	}
+	if status.Result["state"] != "sent" || status.Result["remote_disposition"] != "accepted" ||
+		status.Result["kind"] != "mail.route" {
+		t.Fatalf("the board's receipt should mark the row sent and accepted, got %s", lastJSON(out))
+	}
+}

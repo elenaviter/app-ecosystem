@@ -63,9 +63,9 @@ implementation language, but this fixture depends on that storage layout.
 A client with different local storage needs the fake board to seed mail
 through its public delivery interface.
 
-The worker mail case runs no relay. A send leaving the outbox, the board's
-settlement receipt and remote attachment transfer still need cases on the
-relay fixture below. The suite has been run
+The worker mail case runs no relay. A send leaving the outbox is covered on
+the relay fixture below; the board's settlement receipt and remote attachment
+transfer still need cases there. The suite has been run
 against the existing client. A second client implementation has yet to
 be tested.
 
@@ -132,6 +132,20 @@ The relay cases check three things:
 - **Refusal:** a Card the board refuses is refreshed once and presented again.
   Nothing is published, and the relay names the refusal. A revoked Card ends
   the channel; another refusal leaves it pending.
+- **A sent mail leaves the outbox:** `worker send` queues the mail, and the
+  next cycle publishes it as `mail.route` on the Card's worker stream, aimed at
+  the project, carrying what was sent and its idempotency key. The board's
+  receipt marks the outbox row `sent` and `accepted`.
+
+  A send needs three things the board gives first, each through a relay
+  cycle: the worker's attendance of the project (`worker.publish` answers
+  `attendances`), the project itself (`worker.heartbeat` answers
+  `assignment_project`), and the recipient in the project's directory (the
+  same answer's `mail_recipients`). Without the first the client refuses with
+  `field_mail_sender_not_attending`; without the directory, with
+  `field_worker_not_found`. The relay heartbeats a project only while the
+  agent's program runs on the machine, so the case starts a stand-in process
+  the relay recognises (`codex ... resume <session>`).
 
 Not yet covered:
 
