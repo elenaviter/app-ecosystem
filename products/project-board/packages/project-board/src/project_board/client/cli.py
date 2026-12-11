@@ -125,7 +125,7 @@ from .github_key import (
     issue_url,
     parse_credential_request,
 )
-from .github_refusal import owner_name, refusal_lines, refusal_sentence
+from .github_refusal import owner_name, refusal_lines
 from .project_connect import Connector, Machine, connect_repositories, next_step
 from .runtime_launch import capture as capture_runtime_launch, capture_session_binding
 from .project_files import changed_files, files_context, files_fingerprint, missing_files
