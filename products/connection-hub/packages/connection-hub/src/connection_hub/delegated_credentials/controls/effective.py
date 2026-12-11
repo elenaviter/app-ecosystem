@@ -49,6 +49,11 @@ from connection_hub.delegated_credentials.named_service_policy import (
     operation_grants,
 )
 from connection_hub.delegated_credentials.controls.account_scope_policy import keeps_caller_accounts
+from connection_hub.delegated_credentials.agent_capability_control import AGENT_DESCRIPTOR_ISSUER_KIND
+from connection_hub.delegated_credentials.controls.descriptor_control import (
+    descriptor_edge_matches,
+    descriptor_families_admitted,
+)
 from connection_hub.delegated_credentials.controls.model import (
     ProjectControlCardAuthority,
     control_card_from_legacy,
@@ -61,6 +66,7 @@ from connection_hub.delegated_credentials.conversation_target_policy import (
     compose_conversation_targets,
 )
 from connection_hub.delegated_credentials.resource_operations import operation_union
+from connection_hub.delegated_credentials.user_owned_resources import is_user_connector_resource
 
 
 class ControlCardMismatch(RuntimeError):
@@ -130,6 +136,38 @@ def _active_resource_families(
         for family_id, raw in families.items()
         if family_id in selected and isinstance(raw, Mapping)
     }
+
+
+def descriptor_family_switch(card: CardAuthority, control: CardAuthority, family_id: str) -> str:
+    """How a descriptor Control's resource family decides ``card``'s own connectors.
+
+    ``"on"`` when ``family_id`` is declared by the descriptor, selected on both
+    the Control's ceiling and the Card's own selection, and admitted on this
+    edge (``descriptor_families_admitted``), exactly as composition admits it;
+    ``"off"`` otherwise; ``""`` when ``control`` is not a descriptor Control.
+    The Agent Card editor reads it to show a connector the family admits as in
+    force, instead of comparing it with the Control's grant list, which never
+    holds one (delegated-cards.md, "Two classes of authority").
+    """
+
+    try:
+        if descriptor_control(control.properties) is None:
+            return ""
+        composed = compose_agent_capability_properties(
+            card.properties, control.properties, mode=control.composition_mode or CONTROL_COMPOSITION_AND)
+        projection = AgentCapabilityPolicy.from_property(composed[AGENT_CAPABILITY_PROJECTION_PROPERTY])
+    except (AgentCapabilityPolicyError, KeyError):
+        return "off"
+    if not descriptor_families_admitted(card, control):
+        return "off"
+    return "on" if family_id in _active_resource_families(control, projection) else "off"
+
+
+def descriptor_external_mcp_switch(card: CardAuthority, control: CardAuthority) -> str:
+    """``descriptor_family_switch`` for the user's own MCP connectors (``user_external_mcp``)."""
+    from connection_hub.delegated_credentials.controls.project_mcp_family import EXTERNAL_MCP_FAMILY_ID
+
+    return descriptor_family_switch(card, control, EXTERNAL_MCP_FAMILY_ID)
 
 
 def _family_resource_authority(
@@ -489,6 +527,15 @@ def effective_card_authority(
     if (
         holder
         and holder != card.grantor_subject
+        and AGENT_DESCRIPTOR_ISSUER_KIND in (binding.issuer_kind, control.issuer_kind)
+        and not descriptor_edge_matches(card, control)
+    ):
+        # An Agent Card reaches another holder's descriptor Control only
+        # through the exact edge (holder and id computed from its issuer_ref).
+        raise ControlCardMismatch("descriptor_control_edge_invalid")
+    if (
+        holder
+        and holder != card.grantor_subject
         and control_has_union(control)
     ):
         # Another person's Control Card may only narrow this Card, never
@@ -539,7 +586,14 @@ def compose_card_authority_selection(
         raise ControlCardMismatch(exc.reason) from exc
     resource_grants = {}
     resource_operations = {}
+    # Two classes of authority (delegated-cards.md): a descriptor Control bounds
+    # application capability; a user-owned resource (an exact custom MCP or A2A
+    # connector) is bounded only by the descriptor's resource family below,
+    # never by the Control's grant list, which never contributes one.
+    user_owned = is_user_connector_resource if agent_descriptor is not None else (lambda _resource: False)
     for resource in set(card.resource_grants) | set(control.resource_grants):
+        if user_owned(resource):
+            continue
         resource_mode = service_composition_mode(control, resource)
         if resource_mode == CONTROL_COMPOSITION_OR:
             combine = _union_values
@@ -556,11 +610,15 @@ def compose_card_authority_selection(
             tuple(control.resource_operations.get(resource, ())),
         )
     if mode != CONTROL_COMPOSITION_OR:
-        if projection is not None:
+        # A descriptor family admits resources the Control does not list,
+        # so it is honoured only on the owner's own Control or the exact
+        # shared descriptor edge, never on another cross-owner edge.
+        if projection is not None and descriptor_families_admitted(card, control):
             family_grants, family_operations = _family_resource_authority(
                 card,
                 _active_resource_families(control, projection),
-                exact_control_resources=set(control.resource_grants),
+                exact_control_resources={
+                    resource for resource in control.resource_grants if not user_owned(resource)},
             )
             resource_grants.update(family_grants)
             resource_operations.update(family_operations)

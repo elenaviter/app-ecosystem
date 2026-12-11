@@ -4,8 +4,8 @@ title: "Delegated Access Cards: Storage, Rendering, And Enforcement"
 summary: "Canonical lifecycle of Connection Hub Cards: credential-backed callers, credentialless Control Cards, live composition and enforcement, and descriptor-drift reconciliation."
 status: active
 tags: ["sdk", "solutions", "connections", "connection-hub", "delegated-access", "cards", "grants", "mcp", "named-services"]
-keywords: ["Delegated by KDCube", "AutomationAccessRecord", "resource_grants", "resource_operations", "application operations", "delegated role", "named_service_operations", "account_scope", "registry_access_id", "card authority", "control card", "My Card", "project identity edge", "effective authority", "descriptor drift", "grant lifecycle", "stable resident identity", "resource_acceptance", "multi-resource card", "card read model"]
-updated_at: 2026-10-12
+keywords: ["Delegated by KDCube", "AutomationAccessRecord", "resource_grants", "resource_operations", "application operations", "delegated role", "named_service_operations", "account_scope", "registry_access_id", "card authority", "control card", "My Card", "project identity edge", "effective authority", "descriptor drift", "grant lifecycle", "stable resident identity", "resource_acceptance", "multi-resource card", "card read model", "conversation slice", "turn token", "agent_capability.turn", "deletion epoch", "revoke unticked"]
+updated_at: 2026-11-26
 see_also:
   - ./delegated-authority-and-admission.md
   - ./oauth-delegated-credential-protocol.md
@@ -146,15 +146,166 @@ A Control Card is the same Card aggregate without credential handles. It uses
 the same catalog choices, revisions, current pointer, drift calculation,
 editor, update path, and revoke lifecycle. Connection Hub owns it physically
 and durably. A descriptor-controlled agent gives the Card an exact application
-and agent target. The application synchronizes the descriptor projection;
-Connection Hub stores the Card. The descriptor and its bundle properties seed
-the first Card and define its maximum authority. An administrator's Save writes
-one new Card revision; it does not also write bundle properties. A refused Save
-leaves both the Card and descriptor unchanged. Later descriptor synchronization
-keeps an administrator's saved selection within the current descriptor and
-catalog ceilings, even when an older bundle-property seed remains present.
-Without an administrator edit, synchronization can still adopt changed
-descriptor defaults.
+and agent target. There is one descriptor Control per agent, for every user of
+the agent (see [One descriptor Control per agent](#one-descriptor-control-per-agent)).
+The application's deployment publishes it; Connection Hub stores the Card. The
+descriptor seeds the first Card and defines its maximum authority. An administrator's Save writes one new Card
+revision; it does not also write bundle properties. A refused Save leaves both
+the Card and descriptor unchanged. The stored Card is the only place an
+administrator's narrowing lives: later descriptor synchronization keeps the
+saved selection within the current descriptor and catalog ceilings, and an
+`agent_capability_control_overrides` entry an older write-through left in
+bundle properties neither seeds nor narrows it. Without an administrator edit,
+a publication can still adopt changed descriptor defaults.
+
+#### One descriptor Control per agent
+
+The descriptor Control is held by the application, not by a user: it lives
+under the synthetic subject `application-authority:<digest>` (the digest of
+tenant, project and application), as a project's Cards live under
+`project-authority:<digest>`. No request authenticates as that subject. Its
+Card id is the deterministic Control id for the agent and that holder. Every
+user's Agent Card binds to it with `control_card.holder_subject` set to the
+holder; the guard computes both from the binding's `issuer_ref` and refuses a
+descriptor binding that names any other holder or id
+(`descriptor_control_edge_invalid`). The descriptor's resource families (the
+user's own MCP and A2A connectors) admit resources only on that exact edge.
+
+Exactly three writers change it:
+
+| Writer | How | Recorded actor |
+| --- | --- | --- |
+| The application's deployment | `agent_capability.publish` (local-only), when the app deploys and when a user's sync finds the descriptor revision unpublished; the platform binds the calling app, which must be the descriptor's application. A publication of a revision already stored writes nothing; a concurrent one of the same revision is a no-op. It meets every configured issuer and caller gate. | the application holder |
+| A platform administrator | The Card editor and whole-Card Save on the shared Control; the editor names it by `holder_subject`, which the Hub checks against the Control's own `issuer_ref`. **Return to descriptor** takes the same route. | the administrator |
+| The Hub, after another application moved the catalog | A re-pin or a re-expansion (below), never a change of the descriptor's evidence. It runs before any Card key, in the reader of the Control, as one Card decision that reserves the active catalog version and re-checks it before the commit. An issuer- or caller-governed Control is never written this way. | the application holder, with `hub_catalog_repin` provenance |
+
+A user's sync, Save or consent never writes the Control's authority: the Hub's
+re-pin keeps it as it is, and its re-expansion follows the descriptor's own
+`object.action` rule. An administrator's edit therefore reaches every user's
+next governed call at once.
+
+**When another application moves the catalog.** A descriptor Control is pinned
+to the catalog version it was written under, and any application's deployment
+that changes the catalog's content moves the active version. Before it reads
+the Control for an owner's Save, a picker selection, a consent, a sync, a
+conversation slice or the administrator's editor, the Hub brings it to the
+active version:
+
+| The Control | The Hub |
+| --- | --- |
+| no `object.action` parent, or saved by an administrator (an explicit list) | **re-pins** it: the same authority, validated strictly under the active catalog, written as a new revision with the active `catalog_version`. A descriptor's tools `"*"` stays as it was expanded at publication. |
+| an `object.action` parent under the descriptor's defaults | **re-expands** it: every action the active catalog now offers for that namespace joins the standard part (with the door grants and bridge operations the catalog names, as a publication resolves them) and the capability ceiling, in the same revision |
+| an entry or action the active catalog no longer offers, a namespace that no longer resolves to one resource, or an issuer- or caller-governed Control | leaves it as it is and refuses retryably with `agent_descriptor_control_needs_publication`; enforcement clamps meanwhile |
+
+The refusal clears itself: the agent application's post-ready ensure, its next
+publication or deployment, or the owner's Save publishes the Control again. An
+owner's Save (and a picker selection) in the Hub app that meets
+`agent_descriptor_control_needs_publication` asks the agent's application to
+publish first, once per agent at a time, and saves again; when that publication
+narrowed the Control under the owner's choice, the Save answers
+`descriptor_control_changed` (409, not retryable) and names in `removed` each
+entry the new Control no longer holds (`resource`, `dimension`, `value`). A
+sync never asks the application to publish: a sync that finds only the catalog
+moved re-pins or re-expands, and otherwise answers
+`agent_descriptor_control_not_current`, as before. A sync of the same
+descriptor revision whose evidence digest differs only because an
+`object.action` parent now resolves to more actions is current when the stored
+Control is exactly what that descriptor resolves to under the active catalog.
+
+Each re-pin or re-expansion records `hub_catalog_repin` provenance: the
+versions it moved `from` and `to`, the actions it `expanded`, the revision it
+wrote and the last catalog version a person or the application wrote
+(`acknowledged_catalog_version`). [Drift](#descriptor-and-catalog-drift) keeps
+its baseline there, so an addition under an administrator's list stays shown as
+newly available after any number of re-pins. A later publication or
+administrator Save advances the revision, and the record no longer applies.
+
+**Publications follow the catalog's rule.** The deployment and an on-demand
+request publish one at a time under the application's
+`descriptor-control-publish` lock on its storage root and re-read the
+effective props from the authority inside it, as the active catalog's
+publication re-reads its `connections` inside its critical section (see
+[Catalog ownership and versioning](#catalog-ownership-and-versioning)): a
+publisher that captured an earlier descriptor publishes what is current, not
+its own snapshot. A user's sync may also publish when the Hub has no current
+descriptor, outside the lock, and only when its descriptor equals the
+authority's before and after; if a newer publication lands in between, the
+older one stands until a current runtime's next sync, which the Hub refuses as
+not current and which publishes again. The Hub does not order descriptor revisions by content;
+`descriptor_revision` is a digest and tells only "the same or not". One case
+stays open, for the Control and the catalog alike: while an old and a new
+version of the application's code run side by side during a rollout, their
+code defaults differ, and the last publisher's defaults stand until a current
+process publishes again (its next deployment or reload, or an administrator
+opening the Control).
+
+**The application publishes first.** Before an administrator opens the shared
+Control (`control_card_get`) or saves it (`delegated_access_update`), both with
+its `holder_subject`, the Hub asks the platform to publish the agent's current
+descriptor, through the publisher the platform binds only for requests routed
+to the Hub (`get_current_descriptor_control_publisher()` in the SDK). The agent
+comes from the stored Control's `issuer_ref`, never from the request. The call
+is made outside any Card key; under one it is refused with
+`card_lock_order_violation`. The application publishes as its own deployment
+(the application holder is the recorded actor), from its effective props, and
+only when it is ready in that process.
+
+| Answer | The read | The Save |
+| --- | --- | --- |
+| `published` (the Control changed) | shows the new Control and says "The agent's descriptor changed; review the new Control" | refused, `descriptor_control_changed` (409); nothing is written and the editor stays pinned until the Control is reloaded |
+| `unchanged`, or `recent` (the same agent was answered within 10 s under the same catalog version; only an open is debounced) | shows the Control | saved |
+| `busy` (a deployment is publishing), `unavailable` (the app is not ready here), `not_bound` (the platform has no publisher), `failed`, `refused:<reason>` | shows the stored Control with its revision and the time it was written, and says it may be older than the descriptor | saved against the stored Control, as before |
+
+Each read reports the answer as `descriptor_publication` (`state`, `current`,
+`control_changed`, `published_revision`, `published_at`). Concurrent asks for
+one agent in a Hub process share one call to the application; across processes
+the application's publication lock serializes them, and the later ones answer
+`unchanged`. The open then brings the Control to the active catalog as above,
+so another application's catalog move shows at once.
+
+An Agent Card write (an owner's Save, a picker selection, a consent) is checked
+against the live Control and re-pins the Card to its revision. That revision is
+reserved through the Card decision; when the Control moves between the read and
+the commit, the attempt aborts and the Hub retries once against the new
+Control. A write an issuer or caller gate decided is not retried.
+
+This holds for a Card whose lease lapsed (AWAITING SYNC) too. Such a write
+renews the lease through resident issuance, and the issuance first pins the
+Card to the live Control it is checked against
+(`descriptor_resident_issuance.pinned_to_live_control`). After an administrator
+changed the Control, the owner therefore saves an unsynced Card, or changes its
+selection, with no agent message in between. Only a binding behind the same
+Control moves: a binding ahead of it, or to another Control, is still refused.
+When the Control moves again during the Save and the Hub answers
+`agent_capability_control_revision_conflict`, the editor sends the Save once
+more; if that is refused too it says "The app's settings for this agent changed
+while you were editing. Your choices are kept; press Save again.", never the
+code.
+
+`descriptor_controls_migrate` (platform administrator) moves a deployment from
+the earlier per-user copies: a dry run lists each copy, its owner, whether an
+administrator edited it and how it differs from the shared Control, and names
+in `shared_to_publish` the agents that have copies but no shared Control yet;
+`{"apply": true}` first asks each of those agents' applications to publish its
+shared Control (as opening the Control does), then rebinds every Agent Card
+still on its owner's copy and revokes the copy. A runtime upgraded in place can
+hold copies without a shared Control because a deployment skips its resource
+step for an application whose source and props did not change. An agent whose
+application cannot publish (`unavailable`, `busy`, a refusal) keeps its copy;
+its report row says why, and a later apply publishes and rebinds it. Copies are listed, never carried over. A Card the
+migration misses moves on its owner's next sync.
+The maintainer steps for a runtime upgraded in place, before, during and after
+the window, are in
+[Upgrade a runtime to the shared descriptor Control](../../../products/kdcube/procedures/upgrade-shared-descriptor-control.md).
+
+An expired Agent Card is not rebound: a Card transaction never writes an
+expired Card, and renewing it would give an owner who stopped using the agent a
+fresh lease. Each row counts `expired_agent_cards` among its
+`bound_agent_cards`; the apply leaves those Cards as they are
+(`agent_cards_left_expired`) and still revokes the copy when no unexpired Card
+is bound to it (`copies_revoked_with_expired_cards`). An expired Card grants
+nothing; its owner's next sync renews it onto the shared Control, even though
+the copy it names is revoked.
 
 ### Credential delivery and resource reach
 
@@ -925,7 +1076,16 @@ grants nothing; the next message writes a renewed revision under the same
 `access_id`, preserves the selected capability base, renews the credential,
 and only then projects tools. The owner therefore keeps one legible Card and
 selection across revisions without abandoned authority remaining live
-forever.
+forever. The sync reads the shared Control and writes only the user's Agent
+Card; it answers `agent_descriptor_control_not_published` or
+`agent_descriptor_control_not_current` instead of writing the Control, and the
+runtime then publishes that descriptor revision itself (only when its
+descriptor equals the props authority's) and syncs once more. A Control is
+current only while both its descriptor evidence and the catalog it was
+published under match: another application's deployment can change the active
+catalog without touching this descriptor, and the next publication of the
+unchanged descriptor then re-pins the Control to the active catalog, keeping an
+administrator's narrowing within the new ceiling.
 
 Connection Hub persists the Control and Agent Cards, their revisions, links,
 leases, and positive selections. KDCube owns the synchronization-field
@@ -942,7 +1102,7 @@ tools, and actions remain in the standard Card resource sections rather than
 appearing again as empty KDCube metadata groups.
 
 A linked hosted Agent Card stores the exact standard resources represented by
-its own positive selection, bounded by the current Control Card. Every
+its own positive selection, bounded by the Control's ceiling. Every
 synchronization reconciles those two views as one change: capability metadata
 and the `resource_grants`, `resource_operations`, and
 `named_service_operations` materialized under the current live Control Card
@@ -952,16 +1112,120 @@ on the Agent Card unchanged. The descriptor initializes and caps the Control
 Card; the Agent Card reconciles against the Control Card, not directly against
 the descriptor.
 
+The synchronization checks each named-service operation of the Agent Card by
+the same rule as a Save (see [Projection into a saved card](#projection-into-a-saved-card)):
+an operation is backed by its door grants or by provider-backed grants bound on
+the Agent Card's own `account_scope`. The descriptor Control Card is
+credentialless and has no account binding, so its ceiling is resolved from door
+grants only. The two are separate entry points
+(`resolve_descriptor_control_ceiling`, `resolve_agent_card_standard_authority`)
+over one shared check. The agent entry point takes the Card's binding, `{}`
+when it binds no account. The agent's requested selection is resolved before
+any Card is loaded, so it uses `{}`; the Card's own binding is applied when the
+Card is projected and aligned in the same sync.
+
+#### Named-service actions on a descriptor Control
+
+A descriptor Control holds the named-service actions twice: in its standard
+part (`named_service_operations`) and in its capability ceiling
+(`kdcube.agent_capability_authority`). Both read the agent's descriptor by the
+ceiling rule that KDCube documents for `allowed`
+([capabilities README](https://github.com/kdcube/kdcube/blob/main/app/ai-app/docs/sdk/solutions/user-settings/capabilities-README.md#named-service-actions-in-the-ceiling)):
+`object.action` stands for every action the active catalog offers for the
+namespace, with or without listed actions beside it; listed actions alone are
+the ceiling as they stand. The synchronization expands the capability ceiling,
+the defaults and the requested selection from the catalog with the same code
+as the standard part, so the Card editor, the consent review, the base, the
+picker and the next synchronization offer and keep the same actions. The
+parent `object.action` stays in the ceiling while the namespace keeps any
+action.
+
+An administrator Save on a descriptor Control is an explicit list. It narrows
+the standard part and the capability ceiling alike in the same Save, and every
+later synchronization bounds the ceiling by the saved standard part. Actions a
+service adds after that Save are not included until the administrator selects
+them and saves again. Under the descriptor's defaults, an action a service adds
+joins the Control as soon as the Hub next reads it (a re-expansion, see
+[One descriptor Control per agent](#one-descriptor-control-per-agent)), with no
+publication; a user's own selection still does not gain it by itself. The Control editor states which of these applies under
+Service actions.
+
 An MCP server with individually declared tool capabilities stores the selected
 tools. A server exposed only as one capability selects the operations declared
 for that server; it does not become an empty resource merely because no child
-tool rows exist in the capability policy. In both forms, the live Control Card
-is intersected before the Agent Card is written.
+tool rows exist in the capability policy. In both forms, a write adds nothing
+the live Control Card excludes. An operation the Agent Card already holds stays
+when an administrator removes it from the Control: the Control applies at every
+governed call, so the operation is refused while it is removed and works again,
+in every conversation, once the Control is restored, with no new Save.
 
-A permitted user-owned resource family also contributes a discovery container
-such as **My MCP connectors** and the owner's matching exact connector
-resources. The container is not itself submitted as Card authority. Connected
-accounts and connector credentials remain owned by the user's Agent Card. Only
+**What the picker offers.** The synchronization answer's `authority` and
+`states` are the descriptor ceiling as the live Control allows it: an operation
+an administrator removed from the Control's standard part reads
+`not_allowed`, and KDCube's refusal names the administrator, not the user. Only
+what the standard part can express is narrowed this way. An operation the Hub
+catalog does not offer for any resource (served outside it, such as
+`object.host_file`) stays as the descriptor allows it. The stored ceiling
+(`kdcube.agent_capability_authority`) is not rewritten, so restoring the Control
+needs no publication. A held choice the picker shows as not permitted is
+hidden, not removed: a Save that omits it keeps it, and a Save cannot select it
+anew (`agent_capability_selection_outside_control`).
+
+**What the Card does not hold yet.** `states` say only whether the selection
+includes a permitted capability (`allowed_selected`, `allowed_unselected`). The
+Agent Card may hold a grant its selection leaves out, since a defaults Save
+never removes grants. So the answer also carries `card_uncovered`,
+`{category: {capability: resource}}`: each permitted named-service operation,
+resource operation or MCP tool operation that the Agent Card's own grants do not
+cover, with the resource whose Card grant would cover it
+(`card_uncovered_capabilities`). Only what the Card's standard part governs is
+named; an operation served outside the Hub catalog never is. KDCube's picker
+marks these rows "Needs approval" and, after a Save that turned one on, opens
+the Agent Card consent for it.
+
+#### Two classes of authority
+
+A hosted Agent Card holds two classes of authority, each with its own bound.
+**Application capability** (named services, tools, models, skills, the
+application's MCP servers) is bounded by the application's descriptor Control.
+**User-owned resources** (the user's custom MCP connectors,
+`urn:connection-hub:remote-mcp:<id>`, and connected provider accounts) are
+granted only by the user's own Card. They are bounded by the descriptor's
+resource-family ceiling (`delegated_resource_families`, selected as
+`resource_families` in the capability policy) and its on/off, and in a project
+by the project Control's External MCP switch. A Control never contributes one:
+every "within the Control" check, the Save's
+`agent_capability_selection_outside_control` among them, compares a connector
+with its family, never with the Control's grant list, and composition ignores
+a connector the Control lists and a descriptor Control's `account_scope`. Two
+rules follow, stated here once:
+
+- **The discovery container is never Card authority.** A permitted family
+  contributes a container such as **My MCP connectors** (a selection route)
+  and the owner's matching exact connector resources. The exact connectors are
+  the authority. The editor does not submit the container on a hosted Agent
+  Card or on a descriptor Control, and the Hub drops a container row from a
+  hosted Agent Card Save before validation, as defence in depth, instead of
+  refusing it or admitting it into the Control. A connected app or client
+  Card, whose caller enters through the route, keeps the route as its own
+  authority row.
+- **An application's descriptor Control takes no connected accounts.** Each
+  user binds accounts on their own Agent Card. The descriptor Control's
+  editor offers no account binding, and a descriptor Control Save that would
+  leave a non-empty `account_scope` is refused
+  `agent_descriptor_control_account_scope_not_allowed` (400). In that editor
+  a declared family's container is shown read-only; its only editable part is
+  the family's on/off under **Resource families** in the administrator preset
+  (what that switch changes is said next).
+
+Turning a family off gates the user's connectors without deleting them, and
+turning it back on returns the same connectors. The gate is the family's
+presence in the Control's ceiling and in the Agent Card's own selection
+(and a conversation's slice). The administrator preset's **Resource
+families** choice writes the Control's defaults, which seed new selections; it
+does not narrow a selection an existing Agent Card already holds.
+
+Connector credentials remain owned by the user's Agent Card. Only
 a platform administrator may read or mutate the descriptor Control Card;
 direct access by an ordinary user is denied without returning its authority
 payload.
@@ -980,8 +1244,155 @@ starting selection. A descriptor-managed hosted Agent Card has a stable
 identity, so Connection Hub refuses direct revocation; the reset action
 restores its starting selection without destroying that identity.
 
+The owner's Save of a hosted Agent Card in this editor changes its
+**defaults**, the selection new conversations and calls outside a
+conversation start from, and keeps the permissions already **granted**, so a
+conversation that chose a permission keeps it after the owner unticks it. The editor shows the defaults; the permissions existing conversations keep
+beyond them are listed apart, so reopening it never ticks a permission the owner
+turned off.
+**Save and revoke unticked** (`delegated_access_update` with `revoke: true`,
+after a confirmation) writes the submitted selection as the grants as well:
+every unticked permission is withdrawn from every conversation of that agent
+at once. Every other write path (an agent's own Card write, a profile change)
+writes exactly what it submits.
+
+### Conversation slices
+
+A hosted agent works in many conversations of one user, and each
+conversation may choose its own permissions within the Agent Card. Connection
+Hub keeps that choice as the conversation's **slice** and enforces it at the
+operation boundary: a governed call made in a conversation is allowed only
+within `slice ∩ Agent Card ∩ Control`. A slice only narrows; it never adds
+authority the Card and its Control do not give. It holds only what the guard
+decides (operations, resources, named-service operations, resource-family
+switches), never a credential, an account or a model choice. Slices are
+stored beside the Agent Card under the bundle-storage Card root, one
+revision file per change; the path uses a digest of the conversation id.
+Every slice write (the picker, seeding, a consent's STAGE, COMMIT and ABORT)
+runs in the slice's section of the Card mutation lock, key kind `slice`
+(`card-version-store.md`, Option R). The section is the innermost one: a
+consent's STAGE takes the Card's section and then the slice's, and a Card
+section is refused inside a slice section (`card_lock_order_violation`). It
+waits 5 s and then refuses `card_mutation_lock_timeout`, retryable. Under
+that lock, revision N+1 is claimed by creating `slice_revision_N+1.claim`
+exclusively, which is the slice's compare-and-set even where the lock lets
+two writers in; the revision is then written to a durable temporary file and
+moved onto `slice_revision_N+1.json`. Readers see only `.json` files. A claim
+whose revision was never written is taken over by the next write after three
+minutes; until then a write or a STAGE expecting that revision is refused,
+retryable. The store needs no hard links.
+
+- **Turn token** (`agent_capability.turn`, local only). At turn start the
+  runtime names the application, agent, conversation and turn; the signed-in
+  user is the host's binding. Connection Hub answers a token bound to (Agent
+  Card, conversation, turn). It is not a bearer: a call presents it together
+  with the Card bearer. It lives ten minutes, is renewed only for the same
+  turn while KDCube reports that turn running, and never past a two-hour cap.
+  A call with a token is narrowed by that conversation's slice; a call
+  without one (outside any conversation, such as an automation run) by the
+  Agent Card's defaults.
+- **Named-service checks name the turn by id** (`agent_grant.check`, from the
+  host process or relayed from an isolated runtime). There is no Card bearer
+  on that path to pair a token with: the caller is the platform-carried actor.
+  The call names `conversation_id` and `turn_id`, and on every call Connection
+  Hub checks in KDCube's registry that the conversation is the Card grantor's,
+  of the agent's application and not being deleted, and that the named turn is
+  its live turn; it then narrows by that conversation's slice, seeding a
+  missing slice through the same path and checks as the turn start. Naming one
+  id without the other is refused (`conversation_turn_incomplete`); a call
+  that names no conversation gets the Agent Card's defaults within the
+  Control. The audit records the conversation, the turn and
+  `conversation_verified: registry`.
+- **Seeding.** A slice is created once, from the Agent Card's defaults, never
+  from a selection the runtime supplies. The defaults follow the owner's
+  selection and keep a held choice the live Control excludes; the Control
+  narrows the slice at each call, so a conversation seeded while an
+  administrator had removed an operation gets it back once the Control is
+  restored. Before
+  seeding, Connection Hub checks KDCube's conversation registry once: the
+  conversation must belong to the Card's grantor in this application. A new
+  Agent Card generation (revoke and create again) seeds again. A conversation
+  being deleted does not exist for the registry, so it gets no token and no
+  slice.
+- **Deletion epoch.** Conversation ids are chosen by the client, so a deleted
+  conversation's id can come back. The slice records the conversation's
+  deletion epoch at seeding (the start of its latest completed deletion, 0
+  when never deleted); the runtime names the current epoch with each token
+  request and picker write, and a different epoch seeds the slice again from
+  the Card defaults. A request without an epoch uses the slice as it is.
+- **Picker** (`agent_capability.conversation`, local only). The conversation picker
+  replaces the slice's selection, from the next call; KDCube's capability
+  selection is converted within the Control's ceiling, keeping what the Card
+  holds, and the live Control applies at each call. A picker write before the
+  first turn seeds the slice first. While a Card transaction on the agent is
+  undecided the write waits, bounded, and then answers
+  `agent_authority_updating` to retry.
+- **Consent in a conversation** writes the Agent Card (the new default) and
+  that conversation's slice in one Card transaction; the slice change is the
+  transaction's `conversation_slice` effect, so both apply or neither does.
+  Other existing conversations do not get the permission. The approval names
+  the conversation by `conversation_id` (and `conversation_epoch` when the
+  link knows it): every consent link a hosted agent's demand produces carries
+  the conversation the demand was raised in, taken from the demand's request
+  context (a resident gateway call names it in `x-connection-hub-conversation`
+  beside its turn token), never from what the UI has open. Before the
+  transaction, Connection Hub checks the conversation in KDCube's registry (the
+  Card grantor's, of the agent's application; no live turn is needed) and
+  seeds its slice if missing. The slice gains what the Card gains: the
+  operation, its bridge tools, and the claims. A conversation that no longer
+  exists (deleted, being deleted, or created again under the same id since the
+  demand) leaves the grant on the Card only and the answer says
+  `conversation_slice: {updated: false, reason: consent_conversation_gone}`; a
+  conversation of another application refuses the whole consent
+  (`consent_conversation_mismatch`) and nothing is written. The registry is
+  read for the Card's grantor, so another user's conversation id reads as not
+  available too (the same Card-only answer; nothing reaches that user). A
+  consent a ReAct subagent asks for names its own child conversation, so it
+  reaches the Card and the child, not the parent conversation where the user
+  works; until subagents resolve to their parent conversation, the user ticks
+  it in the parent conversation's picker. A link without an
+  epoch (links built in the runtime do not know it) uses the registry's: a
+  conversation created again under the same id between the request and the
+  Approve receives the grant.
+
+A slice left behind by a deleted conversation grants nothing beyond its Card
+and Control, and a conversation created again under the id never uses it
+(the epoch differs).
+
 An administrator's Save submits one revision-checked Control Card update. The
-Card records that the administrator edited its selection. Descriptor and
+Card records that the administrator edited its selection; from then on a
+descriptor refresh only narrows it. **Return to descriptor** on such a Control
+is the explicit way back: one revision-checked Control update, through the same
+administrator Save, clears the edited mark and marks the accepted descriptor
+evidence stale (it stays well formed, so the agent Card transaction that
+validates the stored Control keeps passing), and the next publication of the
+agent's descriptor (its deployment, or a user's sync that finds the Control not
+current) seeds the Control from the current descriptor as for a new Control. An administrator
+narrowing treats a user's Agent Card like a descriptor narrowing does: a saved
+choice the Control no longer allows stays on the Agent Card as provenance,
+grants nothing, and applies again once the Control allows it. The owner
+removes such a choice only explicitly: the editor's **Remove from card** on
+the row, or unticking the row, sends it in `removed_outside_control`; it
+leaves the grants too, even on a plain Save that otherwise keeps what
+older conversations were granted, and the claims only that
+operation needed go with it (when every kept operation on that resource maps
+to its claims in the catalog; if one does not, every held claim the Control
+lacks is kept for that resource, as before). A Save while the Control cannot be read is
+refused, retryably (`agent_capability_control_unavailable`), rather than read
+as a removal. The editor reads `object.action` in a Control by the Hub's one
+rule (`object_action_ceiling.selection_matches`; shared test cases in the
+widget's `tests/fixtures/object-action-ceiling-cases.json`). The Card read
+names those choices (`control_card.outside_control`, with `by` naming the
+administrator's list or the descriptor), and the editor lists them under "Not
+in this agent's Control". `by` is `administrator` when an administrator saved
+the Control, with one exception: a user connector the Card lost that no
+resource family the descriptor still declares admits is the descriptor's. A
+publication replaces the Control's declared families, an administrator's Save
+never does, so the editor says "No longer offered by this app" when the app
+withdrew the family. A dropped named-service operation cannot be told apart
+this way and stays the administrator's on an edited Control. A refused descriptor synchronization changes no Card;
+its code and time are kept per owner and agent (`agent_sync_refusal` on the
+Agent Card and the Control read) until the next successful synchronization. Descriptor and
 bundle properties stay unchanged; on a later descriptor revision, sync keeps
 the saved Card choice within the refreshed descriptor and catalog ceilings.
 The linked KDCube capability document remains the source for descriptor-owned
@@ -1169,7 +1580,21 @@ capability selection and `account_scope` through
 `delegated_agent_grant_create` together. There is no second normal Card Save.
 An omitted account scope preserves the stored binding; an explicit empty
 scope binds no accounts. Current provider capability and Control checks
-remain authoritative at commit and use time.
+remain authoritative at commit and use time. A consent merge that adds a named-service
+operation also adds the MCP bridge tool the agent calls it with (for example
+`named_services_action` for an `object.action.*` operation) when the Card lacks
+it and the linked Control allows it. A passive sync never re-creates a bridge
+the owner removed, so without this the agent would hold the operation and
+nothing to call it with; bridges for operations the request did not name are
+left as they are. The Card editor does the same when the owner ticks a
+named-service operation whose bridge the draft lacks and the Control allows: it
+ticks the bridge and says which operation needs it. The bridge's Once or Every
+time choice stays the owner's, as for any added permission.
+
+The review can also add more than the request, within the Control, and only
+add: one merge grant per resource touched, chained by revision. A provider
+permission no account holds is requested at its provider after a save. See
+[More access in the same consent](../frontend/application/README.md#more-access-in-the-same-consent).
 
 Hosted chat demands carry `agent_card_consent: true` and omit the direct
 resource-only `grant` shortcut. The served URL and structured scene-open

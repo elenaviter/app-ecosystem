@@ -1,8 +1,10 @@
 import { createAsyncThunk, createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import { getOp, postOp } from '../../api/client';
 import { isPolicyPending } from './focusedGrantRecovery';
+import { outsideControlText } from './agentCardConsent';
 import { agentGrantWirePayload, type GrantAgentAccessArgs } from './agentGrantPayload';
 import { isStaleEditRefusal, withNewerCard } from './cardFreshness';
+import { CONTROL_CHANGED_MESSAGE, isControlRevisionConflict, saveRetryingControlChange } from './controlChangedSave';
 import {
   applyDelegatedAccessRevokeResult,
   delegatedAccessRevokePayload,
@@ -101,17 +103,18 @@ export const loadDelegatedAccess = createAsyncThunk<DelegatedAccessListResult, v
 
 export const loadControlCard = createAsyncThunk<
   ControlCardGetResult,
-  { controlId: string; projectRef?: string; targetSubject?: string; invitationRef?: string },
+  { controlId: string; projectRef?: string; targetSubject?: string; invitationRef?: string; holderSubject?: string },
   { rejectValue: string }
 >(
   'delegatedAccess/loadControlCard',
-  async ({ controlId, projectRef, targetSubject, invitationRef }, { rejectWithValue }) => {
+  async ({ controlId, projectRef, targetSubject, invitationRef, holderSubject }, { rejectWithValue }) => {
     try {
       const request = controlCardGetRequest({
         controlId,
         projectRef,
         targetSubject,
         invitationRef,
+        holderSubject,
       });
       const res = await postOp<ControlCardGetResult>(
         request.operation,
@@ -226,6 +229,12 @@ export const grantAgentAccess = createAsyncThunk<
 
 export interface UpdateDelegatedAccessArgs {
   accessId: string;
+  /** An Agent Card's Save keeps what was granted, so older conversations keep
+   *  their choices; this also withdraws every permission not ticked, from
+   *  every conversation at once. */
+  revokeUnselected?: boolean;
+  /** The application holding a shared descriptor Control being saved. */
+  holderSubject?: string;
   label: string;
   resourceGrants: Record<string, string[]>;
   resourceOperations: DelegatedAccessResourceOperations;
@@ -258,6 +267,9 @@ export interface UpdateDelegatedAccessArgs {
   /** W755: the Once/Every-time policy for each operation this Save adds, {resource: {operation: mode}}. The
    *  Save sends the whole Card once; the server finds what was added and applies these with it. */
   invocationModes?: Record<string, Record<string, 'always' | 'once'>>;
+  /** Held choices outside the agent's Control the owner removes from the Card,
+   *  {resource: {namespace: [operation]}}. Every other held outside choice stays. */
+  removedOutsideControl?: Record<string, Record<string, string[]>>;
 }
 
 /** Edit a manual automation IN PLACE — the card keeps its access_id/client_id,
@@ -288,11 +300,14 @@ export const updateDelegatedAccess = createAsyncThunk<
       projectAgentCard,
       projectControlCard,
       invocationModes,
+      removedOutsideControl,
+      holderSubject,
+      revokeUnselected,
     },
     { rejectWithValue },
   ) => {
     try {
-      const res = await postOp<DelegatedAccessCreateResult>(
+      const res = await saveRetryingControlChange(() => postOp<DelegatedAccessCreateResult>(
         projectPersonControl
           ? 'project_person_control_update'
           : projectAgentCard
@@ -318,8 +333,9 @@ export const updateDelegatedAccess = createAsyncThunk<
                   invitation_ref: projectPersonControl.invitationRef,
                   control_id: accessId,
                 }
-            : { access_id: accessId }),
+            : { access_id: accessId, ...(holderSubject ? { holder_subject: holderSubject } : {}) }),
           label,
+          ...(revokeUnselected ? { revoke: true } : {}),
           resource_grants: resourceGrants || {},
           resource_operations: resourceOperations || {},
           ...(operations !== undefined ? { operations } : {}),
@@ -341,14 +357,23 @@ export const updateDelegatedAccess = createAsyncThunk<
           ...(compositionMode ? { composition_mode: compositionMode } : {}),
           ...(properties !== undefined ? { properties } : {}),
           ...(invocationModes && Object.keys(invocationModes).length ? { invocation_modes: invocationModes } : {}),
+          ...(removedOutsideControl && Object.keys(removedOutsideControl).length
+            ? { removed_outside_control: removedOutsideControl }
+            : {}),
         },
-      );
+      ));
+      if (isControlRevisionConflict(res)) return rejectWithValue(CONTROL_CHANGED_MESSAGE);
       if (res?.ok === false && res.error === 'card_transactions_direct_write_refused') {
         return rejectWithValue(res.message || 'Coordinated Card changes are unavailable. Your draft and current Card are kept.');
       }
       // A precondition failure is not an error to show and forget: it carries
       // the refreshed card the editor must reload.
       if (res?.ok === false && res?.status === 409) return res;
+      if (res?.ok === false && res.error === 'agent_capability_selection_outside_control') {
+        // Name what the Control refused instead of the code.
+        const named = outsideControlText((res as { details?: unknown }).details, (resource) => resource);
+        if (named) return rejectWithValue(`${named} Untick it and save again; your draft is kept.`);
+      }
       if (res?.ok === false) return rejectWithValue(resultError(res, 'Failed to update delegated access'));
       return res || {};
     } catch (e) {
@@ -393,6 +418,34 @@ export const updateAgentCapabilitySelection = createAsyncThunk<
       if (res?.ok === false && res?.status === 409) return res;
       if (res?.ok === false) {
         return rejectWithValue(resultError(res, 'Failed to update the Agent Card base'));
+      }
+      return res || {};
+    } catch (e) {
+      return rejectWithValue(message(e));
+    }
+  },
+);
+
+/** Hand an administrator-edited descriptor Control back to its
+ *  descriptor. The next sync of the agent seeds it from the descriptor. */
+export const returnControlToDescriptor = createAsyncThunk<
+  DelegatedAccessCreateResult,
+  { accessId: string; expectedCardRevision: number; expectedCatalogVersion?: string; holderSubject?: string },
+  { rejectValue: string }
+>(
+  'delegatedAccess/returnControlToDescriptor',
+  async ({ accessId, expectedCardRevision, expectedCatalogVersion, holderSubject }, { rejectWithValue }) => {
+    try {
+      const res = await postOp<DelegatedAccessCreateResult>('delegated_access_update', {
+        access_id: accessId,
+        ...(holderSubject ? { holder_subject: holderSubject } : {}),
+        return_to_descriptor: true,
+        expected_card_revision: expectedCardRevision,
+        ...(expectedCatalogVersion ? { expected_catalog_version: expectedCatalogVersion } : {}),
+      });
+      if (res?.ok === false && res?.status === 409) return res;
+      if (res?.ok === false) {
+        return rejectWithValue(resultError(res, 'The Control was not returned to its descriptor'));
       }
       return res || {};
     } catch (e) {

@@ -139,6 +139,13 @@ answers `{ok: true, unchanged: true}` without forwarding or writing a revision.
 Held operations cannot reset their policies; missing added-operation choices
 answer `invocation_mode_required` before forwarding. Controls, the application
 API resource, and application-owned operations never carry invocation modes.
+A screen Save keeps a Card's properties as stored, with two exceptions: the
+owner's own Card that no Control governs may change its conversation
+applications, and a shared descriptor Control may change its preset (the
+capability defaults and conversation applications an administrator edits),
+within the descriptor's capability ceiling
+(`agent_capability_defaults_outside_ceiling` otherwise). Any other property
+change answers `managed_card_edit_fields_unsupported`.
 
 A changed managed Card travels as ONE signed `managed-card-edit.v1` request.
 PB carries the exact mode map beside the selection in its STAGE update. The
@@ -175,10 +182,15 @@ A descriptor-issued hosted Agent Card's owner edit is decided in the Hub.
 The Hub verifies the resident id and client, grantor partition, deployment,
 application and agent against the canonical stored descriptor Control. The
 Control must be active, credentialless, carry descriptor evidence and an exact
-snapshot, and match the resident binding's revision. A stale binding refuses;
-Save does not silently adopt a newer Control. The local participant reserves
-that Control revision and the active catalog's version plus content hash until
-the decision, and includes any invocation-policy effects in the same commit.
+snapshot. The Control is one per agent, held by its application
+([delegated-cards](delegated-cards.md#one-descriptor-control-per-agent)), so it
+changes for every user: the edit is checked against the live Control and re-pins
+the resident binding to its revision. The local participant reserves that
+Control revision and the active catalog's version plus content hash until the
+decision, and includes any invocation-policy effects in the same commit. When
+the Control moves between the read and the commit, the attempt aborts and the
+Hub retries once against the new Control; a write an issuer or caller gate
+decided is not retried.
 New selections outside the current Control refuse by name. Stored Control
 administrator edits and configured issuer/caller policies keep their gates.
 Project-managed Cards retain their configured project route; an unknown issuer
@@ -187,11 +199,12 @@ ordinary writer rules. Recognizing a descriptor binding does not exempt other
 writers from the direct-write guard.
 
 An edit that keeps a live resident bearer uses unchanged credential handles. A descriptor
-sync that keeps the existing live bearer reserves the unchanged Control, or
-writes a changed Control and the resident under one group decision. Sync may
-advance the resident's binding to that exact current Control; owner Save stays
-strict about a stale binding. Configured Control issuer and resident writer
-policies are revalidated before the decision. The administrator edit marker
+sync never writes the Control: it reserves the shared Control it read and
+writes only the resident, advancing the binding to that exact current Control.
+The Control is written alone by its publication (the application's deployment,
+compare-and-set on its revision) or by a platform administrator's Save, each
+through the configured Control issuer and caller gates. Configured resident
+writer policies are revalidated before the decision. The administrator edit marker
 and label survive a descriptor refresh.
 An issuance policy refusal keeps its non-retryable code after an actual ABORT;
 it is not reported as a retryable service outage. The lifecycle still finishes
@@ -233,7 +246,9 @@ slot retains its earlier activated state. A prepared original left before STAGE 
 after an actual ABORT. The bounded cleanup page acknowledges completed work
 in the existing plan row, leaving its immutable plan and real decision intact.
 
-A changed Control can still commit with the existing resident when issuance
+A user's sync no longer changes the Control, so the case below, kept for the
+issuance plan's own members, no longer arises from a sync. A changed
+Control can still commit with the existing resident when issuance
 fails, if the plan never began or its actual ABORT has finished. An uncertain
 or committed issuance stays fenced. This fallback advances the binding while
 retaining the resident's prior positive authority; the response identifies
@@ -1105,6 +1120,37 @@ consumed exchange. The authorization code itself lives 60 seconds and is
 validated on the first exchange. Keeping the raw bearers in encrypted custody
 until that deadline is the SDK's part. So is activating the platform session
 only after a committed result.
+
+## A consent in a conversation: the conversation slice effect
+
+A hosted agent's consent given from a conversation changes two things: the
+Agent Card (the permission becomes a default for new conversations) and that
+conversation's slice (it works in this conversation at once); see
+[conversation slices](delegated-cards.md#conversation-slices). Both commit in
+the Agent Card edit's one coordinated decision, with the slice change as the
+`conversation_slice` effect, so either both apply or neither does. The
+consent names its conversation by the turn token it was given in; the slice
+gains exactly what the consent added to the Card, including the bridge tools
+of a consented named-service operation. Without the transaction machinery the
+edit refuses `agent_capability_transaction_unavailable` (503, retryable) and
+changes nothing.
+
+- **STAGE** writes a prepared marker beside the slice, checked against the
+  slice revision the consent read. A slice that moved meanwhile refuses the
+  decision (`card_effect_target_revision_moved`); a slice another undecided
+  transaction holds refuses it too (`card_effect_target_busy`).
+- **While undecided**, a direct slice write (the conversation picker) waits,
+  bounded, and then answers `agent_authority_updating`, retryable. Governed
+  calls are not refused: the guard narrows them by the committed slice and
+  every prepared one together, so a consent (a widening) takes effect only
+  once committed, and an unreadable marker refuses the call
+  (`conversation_slice_marker_unreadable`, retryable).
+- **COMMIT** writes the prepared slice as the next revision, tagged with the
+  transaction's change id, so a replayed COMMIT finds its own revision and
+  writes nothing twice.
+- **ABORT**, or the recovery cron's presumed abort of an expired undecided
+  transaction, removes only this change's marker; the committed slice stays
+  as it was.
 
 ## Configuration
 

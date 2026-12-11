@@ -13,6 +13,8 @@ CARD_SAVE_CODES = frozenset({
     "account_scope_policy_requires_control_card",  # W941: only a Control Card carries an account policy
     "account_scope_policy_requires_control_transaction",  # W941: only the Control's own transaction sets its account policy
     "agent_card",
+    "agent_descriptor_control_needs_publication",  # only the agent's application can make its Control current (retryable)
+    "descriptor_control_changed",  # a publication first changed the Control under the Save; names what it removed
     "agent_plan_already_bound",
     "agent_plan_authorization_invalid",
     "agent_plan_catalog_unavailable",
@@ -32,6 +34,7 @@ CARD_SAVE_CODES = frozenset({
     "card_entry_bound_row_not_selectable",  # W937: a Card editor never adds an entry-bound row
     "card_grantor_inventory_unavailable",  # W918 H2: an addition only the Card's owner can prove
     "card_grantor_proof_invalid",  # W918 H1: the owner's authority proof does not verify for this edit
+    "conversation_targets_invalid",  # an owner's ungoverned Card Save names an invalid conversation application
     "card_plan_remove_person_agents_incomplete",  # W1060: a person's Cards scoped to the project end with the removal
     "delegated_access_grants_not_delegable",  # W941: an addition beyond what this saver may add, named
     "card_group_control_read_missing",

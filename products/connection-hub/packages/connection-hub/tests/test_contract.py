@@ -2,6 +2,9 @@
 # Copyright (c) 2026 Elena Viter
 
 from connection_hub.contract import (
+    AGENT_CAPABILITY_CONVERSATION,
+    AGENT_CAPABILITY_PUBLISH,
+    AGENT_CAPABILITY_TURN,
     AGENT_CAPABILITY_SYNC,
     CONNECTION_OPERATIONS,
     CatalogEntry,
@@ -17,7 +20,10 @@ def test_operation_inventory_is_attribute_and_mapping_compatible():
     for operation, spec in operations.items():
         assert isinstance(spec, ConnectionOperationSpec)
         assert spec.operation == operation
-        expected = ("local",) if operation == AGENT_CAPABILITY_SYNC else ("local", "api")
+        # The publication is local-only, as the sync is.
+        # The turn operation and the conversation picker's write are local-only too.
+        expected = ("local",) if operation in (AGENT_CAPABILITY_SYNC, AGENT_CAPABILITY_PUBLISH,
+                                               AGENT_CAPABILITY_TURN, AGENT_CAPABILITY_CONVERSATION) else ("local", "api")
         assert spec.transports == expected
         assert spec["transports"] == list(expected)
         assert dict(spec)["operation"] == operation

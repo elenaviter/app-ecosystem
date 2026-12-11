@@ -29,7 +29,9 @@ from .cards.service import CardConflict
 from .cards.transaction_store import CardTransactionRefused
 from .cards.version_link import planned_link, pointer_link, staging_tag, write_hidden_version
 from .descriptor_agent_card import (
-    DescriptorAgentCardRefused, validate_descriptor_agent_additions, validate_descriptor_agent_control,
+    DescriptorAgentCardRefused, rebinds_to_shared_control, shared_control_write_refusal,
+    validate_descriptor_agent_additions,
+    validate_descriptor_agent_control,
 )
 from .oauth.grants import integration_subject
 from .issuer_gate import IssuerWriteRefused, change_digest
@@ -233,8 +235,12 @@ async def begin_descriptor_resident_issuance(service: Any, user: Mapping[str, An
     if before is not None:
         if prior_control is None:
             raise IssuanceRefused("agent_capability_control_not_active")
-        validate_descriptor_agent_control(_prior_binding(before, prior_control), prior_control,
-            tenant=service._tenant, project=service._project, grantor_subject=actor)
+        if not rebinds_to_shared_control(before, prior_control):
+            validate_descriptor_agent_control(_prior_binding(before, prior_control), prior_control,
+                tenant=service._tenant, project=service._project, grantor_subject=actor)
+    refusal = shared_control_write_refusal(original_control, control)
+    if refusal is not None:
+        raise refusal
     if prior_control is None and service._issuer_managed(control):
         raise DescriptorAgentCardRefused("agent_descriptor_control_creation_authority_unsupported")
     catalog = catalog_version_digest(active_catalog.version, active_catalog.content_hash)
@@ -294,7 +300,9 @@ async def decide_descriptor_resident_issuance(service: Any, raw: Mapping[str, An
     control_member = next((member for member in intent.members
                            if binding is not None and member.candidate.access_id == binding.control_id), None)
     if control_member is None:
-        found = await service._load_record_any_state(binding.control_id, grantor_subject=plan.grantor_subject)
+        # The shared Control lives under its application holder.
+        found = await service._load_record_any_state(
+            binding.control_id, grantor_subject=binding.holder_subject or plan.grantor_subject)
         if found is None or found[1] != "active":
             raise IssuanceRefused("agent_capability_control_not_active")
         from .automation_access import card_authority_from_record
@@ -445,10 +453,28 @@ async def _control_fallback_without_commit(service: Any, user: Mapping[str, Any]
         return False  # an unknown decision or unavailable authority remains fenced
 
 
+def pinned_to_live_control(resident: Any, control: Any) -> Any:
+    """Bind a lapsed Card to the live shared Control it is issued against.
+
+    A Card whose lease lapsed (AWAITING SYNC) still names the Control revision of
+    its last sync. Every owner write that renews it (the Card editor's Save, the
+    selection Save) is checked against the live Control, as a live Card's edit is
+    (``automation_access._persist_descriptor_agent_edit_once``). Only a binding
+    behind the same Control moves; a binding ahead of it, or to another Control,
+    stays and is refused by the checks that follow (W240).
+    """
+    binding = getattr(resident, "control_card", None)
+    if (binding is None or control is None or binding.control_id != control.access_id
+            or binding.control_revision >= control.card_revision):
+        return resident
+    return replace(resident, control_card=replace(binding, control_revision=control.card_revision))
+
+
 async def issue_descriptor_resident(service: Any, user: Mapping[str, Any], *, original: Any, resident: Any,
                                     original_control: Any, control: Any, active_catalog: Any,
                                     lease_seconds: int, effects: Sequence[Mapping[str, Any]] = ()) -> Any:
     """Prepare inactive only after BEGIN; return custody only after the one FINISH."""
+    resident = pinned_to_live_control(resident, control)
     try:
         plan = await begin_descriptor_resident_issuance(service, user, original=original, resident=resident,
             original_control=original_control, control=control, active_catalog=active_catalog,

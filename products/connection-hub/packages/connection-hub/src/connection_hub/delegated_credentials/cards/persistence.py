@@ -104,6 +104,8 @@ class CardPersistence(Protocol):
 
     async def load_current(self, access_id: str, *, subject_hash: str) -> LoadedCard | None: ...
 
+    async def current_revision_time(self, access_id: str, *, subject_hash: str) -> str: ...
+
     async def list_current(self, *, subject_hash: str) -> list[CardAuthority]: ...
 
     async def list_all_current(self, *, subject_hash: str) -> list[CardAuthority]: ...
@@ -336,6 +338,14 @@ class DurableCardPersistence:
         except Exception as exc:
             raise CardUnavailable("credential_handles_unreadable") from exc
         return authority, handles
+
+    async def current_revision_time(self, access_id: str, *, subject_hash: str) -> str:
+        """When the current revision was written (UTC ISO text), or "" when there is none."""
+        try:
+            current = await self._store.read_current_authority(subject_hash=subject_hash, access_id=access_id)
+        except Exception as exc:
+            raise CardUnavailable("durable_card_unreadable") from exc
+        return str(current[0].updated_at or "") if current is not None else ""
 
     async def list_current(self, *, subject_hash: str) -> list[CardAuthority]:
         """Every card the grantor still owns: active and expired, revoked

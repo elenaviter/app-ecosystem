@@ -97,8 +97,9 @@ test('access-card tools are visible and selection doors group their services', (
   assert.match(panel, /const providerOpen = event\.currentTarget\.open;/)
   assert.match(panel, /data-section="tools"[\s\S]*open=\{editOpenTools\[resource\]/)
   assert.match(panel, /open=\{editOpenResources\[resource\] \?\? \(isNew \|\| resourceFamilyRoot\)\}/)
-  assert.match(panel, /const resourceFamilyRoots = new Set\(item\.resource_family_roots \|\| \[\]\)/)
-  assert.match(panel, /\.\.\.resourceFamilyRoots/)
+  // A hosted Agent Card's family roots, and a descriptor Control's routes, are shown and never submitted.
+  assert.match(panel, /const resourceFamilyRoots = familyRoutesFor\(item\)/)
+  assert.match(panel, /\.\.\.\(item\.resource_family_roots \|\| \[\]\)/)
   assert.match(panel, /resourceFamilyRoot \|\| selectedSelectionChild/)
   assert.match(panel, /const isSelectionRoute = resourceFamilyRoot \|\| Boolean\(/)
   assert.match(panel, /Object\.keys\(item\.resource_grants \|\| \{\}\)\.map\(\(resource\) => \[resource, false\]\)/)
@@ -659,9 +660,10 @@ test('linked Card editing keeps both authority views and dialogs use one governe
   assert.match(panel, /Preview of access shared by this pending caller edit/)
   assert.doesNotMatch(panel, /editing \? 'caller' : authorityReading/)
   assert.match(preview, /requires the raw credentialless Control Card authority/)
-  assert.match(panel, /selected Caller Card tool/)
-  assert.match(panel, /must also allow/)
-  assert.match(panel, /renderEditResourceSections\(record, effectiveComposition\)/)
+  assert.match(panel, /tools you selected are`\} switched off for this agent/)
+  assert.match(panel, /sets what this agent may use/)
+  assert.match(panel, /Save keeps your selection/)
+  assert.match(panel, /renderEditResourceSections\(record, effectiveComposition, controlBound\)/)
   assert.match(panel, /Caller Card editor with \{controlLabel\} applied as a row diff/)
   assert.doesNotMatch(panel, /effective-composition-guide__legend/)
   assert.match(catalog, /const removedCount = compositionStates\.filter\(\(state\) => state === 'removed'\)\.length/)
@@ -693,7 +695,8 @@ test('W260: a Card read through a project says so up front, and only its editors
   // refused with the reason before anything is written.
   assert.match(panel, /cardReadOnlyReason\(item, focusedViewer\) \? null : \(/)
   assert.match(panel, /const readOnlyReason = cardSaveBlockedReason\(item, focusedViewer\);\n\s+if \(readOnlyReason\) \{\n\s+setEditActionError\(readOnlyReason\);\n\s+return;/)
-  assert.equal((panel.match(/Boolean\(cardSaveBlockedReason\((item|record), focusedViewer\)\)/g) || []).length, 3)
+  // Every save control is blocked for a reader: Save, Save and revoke unticked, and the two others.
+  assert.equal((panel.match(/Boolean\(cardSaveBlockedReason\((item|record), focusedViewer\)\)/g) || []).length, 4)
   // The notice shows on the focused Card; nobody is sent to the board's editor.
   assert.match(panel, /accessCardFocusState === 'resolved' && cardReadOnlyReason\(focusedCard, focusedViewer\)/)
   assert.doesNotMatch(panel, /Open Team &gt; People/)

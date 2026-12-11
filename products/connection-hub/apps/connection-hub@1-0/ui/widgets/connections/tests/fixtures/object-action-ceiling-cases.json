@@ -1,0 +1,16 @@
+{
+  "about": "One rule for named-service object.action, read by the Hub (object_action_ceiling.selection_matches) and the editor (objectActionCeiling.ts). Both test suites read these cases.",
+  "cases": [
+    {"allowed": ["object.action"], "operation": "object.action.post_message", "allows": true},
+    {"allowed": ["object.action"], "operation": "object.action", "allows": true},
+    {"allowed": ["object.action", "object.action.post_message"], "operation": "object.action.post_message", "allows": true},
+    {"allowed": ["object.action", "object.action.post_message"], "operation": "object.action.delete_message", "allows": false},
+    {"allowed": ["object.action", "object.action.post_message"], "operation": "object.action", "allows": true},
+    {"allowed": ["object.action.post_message"], "operation": "object.action.post_message", "allows": true},
+    {"allowed": ["object.action.post_message"], "operation": "object.action.delete_message", "allows": false},
+    {"allowed": ["object.list"], "operation": "object.list", "allows": true},
+    {"allowed": ["object.list"], "operation": "object.get", "allows": false},
+    {"allowed": ["*"], "operation": "object.action.post_message", "allows": true},
+    {"allowed": [], "operation": "object.list", "allows": false}
+  ]
+}
