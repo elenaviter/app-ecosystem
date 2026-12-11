@@ -57,6 +57,45 @@ _STDIN_LIMIT = 8192
 _PASTE_PROMPT = "Paste the line from the board (it is not shown): "
 BOARD_UNREACHABLE = "The board isn't answering right now. Run the same line again in a minute."
 BOARD_REFUSED = "The board refused this line. Get a new one from the board's Add a machine."
+# The platform's 429 (a per-address or per-account limit) and its 503 with a wait (backpressure) are named, with the
+# wait's end when the server gives one, so a person never reruns into the same refusal; a 503 without a wait is a
+# restart (BOARD_UNREACHABLE). No deadline is ever invented: a 429 without a valid Retry-After says only "wait".
+RATE_LIMITED = "The board is limiting requests right now. Run the same line again after {at} UTC."
+RATE_LIMITED_NO_TIME = "The board is limiting requests right now. Wait a little, then run the same line again."
+BOARD_BUSY = "The board is busy right now. Run the same line again after {at} UTC."
+
+
+MAX_WAIT_SECONDS = 7 * 24 * 3600   # a week at most, in either header form: anything longer is not a wait
+
+
+def retry_after_seconds(value: Any) -> int | None:
+    """Seconds from a Retry-After header (delta-seconds or an HTTP date), or None when absent, unreadable, in the past,
+    or longer than MAX_WAIT_SECONDS. Only ASCII digits count as delta-seconds."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        if re.fullmatch(r"[0-9]{1,9}", text):
+            seconds = int(text)
+        else:
+            import email.utils
+            import time as _time
+            seconds = int(email.utils.parsedate_to_datetime(text).timestamp() - _time.time())
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    return seconds if 0 <= seconds <= MAX_WAIT_SECONDS else None
+
+
+def _wait_refusal(status: int, wait: int | None) -> DomainError:
+    import time as _time
+    if wait is None:   # only a 429 comes here without a wait
+        return DomainError("work_connect_rate_limited", RATE_LIMITED_NO_TIME, status=429)
+    at = _time.strftime("%Y-%m-%d %H:%M:%S", _time.gmtime(_time.time() + wait))   # the date too: a wait can cross midnight
+    if status == 429:
+        return DomainError("work_connect_rate_limited", RATE_LIMITED.format(at=at), status=429,
+                           details={"retry_after_seconds": wait})
+    return DomainError("work_connect_board_busy", BOARD_BUSY.format(at=at), status=503,
+                       details={"retry_after_seconds": wait})
 
 # A refusal whose own sentence does not say what to do next gets this one (reviewer notes on #1123, 5 Dec 2026).
 NEXT_STEP = {
@@ -150,6 +189,13 @@ def post_json(url: str, body: Mapping[str, Any]) -> Any:
             return json.loads(reply.read().decode("utf-8") or "{}")
     except urllib.error.HTTPError as exc:
         # A public operation answers its refusals inside a 200; any other status is the platform's, read if JSON.
+        # A 429 is the platform's limit, and a 503 with Retry-After its backpressure: both are named, with the server's
+        # time when it gives one.
+        wait = retry_after_seconds((exc.headers or {}).get("Retry-After"))
+        if exc.code == 429 or (exc.code == 503 and wait is not None):
+            _log("refused", "work_connect_rate_limited" if exc.code == 429 else "work_connect_board_busy", "-",
+                 step="call", status=str(exc.code))
+            raise _wait_refusal(exc.code, wait) from None
         # W1174 walk: while the board restarts, the platform answers 5xx or a bare {"detail": ...}: the board isn't
         # answering, which is not a bad answer from it.
         if exc.code >= 500:
@@ -159,7 +205,7 @@ def post_json(url: str, body: Mapping[str, Any]) -> Any:
         except ValueError:
             raise OSError(f"http {exc.code}") from None
         if isinstance(body, dict) and set(body) <= {"detail"}:
-            if exc.code in (404, 429):   # the board's routes aren't loaded yet, or the platform asks to wait
+            if exc.code == 404:   # the board's routes aren't loaded yet
                 raise OSError(f"http {exc.code}")
             # claude-e-main: a refusal is not a restart; running the line again in a minute would loop.
             _log("refused", "work_connect_board_refused", "-", step="call", status=str(exc.code))

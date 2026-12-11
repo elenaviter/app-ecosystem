@@ -537,7 +537,7 @@ def test_pb_connect_dash_takes_the_line_through_a_pipe_never_argv_output_or_log(
 # W1174 walk on spark1 (1956): during the platform's refresh the board isn't answering; that is not a bad answer.
 @pytest.mark.parametrize("status, body", [
     (502, b"<html>Bad Gateway</html>"), (503, b'{"detail": "Service Unavailable"}'), (504, b""),
-    (404, b'{"detail": "Not Found"}'), (404, b"<html>not found</html>"), (429, b'{"detail": "Too many requests"}')])
+    (404, b'{"detail": "Not Found"}'), (404, b"<html>not found</html>")])
 def test_a_restarting_board_says_run_the_line_again_in_a_minute(monkeypatch, status, body):
     import io as _io
     import urllib.error
@@ -632,3 +632,87 @@ def test_a_project_with_no_repository_is_not_told_every_repository_is_reachable(
     assert next_step([], project_folder="/home/ana/knowledge/proj") == (
         "This project has no repository to clone. Its folder on this machine is /home/ana/knowledge/proj.")
     assert next_step([{"state": "cloned"}]).startswith("Every repository is reachable")
+
+
+
+# The platform's limit and its backpressure say when to come back, never "isn't answering… in a minute".
+@pytest.mark.parametrize("status, headers, code, seconds", [
+    (429, {"Retry-After": "3600"}, "work_connect_rate_limited", 3600),  # the hourly limit: the hour, not a minute
+    (503, {"Retry-After": "30"}, "work_connect_board_busy", 30),        # backpressure, with its wait
+])
+def test_a_limited_or_busy_board_names_the_wait_and_its_end(monkeypatch, status, headers, code, seconds):
+    import io as _io
+    import re as _re
+    import urllib.error
+    import urllib.request
+
+    def refuse(_request, timeout=0):
+        raise urllib.error.HTTPError("https://board.example.test", status, "x", headers,
+                                     _io.BytesIO(b'{"detail": "Too many requests"}'))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(DomainError) as refused:
+        run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={}, say=lambda _t: None))
+    assert refused.value.code == code
+    assert refused.value.details == {"retry_after_seconds": seconds}
+    assert _re.fullmatch(r"The board is (limiting requests|busy) right now\. Run the same line again after "
+                         r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\.", str(refused.value))
+    assert "in a minute" not in str(refused.value)
+
+
+def test_retry_after_reads_seconds_and_http_dates_and_ignores_nonsense():
+    import email.utils
+    import time as _time
+
+    assert connect.retry_after_seconds("90") == 90
+    assert connect.retry_after_seconds("") is None and connect.retry_after_seconds(None) is None
+    assert connect.retry_after_seconds("soon") is None
+    later = email.utils.formatdate(_time.time() + 120, usegmt=True)
+    assert 110 <= connect.retry_after_seconds(later) <= 121
+    # the same validity in both forms: past a week, or in the past, is not a wait
+    week = connect.MAX_WAIT_SECONDS
+    assert connect.retry_after_seconds(str(week)) == week and connect.retry_after_seconds(str(week + 1)) is None
+    assert connect.retry_after_seconds(email.utils.formatdate(_time.time() + 8 * 24 * 3600, usegmt=True)) is None
+    assert connect.retry_after_seconds(email.utils.formatdate(_time.time() - 60, usegmt=True)) is None
+    # conversion failures keep the refusal: non-ASCII digits, a very long digit string, a date out of range
+    assert connect.retry_after_seconds("\u00b2") is None and connect.retry_after_seconds("\u0663") is None
+    assert connect.retry_after_seconds("9" * 5000) is None
+    assert connect.retry_after_seconds("Fri, 31 Dec 99999 23:59:59 GMT") is None
+
+
+
+@pytest.mark.parametrize("headers", [{}, {"Retry-After": "soon"}, {"Retry-After": str(30 * 24 * 3600)}])
+def test_a_limit_without_a_valid_time_is_named_without_inventing_one(monkeypatch, headers):
+    import io as _io
+    import urllib.error
+    import urllib.request
+
+    def refuse(_request, timeout=0):
+        raise urllib.error.HTTPError("https://board.example.test", 429, "x", headers,
+                                     _io.BytesIO(b'{"detail": "Too many requests"}'))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(DomainError) as refused:
+        run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={}, say=lambda _t: None))
+    assert refused.value.code == "work_connect_rate_limited"
+    assert refused.value.details == {}
+    assert str(refused.value) == connect.RATE_LIMITED_NO_TIME
+
+
+
+def test_a_wait_across_midnight_keeps_its_date(monkeypatch):
+    import io as _io
+    import re as _re
+    import time as _time
+    import urllib.error
+    import urllib.request
+
+    def refuse(_request, timeout=0):
+        raise urllib.error.HTTPError("https://board.example.test", 429, "x", {"Retry-After": str(2 * 24 * 3600)},
+                                     _io.BytesIO(b'{"detail": "Too many requests"}'))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(DomainError) as refused:
+        run(connect.connect(connect.read_line(ENDPOINT, JOIN), steps={}, say=lambda _t: None))
+    day = _time.strftime("%Y-%m-%d", _time.gmtime(_time.time() + 2 * 24 * 3600))
+    assert _re.search(rf"after {day} \d\d:\d\d:\d\d UTC\.$", str(refused.value))
