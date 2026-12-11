@@ -317,6 +317,11 @@ def _retry_after_seconds(value: Any) -> int | None:
             return None
         if when is None:
             return None
+        if when.tzinfo is None:
+            # "-0000" parses as a naive time; it is UTC, not the host's zone
+            from datetime import timezone
+
+            when = when.replace(tzinfo=timezone.utc)
         try:
             seconds = int(when.timestamp() - time.time() + 0.999)
         except (OverflowError, ValueError, OSError):

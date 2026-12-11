@@ -80,3 +80,26 @@ def test_only_a_sane_retry_after_is_believed() -> None:
 def test_authorization_and_plain_failures_are_unchanged() -> None:
     assert _safe_connection_error(_refused(401)).code == "mcp_authorization_rejected"
     assert _safe_connection_error(_refused(500, "30")).code == "mcp_connection_failed"
+
+
+def test_an_http_date_written_with_minus_zero_is_utc_in_any_host_zone(monkeypatch) -> None:
+    """RFC 5322's "-0000" parses as a naive time; read in the host's zone it moved the wait by hours."""
+
+    import time
+    from email.utils import format_datetime
+    from datetime import datetime, timedelta, timezone
+
+    from project_board.client.connect import retry_after_seconds
+
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        ahead = datetime.now(timezone.utc) + timedelta(seconds=120)
+        gmt = format_datetime(ahead, usegmt=True)
+        minus_zero = gmt.replace("GMT", "-0000")
+        for parse in (_retry_after_seconds, retry_after_seconds):
+            assert 100 <= parse(gmt) <= 120
+            assert 100 <= parse(minus_zero) <= 120, parse.__module__
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()
