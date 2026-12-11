@@ -359,7 +359,39 @@ def _is_socketio_timeout(error: BaseException) -> bool:
 
 _NAMESPACE_ADMISSION_TIMEOUT_SECONDS = 30.0
 _RECONNECT_DELAY_SECONDS = 1.0
-_RECONNECT_DELAY_MAX_SECONDS = 10.0
+# Past a web proxy's connection limit a new socket gets no answer at all, and
+# every relay that lost it retries. The cap grows to a minute, and each wait is
+# a random time between the first delay and the cap (full jitter), so relays that
+# failed together don't come back together and add to the overload.
+_RECONNECT_DELAY_MAX_SECONDS = 60.0
+
+
+def _reconnect_failure_code(error: BaseException) -> str:
+    """The code a failed reconnect is logged with.
+
+    ``data_bus_connect_unanswered`` only when nothing answered: no structured
+    refusal and no HTTP status anywhere in the chain (a proxy past its
+    connection limit). An answered failure keeps its own code: a structured
+    refusal's code, or ``data_bus_connect_failed`` with the status in the
+    failure facts.
+    """
+
+    if isinstance(error, DataBusClientError):
+        return error.code or "data_bus_connect_failed"
+    if "error_status=-" not in _failure_facts(error):
+        return "data_bus_connect_failed"
+    return "data_bus_connect_unanswered"
+
+
+def _jittered_reconnect_delay(
+    cap: float,
+    floor: float,
+    uniform: Callable[[float, float], float] | None = None,
+) -> float:
+    """One reconnect wait: random in [floor, cap], never below floor."""
+
+    high = max(floor, cap)
+    return max(floor, (uniform or random.uniform)(floor, high))
 # An ingress acknowledgement that times out on a socket that delivered nothing
 # since the request was sent marks the transport as silent, and the client
 # replaces it at once instead of waiting for Engine.IO to notice. A timer that
@@ -1489,7 +1521,10 @@ class FederatedDataBusClient:
     async def _reconnect(self) -> None:
         """Retry a dropped production socket without Socket.IO's wait default."""
 
-        delay = self._reconnect_delay_seconds
+        floor = self._reconnect_delay_seconds
+        cap = floor
+        delay = floor
+        attempt = 0
         try:
             # A terminal client never reconnects; the fence holds however the
             # loop is entered (W573).
@@ -1517,15 +1552,26 @@ class FederatedDataBusClient:
                             self._lifecycle_log_suffix(),
                         )
                         return
+                    attempt += 1
+                    cap = min(cap * 2, _RECONNECT_DELAY_MAX_SECONDS)
+                    delay = _jittered_reconnect_delay(cap, floor)
+                    retry_at = datetime.now(timezone.utc).timestamp() + delay
+                    # Said with when it tries again. Only a failure nothing
+                    # answered is "unanswered"; it is never guessed as a rate
+                    # limit (no status came).
                     logger.warning(
                         "Data Bus socket lifecycle event=reconnect_attempt_failed "
-                        "connection_generation=%d delay_seconds=%g error=%s%s",
+                        "code=%s attempt=%d retry_at=%s "
+                        "connection_generation=%d delay_seconds=%g error=%s %s%s",
+                        _reconnect_failure_code(exc),
+                        attempt,
+                        datetime.fromtimestamp(retry_at, timezone.utc).isoformat(timespec="seconds"),
                         self._connection_generation,
                         delay,
                         type(exc).__name__,
+                        _failure_facts(exc),
                         self._lifecycle_log_suffix(),
                     )
-                    delay = min(delay * 2, _RECONNECT_DELAY_MAX_SECONDS)
                     continue
                 return
         finally:
