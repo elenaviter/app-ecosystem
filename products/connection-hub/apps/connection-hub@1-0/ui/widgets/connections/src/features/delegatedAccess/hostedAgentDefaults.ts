@@ -3,6 +3,16 @@
 // from). The owner's plain Save changes the defaults and keeps the grants, so
 // the editor must show the defaults, or a reopened editor ticks a permission
 // the owner already turned off and the next plain Save quietly turns it back on.
+//
+// The user's own connectors are the exception (delegated-cards.md, "Two
+// classes of authority"): the defaults never narrow them. A new conversation
+// gets every connector the Card grants while its resource family is on, and a
+// plain Save keeps a connector granted whether it is ticked or not. So the
+// editor seeds connector rows from the Card's grants. Seeding them from the
+// defaults showed a granted connector unticked, and "Save and revoke unticked"
+// would then drop it (W240).
+
+import { isConnectorResource } from './connectorOwnership.ts';
 
 export const AGENT_CAPABILITY_DEFAULT_STANDARD_PROPERTY = 'kdcube.agent_capability_default_standard';
 
@@ -28,14 +38,29 @@ function storedDefaults(item: DefaultsCarrier): StoredDefaults | null {
   return raw as StoredDefaults;
 }
 
-/** The Card as its editor should seed: its defaults in place of its grants, when it keeps them apart. */
+/** The defaults' rows for application capability, with the user's connectors as the Card grants them. */
+function withGrantedConnectors(seeded: ResourceMap | undefined, granted: ResourceMap | undefined): ResourceMap | undefined {
+  if (!seeded) return seeded;
+  const out: ResourceMap = {};
+  Object.entries(seeded).forEach(([resource, values]) => {
+    if (!isConnectorResource(resource)) out[resource] = values;
+  });
+  Object.entries(granted || {}).forEach(([resource, values]) => {
+    if (isConnectorResource(resource)) out[resource] = values;
+  });
+  return out;
+}
+
+/** The Card as its editor should seed: its defaults in place of its grants, when it keeps them apart;
+ *  the user's own connectors always as granted. */
 export function defaultsSeedRecord<T extends DefaultsCarrier>(item: T): T {
   const defaults = storedDefaults(item);
   if (!defaults) return item;
   return {
     ...item,
-    resource_grants: defaults.resource_grants ?? item.resource_grants,
-    resource_operations: defaults.resource_operations ?? item.resource_operations,
+    resource_grants: withGrantedConnectors(defaults.resource_grants, item.resource_grants) ?? item.resource_grants,
+    resource_operations: withGrantedConnectors(defaults.resource_operations, item.resource_operations)
+      ?? item.resource_operations,
     named_service_operations: defaults.named_service_operations ?? item.named_service_operations,
   };
 }

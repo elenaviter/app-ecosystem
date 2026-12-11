@@ -248,6 +248,16 @@ bounds application capability, never a connector, and the "My MCP connectors"
 container is never Card authority
 ([Two classes of authority](package/delegated-cards.md#two-classes-of-authority)).
 
+The Card editor reads this from the agent's linked Control: on a descriptor
+chain the Hub reports `external_mcp_family` (`on` or `off`) as the descriptor's
+`user_external_mcp` family decides the Card's own connectors, computed as
+composition admits them (`controls.effective.descriptor_family_switch`), so a
+connector's tools are not shown as inactive because the Control's grant list
+never names them. Because the slice guard never narrows a family resource by
+the Card's defaults, a new conversation gets every connector the Card grants,
+and the editor seeds the user's connectors from the Card's grants, not from its
+defaults.
+
 ### 3.3 The fields of one family
 
 Each entry of `delegated_resource_families` is one family. An agent may list

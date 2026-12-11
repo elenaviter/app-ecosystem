@@ -453,10 +453,28 @@ async def _control_fallback_without_commit(service: Any, user: Mapping[str, Any]
         return False  # an unknown decision or unavailable authority remains fenced
 
 
+def pinned_to_live_control(resident: Any, control: Any) -> Any:
+    """Bind a lapsed Card to the live shared Control it is issued against.
+
+    A Card whose lease lapsed (AWAITING SYNC) still names the Control revision of
+    its last sync. Every owner write that renews it (the Card editor's Save, the
+    selection Save) is checked against the live Control, as a live Card's edit is
+    (``automation_access._persist_descriptor_agent_edit_once``). Only a binding
+    behind the same Control moves; a binding ahead of it, or to another Control,
+    stays and is refused by the checks that follow (W240).
+    """
+    binding = getattr(resident, "control_card", None)
+    if (binding is None or control is None or binding.control_id != control.access_id
+            or binding.control_revision >= control.card_revision):
+        return resident
+    return replace(resident, control_card=replace(binding, control_revision=control.card_revision))
+
+
 async def issue_descriptor_resident(service: Any, user: Mapping[str, Any], *, original: Any, resident: Any,
                                     original_control: Any, control: Any, active_catalog: Any,
                                     lease_seconds: int, effects: Sequence[Mapping[str, Any]] = ()) -> Any:
     """Prepare inactive only after BEGIN; return custody only after the one FINISH."""
+    resident = pinned_to_live_control(resident, control)
     try:
         plan = await begin_descriptor_resident_issuance(service, user, original=original, resident=resident,
             original_control=original_control, control=control, active_catalog=active_catalog,

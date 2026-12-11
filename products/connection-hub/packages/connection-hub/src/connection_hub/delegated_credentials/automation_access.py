@@ -154,6 +154,7 @@ from connection_hub.delegated_credentials.controls.project_person_composition im
 )
 from connection_hub.delegated_credentials.controls.effective import (
     ControlCardMismatch,
+    descriptor_external_mcp_switch,
     effective_card_authority,
 )
 from connection_hub.delegated_credentials.controls.external_mcp_switch import (
@@ -1905,6 +1906,29 @@ def _descriptor_control_ceiling_after_edit(
     return out
 
 
+def _descriptor_withdrew(control: AutomationAccessRecord, claims: Mapping[str, Sequence[str]]) -> bool:
+    """Whether the app's descriptor itself no longer offers a user connector the Card lost.
+
+    A publication replaces the Control's descriptor-owned properties, its declared
+    resource families among them; an administrator's Save narrows the Control's
+    authority and leaves that declaration alone. A dropped connector no declared
+    family admits was therefore withdrawn by the app. A dropped named-service
+    operation cannot be told apart this way (the administrator's list rewrites the
+    same authority) and stays the administrator's on an edited Control.
+    """
+    from connection_hub.delegated_credentials.user_owned_resources import is_user_connector_resource
+
+    metadata = dict(control.properties or {}).get(AGENT_CAPABILITY_METADATA_PROPERTY)
+    entries = metadata.get("entries") if isinstance(metadata, Mapping) else None
+    declared = entries.get("resource_families") if isinstance(entries, Mapping) else None
+    declared = declared if isinstance(declared, Mapping) else {}
+    patterns = [str(pattern) for family in declared.values() if isinstance(family, Mapping)
+                for pattern in (family.get("resource_patterns") or ())]
+    return any(is_user_connector_resource(resource)
+               and not any(fnmatchcase(resource, pattern) for pattern in patterns)
+               for resource in claims)
+
+
 def _outside_control(
     caller: AutomationAccessRecord,
     effective: AutomationAccessRecord,
@@ -1944,8 +1968,11 @@ def _outside_control(
     if not (named or outer or claims):
         return {}
     edited = dict(control.provenance or {}).get(AGENT_DESCRIPTOR_CARD_EDIT_PROVENANCE_KEY) is True
+    # A connector the app's descriptor no longer declares a family for was withdrawn
+    # by the app, even on a Control an administrator once saved (W240).
+    by_administrator = edited and not _descriptor_withdrew(control, claims)
     return {
-        "by": "administrator" if edited else "descriptor",
+        "by": "administrator" if by_administrator else "descriptor",
         "named_service_operations": named,
         "outer_operations": outer,
         "claims": claims,
@@ -2402,8 +2429,11 @@ class AutomationAccessService:
             # W918: "on" or "off" when the project's External MCP switch decides
             # the caller's own connectors on this chain; absent otherwise. The
             # editor follows it instead of comparing connectors with the Control.
-            **({"external_mcp_family": hierarchy.external_mcp_family}
-               if hierarchy.external_mcp_family else {}),
+            # On a hosted agent's descriptor chain the descriptor's own
+            # user_external_mcp family decides them the same way (W240).
+            **({"external_mcp_family": family}
+               if (family := hierarchy.external_mcp_family or descriptor_external_mcp_switch(
+                   card_authority_from_record(record), hierarchy.control_card or hierarchy.effective_control_card)) else {}),
         }
 
     async def _load_record(
