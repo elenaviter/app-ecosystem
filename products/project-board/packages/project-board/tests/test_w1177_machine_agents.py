@@ -158,9 +158,23 @@ def test_resume_runs_the_captured_line_in_a_detached_tmux_session_and_records_it
     [(sid, session)] = tmux.sessions.items()
     assert session["name"] == "codex-one"
     assert session["argv"] == [str(program), "resume", channel.runtime_session_id,
-                               "--dangerously-bypass-approvals-and-sandbox"]   # the recorded flags, nothing added
+                               "--dangerously-bypass-approvals-and-sandbox", "--no-alt-screen"]
     record = machine_agents.Record(host.field_root / "machine-agents.json").read()
     assert record[channel.worker_name]["session_id"] == sid
+
+
+@pytest.mark.parametrize("recorded_flag", [[], ["--no-alt-screen"]])
+def test_a_codex_resume_keeps_one_scrollback_flag_and_leaves_positional_arguments_alone(tmp_path, recorded_flag):
+    launch = {"argv": ["codex", *recorded_flag, "--", "--no-alt-screen"]}
+    host, channel, program = _host(tmp_path, launch=launch)
+    tmux = FakeTmux()
+    assert _runner(host, tmux, program).handle(
+        {"request_id": "r1", "action": "resume", "worker_name": channel.worker_name}
+    )["state"] == "running"
+    [session] = tmux.sessions.values()
+    assert session["argv"] == [
+        str(program), "resume", channel.runtime_session_id, "--no-alt-screen", "--", "--no-alt-screen",
+    ]
 
 
 def test_a_claude_resume_names_its_account_folder_and_the_program_found_here(tmp_path):
@@ -172,7 +186,9 @@ def test_a_claude_resume_names_its_account_folder_and_the_program_found_here(tmp
         {"request_id": "r1", "action": "resume", "worker_name": channel.worker_name})
     assert report["state"] == "running"
     [session] = tmux.sessions.values()
-    assert session["argv"][:3] == ["env", f"CLAUDE_CONFIG_DIR={tmp_path / 'acct'}", str(program)]
+    assert session["argv"][:4] == [
+        "env", f"CLAUDE_CONFIG_DIR={tmp_path / 'acct'}", "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1", str(program),
+    ]
     assert "--resume" in session["argv"] and "--dangerously-skip-permissions" in session["argv"]
 
 
@@ -189,6 +205,7 @@ def test_a_codex_agent_with_no_recorded_line_starts_with_runs_line_rebuilt(tmp_p
     argv = session["argv"]
     assert argv[0] == str(program) and argv[1:3] == ["resume", channel.runtime_session_id]
     assert ["-C", channel.working_directory] == argv[argv.index("-C"):argv.index("-C") + 2]
+    assert argv.count("--no-alt-screen") == 1
     assert "danger-full-access" in argv and "never" in argv          # Run's flags (machine_agents codex line)
     claude_host, claude_channel, claude_program = _host(tmp_path / "c", launch={}, runtime="claude-code")
     refused = _runner(claude_host, FakeTmux(), claude_program).handle(
@@ -574,9 +591,14 @@ def test_resume_from_the_board_runs_exactly_the_line_the_resume_dialog_shows(tmp
     [session] = tmux.sessions.values()
     assert session["name"] == "codex-one" and session["cwd"] == cwd
     index, _ = machine_agents.program_of(words)
-    # Rerun 5: Claude Code's board Resume adds one line after "--" so the resumed agent restarts its mail watch.
-    wake = ["--", machine_agents.RESUME_PROMPT] if runtime == "claude-code" else []
-    assert session["argv"] == [*words[:index], str(program), *words[index + 1:], *wake]
+    # Board Resume adds the wake prompt for Claude Code and enables scrollback for Codex.
+    if runtime == "claude-code":
+        assert session["argv"] == [
+            *words[:index], "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1", str(program),
+            *words[index + 1:], "--", machine_agents.RESUME_PROMPT,
+        ]
+    else:
+        assert session["argv"] == [*words[:index], str(program), *words[index + 1:], "--no-alt-screen"]
 
 
 
@@ -612,7 +634,8 @@ def test_run_starts_claude_with_the_boards_tmux_line_filled_for_its_name_and_acc
     assert session["tmux"] == [
         "new-session", "-d", "-s", "ana@mint",
         f"mkdir -p ~/.kdcube/pb/workspaces/ana@mint '{profile}' && cd ~/.kdcube/pb/workspaces/ana@mint "
-        f"&& env CLAUDE_CONFIG_DIR='{profile}' claude --add-dir ~/.kdcube/pb/workspaces --dangerously-skip-permissions "
+        f"&& env CLAUDE_CONFIG_DIR='{profile}' CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 "
+        "claude --add-dir ~/.kdcube/pb/workspaces --dangerously-skip-permissions "
         f"--disallowedTools AskUserQuestion -- '{machine_agents.RUN_PROMPT}'; exec /bin/sh -l"]
     folder = home / ".kdcube" / "pb" / "workspaces" / "ana@mint"
     join_file = folder / machine_agents.JOIN_FILE   # written before the agent starts, only the person can read it
@@ -636,7 +659,7 @@ def test_run_starts_codex_with_the_boards_worker_line_and_its_account_home(tmp_p
     codex_home = Path(host.field_root) / "account-home"
     assert session["tmux"] == [
         "new-session", "-d", "-s", "cx@mint", "-c", str(folder),
-        f"env CODEX_HOME={codex_home} codex -C . --sandbox danger-full-access --ask-for-approval never --search "
+        f"env CODEX_HOME={codex_home} codex -C . --sandbox danger-full-access --ask-for-approval never --search --no-alt-screen "
         f"{shlex.quote(machine_agents.RUN_PROMPT)}; exec env CODEX_HOME={codex_home} \"$SHELL\" -l"]
     assert (folder / machine_agents.JOIN_FILE).is_file()
 

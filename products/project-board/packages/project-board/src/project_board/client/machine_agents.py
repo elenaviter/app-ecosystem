@@ -229,6 +229,8 @@ def request_from(raw: Mapping[str, Any]) -> AgentRequest:
 # Codex account's own home; Run resolves it before launch, while the dialog expands its ACCOUNT line.
 WORKSPACE = '"$HOME/.kdcube/pb/workspaces/$ALIAS"'
 CODEX_ACCOUNT_HOME = '"$HOME/.codex-accounts/$ACCOUNT"'
+CODEX_SCROLLBACK_FLAG = "--no-alt-screen"
+CLAUDE_SCROLLBACK_ENV = "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1"
 CLAUDE_TMUX = (
     'tmux new-session -d -s "$ALIAS" "mkdir -p ~/.kdcube/pb/workspaces/$ALIAS '
     "'$HOME/.claude-accounts/$ACCOUNT' && cd ~/.kdcube/pb/workspaces/$ALIAS "
@@ -299,6 +301,7 @@ def run_script(kind: str, *, profile: str = "", codex_home: str = "", sign_in_em
         raise ValueError("not a plain address")
     if kind == "claude-code":
         line = with_profile(CLAUDE_TMUX, profile)
+        line = line.replace(" claude --add-dir", f" {CLAUDE_SCROLLBACK_ENV} claude --add-dir", 1)
         flags = "--disallowedTools AskUserQuestion"
         # End-to-end rerun 2 (7 Dec 2026): --disallowedTools takes several values, so a prompt right after it became
         # deny rules and the agent started with no task. "--" ends the options; the dialog's line is unchanged.
@@ -313,7 +316,7 @@ def run_script(kind: str, *, profile: str = "", codex_home: str = "", sign_in_em
         account_home = shlex.quote(codex_home) if codex_home else '"$HOME/.codex"'
         keep = codex_keep_shell(profile, account_home)
         inner = codex_command(workspace=".", profile=profile, codex_home=account_home)
-        inner = f"{inner} {shlex.quote(RUN_PROMPT)}{keep}"
+        inner = f"{inner} {CODEX_SCROLLBACK_FLAG} {shlex.quote(RUN_PROMPT)}{keep}"
         if sign_in_email:
             if not codex_home:
                 raise ValueError("a Codex sign-in needs the account home")
@@ -1000,8 +1003,15 @@ class AgentRunner:
         if not self._inside_root(cwd):
             raise _refuse("work_agent_run_root_refused", "The agent's folder isn't inside a folder this machine allows.")
         argv = self._resolve_program([str(a) for a in built["argv"]], channel.runtime_kind)
+        if channel.runtime_kind == "codex":
+            # Apply to old recorded launch lines too, before any positional arguments after "--".
+            separator = argv.index("--") if "--" in argv else len(argv)
+            if CODEX_SCROLLBACK_FLAG not in argv[:separator]:
+                argv.insert(separator, CODEX_SCROLLBACK_FLAG)
         if channel.runtime_kind == "claude-code":
             self._trust_resume_folders(argv, cwd, self._recorded_account(channel))
+            program_index, _ = program_of(argv)
+            argv.insert(program_index, CLAUDE_SCROLLBACK_ENV)
             argv += ["--", RESUME_PROMPT]          # after "--", so no variadic option (--disallowedTools) takes it
         name = _session_name(str(built.get("tmux_session") or ""), channel.worker_alias, channel.worker_name,
                              folder=str(channel.working_directory or ""))
