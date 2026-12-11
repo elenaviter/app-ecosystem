@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app_foundation.data_bus import DataBusClaim, FederatedDataBusClient
+from app_foundation.data_bus import DataBusClaim, DataBusIngressRejected, FederatedDataBusClient
 from app_foundation.data_bus import client as client_module
 
 
@@ -84,3 +84,57 @@ async def test_relays_that_failed_together_do_not_wait_the_same(monkeypatch: pyt
     assert len(waits) > 10
     assert all(1.0 <= w <= 60.0 for w in waits)
     await asyncio.sleep(0)
+
+
+class _HttpAnswer(Exception):
+    status = 503
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (ConnectionError("no answer"), "data_bus_connect_unanswered"),
+        (TimeoutError(), "data_bus_connect_unanswered"),
+        (_HttpAnswer("Service Unavailable"), "data_bus_connect_failed"),
+        (OSError("connection error: status code 502"), "data_bus_connect_failed"),
+        (DataBusIngressRejected("data_bus_namespace_busy", "busy, try later"), "data_bus_namespace_busy"),
+    ],
+)
+def test_only_a_failure_nothing_answered_is_called_unanswered(error: BaseException, code: str) -> None:
+    assert client_module._reconnect_failure_code(error) == code
+
+
+@pytest.mark.asyncio
+async def test_a_retryable_answered_refusal_keeps_its_code_and_still_waits_with_jitter(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = FederatedDataBusClient(
+        platform_url="https://platform.example",
+        credential=_claim(),
+        socket_factory=lambda: MagicMock(),
+    )
+    slept: list[float] = []
+
+    async def no_wait(seconds: float) -> None:
+        slept.append(seconds)
+
+    left = {"n": 2}
+
+    async def connect() -> None:
+        if left["n"]:
+            left["n"] -= 1
+            raise DataBusIngressRejected("data_bus_namespace_busy", "busy, try later")
+
+    monkeypatch.setattr(client_module.asyncio, "sleep", no_wait)
+    monkeypatch.setattr(client_module.random, "uniform", lambda a, b: b)
+    monkeypatch.setattr(client, "_connect_namespace", connect)
+    caplog.set_level(logging.WARNING, logger=client_module.logger.name)
+
+    await client._reconnect()
+
+    assert slept == [1.0, 2.0, 4.0]
+    lines = [r.getMessage() for r in caplog.records if "reconnect_attempt_failed" in r.getMessage()]
+    assert len(lines) == 2
+    assert all("code=data_bus_namespace_busy" in line for line in lines)
+    assert not any("data_bus_connect_unanswered" in line for line in lines)
+    assert all("retry_at=" in line for line in lines)

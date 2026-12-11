@@ -366,6 +366,23 @@ _RECONNECT_DELAY_SECONDS = 1.0
 _RECONNECT_DELAY_MAX_SECONDS = 60.0
 
 
+def _reconnect_failure_code(error: BaseException) -> str:
+    """The code a failed reconnect is logged with.
+
+    ``data_bus_connect_unanswered`` only when nothing answered: no structured
+    refusal and no HTTP status anywhere in the chain (a proxy past its
+    connection limit). An answered failure keeps its own code: a structured
+    refusal's code, or ``data_bus_connect_failed`` with the status in the
+    failure facts.
+    """
+
+    if isinstance(error, DataBusClientError):
+        return error.code or "data_bus_connect_failed"
+    if "error_status=-" not in _failure_facts(error):
+        return "data_bus_connect_failed"
+    return "data_bus_connect_unanswered"
+
+
 def _jittered_reconnect_delay(
     cap: float,
     floor: float,
@@ -1539,17 +1556,20 @@ class FederatedDataBusClient:
                     cap = min(cap * 2, _RECONNECT_DELAY_MAX_SECONDS)
                     delay = _jittered_reconnect_delay(cap, floor)
                     retry_at = datetime.now(timezone.utc).timestamp() + delay
-                    # The board didn't answer: said with when it tries again,
-                    # never guessed as a rate limit (no status came).
+                    # Said with when it tries again. Only a failure nothing
+                    # answered is "unanswered"; it is never guessed as a rate
+                    # limit (no status came).
                     logger.warning(
                         "Data Bus socket lifecycle event=reconnect_attempt_failed "
-                        "code=data_bus_connect_unanswered attempt=%d retry_at=%s "
-                        "connection_generation=%d delay_seconds=%g error=%s%s",
+                        "code=%s attempt=%d retry_at=%s "
+                        "connection_generation=%d delay_seconds=%g error=%s %s%s",
+                        _reconnect_failure_code(exc),
                         attempt,
                         datetime.fromtimestamp(retry_at, timezone.utc).isoformat(timespec="seconds"),
                         self._connection_generation,
                         delay,
                         type(exc).__name__,
+                        _failure_facts(exc),
                         self._lifecycle_log_suffix(),
                     )
                     continue
