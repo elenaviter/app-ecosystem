@@ -422,3 +422,52 @@ def test_the_targeted_screen_goes_only_to_the_asking_browser_and_the_room_keeps_
         await world.host.aclose()
 
     run(go())
+
+
+def test_output_during_a_targeted_capture_goes_first_and_the_screen_is_taken_again():
+    """Bytes read while the pane is captured are in the screen and also wait for everyone: the asking viewer would draw
+    them twice. They go to everyone first (seq + 1), then the screen is taken again at that seq; under output that never
+    pauses, one whole screen for everyone instead."""
+    from project_board.client.terminal_stream import TARGETED_TRIES, ChunkQueue
+
+    sent: list[dict] = []
+    stream: ChunkQueue
+
+    async def send(payload):
+        sent.append(dict(payload))
+        return True
+
+    printing = {"on": True}
+
+    async def full_screen():
+        if printing["on"]:
+            stream.add(b"x")          # the agent prints while the capture runs
+        return {"raw": b"screen", "cols": 80, "rows": 24}
+
+    stream = ChunkQueue(send=send, full_screen=full_screen)
+
+    async def go():
+        printing["on"] = False
+        await stream.flush()                       # seq 1, the first whole screen
+        printing["on"] = True
+        stream.resync_targeted()
+        await stream.flush()                       # output came during the capture: no targeted screen yet
+        assert not [p for p in sent if p.get("targeted")]
+        printing["on"] = False
+        await stream.flush()                       # that output to everyone (seq 2), then the screen at seq 2
+        targeted = [p for p in sent if p.get("targeted")]
+        assert [p["seq"] for p in sent if not p.get("targeted")] == [1, 2]
+        assert len(targeted) == 1 and targeted[0]["seq"] == 2 and sent[-1] is not None
+        assert sent.index(targeted[0]) == len(sent) - 1
+
+        sent.clear()
+        printing["on"] = True
+        stream.resync_targeted()
+        for _ in range(TARGETED_TRIES):
+            await stream.flush()
+        assert stream.need_screen and not stream.need_targeted, "output never paused: a screen for everyone"
+        printing["on"] = False
+        await stream.flush()
+        assert sent[-1]["state"] == "screen" and not sent[-1].get("targeted")
+
+    asyncio.run(go())
