@@ -7,11 +7,16 @@ code the Go package ports, so a Go test that matches a fixture matches the
 Python caller. Rerun after the Python caller changes; a diff in testdata is a
 behaviour change the Go port must follow.
 
-Run from the repository root, with the Python caller and app-foundation on
-the path (see ../README.md, "Conformance fixtures"):
+Regenerate with ./regenerate.sh, which pins the environment: the
+python:3.11-slim image by digest (Python 3.11.18), the versions in
+constraints.txt, and the Python packages from this checkout. This script
+fixes every environment variable a fixture depends on (each path case runs in
+a child process with only the case's HOME, XDG_* and CONNECTION_HUB_STATE_DIR),
+so two runs in that environment give identical files. Another Python patch
+level can differ: 3.12.3 says ::ffff:127.0.0.1 is not loopback, 3.11.18 and
+3.12.4+ say it is.
 
-    PYTHONPATH=products/connection-hub/packages/connection-hub/src:packages/app-foundation/src \\
-        python products/connection-hub/packages/connection-hub-go/conformance/generate.py
+    conformance/regenerate.sh [output directory]   # default: ../testdata
 
 No fixture holds a real credential: every token below is made up here.
 """
@@ -132,11 +137,28 @@ def split_case(url: str) -> dict:
     }
 
 
+# The platforms the path cases are generated for. platformdirs chooses its
+# implementation from sys.platform when it is imported, so importing it with
+# sys.platform set (and restored before anything else is imported) drives
+# its macOS code as on a Mac. Windows is not generated: its implementation
+# reads the shell folder through ctypes, which a Linux run can't drive, and
+# the Go caller doesn't support Windows yet.
+PATH_PLATFORMS = {"linux": "linux", "darwin": "darwin"}
+
+
 def paths_cases() -> list[dict]:
-    """StatePaths.default() and the credential lock dir, per environment, on Linux."""
+    """StatePaths.default() and the credential lock dir, per platform and environment.
+
+    Each case runs in a child process whose whole environment is the case's
+    (plus PATH and PYTHONPATH), so the host's HOME and XDG variables never
+    reach a fixture.
+    """
 
     script = (
-        "import json;"
+        "import json,sys;"
+        "real=sys.platform;sys.platform=sys.argv[1];"
+        "import platformdirs;"
+        "sys.platform=real;"
         "from connection_hub.caller.paths import StatePaths;"
         "from connection_hub.caller.authorization.profile_session import default_credential_lock_dir;"
         "p=StatePaths.default();"
@@ -155,11 +177,12 @@ def paths_cases() -> list[dict]:
         {"HOME": "/home/u", "CONNECTION_HUB_STATE_DIR": "rel/state"},
     ]
     cases = []
-    for environment in environments:
-        env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": os.environ.get("PYTHONPATH", ""), **environment}
-        output = subprocess.run([sys.executable, "-c", script],
-                                env=env, capture_output=True, text=True, check=True, cwd="/")
-        cases.append({"env": environment, "expected": json.loads(output.stdout)})
+    for goos, python_platform in PATH_PLATFORMS.items():
+        for environment in environments:
+            env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": os.environ.get("PYTHONPATH", ""), **environment}
+            output = subprocess.run([sys.executable, "-c", script, python_platform],
+                                    env=env, capture_output=True, text=True, check=True, cwd="/")
+            cases.append({"platform": goos, "env": environment, "expected": json.loads(output.stdout)})
     return cases
 
 
@@ -523,7 +546,8 @@ def scalar_cases() -> dict:
 
 
 def main() -> None:
-    TESTDATA.mkdir(exist_ok=True)
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else TESTDATA
+    output.mkdir(exist_ok=True)
     fixtures = {
         "scalars.json": scalar_cases(),
         "paths.json": paths_cases(),
@@ -538,9 +562,9 @@ def main() -> None:
         "metadata.json": metadata_cases(),
     }
     for name, value in fixtures.items():
-        (TESTDATA / name).write_text(json.dumps(value, indent=1, sort_keys=True, ensure_ascii=False) + "\n",
+        (output / name).write_text(json.dumps(value, indent=1, sort_keys=True, ensure_ascii=False) + "\n",
                                      encoding="utf-8")
-    print(f"wrote {len(fixtures)} fixtures to {TESTDATA}")
+    print(f"wrote {len(fixtures)} fixtures to {output}")
 
 
 if __name__ == "__main__":

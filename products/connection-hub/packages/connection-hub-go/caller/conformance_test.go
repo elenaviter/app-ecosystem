@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -152,22 +153,49 @@ func TestConformanceScalars(t *testing.T) {
 	}
 }
 
-func TestConformancePaths(t *testing.T) {
-	var fixture []struct {
-		Env      map[string]string `json:"env"`
-		Expected map[string]string `json:"expected"`
-	}
-	loadFixture(t, "paths.json", &fixture)
-	for _, c := range fixture {
-		for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", StateDirectoryEnv} {
-			value, ok := c.Env[name]
-			if ok {
-				t.Setenv(name, value)
-			} else {
-				t.Setenv(name, "")
-				os.Unsetenv(name)
-			}
+type pathCase struct {
+	Platform string            `json:"platform"`
+	Env      map[string]string `json:"env"`
+	Expected map[string]string `json:"expected"`
+}
+
+func setPathEnv(t *testing.T, env map[string]string) {
+	t.Helper()
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "LOCALAPPDATA", StateDirectoryEnv} {
+		t.Setenv(name, "") // restored after the test
+		if value, ok := env[name]; ok {
+			os.Setenv(name, value)
+		} else {
+			os.Unsetenv(name)
 		}
+	}
+}
+
+func checkPathCase(t *testing.T, goos string, c pathCase) {
+	t.Helper()
+	setPathEnv(t, c.Env)
+	paths := defaultStatePathsFor(goos)
+	got := map[string]string{
+		"root": paths.Root, "profiles": paths.Profiles(), "installations": paths.Installations(),
+		"host": paths.Host(), "oauth_sessions": paths.OAuthSessions(), "credential_locks": defaultCredentialLockDirFor(goos),
+	}
+	if !reflect.DeepEqual(got, c.Expected) {
+		t.Errorf("%s, env %v: want %v, got %v", goos, c.Env, c.Expected, got)
+	}
+}
+
+// TestConformancePaths runs the cases generated for this platform through the
+// public functions.
+func TestConformancePaths(t *testing.T) {
+	var fixture []pathCase
+	loadFixture(t, "paths.json", &fixture)
+	ran := 0
+	for _, c := range fixture {
+		if c.Platform != runtime.GOOS {
+			continue
+		}
+		ran++
+		setPathEnv(t, c.Env)
 		paths := DefaultStatePaths()
 		got := map[string]string{
 			"root": paths.Root, "profiles": paths.Profiles(), "installations": paths.Installations(),
@@ -176,6 +204,23 @@ func TestConformancePaths(t *testing.T) {
 		if !reflect.DeepEqual(got, c.Expected) {
 			t.Errorf("env %v: want %v, got %v", c.Env, c.Expected, got)
 		}
+	}
+	if ran == 0 {
+		t.Skipf("paths.json has no cases for %s (generated platforms: linux, darwin)", runtime.GOOS)
+	}
+}
+
+// TestConformancePathsEveryPOSIXPlatform runs every platform's cases through
+// the per-platform selection, so a Linux run also checks the macOS rules.
+// Both use "/" paths, so it runs on any POSIX host.
+func TestConformancePathsEveryPOSIXPlatform(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the generated cases are POSIX paths")
+	}
+	var fixture []pathCase
+	loadFixture(t, "paths.json", &fixture)
+	for _, c := range fixture {
+		checkPathCase(t, c.Platform, c)
 	}
 }
 

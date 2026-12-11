@@ -30,11 +30,13 @@ func NewStatePaths(root string) StatePaths {
 // DefaultStatePaths is StatePaths.default(): $CONNECTION_HUB_STATE_DIR when set
 // (after trimming), else the user configuration directory platformdirs gives
 // for "connection-hub".
-func DefaultStatePaths() StatePaths {
+func DefaultStatePaths() StatePaths { return defaultStatePathsFor(runtime.GOOS) }
+
+func defaultStatePathsFor(goos string) StatePaths {
 	if configured := strings.TrimSpace(os.Getenv(StateDirectoryEnv)); configured != "" {
 		return NewStatePaths(configured)
 	}
-	return StatePaths{Root: userConfigDir()}
+	return StatePaths{Root: userConfigDirFor(goos)}
 }
 
 func (p StatePaths) Profiles() string      { return filepath.Join(p.Root, "profiles.json") }
@@ -45,13 +47,17 @@ func (p StatePaths) OAuthSessions() string { return filepath.Join(p.Root, "oauth
 // DefaultCredentialLockDir is default_credential_lock_dir(): one directory per
 // OS user, outside every state root, shared by every root that holds the same
 // native credential.
-func DefaultCredentialLockDir() string {
-	return filepath.Join(userCacheDir(), "credential-locks")
+func DefaultCredentialLockDir() string { return defaultCredentialLockDirFor(runtime.GOOS) }
+
+func defaultCredentialLockDirFor(goos string) string {
+	return filepath.Join(userCacheDirFor(goos), "credential-locks")
 }
 
 // userConfigDir follows platformdirs 4.x user_config_dir(appname, appauthor=False).
-func userConfigDir() string {
-	switch runtime.GOOS {
+func userConfigDir() string { return userConfigDirFor(runtime.GOOS) }
+
+func userConfigDirFor(goos string) string {
+	switch goos {
 	case "windows":
 		return filepath.Join(localAppData(), appName)
 	case "darwin":
@@ -68,8 +74,10 @@ func userConfigDir() string {
 }
 
 // userCacheDir follows platformdirs 4.x user_cache_dir(appname, appauthor=False).
-func userCacheDir() string {
-	switch runtime.GOOS {
+func userCacheDir() string { return userCacheDirFor(runtime.GOOS) }
+
+func userCacheDirFor(goos string) string {
+	switch goos {
 	case "windows":
 		return filepath.Join(localAppData(), appName, "Cache")
 	case "darwin":

@@ -223,6 +223,10 @@ func (s *ProfileStore) List(ctx context.Context) ([]CallerProfile, error) {
 
 // Get returns the named profile, or (nil, nil) when it does not exist.
 func (s *ProfileStore) Get(ctx context.Context, name string) (*CallerProfile, error) {
+	name, err := ValidateName(name)
+	if err != nil {
+		return nil, err
+	}
 	document, err := s.document.read(ctx)
 	if err != nil {
 		return nil, err
@@ -240,6 +244,10 @@ func (s *ProfileStore) Get(ctx context.Context, name string) (*CallerProfile, er
 
 // Require returns the named profile, or profile_not_found.
 func (s *ProfileStore) Require(ctx context.Context, name string) (CallerProfile, error) {
+	name, err := ValidateName(name)
+	if err != nil {
+		return CallerProfile{}, err
+	}
 	profile, err := s.Get(ctx, name)
 	if err != nil {
 		return CallerProfile{}, err
@@ -252,6 +260,9 @@ func (s *ProfileStore) Require(ctx context.Context, name string) (CallerProfile,
 
 // Add stores a new profile, or profile_exists.
 func (s *ProfileStore) Add(ctx context.Context, profile CallerProfile) error {
+	if err := requireCanonicalName(profile.Name); err != nil {
+		return err
+	}
 	record, err := profile.toDict()
 	if err != nil {
 		return err
@@ -268,6 +279,9 @@ func (s *ProfileStore) Add(ctx context.Context, profile CallerProfile) error {
 
 // Update replaces an existing profile's record, or profile_not_found.
 func (s *ProfileStore) Update(ctx context.Context, profile CallerProfile) error {
+	if err := requireCanonicalName(profile.Name); err != nil {
+		return err
+	}
 	record, err := profile.toDict()
 	if err != nil {
 		return err
@@ -284,8 +298,12 @@ func (s *ProfileStore) Update(ctx context.Context, profile CallerProfile) error 
 
 // Remove deletes the named profile and returns it, or profile_not_found.
 func (s *ProfileStore) Remove(ctx context.Context, name string) (CallerProfile, error) {
+	name, err := ValidateName(name)
+	if err != nil {
+		return CallerProfile{}, err
+	}
 	var removed CallerProfile
-	err := s.document.mutate(ctx, func(document map[string]any) error {
+	err = s.document.mutate(ctx, func(document map[string]any) error {
 		profiles := document["profiles"].(map[string]any)
 		raw, ok := profiles[name].(map[string]any)
 		delete(profiles, name)

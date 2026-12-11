@@ -31,6 +31,8 @@ type fakeHub struct {
 	tokenDelay   time.Duration
 	issued       atomic.Int64
 	refreshToken string
+	inflight     atomic.Int64
+	maxInflight  atomic.Int64
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -55,6 +57,14 @@ func newFakeHub(t *testing.T) *fakeHub {
 	})
 	mux.HandleFunc("/oauth/token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
+		now := hub.inflight.Add(1)
+		defer hub.inflight.Add(-1)
+		for {
+			seen := hub.maxInflight.Load()
+			if now <= seen || hub.maxInflight.CompareAndSwap(seen, now) {
+				break
+			}
+		}
 		hub.mu.Lock()
 		hub.forms = append(hub.forms, r.PostForm)
 		status, body, retry, delay := hub.tokenStatus, hub.tokenBody, hub.retryAfter, hub.tokenDelay

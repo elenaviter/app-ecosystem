@@ -419,11 +419,8 @@ func isLoopbackHost(hostname string) bool {
 		return true
 	}
 	if ip := parsePyIP(lowered); ip != nil {
-		if strings.Contains(lowered, ":") {
-			// CPython 3.12's IPv6Address.is_loopback is ::1 only; an
-			// IPv4-mapped 127.x address is not loopback there.
-			return ip.Equal(net.IPv6loopback)
-		}
+		// An IPv4-mapped 127.x address is loopback, as in current CPython
+		// patch releases (3.11.18, 3.12.4 and later); 3.12.3 said it was not.
 		return ip.IsLoopback()
 	}
 	return false

@@ -126,6 +126,13 @@ Planned for a second change:
 A Go process can't create a profile or sign in yet. It uses profiles that
 `connection-hub` or `pb` created.
 
+Profile names are validated and canonicalized the way `validate_name` does
+(surrounding whitespace stripped, then `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) at
+every entry point that takes a name, before any lock path, pending-refresh key
+or file is derived. A rejected name returns `invalid_name` and touches nothing.
+This is stricter than Python's `ProfileStore.get`, which looks a name up as
+given: `Get(" relay ")` finds `relay` in Go and nothing in Python.
+
 Other differences:
 
 - **Protocol version:** the MCP handshake is the Streamable HTTP
@@ -150,16 +157,42 @@ Python caller itself. It covers:
 - token-error sanitizing, OAuth discovery metadata, and the MCP error mapping;
 - the keyring records both stores write through a fake backend.
 
-The Go tests read the fixtures. Rerun the generator after the Python caller
-changes; a changed fixture is a behaviour the Go port must follow. From the
-repository root:
+The Go tests read the fixtures. Regenerate them after the Python caller
+changes; a changed fixture is a behaviour the Go port must follow.
+
+**The regeneration environment is pinned.** `conformance/regenerate.sh` runs
+the generator in a fixed environment:
+
+- the `python:3.11-slim` image, pinned by digest (Python 3.11.18);
+- the third-party versions in `conformance/constraints.txt` (platformdirs
+  4.12.3, mcp 2.0.0, keyring 25.7.0 and the rest);
+- connection-hub, app-foundation and service-foundation from the same
+  checkout, so the fixtures follow the commit they sit in.
+
+The generator runs with an empty environment apart from `PATH`. Each path case
+runs in a child process whose `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and
+`CONNECTION_HUB_STATE_DIR` are the case's own, so the host's values never
+reach a fixture. Two runs give identical files. From this directory (it needs
+Docker and network access for the pinned packages):
 
 ```bash
-D=$PWD
-PYTHONPATH=$D/products/connection-hub/packages/connection-hub/src:$(ls -d $D/packages/*/src | tr '\n' ':') \
-  python products/connection-hub/packages/connection-hub-go/conformance/generate.py
-cd products/connection-hub/packages/connection-hub-go && go test ./...
+conformance/regenerate.sh            # writes testdata/
+go test ./...
 ```
+
+The patch level matters: CPython 3.12.3 treats an IPv4-mapped `::ffff:127.0.0.1`
+as not loopback, while 3.11.18 and 3.12.4 and later treat it as loopback. The
+Go port follows the current releases and the pinned environment.
+
+**Path cases are per platform.** `paths.json` holds cases for `linux` and
+`darwin`. The darwin cases come from platformdirs' macOS code, which the
+generator drives by importing platformdirs with `sys.platform` set to
+`darwin`. `TestConformancePaths` runs the cases for `runtime.GOOS` through the
+public functions, and skips with a message on a platform the fixture lacks.
+`TestConformancePathsEveryPOSIXPlatform` runs both platforms' cases through the
+per-platform selection, so a Linux run checks the macOS rules too. Windows
+cases aren't generated: platformdirs reads the Windows shell folder through
+`ctypes`, which a Linux run can't drive.
 
 Two live checks are opt-in:
 

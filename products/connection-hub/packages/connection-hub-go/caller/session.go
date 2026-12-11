@@ -74,6 +74,10 @@ func NewOAuthProfileSessions(profiles *ProfileStore, credentials *OAuthCredentia
 // AccessToken is access_token: the profile's current access token, refreshed
 // first when it lapses within a minute.
 func (s *OAuthProfileSessions) AccessToken(ctx context.Context, profileName string) (Bearer, error) {
+	profileName, err := ValidateName(profileName)
+	if err != nil {
+		return Bearer{}, err
+	}
 	_, token, err := s.readToken(ctx, profileName)
 	if err != nil {
 		return Bearer{}, err
@@ -88,12 +92,20 @@ func (s *OAuthProfileSessions) AccessToken(ctx context.Context, profileName stri
 // the local expiry says. Use it once after the server refused a bearer this
 // side still trusts.
 func (s *OAuthProfileSessions) RefreshAccessToken(ctx context.Context, profileName string) (Bearer, error) {
+	profileName, err := ValidateName(profileName)
+	if err != nil {
+		return Bearer{}, err
+	}
 	return s.refreshUnsplit(ctx, profileName, true)
 }
 
 // AccessTokenExpiry is access_token_expiry: when bearer lapses (epoch
 // seconds), or 0 when bearer is not the stored token or its expiry is unknown.
 func (s *OAuthProfileSessions) AccessTokenExpiry(ctx context.Context, profileName string, bearer Bearer) (int64, error) {
+	profileName, err := ValidateName(profileName)
+	if err != nil {
+		return 0, err
+	}
 	_, token, err := s.readToken(ctx, profileName)
 	if err != nil {
 		return 0, err
@@ -131,6 +143,7 @@ func maxDuration(a, b time.Duration) time.Duration {
 	return b
 }
 
+// pendingKey takes a canonical name (every entry point validates first).
 func (s *OAuthProfileSessions) pendingKey(profileName string) [2]string {
 	return [2]string{s.profiles.Path(), profileName}
 }
@@ -661,6 +674,23 @@ func (s *OAuthProfileSessions) custodySection(ctx context.Context, profileName s
 
 // refreshSlot is _refresh_slot: one refresh at a time per profile.
 func (s *OAuthProfileSessions) refreshSlot(ctx context.Context, profileName string) (func(), error) {
+	if err := requireCanonicalName(profileName); err != nil {
+		return nil, err
+	}
 	return s.timedLock(ctx, s.profiles.Path()+"."+profileName+".oauth.refresh.lock",
 		"Timed out waiting for this profile's OAuth refresh lock.")
+}
+
+// requireCanonicalName refuses a name that ValidateName would change or
+// reject. Every function that derives a path, lock or key from a profile name
+// checks it, so a caller that skipped validation fails before any file is made.
+func requireCanonicalName(name string) error {
+	canonical, err := ValidateName(name)
+	if err != nil {
+		return err
+	}
+	if canonical != name {
+		return profileError("invalid_name", "The profile name must be passed in its canonical form.")
+	}
+	return nil
 }

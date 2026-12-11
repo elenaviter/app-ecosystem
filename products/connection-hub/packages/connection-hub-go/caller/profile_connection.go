@@ -10,6 +10,10 @@ import "context"
 // expiring; a static profile's is read from the native store. The value stays
 // opaque: it leaves only through Bearer.Authorize on a request.
 func (s *CallerServices) ResolveProfileBearer(ctx context.Context, profileName string) (Bearer, error) {
+	profileName, err := ValidateName(profileName)
+	if err != nil {
+		return Bearer{}, err
+	}
 	profile, err := s.Profiles.Require(ctx, profileName)
 	if err != nil {
 		return Bearer{}, err
@@ -35,6 +39,10 @@ func (s *CallerServices) ResolveProfileBearer(ctx context.Context, profileName s
 // ConnectProfileTools is connect_profile_tools: resolves the profile's bearer
 // and opens its MCP connection. The caller closes the returned connection.
 func (s *CallerServices) ConnectProfileTools(ctx context.Context, profileName string, options ...RemoteOption) (*RemoteTools, error) {
+	profileName, err := ValidateName(profileName)
+	if err != nil {
+		return nil, err
+	}
 	profile, err := s.Profiles.Require(ctx, profileName)
 	if err != nil {
 		return nil, err

@@ -727,8 +727,8 @@
    "value": "http://127.1.2.3/"
   },
   {
-   "error": "insecure_endpoint",
-   "input": "http://[::ffff:127.0.0.1]/"
+   "input": "http://[::ffff:127.0.0.1]/",
+   "value": "http://[::ffff:127.0.0.1]/"
   },
   {
    "error": "insecure_endpoint",

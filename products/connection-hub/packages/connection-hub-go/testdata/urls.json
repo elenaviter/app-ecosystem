@@ -297,8 +297,8 @@
    "value": "http://127.1.2.3/"
   },
   {
-   "error": "oauth_resource_invalid",
-   "input": "http://[::ffff:127.0.0.1]/"
+   "input": "http://[::ffff:127.0.0.1]/",
+   "value": "http://[::ffff:127.0.0.1]/"
   },
   {
    "error": "oauth_resource_invalid",
@@ -1252,27 +1252,27 @@
   },
   {
    "allow_query": true,
-   "error": "c",
    "loopback_only": false,
-   "url": "http://[::ffff:127.0.0.1]/"
+   "url": "http://[::ffff:127.0.0.1]/",
+   "value": "http://[::ffff:127.0.0.1]/"
   },
   {
    "allow_query": true,
-   "error": "c",
    "loopback_only": true,
-   "url": "http://[::ffff:127.0.0.1]/"
+   "url": "http://[::ffff:127.0.0.1]/",
+   "value": "http://[::ffff:127.0.0.1]/"
   },
   {
    "allow_query": false,
-   "error": "c",
    "loopback_only": false,
-   "url": "http://[::ffff:127.0.0.1]/"
+   "url": "http://[::ffff:127.0.0.1]/",
+   "value": "http://[::ffff:127.0.0.1]/"
   },
   {
    "allow_query": false,
-   "error": "c",
    "loopback_only": true,
-   "url": "http://[::ffff:127.0.0.1]/"
+   "url": "http://[::ffff:127.0.0.1]/",
+   "value": "http://[::ffff:127.0.0.1]/"
   },
   {
    "allow_query": true,
