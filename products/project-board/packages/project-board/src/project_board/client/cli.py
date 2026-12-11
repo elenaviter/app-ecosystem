@@ -11377,6 +11377,21 @@ def main(argv: list[str] | None = None) -> int:
         # git's own output and exit code are the command's.
         return _push_command(args)
     if args.command == "worker" and getattr(args, "worker_command", "") == "run-utility":
+        # argparse can consume the separator immediately after the utility ID.
+        # Check the corresponding suffix of argv before inspecting the remainder.
+        command_start = len(cleaned_argv) - len(args.command_args)
+        if cleaned_argv[command_start - 1] != "--":
+            for value in args.command_args:
+                if value == "--":
+                    break
+                option = value.partition("=")[0]
+                if option in {"--code", "--secrets", "--clone", "--project-ref"}:
+                    print(
+                        f"pb run-utility: place {option} before the utility ID. "
+                        "Use pb worker run-utility [runner options] <utility_id> -- <command or args>.",
+                        file=sys.stderr,
+                    )
+                    return 2
         # The utility's own output (masked) and exit code are the command's.
         return _run_utility_command(args)
     if args.command == "do":

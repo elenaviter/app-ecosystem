@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from project_board.client import run_utility as module
+from project_board.client import cli, run_utility as module
 from project_board.client.cli import _coordinate_invoke, build_parser
 from project_board.contract.errors import DomainError
 from project_board.contract.operation_shapes import PROBLEM_BOARD_OPERATION_REQUIRED
@@ -37,6 +37,34 @@ def test_run_utility_help_example_parses_runner_options_before_the_id(capsys):
     assert args.secrets == "API_TOKEN"
     assert args.utility_id == "knowledge:record-utility:<path>"
     assert args.command_args == ["zsh", "tool.zsh", "<args>"]
+
+
+@pytest.mark.parametrize("option", ["--code", "--secrets", "--clone", "--project-ref"])
+@pytest.mark.parametrize("attached_value", [False, True])
+@pytest.mark.parametrize("separator", [[], ["--"]])
+def test_run_utility_refuses_misplaced_runner_options(
+    option, attached_value, separator, monkeypatch, capsys,
+):
+    def unexpected_run(args):
+        pytest.fail("A misplaced runner option reached the utility runner")
+
+    monkeypatch.setattr(cli, "_run_utility_command", unexpected_run)
+    misplaced = [f"{option}=example"] if attached_value else [option, "example"]
+    assert cli.main(["worker", "run-utility", UTILITY, *misplaced, *separator, "tool"]) == 2
+    assert f"place {option} before the utility ID" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", [
+    ["--code", "example"],
+    ["tool", "--secrets=example", "--clone", "path", "--project-ref", "project"],
+])
+def test_run_utility_keeps_runner_named_flags_after_separator(command, monkeypatch):
+    def run(args):
+        assert args.command_args == command
+        return 7
+
+    monkeypatch.setattr(cli, "_run_utility_command", run)
+    assert cli.main(["worker", "run-utility", UTILITY, "--", *command]) == 7
 
 
 def _forms(value: str) -> list[bytes]:
