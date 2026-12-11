@@ -66,8 +66,11 @@ TERMINAL_HISTORY_CHUNK_LINES = 500
 TERMINAL_COLS_MIN, TERMINAL_COLS_MAX = 20, 400
 TERMINAL_ROWS_MIN, TERMINAL_ROWS_MAX = 5, 200
 # The event the board publishes to the opener's page session, with data {terminal_id, state, text?, cols?, rows?,
-# cursor_x?, cursor_y?, code?}; text carries the SGR colour sequences capture-pane -e gives (or none, when sent
-# plain), and the cursor is the pane's, counted from 0.
+# cursor_x?, cursor_y?, code?, modes?}; text carries the SGR colour sequences capture-pane -e gives (or none, when sent
+# plain), and the cursor is the pane's, counted from 0. A whole screen (a frame, or a stream's state ``screen``) also
+# carries ``modes``, the terminal modes the pane's program asked for: {mouse: any | button | standard | none,
+# mouse_sgr, mouse_utf8, cursor, alternate} (booleans but mouse); a view sets them before drawing, as a terminal attached
+# to the pane has them. Absent when tmux can't say (an older relay sends none): the view keeps the modes it has.
 TERMINAL_SCREEN_EVENT = "machine.agent.terminal.screen"
 
 # Every refusal, by code. Each is a sentence on the board and a line in the log, never with the text or the screen.

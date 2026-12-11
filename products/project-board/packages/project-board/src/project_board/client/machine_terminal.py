@@ -182,6 +182,11 @@ FRONT_RECHECK_SECONDS = 5.0
 PROC_ROOT = Path("/proc")
 
 
+# The pane's modes, in the order TerminalTmux.modes reads them (tmux 3.x format variables, each 0 or 1).
+MODES_FORMAT = ("#{mouse_any_flag}\t#{mouse_button_flag}\t#{mouse_standard_flag}\t#{mouse_sgr_flag}\t#{mouse_utf8_flag}"
+                "\t#{cursor_flag}\t#{alternate_on}")
+
+
 class TerminalTmux(Tmux):
     """The tmux calls the terminal makes, on top of W1177's; each argv is fixed here, never taken from the board."""
 
@@ -209,6 +214,23 @@ class TerminalTmux(Tmux):
             return parts[0], int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4])
         except ValueError:
             return None
+
+    def modes(self, session_id: str) -> dict[str, Any] | None:
+        """The terminal modes the program in the session's active pane has asked for, as tmux keeps them, or None when they
+        can't be read: which mouse reports it wants (``any``, ``button``, ``standard`` or ``none``), in SGR or UTF-8
+        encoding, whether the cursor shows, and whether the alternate screen is on. A whole screen carries them, so a
+        view that starts from one matches the pane as a terminal attached to it would (the operator, 11 Dec 2026: "i
+        really do not like that we have here some other experience than in terminal")."""
+
+        result = self._run(["tmux", "display-message", "-p", "-t", session_id, MODES_FORMAT])
+        if result.returncode != 0:
+            return None
+        parts = (result.stdout or "").rstrip("\n").split("\t")
+        if len(parts) != 7 or any(part not in ("0", "1") for part in parts):
+            return None
+        any_, button, standard, sgr, utf8, cursor, alternate = (part == "1" for part in parts)
+        mouse = "any" if any_ else "button" if button else "standard" if standard else "none"
+        return {"mouse": mouse, "mouse_sgr": sgr, "mouse_utf8": utf8, "cursor": cursor, "alternate": alternate}
 
     def _front_group(self, pid: int) -> int:
         """The process group in the foreground of the terminal of process ``pid`` (its tpgid), or -1 when it can't be
@@ -1041,14 +1063,20 @@ class TerminalHost:
                                                         "code": "work_agent_terminal_screen_too_large"}):
                     terminal.state, terminal.last_frame = "refused", ""
             return terminal.terminal_id in self.terminals
-        # The cursor moves without the text changing (typing over a space, the prompt): it counts as a change.
+        # The cursor moves without the text changing (typing over a space, the prompt): it counts as a change, and so
+        # does a change of the program's terminal modes (it turned the mouse reports on or off).
+        modes = await asyncio.to_thread(self._modes, terminal)
         shown = text if cursor is None else f"{cursor[0]},{cursor[1]}\n{text}"
+        if modes is not None:
+            shown = f"{sorted(modes.items())}\n{shown}"
         if terminal.state == "frame" and shown == terminal.last_frame \
                 and self.clock() - terminal.last_sent < REFRESH_SECONDS:
             return True
         frame: dict[str, Any] = {"state": "frame", "text": text, "cols": cols, "rows": rows}
         if cursor is not None and 0 <= cursor[0] <= cols and 0 <= cursor[1] < rows:
             frame["cursor_x"], frame["cursor_y"] = cursor
+        if modes is not None:
+            frame["modes"] = modes
         if await self._send_terminal(terminal, frame):
             terminal.state, terminal.last_frame, terminal.last_sent = "frame", shown, self.clock()
         return terminal.terminal_id in self.terminals
@@ -1148,6 +1176,12 @@ class TerminalHost:
                 shared["output"].stop()
         terminal.chunks = None
 
+    def _modes(self, terminal: Terminal) -> dict[str, Any] | None:
+        """The pane's terminal modes (TerminalTmux.modes), or None when this tmux can't read them."""
+
+        read = getattr(self.tmux, "modes", None)
+        return read(terminal.session_id) if callable(read) else None
+
     def _full_screen(self, terminal: Terminal) -> dict[str, Any] | None:
         """The whole screen, ready to write to a reset terminal: clear, the lines, then the cursor where tmux has it."""
 
@@ -1158,7 +1192,14 @@ class TerminalHost:
         cols, rows = pane[1], pane[2]
         cursor = (pane[3], pane[4]) if len(pane) >= 5 else (0, 0)
         body = "\x1b[H\x1b[2J" + "\r\n".join(text.split("\n")[:rows]) + f"\x1b[{cursor[1] + 1};{cursor[0] + 1}H"
-        return {"raw": body.encode("utf-8"), "cols": cols, "rows": rows, "cursor_x": cursor[0], "cursor_y": cursor[1]}
+        screen: dict[str, Any] = {"raw": body.encode("utf-8"), "cols": cols, "rows": rows, "cursor_x": cursor[0],
+                                  "cursor_y": cursor[1]}
+        # the modes the program asked for, so a view starting from this screen sets them too (the raw output that
+        # asked for them went before this screen, and a view that joins or resyncs never saw it)
+        modes = self._modes(terminal)
+        if modes is not None:
+            screen["modes"] = modes
+        return screen
 
     async def _stream_step(self, terminal: Terminal) -> bool:
         """One tick of the stream: the pause rule at most every FRONT_SECONDS, then what waits goes out in order."""
