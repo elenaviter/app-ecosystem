@@ -286,10 +286,12 @@ the worker's non-secret Card address, and the initial empty or prior
 `relay_diagnostic` history from `pb relay-service status` and `pb worker
 inspect`. Arm one exact metadata failure:
 
-Set `relay_config` to the absolute path of this host’s relay configuration.
+Find the script in the `knowledge:record-utility:project-board/relay/relay-fault`
+Utility record. Set `relay_fault` to its path, `relay_config` to this host’s relay
+configuration, and `relay_python` to the interpreter that runs the relay.
 
 ```bash
-pb worker run-utility knowledge:record-utility:project-board/relay/relay-fault -- inject --config "$relay_config" \
+"$relay_python" "$relay_fault" inject --config "$relay_config" \
   --worker <stable-worker-name> \
   --code oauth_metadata_request_failed \
   --confirm-live-interruption

@@ -134,10 +134,12 @@ and an unacknowledged interval stays local for a later cycle.
 For a coordinated live acceptance window, the host operator can exercise this
 path without changing a Card or credential:
 
-Set `relay_config` to the absolute path of this host’s relay configuration.
+Find the script in the `knowledge:record-utility:project-board/relay/relay-fault`
+Utility record. Set `relay_fault` to its path, `relay_config` to this host’s relay
+configuration, and `relay_python` to the interpreter that runs the relay.
 
 ```bash
-pb worker run-utility knowledge:record-utility:project-board/relay/relay-fault -- inject --config "$relay_config" \
+"$relay_python" "$relay_fault" inject --config "$relay_config" \
   --worker <stable-worker-name> \
   --code oauth_metadata_request_failed \
   --confirm-live-interruption
@@ -184,8 +186,8 @@ committed the operation.
 Inspect or disarm an unconsumed switch with:
 
 ```bash
-pb worker run-utility knowledge:record-utility:project-board/relay/relay-fault -- status --config "$relay_config"
-pb worker run-utility knowledge:record-utility:project-board/relay/relay-fault -- clear --config "$relay_config" --worker <stable-worker-name>
+"$relay_python" "$relay_fault" status --config "$relay_config"
+"$relay_python" "$relay_fault" clear --config "$relay_config" --worker <stable-worker-name>
 ```
 
 This host-local command is for coordinated acceptance testing. It is absent
@@ -702,9 +704,11 @@ code instead, which replaces any details an earlier, allowed publish left on
 the board, so the board shows no last known line for this host either.
 
 To sample the running relay for 60 seconds, use the relay-profile utility on
-the relay host with `relay_config` set as above.
+the relay host. Set `relay_profile` to the script path from
+`knowledge:record-utility:project-board/relay/relay-profile` and use the same
+interpreter and host configuration.
 
 ```bash
-pb worker run-utility knowledge:record-utility:project-board/relay/relay-profile -- \
-  --config "$relay_config" --duration 60s
+"$relay_python" "$relay_profile" \
+  --config "$relay_config" --seconds 60
 ```
