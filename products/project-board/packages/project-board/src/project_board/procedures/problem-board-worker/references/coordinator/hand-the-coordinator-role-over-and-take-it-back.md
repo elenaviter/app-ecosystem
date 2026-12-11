@@ -39,7 +39,10 @@ deploy: an agent on the host that runs the runtime.
    Agents. It raises the successor's Card to the coordinator profile, then
    hands over the role, and the note travels in the same step. The board
    collects the rest itself: open and blocked assignments, items in Review,
-   waiting reports, shared writes.
+   waiting reports, shared writes. It also assigns the project's evergreen
+   "Hot plan" item to the successor right after the role moves, and the
+   hand-over announcement names it (W1312; the operator, 11 Dec 2026: "i think
+   this assignment should happen automatic"). Nobody reassigns it by hand.
 
 Out of tokens and unable to write the note: the operator hands over anyway. The
 note then says `not_supplied`, and the successor rebuilds the written part from
@@ -58,7 +61,9 @@ mail.
 1. `pb worker receive`, then read the note:
    `pb coordinate project.coordinator.get --object-ref <project-ref>`, `note`.
 2. Read the cockpit, the project's evergreen "Hot plan" item: its latest note
-   is who works on what now, and you keep it from here. Schedule the sweep in
+   is who works on what now, and you keep it from here. The board has already
+   assigned it to you. When the announcement doesn't name it, the board could
+   not move it: ask the operator to assign it to you. Schedule the sweep in
    your own session, naming the cockpit by its full ref
    ([keep the work moving](keep-the-work-moving.md), "The coordinator's
    sweep"); the previous coordinator's schedule ends with its session.
