@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from project_board.client import cli
-from project_board.client.journal_history import journal_entry_history
+from project_board.client.journal_history import published_chain
 from project_board.client.journal_operations import JournalIndexWorkflow
 from project_board.client.journals import JournalWorkspace, RepositoryMap
 from project_board.client.store import SharedFieldStore
@@ -163,6 +163,15 @@ def test_an_update_without_trailers_warns_that_intent_is_unrecorded(host, repo):
     assert [warning["code"] for warning in result["warnings"]] == ["journal_update_intent_unrecorded"]
 
 
+def _published_page(host, ref):
+    """The entry's published versions on the host's clone HEAD."""
+    _, local = host.workspace.repositories.resolve(ref, require_directory=False)
+    local = Path(local).resolve()
+    root = Path(subprocess.run(["git", "-C", str(local.parent), "rev-parse", "--show-toplevel"],
+                               capture_output=True, text=True, check=True).stdout.strip()).resolve()
+    return published_chain(root, local.relative_to(root).as_posix(), ref="HEAD").page()
+
+
 def test_a_fresh_host_materializes_the_receipt_and_shares_the_git_history(tmp_path, repo, host):
     ref = _publish(host, repo, "alpha")
     host.index(ref)
@@ -172,8 +181,8 @@ def test_a_fresh_host_materializes_the_receipt_and_shares_the_git_history(tmp_pa
     fresh.index(ref)  # unflagged, no receipt on this host: works as before
     assert [op["mode"] for op in fresh.receipt()["local_operations"]] == ["materialize"]
     assert fresh.receipt()["content_hash"] == host.receipt()["content_hash"]
-    history_a = journal_entry_history(host.workspace, repository_journal_ref=ref)
-    history_b = journal_entry_history(fresh.workspace, repository_journal_ref=ref)
+    history_a = _published_page(host, ref)
+    history_b = _published_page(fresh, ref)
     assert history_a["versions"] == history_b["versions"]
     assert [v["intent"] for v in history_a["versions"]] == ["first", "update"]
     assert history_a["complete"] is True

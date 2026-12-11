@@ -283,7 +283,7 @@ class WorkerChannelConfig:
     project_profiles: Mapping[str, str] = field(default_factory=dict)
     # W1060 (operator: "<root>/<alias>/ for that common use and <root>/<alias>/<project>/
     # ... for per project"): "per_project" once this agent's first project moved into its
-    # own folder (pb worker workspace-migrate); further projects always use their folder.
+    # own folder (the removed workspace-migrate command set it); further projects always use their folder.
     workspace_layout: str = ""
 
     # W1060 R1: the further projects the board has shown this agent attending. A

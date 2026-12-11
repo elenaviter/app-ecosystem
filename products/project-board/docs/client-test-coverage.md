@@ -90,7 +90,6 @@ behavior and has a separate set of gaps.
 | `project_board/client/coordinate_recovery.py` | 168 / 200 | 84.0 | 39 / 68 | 57.4 | 61 |
 | `project_board/client/journal_operations.py` | 176 / 214 | 82.2 | 44 / 66 | 66.7 | 60 |
 | `project_board/client/relay_admission.py` | 65 / 109 | 59.6 | 16 / 30 | 53.3 | 58 |
-| `project_board/client/knowledge_migration.py` | 315 / 348 | 90.5 | 102 / 126 | 81.0 | 57 |
 | `project_board/client/relay_journal_write.py` | 286 / 328 | 87.2 | 79 / 90 | 87.8 | 53 |
 | `project_board/contract/delivery_failures.py` | 103 / 134 | 76.9 | 40 / 62 | 64.5 | 53 |
 | `project_board/client/card_link.py` | 392 / 419 | 93.6 | 129 / 154 | 83.8 | 52 |
@@ -119,7 +118,6 @@ behavior and has a separate set of gaps.
 | `project_board/client/code_entrypoint.py` | 20 / 40 | 50.0 | 6 / 18 | 33.3 | 32 |
 | `project_board/client/reconciliation_receipts.py` | 200 / 220 | 90.9 | 60 / 72 | 83.3 | 32 |
 | `project_board/client/relay_logging.py` | 237 / 258 | 91.9 | 59 / 70 | 84.3 | 32 |
-| `project_board/client/workspace_migration.py` | 106 / 124 | 85.5 | 48 / 62 | 77.4 | 32 |
 | `project_board/client/idempotency_store.py` | 69 / 89 | 77.5 | 21 / 32 | 65.6 | 31 |
 | `project_board/client/local_store.py` | 345 / 365 | 94.5 | 115 / 126 | 91.3 | 31 |
 | `project_board/client/outbox_drain.py` | 120 / 141 | 85.1 | 30 / 40 | 75.0 | 31 |

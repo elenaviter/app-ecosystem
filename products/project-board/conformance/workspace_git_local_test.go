@@ -71,35 +71,3 @@ func TestWorkspaceReportBeforeTheRelayWroteTheRepositoryList(t *testing.T) {
 		t.Fatalf("the refusal names the project: %+v", refused)
 	}
 }
-
-func TestWorkspaceMigratePlansBeforeItMoves(t *testing.T) {
-	w := newLocalWorker(t, true)
-	agent := filepath.Join(w.home, "agent")
-	if err := os.MkdirAll(filepath.Join(agent, "wt", "tree"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	plan := w.call(0, "workspace-migrate", "--project-ref", mailProject)
-	moves, _ := plan["moves"].([]any)
-	if plan["applied"] != false || len(moves) != 1 || moves[0] != "wt" {
-		t.Fatalf("the plan names the move and applies nothing: %+v", plan)
-	}
-	if refusals, _ := plan["refusals"].([]any); len(refusals) != 0 {
-		t.Fatalf("nothing refuses a clean workspace: %+v", plan)
-	}
-	if _, err := os.Stat(filepath.Join(agent, "wt", "tree")); err != nil {
-		t.Fatalf("the plan moves nothing: %v", err)
-	}
-	folder, _ := plan["project_folder"].(string)
-	if folder == "" || filepath.Dir(folder) != agent && filepath.Dir(folder) != mustEval(t, agent) {
-		t.Fatalf("the project folder is <workspace>/<project>: %+v", plan)
-	}
-}
-
-func mustEval(t *testing.T, path string) string {
-	t.Helper()
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resolved
-}

@@ -42,7 +42,7 @@ The coordinator reruns the smallest targeted read immediately before a
 routing, review, hand-over, merge-order, or client/runtime decision. An earlier
 result or remembered snapshot is not fresh evidence. Use bounded brief output:
 `pb worker context` for the current holder, team and quotas;
-`pb worker journal-search --query <subject> --limit <small-number>` for project
+a grep of the journal catalogs in your clone for project
 history; `project.plan.search` followed by `project.plan.item` for one subject;
 `assignment.list` filtered to the worker, refs or status in question; and
 `pb source status` for the selected and running client/relay source. Do not

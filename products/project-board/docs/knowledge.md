@@ -419,53 +419,29 @@ needs the project's instructions.
 
 ### Moving the card's files into the package
 
-`pb worker knowledge-migrate --project-ref <project>` moves them, in three
-steps; the card changes only in the last.
+pb has no command for this move. Make it as a reviewed change to the package,
+with each card file in its place:
 
-1. **The plan** (no flag) maps each card file to its place in the package:
-   - the instructions file goes to `wiki/project/instructions.md`;
-   - the facts file is split into `wiki/project/facts/<subject>.md`, one page
-     per `##` section, with the text before the first section as `overview.md`;
-   - the environment file goes to `wiki/project/environment/overview.md`;
-   - the hosts index goes to `wiki/project/environment/hosts/hosts.yaml`, and
-     the host pages it names to `wiki/project/environment/<host>.md`;
-   - each further file goes to `wiki/project/<name>.md`, with its description
-     as the page's summary;
-   - the tree nodes are added under `project`.
+- the instructions file in `wiki/project/instructions.md`;
+- the facts file split into `wiki/project/facts/<subject>.md`, one page per
+  `##` section, with the text before the first section as `overview.md`;
+- the environment file in `wiki/project/environment/overview.md`;
+- the hosts index in `wiki/project/environment/hosts/hosts.yaml`, and the host
+  pages it names in `wiki/project/environment/<host>.md`;
+- each further file in `wiki/project/<name>.md`, with its description as the
+  page's summary;
+- the tree nodes under `project`.
 
-   Relative links follow their files. A link to a file in another
-   repository becomes `repo:<alias>/<path>`, and a link with a scheme
-   (`repo:`, `https:`) stays as written. The moved hosts index names each host
-   page from its new place. The plan refuses by name, writing nothing, when:
-   - the package's folder has uncommitted changes;
-   - a page already exists at a target;
-   - a listed file is missing from the clone;
-   - a file has no place in the package (a `SKILL.md` or another non-Markdown
-     file).
+Relative links follow their files; a link to a file in another repository
+becomes `repo:<alias>/<path>`. A project's rulings stay quoted verbatim.
 
-   A `host:` location is refused with
-   `work_relay_knowledge_migration_host_location`: its project keeps the card's
-   files.
-2. **`--apply`** writes the pages on a new branch of the package's repository
-   and commits. The branch starts at the repository's merged branch
-   (`--merged-ref`, `origin/HEAD` by default, fetched first), and the command
-   refuses with `work_relay_knowledge_migration_base` unless the clone has
-   exactly that commit checked out. The pages are drafts, each with its source file and commit and
-   a dated note. The command prints the manifest, which records every source
-   line range and its target, and the push and pull-request commands. A
-   project's rulings stay quoted verbatim.
-3. **`--retire-card-files`,** once the change request has merged and been
-   fetched, checks that every page is on the merged branch and that the
-   hosts index resolves through the package. It then empties the card's files
-   list, and from then on agents read the package.
-
-   **Retire only when every host the project's agents work on runs a pb with
-   this support.** An older pb reads only the card, so its agents would lose
-   their project files and the hosts index. The coordinator checks that in the
-   client table first.
-
-To undo it, set the card's files back with `pb coordinate project.set_files`
-(the output lists them); the package pages stay, unused.
+Once the change has merged, empty the card's files list with
+`pb coordinate project.set_files`; from then on agents read the package.
+**Empty it only when every host the project's agents work on runs a pb with
+this support.** An older pb reads only the card, so its agents would lose
+their project files and the hosts index. The coordinator checks that in the
+client table first. To undo it, set the card's files back with the same
+operation; the package pages stay, unused.
 
 ## Experiments: results and hosts
 
