@@ -1793,6 +1793,7 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--prune", action="store_true", help="Keep only the newest backup, which must have passed verification; report only unless --apply.")
     command.add_argument("--all-clear", default="", help="With --prune: the evidence that the window's ALL CLEAR was verified (its receipt or message).")
     command.add_argument("--apply", action="store_true", help="With --prune: delete the older backups the manifest lists.")
+    command.add_argument("--for-item", dest="for_item", default="", metavar="WN", help="With --new or --record: the window's item, which the board shows assigned to you and Working; the coordinator's delegate takes the backup with it. --prune stays the coordinator's.")
 
     command = worker_commands.add_parser(
         "idle",
@@ -11872,6 +11873,40 @@ def _worker_scratch(identity: Any, args: argparse.Namespace) -> dict[str, Any]:
     return listed
 
 
+def _backup_delegate_check(args: Any, identity: Any, item_key: str) -> None:
+    """A runtime window's delegate may take and record its backup when the board shows the window's item
+    assigned to this worker and Working. The answer is the board's, read now, never a local copy: local assignment
+    copies are not updated on reassignment."""
+
+    log = logging.getLogger(__name__)
+    result = _reference_mapping_request(args, action="project.plan.item", object_ref=args.project_ref,
+                                        payload={"item_key": item_key})
+    item = result.get("object")
+    item = item.get("item") if isinstance(item, Mapping) and isinstance(item.get("item"), Mapping) else item
+    if not isinstance(item, Mapping):
+        log.warning("backup delegate refused code=backup_delegate_item_unreadable worker=%s project=%s item=%s",
+                    identity.worker_name, args.project_ref, item_key)
+        raise DomainError("backup_delegate_item_unreadable",
+                          f"The board returned no item for {item_key}, so it can't show who runs this window.",
+                          status=502, details={"item": item_key})
+    assignee = str(item.get("assignee") or "")
+    status = str(item.get("status") or "")
+    if assignee.lower() != identity.worker_name.lower():
+        log.warning("backup delegate refused code=backup_delegate_item_not_assigned worker=%s project=%s item=%s assignee=%s",
+                    identity.worker_name, args.project_ref, item_key, assignee or "-")
+        raise DomainError("backup_delegate_item_not_assigned",
+                          f"{item_key} isn't assigned to you, so you aren't this window's delegate. "
+                          "Ask the coordinator to assign it to you.",
+                          status=403, details={"item": item_key, "assignee": assignee})
+    if status != "working":
+        log.warning("backup delegate refused code=backup_delegate_item_not_working worker=%s project=%s item=%s status=%s",
+                    identity.worker_name, args.project_ref, item_key, status or "-")
+        raise DomainError("backup_delegate_item_not_working",
+                          f"{item_key} is {status or 'without a status'}, not Working: report working on its assignment first.",
+                          status=409, details={"item": item_key, "status": status})
+    log.info("backup delegate allowed worker=%s project=%s item=%s", identity.worker_name, args.project_ref, item_key)
+
+
 def _worker_backup(field: Any, identity: Any, args: argparse.Namespace) -> dict[str, Any]:
     """W423: runtime-window backups in the host's managed folder, the coordinator's manifest.
 
@@ -11894,7 +11929,14 @@ def _worker_backup(field: Any, identity: Any, args: argparse.Namespace) -> dict[
             for member in field.read_project_team(parsed.object_id)
             if str(member.get("role") or "") == "coordinator"
         }
-        if identity.worker_name.lower() not in holders - {""}:
+        for_item = str(getattr(args, "for_item", "") or "").strip()
+        if identity.worker_name.lower() in holders - {""}:
+            pass
+        elif for_item and not args.prune:
+            # The coordinator's delegate for a runtime window, proven by the board's assignment of the window's item,
+            # which only the coordinator gives. Python carries this until the Go client reads the board.
+            _backup_delegate_check(args, identity, for_item)
+        else:
             raise DomainError(
                 "backup_manifest_coordinator_owned",
                 "The backup folder and its manifest are the coordinator's: the coordinator takes, "
@@ -11915,6 +11957,7 @@ def _worker_backup(field: Any, identity: Any, args: argparse.Namespace) -> dict[
             label=args.label,
             recorded_by=identity.worker_name,
             pg_restore=backups.pg_restore_command(args.pg_restore),
+            for_item=str(getattr(args, "for_item", "") or "").strip(),
         )
         return {"directory": str(directory), "recorded": entry}
     if args.prune:
