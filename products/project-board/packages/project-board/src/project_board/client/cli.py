@@ -8,7 +8,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -7902,7 +7901,21 @@ def _busy_until_payload(args: Any) -> dict[str, Any]:
     return {"busy_until": args.until, "note": _prose_from(args.note, None), **project}
 
 
+# The pb worker lines the client program answers; pb answers them only to refuse (see _client_program_required).
+# workspace --sweep and --pin/--unpin/--generated, and every backup line, are not the program's and stay here.
+_CLIENT_PROGRAM_WORKER_COMMANDS = frozenset({"claude-profile", "scratch"})
+
+
+def _answered_by_client_program(args: Any) -> bool:
+    family = str(getattr(args, "worker_command", "") or "")
+    if family == "workspace":
+        return not any(getattr(args, name, "") for name in ("sweep", "pin", "unpin", "generated"))
+    return family in _CLIENT_PROGRAM_WORKER_COMMANDS
+
+
 def _worker_command(args: Any) -> dict[str, Any]:
+    if _answered_by_client_program(args):
+        raise _client_program_required(str(args.worker_command))
     if args.worker_command == "authorize":
         path = resolve_host_config_path(getattr(args, "config", None))
         return asyncio.run(
@@ -7957,16 +7970,6 @@ def _worker_command(args: Any) -> dict[str, Any]:
             "config": str(path),
             "workers": SharedFieldStore(config.field_root).list_workers(),
         }
-    if args.worker_command == "claude-profile" and getattr(args, "claude_profile_command", "") == "unattended":
-        # W1167: the person's choice, recorded in the profile; pb procedure install applies it.
-        from .claude_settings import set_unattended_choice
-
-        chosen = set_unattended_choice(args.config_dir, on=bool(args.unattended), by="person")
-        return {**chosen, "next": "pb procedure install --target claude-code --claude-config-dir " + shlex.quote(chosen["config_dir"])}
-    if args.worker_command == "claude-profile":
-        from .claude_profile_commands import claude_profile_command
-
-        return claude_profile_command(args, config_path=resolve_host_config_path(getattr(args, "config", None)))
     if args.worker_command == "wake-recover":
         from .wake_recovery import recover_worker_wake
 
@@ -8319,62 +8322,13 @@ def _worker_command(args: Any) -> dict[str, Any]:
         }
     if args.worker_command == "backup":
         return _worker_backup(field, identity, args)
-    if args.worker_command == "scratch":
-        return _worker_scratch(identity, args)
     if args.worker_command == "workspace":
         if getattr(args, "sweep", False):
             swept = _workspace_sweep(field, identity, args, apply=bool(getattr(args, "apply", False)))
             if getattr(args, "detail", False):
                 swept["detail"] = True
             return swept
-        if getattr(args, "pin", "") or getattr(args, "unpin", "") or getattr(args, "generated", ""):
-            return _workspace_pin(args)
-        if getattr(args, "end", False):
-            if not (str(args.path or "").strip() or str(args.assignment_ref or "").strip()):
-                raise ValueError("--end needs --path or --assignment-ref")
-            ended = field.end_workspace(
-                identity.worker_name,
-                reason=str(args.reason or "ended by the agent"),
-                path=args.path,
-                assignment_ref=args.assignment_ref,
-            )
-            return {"worker": identity.worker_name, "ended": ended, "workspaces": field.workspaces(identity.worker_name)}
-        if args.list:
-            listed: dict[str, Any] = {"worker": identity.worker_name, "workspaces": field.workspaces(identity.worker_name)}
-            # W992: --item and --path narrow the read; without them the JSON is unchanged.
-            item = str(getattr(args, "item", "") or "").strip()
-            tree = str(getattr(args, "path", "") or "").strip()
-            if item or tree:
-                tree = str(Path(tree).expanduser().resolve()) if tree else ""
-                listed["workspaces"] = [
-                    row for row in listed["workspaces"]
-                    if (not item or str(row.get("item") or "").strip().lower() == item.lower())
-                    and (not tree or str(row.get("path") or "") == tree)
-                ]
-                listed["filter"] = {key: value for key, value in (("item", item), ("path", tree)) if value}
-            if getattr(args, "detail", False):
-                listed["detail"] = True
-            return listed
-        if args.clear:
-            if not str(args.assignment_ref or "").strip():
-                raise ValueError("--clear needs --assignment-ref")
-            cleared = field.clear_workspace(
-                identity.worker_name,
-                assignment_ref=args.assignment_ref,
-                repository_ref=args.repository,
-            )
-            return {"worker": identity.worker_name, "cleared": cleared, "workspaces": field.workspaces(identity.worker_name)}
-        if not (str(args.assignment_ref or "").strip() and str(args.repository or "").strip() and str(args.path or "").strip()):
-            raise ValueError("declare a workspace with --assignment-ref, --repository and --path, or pass --list or --clear")
-        declared = field.declare_workspace(
-            identity.worker_name,
-            assignment_ref=args.assignment_ref,
-            repository_ref=args.repository,
-            path=args.path,
-            kind=getattr(args, "kind", "implementation"),
-            item=getattr(args, "item", ""),
-        )
-        return {"worker": identity.worker_name, "declared": declared, "workspaces": field.workspaces(identity.worker_name)}
+        return _workspace_pin(args)
     if args.worker_command == "idle":
         idle_project = parse_ref(args.project_ref).object_id
         if channel is not None and str(args.work_ref or "").strip():
@@ -11831,46 +11785,18 @@ def _sweep_item_notes(field: Any, identity: Any, args: argparse.Namespace) -> Ca
     return read_notes
 
 
-def _worker_scratch(identity: Any, args: argparse.Namespace) -> dict[str, Any]:
-    """W423: managed scratch runs in this agent's own workspace."""
+def _client_program_required(family: str) -> DomainError:
+    """The answer for a pb worker line the client program carries when it reaches this client instead: the program
+    is missing or older and doesn't list the family in `project-board-client capabilities`, or it declined the line
+    (an argparse prefix, an option given twice)."""
 
-    from . import scratch
-
-    workspace, config = _sweep_host(args)
-    if workspace is None or not workspace.is_dir():
-        raise ValueError("this agent has no workspace on this host")
-    if args.new:
-        return scratch.new_run(workspace, item=args.item, purpose=args.purpose,
-                               worker_name=identity.worker_name, session=str(getattr(identity, "runtime_session_id", "") or ""))
-    if args.record:
-        return scratch.record(workspace, args.run, worker_name=identity.worker_name, file=args.file,
-                              published=args.published, generated_by=args.generated_by,
-                              consumer=args.consumer, consumer_done=args.consumer_done)
-    if args.close:
-        return scratch.close(workspace, args.run, worker_name=identity.worker_name,
-                             reason=args.reason, findings=args.findings)
-    protected = [Path(item) for item in getattr(config, "workspace_sweep_protected", ()) or ()]
-    runs = scratch.inspect_runs(workspace, worker_name=identity.worker_name, protected=protected)
-    listed: dict[str, Any] = {
-        "workspace": str(workspace),
-        "runs": [run.to_mapping() for run in runs],
-        "loose": scratch.loose_entries(workspace),
-    }
-    # W992: --item and --run narrow the read; without them the JSON is unchanged.
-    item = str(getattr(args, "item", "") or "").strip()
-    run_arg = str(getattr(args, "run", "") or "").strip()
-    if item or run_arg:
-        run_path = str(scratch.run_folder(workspace, run_arg)) if run_arg else ""
-        listed["runs"] = [
-            row for row in listed["runs"]
-            if (not item or str(row.get("item") or "").strip().lower() == item.lower())
-            and (not run_path or str(Path(str(row.get("path") or "")).resolve()) == run_path)
-        ]
-        listed["loose"] = []
-        listed["filter"] = {key: value for key, value in (("item", item), ("run", run_path)) if value}
-    if getattr(args, "detail", False):
-        listed["detail"] = True
-    return listed
+    return DomainError(
+        "work_client_program_required",
+        f"pb worker {family} is answered by the project-board-client program: update pb so its field build installs "
+        "a program that carries it, and write each option once and in full.",
+        status=501,
+        details={"command": f"worker {family}", "program": "project-board-client"},
+    )
 
 
 def _backup_delegate_check(args: Any, identity: Any, item_key: str) -> None:

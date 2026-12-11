@@ -522,18 +522,6 @@ def unattended_choice(config_dir: str | Path) -> str:
         "off" if isinstance(value, dict) and value.get("unattended") is False else "")
 
 
-def set_unattended_choice(config_dir: str | Path, *, on: bool, by: str) -> dict[str, Any]:
-    """Record the person's choice for one profile (``pb worker claude-profile unattended``)."""
-
-    folder = Path(config_dir).expanduser()
-    if not folder.is_dir():
-        raise DomainError("work_claude_profile_missing", f"{folder} is not a Claude profile folder on this machine.",
-                          status=404, details={"config_dir": str(folder)})
-    atomic_write_json(folder / CHOICE_FILE, {"unattended": on, "set_by": by,
-                                              "set_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")})
-    return {"config_dir": str(folder), "unattended": "on" if on else "off"}
-
-
 def unattended_decision(*, bound: bool, interactive: int, choice: str) -> tuple[bool, str]:
     """Whether pb writes the unattended settings into a profile, and why (W1167, the coordinator's decision on
     claude-dev's review of #1172): only a profile an agent worker is bound to, and never one a person also works in,
@@ -601,7 +589,6 @@ __all__ = [
     "SETTINGS_RELATIVE_PATH",
     "agent_profiles",
     "interactive_sessions",
-    "set_unattended_choice",
     "unattended_choice",
     "unattended_decision",
     "UNATTENDED_SETTINGS",
