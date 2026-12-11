@@ -183,8 +183,52 @@ The relay cases check three things:
   refuses a `mail.route` whose file isn't uploaded yet, so a relay that routes
   first fails the case; the file is posted exactly once.
 
+## Transcription in the relay
+
+`relay_transcription_test.go` checks the relay's side of transcription jobs.
+Its cases run the relay as the service does, cycle after cycle, and stop it
+with SIGTERM: a drain runs beside the channel's turn, so `relay --once` ends
+before it. The speech programs are a deterministic stand-in for the
+kdcube-speech wheel. It has the wheel's layout (`kdcube_speech/bin/speech`,
+`whisper-server` and `ffmpeg`) and its `paths()`, and is put on `PYTHONPATH`
+ahead of an installed wheel. Its `speech` records each command line and each
+job read from stdin, and needs no model, audio or network. A client that
+finds the programs another way needs only `newSpeechStub` changed.
+
+- **Switched off:** after `host configure --transcribe off`, the worker's
+  capabilities carry `transcriber-off`, never `transcriber` or
+  `transcriber-preparing`. No job is claimed and speech never runs. A
+  `transcription_job_available` notice is refused (`control.refuse`, with
+  `result.transcriber.declined` set to `switched_off`) and never reaches the
+  inbox.
+- **One job, one result:** with the model present, the relay publishes
+  `transcriber`, and a connection drains the attended project. The first
+  `transcriber.job.claim` answers a `pb.transcriber.dispatch.v1`. Speech reads
+  it as a `speech.job.v1` whose `audio.url` is the recording, and runs with
+  `--download=false`, reading stdin. One `transcriber.job.result` goes back on
+  the Card's worker stream, carrying the dispatch and lease ids and speech's
+  outcome as it was. The next claim answers no dispatch and the drain ends.
+- **A notice:** while the machine is ready, the relay acknowledges the notice
+  itself (`control.acknowledge` with the notice's lease), with no inbox file,
+  and drains its project.
+- **Handed back:** a speech that ends without an outcome, and a lease too
+  short to run in (under 10 s once 30 s is kept for the result), each return
+  a failed outcome whose error starts `machine_not_run: `. The short lease
+  runs no speech.
+- **Preparing:** without the model, `transcriber-preparing` is published
+  before `transcriber`, and speech downloads the model once.
+
+In every case, the recording URL reaches nothing but speech's stdin: no
+publish, no relay output and no file under the client's home holds it.
+
+The stand-in agent the relay cases start is found by its name in the
+process table, so two runs of the suite on one machine at once see each
+other's agents. Run one at a time.
+
 Not yet covered:
 
+- transcription on macOS, and the real speech programs (the
+  speech module has its own tests);
 - the token refresh before the bearer expires;
 - the transport's reconnect after a drop;
 - the board's pushed events and controls;
