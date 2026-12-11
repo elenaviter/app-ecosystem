@@ -405,7 +405,9 @@ Nothing on the agent's machine needs cleaning: it never stored a GitHub token.
 | `card_account_unverified` | GitHub did not confirm which account the token acts as. | Retry; nothing ran. |
 
 What a person reads is one sentence naming the agent's owner, what is missing and the one place to fix it, for
-example "This agent belongs to Dana, who hasn't connected GitHub. Dana connects it in their account." The code
+example "This agent belongs to Dana, who hasn't linked a GitHub account for this project. Dana links or connects
+GitHub on My Card for this project." (`github_not_linked` also means GitHub is connected elsewhere but not linked
+on this project's My Card, so the fix names My Card, not the account.) The code
 stays in the details: `github_key_code` on a connect-project row, and a `details:` line under the sentence from
 `pb worker push`, `pb worker gh` and git's credential helper. The board shows the same sentence on the machine's
 repository row. One module words every code, `project_board/client/github_refusal.py`; a code it does not word

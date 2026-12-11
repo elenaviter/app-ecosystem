@@ -3,6 +3,8 @@ it, in one sentence; the code stays in the details (the operator, 11 Dec 2026: "
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from project_board.client.github_refusal import WORDED_CODES, owner_name, refusal_lines, refusal_sentence
@@ -22,13 +24,13 @@ def test_every_worded_code_is_one_plain_sentence_with_no_code(code, owner):
 
 def test_the_coordinators_wording_for_the_two_cases_the_operator_met():
     assert refusal_sentence("github_not_linked", "Dana Example") == (
-        "This agent belongs to Dana Example, who hasn't connected GitHub. Dana Example connects it in their account."
+        "This agent belongs to Dana Example, who hasn't linked a GitHub account for this project. Dana Example links or connects GitHub on My Card for this project."
     )
     assert refusal_sentence("card_denies", "Dana Example") == (
         "Dana Example connected GitHub but hasn't allowed it for this project: tick Use GitHub on the agent's card."
     )
     assert refusal_sentence("github_not_linked") == (
-        "This agent's owner hasn't connected GitHub. They connect it in their account."
+        "This agent's owner hasn't linked a GitHub account for this project. They link or connect GitHub on My Card for this project."
     )
 
 
@@ -68,7 +70,7 @@ from project_board.client import cli  # noqa: E402
 from project_board.client.github_key import GitHubKeyRefused  # noqa: E402
 from test_commit_identity import _host  # noqa: E402
 
-NOT_LINKED = "This agent belongs to Dana Example, who hasn't connected GitHub. Dana Example connects it in their account."
+NOT_LINKED = "This agent belongs to Dana Example, who hasn't linked a GitHub account for this project. Dana Example links or connects GitHub on My Card for this project."
 
 
 def _owned_host(tmp_path, monkeypatch):
@@ -118,5 +120,29 @@ def test_a_push_refusal_names_the_owner_and_keeps_the_code_in_details(tmp_path, 
     text = cli._push_refusal_text(  # noqa: SLF001
         SimpleNamespace(**args), GitHubKeyRefused("card_denies", "The Card lacks project.github.use."), "card_denies"
     )
-    assert text == ("Dana Example connected GitHub but hasn't allowed it for this project: tick Use GitHub on the "
-                    "agent's card. (details: card_denies)")
+    assert text.splitlines() == [
+        "Dana Example connected GitHub but hasn't allowed it for this project: tick Use GitHub on the agent's card.",
+        "  details: card_denies",
+    ]
+
+
+def test_an_early_push_refusal_has_the_same_details_line_and_names_both_codes(tmp_path, monkeypatch, capsys):
+    """Review of #1471: the push's own Card check prints the sentence, then the key code and the push code on the
+    details line, as git-credential and gh do; no code stays in the sentence."""
+    _identity, args = _owned_host(tmp_path, monkeypatch)
+    for code in ("card_denies", "github_not_linked"):
+        refusal = GitHubKeyRefused(code, "refused")
+        monkeypatch.setattr(cli, "_card_push_refusal",
+                            lambda a, *_rest, _c=code, _e=refusal: cli._push_refusal_text(a, _e, _c))  # noqa: SLF001
+        repo = tmp_path / f"clone-{code}"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://github.com/example-org/app.git"],
+                       check=True)
+        monkeypatch.chdir(repo)
+        assert cli._push_command(SimpleNamespace(git_args=["--", "origin", "main"], **args)) == 2  # noqa: SLF001
+        lines = capsys.readouterr().err.splitlines()
+        assert lines[-1] == f"  details: {code}, work_push_card_refused", lines
+        assert lines[-2].startswith("pb GitHub key: ") and lines[-2].endswith(" Nothing was pushed.")
+        assert code not in lines[-2] and "work_push" not in lines[-2]
+        if code == "github_not_linked":
+            assert "on My Card for this project" in lines[-2]

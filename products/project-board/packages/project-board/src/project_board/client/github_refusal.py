@@ -43,8 +43,10 @@ def refusal_sentence(code: str, owner: str = UNKNOWN_OWNER, message: str = "") -
     Who = owner if named else "This agent's owner"
     if code == "github_not_linked":
         if named:
-            return f"This agent belongs to {owner}, who hasn't connected GitHub. {owner} connects it in their account."
-        return "This agent's owner hasn't connected GitHub. They connect it in their account."
+            return (f"This agent belongs to {owner}, who hasn't linked a GitHub account for this project. "
+                    f"{owner} links or connects GitHub on My Card for this project.")
+        return ("This agent's owner hasn't linked a GitHub account for this project. "
+                "They link or connect GitHub on My Card for this project.")
     if code == "card_denies":
         return f"{Who} connected GitHub but hasn't allowed it for this project: tick Use GitHub on the agent's card."
     if code == "commit_email_not_set":

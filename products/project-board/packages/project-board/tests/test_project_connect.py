@@ -465,7 +465,7 @@ def test_a_refused_key_names_the_owner_and_the_one_fix_and_nothing_is_cloned(tmp
     with caplog.at_level("WARNING", logger=project_connect.LOGGER.name):
         row = connector.connect({"alias": "applications", "url": "git@github.com:example-org/applications.git"})
 
-    sentence = "This agent belongs to Dana Example, who hasn't connected GitHub. Dana Example connects it in their account."
+    sentence = "This agent belongs to Dana Example, who hasn't linked a GitHub account for this project. Dana Example links or connects GitHub on My Card for this project."
     assert row["state"] == "needs_github_grant" and row["report_reason"] == sentence
     assert row["reason"] == f"{sentence} Then run `pb worker connect-project` again."
     assert row["github_key_code"] == "github_not_linked"

@@ -7392,7 +7392,7 @@ def _push_refusal_text(args: Any, exc: BaseException, code: str) -> str:
 
     message = str(getattr(exc, "message", "") or code)
     if isinstance(exc, GitHubKeyRefused):
-        return f"{refusal_sentence(code, _refusal_owner(args), message)} (details: {code})"
+        return refusal_lines(code, _refusal_owner(args), message)
     return f"{message} ({code})"
 
 
@@ -7561,6 +7561,11 @@ def _push_command(args: Any) -> int:
     def refuse(code: str, text: str, **ids: str) -> int:
         detail = " ".join(f"{key}={value}" for key, value in ids.items() if value)
         log.warning("pb push refused step=push code=%s %s %s", code, who, detail)
+        if "\n  details: " in text:
+            # A GitHub key refusal (W1393): the owner-named sentence, then every code on the details line only.
+            sentence, details = text.split("\n  details: ", 1)
+            print(f"pb GitHub key: {sentence} Nothing was pushed.\n  details: {details}, {code}", file=sys.stderr)
+            return 2
         print(f"pb GitHub key: {text}; nothing was pushed ({code})", file=sys.stderr)
         return 2
 
@@ -7581,7 +7586,12 @@ def _push_command(args: Any) -> int:
                       remote=target)
     refused = _card_push_refusal(args, target, urls[0], push_args if named else [target, *push_args], git_out)
     if refused:
-        card_code = refused.rsplit("(", 1)[-1].rstrip(")") if refused.endswith(")") else ""
+        # A GitHub key refusal ends with its own details line; any other refusal ends with "(code)".
+        last = refused.rsplit("\n", 1)[-1].strip()
+        if last.startswith("details: "):
+            card_code = last.removeprefix("details: ")
+        else:
+            card_code = refused.rsplit("(", 1)[-1].rstrip(")") if refused.endswith(")") else ""
         return refuse("work_push_card_refused", refused, remote=target, card_code=card_code)
     # W1169: a push that would fail the repository's PM Center index check never reaches GitHub (every such failure
     # mailed the operator). No bypass: regenerating the index is the fix.
