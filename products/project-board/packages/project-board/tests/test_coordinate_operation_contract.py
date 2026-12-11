@@ -1300,7 +1300,7 @@ def test_the_update_contract_names_every_item_field_and_the_nested_review():
     contract = cli._coordinate_command(_args("plan.item.update", contract=True))["contract"]
     changes = contract["payload"]["changes"]
     assert changes == PLAN_ITEM_CHANGE_FIELDS
-    assert set(changes["review"]) == {"look_at", "could_not_verify", "hold"}
+    assert set(changes["review"]) == {"look_at", "could_not_verify", "journal", "hold"}
     assert "status" not in changes, "lifecycle status has its own operations"
 
     example = json.loads(contract["example"].split("--payload-json ", 1)[1].strip("'"))

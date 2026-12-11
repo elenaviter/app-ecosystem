@@ -42,6 +42,7 @@ PLAN_ITEM_CHANGE_FIELDS: dict[str, Any] = {
     "review": {
         "look_at": "string: the concrete steps the reviewer performs",
         "could_not_verify": "string: what stays unverified; write None when nothing does",
+        "journal": "string: the dated journal entry path (journals/<node>/<YYYY>/<MM>/<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md); required when entering review on an item tagged need-journal=true",
         # W537: a review waits only on unfinished verification, for a named
         # actor until a due time. Sent alone (changes = {"review": {"hold":
         # ...}}); the service refuses it combined with other edits.
@@ -444,7 +445,8 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
             'expected_revision': 'positive integer',
             'expected_ownership_version': 'integer, required when assignee is supplied; zero when never assigned',
             'reason': 'optional reason; required for cancelled',
-            'review': {'look_at': 'required when entering review', 'could_not_verify': "required when entering review; 'None' if nothing"},
+            'review': {'look_at': 'required when entering review', 'could_not_verify': "required when entering review; 'None' if nothing",
+                       'journal': "the dated journal entry path (journals/<node>/<YYYY>/<MM>/<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md); required when entering review on an item tagged need-journal=true"},
             'tags': 'optional string[]', 'keywords': 'optional string[]',
             'remove_attachments': "optional string[]: 1 to 10 of the item's file refs, in a save of their own; an agent removes only files it attached, a person who may edit the item any",
             'idempotency_key': 'stable retry key',
@@ -462,7 +464,8 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                           'review': {   'look_at': 'required when entering review',
                                                         'could_not_verify': 'required when '
                                                                             'entering review; '
-                                                                            "'None' if nothing"},
+                                                                            "'None' if nothing",
+                                                        'journal': "the dated journal entry path (journals/<node>/<YYYY>/<MM>/<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md); required when entering review on an item tagged need-journal=true"},
                                           'expected_revision': 'positive integer',
                                           'idempotency_key': 'stable retry key'}},
     'review.accept': {   'description': 'Accept the submitted result and evidence for work in '
@@ -1196,7 +1199,8 @@ PROBLEM_BOARD_OPERATION_SHAPES: dict[str, dict[str, Any]] = {   'project.registe
                                             'review': {   'look_at': 'verification steps for '
                                                                      'completed result',
                                                           'could_not_verify': 'remaining gaps, or '
-                                                                              "explicit 'None'"}}},
+                                                                              "explicit 'None'",
+                                                          'journal': "the dated journal entry path (journals/<node>/<YYYY>/<MM>/<YYYY.MM.DD.hhmmss>-<wN>-<subject>.md); required when entering review on an item tagged need-journal=true"}}},
     'mail.route': {   'description': 'Route one addressed worker message through the broker to '
                                      "another linked worker's host relay. The complete body is "
                                      'retained only until destination-relay delivery.',
