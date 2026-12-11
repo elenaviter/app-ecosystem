@@ -27,9 +27,12 @@ from project_board.client import connect, machine_agents, machine_terminal
 def test_the_first_prompt_follows_double_dash_so_no_option_swallows_it():
     line = machine_agents.run_script("claude-code")
     assert "--disallowedTools AskUserQuestion -- '" in line
-    # the dialog's own line is unchanged: only " -- <prompt>" is added before the shell keeps going
+    # Board Run adds scrollback and the first prompt to the dialog's manual launch line.
     quoted = "'" + machine_agents.RUN_PROMPT.replace("`", "\\`") + "'"
-    assert line.replace(f" -- {quoted};", ";", 1) == machine_agents.CLAUDE_TMUX
+    expected = machine_agents.CLAUDE_TMUX.replace(
+        " claude --add-dir", " CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --add-dir", 1
+    )
+    assert line.replace(f" -- {quoted};", ";", 1) == expected
 
 
 def test_claudes_argv_ends_options_before_the_prompt():
