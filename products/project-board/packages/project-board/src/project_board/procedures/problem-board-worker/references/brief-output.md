@@ -21,7 +21,7 @@ Every `pb` command accepts `--format brief` anywhere on the line, and
 or `ERROR <code>`. Delivery and mutation output is the complete handling
 ledger: bodies and each follow-up command (`lease-read`, `settle`, and for a
 question or request the correlated `send`) print with the refs and this
-session's runtime flags. Read-heavy `worker context`, `worker journal-search`,
+session's runtime flags. Read-heavy `worker context`,
 `source status`, `project.plan.search`, `project.plan.index`,
 `project.plan.item`, and `assignment.list` print bounded decision summaries
 instead: an index page is two lines per item, and an item shows its note and

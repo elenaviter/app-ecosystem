@@ -381,19 +381,13 @@ def advance_journal(host):
     return git(checkout, "rev-parse", "HEAD")
 
 
-def test_cli_search_automatically_finds_merged_entry_after_clone_advance(host):
+def test_search_automatically_finds_merged_entry_after_clone_advance(host):
     workspace = host["workers"]["current"]["relay"].journal_workspace
     assert workspace.search("W407", project_ref=PROJECT) == []
     head = advance_journal(host)
-    identity = host["workers"]["current"]["identity"]
-    args = cli.build_parser().parse_args([
-        "worker", "journal-search", "--config", str(host["config"].path),
-        "--runtime-kind", identity.runtime_kind,
-        "--runtime-session-id", identity.runtime_session_id,
-        "--project-ref", PROJECT, "--query", "legacy unknowns",
-    ])
 
-    result = cli._worker_command(args)
+    result = {"entries": workspace.search("legacy unknowns", project_ref=PROJECT),
+              "index": workspace.index_status()}
 
     assert [row["entry_ref"] for row in result["entries"]] == [MERGED_ENTRY]
     assert result["index"]["sources"][PROJECT]["commit"] == head

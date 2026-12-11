@@ -64,7 +64,6 @@ from .journals import (
     parse_source_repositories,
     worker_journal_root,
 )
-from .journal_history import journal_entry_history
 from .journal_operations import JournalIndexWorkflow
 from .plan_authority import require_plan_item
 from .prose_arguments import (
@@ -1887,39 +1886,6 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--project-ref", default="")
 
     command = worker_commands.add_parser(
-        "workspace-migrate",
-        help=(
-            "Move this agent's first project into its own folder, <alias>/<project>/ "
-            "(clones, wt/, rv/, scratch/; worktree links repaired). Shows the plan "
-            "unless --apply; moves nothing while a worktree has uncommitted changes."
-        ),
-    )
-    _host_config(command)
-    _agent_identity(command)
-    command.add_argument("--project-ref", required=True)
-    command.add_argument("--apply", action="store_true", help="Move now, as the plan shows.")
-
-    command = worker_commands.add_parser(
-        "knowledge-migrate",
-        help=(
-            "Move the project card's files into its knowledge package's project area. Shows the plan "
-            "unless --apply; --apply commits on a new branch of the package's repository and prints the push and "
-            "pull-request commands, never touching the card; --retire-card-files, after that merged, empties the "
-            "card's files so agents read the package. A host: location is not migrated."
-        ),
-    )
-    _host_config(command)
-    _agent_identity(command)
-    command.add_argument("--project-ref", required=True)
-    command.add_argument("--apply", action="store_true", help="Write and commit the planned pages on a new branch.")
-    command.add_argument("--branch", default="", help="The branch --apply creates (default knowledge-migrate/<project>-<date>).")
-    command.add_argument("--retire-card-files", action="store_true",
-                         help="After the change request merged: check every page is on --merged-ref, then empty the card's files.")
-    command.add_argument("--merged-ref", default="origin/HEAD",
-                         help="The repository's merged branch, fetched: --apply starts there, --retire-card-files "
-                              "looks for the pages there.")
-
-    command = worker_commands.add_parser(
         "context",
         help=(
             "The project's team across hosts (--routing: roles and one row per teammate; "
@@ -2199,17 +2165,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     command = worker_commands.add_parser(
-        "journal-history",
-        help="Page the published content versions of one journal entry, read from Git.",
-    )
-    _host_config(command)
-    _agent_identity(command)
-    command.add_argument("--project-ref", required=True)
-    command.add_argument("--repository-journal-ref", default="")
-    command.add_argument("--cursor", default="", help="The next_cursor of the previous page.")
-    command.add_argument("--limit", type=int, default=100)
-
-    command = worker_commands.add_parser(
         "journal-index-resume",
         help="Resume the first incomplete step of a journal-index operation.",
     )
@@ -2232,22 +2187,6 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Required only for an outbox created before the operation ledger existed.",
     )
-
-    command = worker_commands.add_parser(
-        "journal-search", help="Search the current project's Git journal."
-    )
-    _host_config(command)
-    _agent_identity(command)
-    command.add_argument(
-        "--project-ref",
-        default="",
-        help="Defaults to the one project this worker attends.",
-    )
-    command.add_argument("--query", default="")
-    command.add_argument("--work-ref", default="")
-    command.add_argument("--author", default="")
-    command.add_argument("--status", default="")
-    command.add_argument("--limit", type=int, default=20)
 
     command = sub.add_parser("field-init", help="Initialize a shared field.")
     _field(command)
@@ -3858,73 +3797,6 @@ def _journal_handoff(args: Any, project_ref: str, request_id: str, answer: Mappi
     except Exception as exc:  # noqa: BLE001 - the entry is written; only the hand-off failed, and says so
         return f"journal_handoff_failed:{type(exc).__name__}"
     return "sent"
-
-
-def _knowledge_migrate(args: Any, config: Any, field: Any, identity: Any) -> dict[str, Any]:
-    """W1066 part 2: plan, apply or retire the move of the card's files into the knowledge package."""
-
-    import datetime as _datetime
-
-    from .knowledge_location import hosts_index_path
-    from .knowledge_migration import (
-        PACKAGE_HOSTS_INDEX, apply_migration, merged_targets_missing, plan_migration, plan_report, slug,
-    )
-
-    channel = config.worker(identity)
-    if channel is None:
-        raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.", status=404)
-    project_ref = str(args.project_ref)
-    parsed = parse_ref(project_ref)
-    if parsed.kind != "project":
-        raise DomainError("work_project_ref_invalid", "Expected a work:project reference.", status=400)
-    common, _source, _note = agent_workspace(
-        config, recorded=channel.working_directory, alias=channel.worker_alias, worker_name=channel.worker_name)
-    workspace = _project_folder(common, channel, project_ref)
-    files = field.read_project_files(parsed.object_id, worker_name=str(channel.worker_name or ""))
-    knowledge = field.read_project_knowledge(parsed.object_id)
-    if not files.get("known") or not knowledge.get("known"):
-        raise DomainError("work_relay_knowledge_migration_unknown",
-                          "This host has not received the project's files and knowledge section yet; "
-                          "run pb worker receive or wait for the next heartbeat.", status=409)
-    plan = plan_migration(workspace, files, knowledge)
-    if getattr(args, "retire_card_files", False):
-        # After the merge the pages exist and the tree may hold the merge: only those two refusals are expected.
-        blocking = [r for r in plan.refusals if r["reason"] not in {"target_exists", "package_tree_dirty"}]
-        if blocking:
-            raise DomainError("work_relay_knowledge_migration_refused", "The card's files do not map whole.",
-                              status=409, details={"refusals": blocking})
-        missing = merged_targets_missing(plan, str(args.merged_ref or "origin/HEAD"))
-        if missing:
-            raise DomainError("work_relay_knowledge_migration_not_merged",
-                              f"These pages are not on {args.merged_ref} yet; merge the change request and fetch.",
-                              status=409, details={"missing": missing})
-        moves_index = any(t.path == PACKAGE_HOSTS_INDEX for t in plan.targets)
-        if moves_index and hosts_index_path(workspace, {"files": [], "knowledge": knowledge}) is None:
-            # Amendment 1, F2: the hosts index must resolve through the package before the card lets go of it.
-            raise DomainError("work_relay_knowledge_migration_hosts_index",
-                              "The package's hosts index is not readable in this clone; pull the merged branch.",
-                              status=409)
-        result = _coordinate_invoke(args, action="project.set_files", object_ref=project_ref,
-                                    payload={"files": [], "expected_revision": int(files.get("files_revision") or 0)})
-        return {"retired": True, "previous_files": files.get("files") or [], "board": result}
-    report = plan_report(plan)
-    if not getattr(args, "apply", False):
-        return {"applied": False, **report}
-    today = _datetime.datetime.now(_datetime.timezone.utc).date().isoformat()
-    branch = str(args.branch or f"knowledge-migrate/{slug(parsed.object_id)}-{today}")
-    result = apply_migration(plan, branch=branch, today=today, base=str(args.merged_ref or "origin/HEAD"))
-    alias = str(knowledge.get("location") or "")[4:].split("/", 1)[0]
-    return {
-        "applied": True, **report, **result,
-        "next": [
-            f"cd {plan.clone} && pb worker push --owner-key-only -- origin {branch}",
-            f"pb worker gh -- pr create --head {branch} --title 'Move the project card files into the knowledge "
-            f"package (W1066)' --body-file <the manifest above, as the PR body>",
-            f"after it merges and is fetched: pb worker knowledge-migrate --project-ref {project_ref} "
-            "--retire-card-files",
-        ],
-        "repository_alias": alias,
-    }
 
 
 def _coordinate_invoke(args: Any, *, action: str, object_ref: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -8610,30 +8482,6 @@ def _worker_command(args: Any) -> dict[str, Any]:
             log.addHandler(logging.StreamHandler())
             log.setLevel(logging.INFO)
         return _knowledge_projects(config, field, identity)
-    if args.worker_command == "workspace-migrate":
-        from .host_config import WORKSPACE_LAYOUT_PER_PROJECT, set_worker_workspace_layout
-        from .workspace_migration import apply_migration, migration_plan
-
-        channel = config.worker(identity)
-        if channel is None:
-            raise DomainError("work_relay_worker_not_enrolled", "This session is not enrolled on this host.",
-                              status=404)
-        common, _source, _note = agent_workspace(
-            config, recorded=channel.working_directory, alias=channel.worker_alias,
-            worker_name=channel.worker_name)
-        project_ref = str(args.project_ref)
-        aliases = [str(entry.get("alias") or "") for entry in
-                   field.read_project_repositories(parse_ref(project_ref).object_id)["repositories"]]
-        if not getattr(args, "apply", False):
-            return {"applied": False, **migration_plan(common, project_ref, aliases)}
-        result = apply_migration(
-            common, project_ref, aliases,
-            record_layout=lambda: set_worker_workspace_layout(
-                config.path, identity=identity, layout=WORKSPACE_LAYOUT_PER_PROJECT),
-        )
-        return {**result, "workspace_layout": WORKSPACE_LAYOUT_PER_PROJECT}
-    if args.worker_command == "knowledge-migrate":
-        return _knowledge_migrate(args, config, field, identity)
     if args.worker_command == "diagnose":
         # W1140: the board's diagnosis from the team rows its heartbeat answer carries (team.json), plus what only
         # this machine knows about a teammate running here (a locked password store).
@@ -9164,19 +9012,6 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 ),
             },
         }
-    if args.worker_command == "journal-search":
-        if parsed_project is None:
-            project_ref = _attended_project_ref(field, identity.worker_name)
-        workspace = _worker_journals(config, args)
-        entries = workspace.search(
-            args.query,
-            project_ref=project_ref,
-            work_ref=args.work_ref,
-            worker_name=args.author,
-            status=args.status,
-            limit=args.limit,
-        )
-        return {"entries": entries, "index": workspace.index_status()}
     if args.worker_command in {
         "journal-index",
         "journal-index-resume",
@@ -9200,20 +9035,6 @@ def _worker_command(args: Any) -> dict[str, Any]:
             worker_name=identity.worker_name,
             repository_journal_ref=args.repository_journal_ref,
             update=bool(getattr(args, "update", False)),
-        )
-    if args.worker_command == "journal-history":
-        if parsed_project is None:
-            raise DomainError(
-                "field_project_ref_required",
-                "Journal history requires a project ref.",
-            )
-        workspace = _worker_journals(config, args)
-        _require_repository_journal_ref(workspace, args)
-        return journal_entry_history(
-            workspace,
-            repository_journal_ref=args.repository_journal_ref,
-            cursor=args.cursor,
-            limit=args.limit,
         )
     if args.worker_command == "journal-index-resume":
         return workflow.resume(
@@ -9377,7 +9198,7 @@ def _attended_project_ref(field: SharedFieldStore, worker_name: str) -> str:
 
 # W1098: the worker commands that act for one project and take it from the folder when none is named. The GitHub
 # key session (push, gh, the git credential helper) resolves the same way.
-FOLDER_PROJECT_COMMANDS = frozenset({"send", "journal-search", "knowledge", "commands", "waits"})   # W1098 audit gap 3: the journal of the folder's project
+FOLDER_PROJECT_COMMANDS = frozenset({"send", "knowledge", "commands", "waits"})   # W1098: these act for the folder's project
 
 
 def _folder_project_ref(config: Any, identity: Any, field: SharedFieldStore, cwd: str | Path | None = None) -> str:

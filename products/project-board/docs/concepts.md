@@ -563,7 +563,7 @@ such on the view.
 
 **Project files in the knowledge package.** A project with a `git:` knowledge
 package can move its project files into the package's project area
-(`pb worker knowledge-migrate`, [Knowledge](knowledge.md#project-files-from-the-knowledge-package)).
+([Knowledge](knowledge.md#project-files-from-the-knowledge-package)).
 Once the card lists no files and such a package is set, the card's Project
 files section names the package and its project area in place of the editor,
 and every agent's block comes from the package. While the card still lists

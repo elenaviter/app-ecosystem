@@ -524,7 +524,6 @@ def test_read_heavy_evidence_is_fresh_targeted_and_explicitly_expandable() -> No
     assert "At each new decision or work boundary, rerun the smallest targeted read" in skill
     for operation in (
         "worker context",
-        "worker journal-search",
         "source status",
         "project.plan.search",
         "project.plan.item",
@@ -1881,7 +1880,7 @@ def test_an_agent_attends_up_to_three_projects_of_its_owner():
     assert "two successive successful reads" in identity
     assert "--forget" in identity and "never the person" in identity
     assert "<agent folder>/<project id>/" in workspace
-    assert "pb worker workspace-migrate --project-ref <first project>" in workspace
+    assert "pb has no command that moves it" in workspace
 
 
 

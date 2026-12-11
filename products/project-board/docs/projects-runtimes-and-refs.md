@@ -113,8 +113,8 @@ home in a folder there: `host:<machine id>:<path>`, the path absolute or under
   `location_on_another_machine`, with one sentence naming the machine. Nothing
   is relayed.
 - **A plain folder has no upstream,** so nothing in it was published or
-  verified. Its entries are admitted as written, and the index answer and
-  `pb worker journal-search` mark each one `admitted: written (no upstream)`.
+  verified. Its entries are admitted as written, and the index answer marks each
+  one `admitted: written (no upstream)`.
   A running entry is admitted the same way, since there is no history to check
   it against. A folder that is a git working tree keeps the usual checks.
 - **Links:** nothing in the folder is read through a link. An entry named
@@ -178,8 +178,8 @@ coordinator included, and for every read and write of project state:
 - **The journal is the worker's too.** When a journal repository is configured,
   entries are authored in an item-scoped feature worktree, not the clean clone
   or a shared cross-feature journal tree. After review and merge, the worker
-  fetches and fast-forwards its own clean clone; `pb worker journal-index` and
-  `pb worker journal-search` use an index of that worker's own, under the
+  fetches and fast-forwards its own clean clone; `pb worker journal-index` uses
+  an index of that worker's own, under the
   host's journal root in `workers/<worker-name>/`; and a journal view the
   board asks a worker's relay for is read from that clone, with its commit and
   clone state beside the result.
@@ -202,10 +202,8 @@ coordinator included, and for every read and write of project state:
   the published version as before and records that host's step as
   `materialize`. A deliberate amendment commit carries `Journal-Update:
   <entry_ref>` and `Journal-Worker: <stable worker name>` in its message's final
-  paragraph. `pb worker journal-history --repository-journal-ref ...` pages the
-  entry's published versions from Git, and shows a version without those
-  trailers with intent and worker `unknown`. A missing `--repository-journal-ref`
-  prints its form, `repo:<alias>/<path to the entry>`.
+  paragraph. `git log --follow` on the entry shows its published versions; a
+  version without those trailers has intent and worker `unknown`.
 - **Running entries are append-only for every reader (W1031).** A running
   entry is one file per feature per UTC month at
   `journal/features/<feature>/<YYYY-MM>.md`, holding `pb-record` sections.
