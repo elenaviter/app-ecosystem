@@ -34,7 +34,7 @@ func TestContextReadsProjectFilesFromNamedHost(t *testing.T) {
 	}
 	project := filepath.Join(w.field, ".problem-board", "projects", "mail-example")
 	seedMailJSON(t, project, "files.json", mailObject{"files_revision": 1})
-	for _, host := range []string{"fixture-host", "another-host"} {
+	for _, host := range []string{"another-host", "fixture-host"} {
 		seedMailJSON(t, project, "knowledge.json", mailObject{
 			"location": "host:" + host + ":" + folder, "knowledge_revision": 1,
 		})
@@ -45,9 +45,14 @@ func TestContextReadsProjectFilesFromNamedHost(t *testing.T) {
 			t.Fatalf("read workspace instructions: %v, context: %+v", err, context)
 		}
 		hasInstructions := strings.Contains(string(block), "data/wiki/project/instructions.md")
-		waiting := strings.Contains(string(block), "Waiting for the machine that stores the project.")
+		waiting := strings.Contains(string(block), "Project context is read only on another-host. If another-host is offline, it must be switched on or connected to the board.")
 		if hasInstructions != (host == "fixture-host") || waiting != (host != "fixture-host") {
 			t.Fatalf("unexpected context for %s: %s", host, block)
+		}
+		if host == "another-host" {
+			if _, err := os.Stat(filepath.Join(workspace, ".pb", "context", "mail-example")); !os.IsNotExist(err) {
+				t.Fatalf("another host must not cache project context: %v", err)
+			}
 		}
 	}
 }
