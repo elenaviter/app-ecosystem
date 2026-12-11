@@ -1,6 +1,8 @@
 package conformance
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os/exec"
 	"testing"
@@ -23,11 +25,14 @@ func runningAgent(t *testing.T, session string) {
 	})
 }
 
-// A mail the worker sends waits in its outbox until the relay carries it: the
-// next cycle publishes it as mail.route on the Card's worker stream, aimed at
-// the project, with the send's idempotency key, and the board's receipt marks
-// the outbox row sent.
-func TestRelayCarriesASentMailOutOfTheOutbox(t *testing.T) {
+// mailReadyRelay admits one Codex channel and runs the relay until the client
+// can mail in mailProject. The send is refused until the board has said this
+// worker attends the project (field_mail_sender_not_attending), and a recipient
+// must be in the project's directory (field_worker_not_found). The first cycle
+// learns the attendance; the second heartbeats the project, whose answer
+// carries the project and its directory. The answers stay the case's to extend.
+func mailReadyRelay(t *testing.T) (relayFixture, admittedWorker, map[string]map[string]any) {
+	t.Helper()
 	fixture, worker := newAdmittedRelayFixture(t)
 	runningAgent(t, "conformance-session")
 	answers := map[string]map[string]any{
@@ -46,11 +51,6 @@ func TestRelayCarriesASentMailOutOfTheOutbox(t *testing.T) {
 			},
 		},
 	}
-	// The send is refused until the board has said this worker attends the
-	// project (field_mail_sender_not_attending), and the recipient must be in
-	// the project's directory (field_worker_not_found). The first cycle learns
-	// the attendance; the second heartbeats the project, whose answer carries
-	// the directory.
 	fixture.board.bus.answer(answers)
 	for cycle := 1; cycle <= 2; cycle++ {
 		out, err := fixture.relayOnce(t)
@@ -58,6 +58,15 @@ func TestRelayCarriesASentMailOutOfTheOutbox(t *testing.T) {
 			t.Fatalf("relay cycle %d: %v\n%s", cycle, err, out)
 		}
 	}
+	return fixture, worker, answers
+}
+
+// A mail the worker sends waits in its outbox until the relay carries it: the
+// next cycle publishes it as mail.route on the Card's worker stream, aimed at
+// the project, with the send's idempotency key, and the board's receipt marks
+// the outbox row sent.
+func TestRelayCarriesASentMailOutOfTheOutbox(t *testing.T) {
+	fixture, _, answers := mailReadyRelay(t)
 
 	out, err := fixture.run(t, fixture.bin, "worker", "send", "--config", fixture.config,
 		"--runtime-kind", "codex", "--runtime-session-id", "conformance-session",
@@ -126,5 +135,104 @@ func TestRelayCarriesASentMailOutOfTheOutbox(t *testing.T) {
 	if status.Result["state"] != "sent" || status.Result["remote_disposition"] != "accepted" ||
 		status.Result["kind"] != "mail.route" {
 		t.Fatalf("the board's receipt should mark the row sent and accepted, got %s", lastJSON(out))
+	}
+}
+
+// controlHash is the hash a leased control declares over its payload: sha256
+// of the payload's canonical JSON (sorted keys, no spaces, ASCII).
+func controlHash(t *testing.T, payload map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// A mail the board delivers reaches the worker as a leased control, and the
+// worker's settle goes back to the board as control.worker_settle on that
+// control, with the outcome and summary the worker gave and the delivered
+// message as its result.
+func TestRelayCarriesASettlementReceiptToTheBoard(t *testing.T) {
+	fixture, worker, answers := mailReadyRelay(t)
+	const command = "work:control:20261211T000000000000Z:command_conformance:conformance-request"
+	controlPayload := map[string]any{"body": "conformance request body"}
+	answers["control.pull"] = map[string]any{
+		"lease_id": "conformance-control-lease",
+		"items": []any{map[string]any{
+			"ref": command, "kind": "request", "project_ref": mailProject, "recipient": worker.name,
+			"subject": "conformance request", "payload": controlPayload,
+			"payload_hash": controlHash(t, controlPayload), "created_at": "2026-12-11T00:00:00Z",
+		}},
+	}
+	answers["control.acknowledge"] = map[string]any{"state": "acknowledged"}
+	fixture.board.bus.answer(answers)
+	if out, err := fixture.relayOnce(t); err != nil {
+		t.Fatalf("relay: %v\n%s", err, out)
+	}
+
+	out, err := fixture.run(t, fixture.bin, "worker", "receive", "--config", fixture.config,
+		"--runtime-kind", "codex", "--runtime-session-id", "conformance-session")
+	var received struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Items []struct {
+				Message struct {
+					MessageRef string `json:"message_ref"`
+					Subject    string `json:"subject"`
+					Body       string `json:"body"`
+					Kind       string `json:"kind"`
+					Lease      struct {
+						LeaseID string `json:"lease_id"`
+					} `json:"lease"`
+				} `json:"message"`
+			} `json:"items"`
+		} `json:"result"`
+	}
+	if err != nil || json.Unmarshal(lastJSON(out), &received) != nil || !received.OK {
+		t.Fatalf("receive should lease the delivered request: %v\n%s", err, out)
+	}
+	if len(received.Result.Items) != 1 {
+		t.Fatalf("receive should return the one delivered request, got %s", lastJSON(out))
+	}
+	item := received.Result.Items[0].Message
+	if item.Subject != "conformance request" || item.Body != "conformance request body" || item.Kind != "request" ||
+		item.Lease.LeaseID == "" {
+		t.Fatalf("the delivered request should arrive leased, as the board sent it, got %s", lastJSON(out))
+	}
+
+	answers["control.pull"] = map[string]any{"lease_id": "", "items": []any{}}
+	answers["control.worker_settle"] = map[string]any{"state": "settled"}
+	fixture.board.bus.answer(answers)
+	out, err = fixture.run(t, fixture.bin, "worker", "settle", "--config", fixture.config,
+		"--runtime-kind", "codex", "--runtime-session-id", "conformance-session",
+		"--project-ref", mailProject, "--message-ref", item.MessageRef, "--lease-id", item.Lease.LeaseID,
+		"--outcome", "acknowledged", "--summary", "conformance handled")
+	if err != nil {
+		t.Fatalf("settle: %v\n%s", err, out)
+	}
+	if out, err := fixture.relayOnce(t); err != nil {
+		t.Fatalf("relay: %v\n%s", err, out)
+	}
+
+	_, _, publishes, _ := fixture.board.bus.snapshot()
+	var settles []busPublish
+	for _, message := range publishes {
+		if message.Payload["operation"] == "control.worker_settle" {
+			settles = append(settles, message)
+		}
+	}
+	if len(settles) != 1 {
+		t.Fatalf("the relay should carry the settlement once, published %d", len(settles))
+	}
+	settle := settles[0]
+	if settle.Payload["object_ref"] != command {
+		t.Errorf("the settlement should name the delivered control, targets %v", settle.Payload["object_ref"])
+	}
+	payload, _ := settle.Payload["payload"].(map[string]any)
+	if payload["outcome"] != "acknowledged" || payload["result_summary"] != "conformance handled" ||
+		payload["result_ref"] != item.MessageRef || payload["session_id"] != "conformance-session" {
+		t.Errorf("the settlement should carry the worker's outcome, summary and message, got %v", payload)
 	}
 }

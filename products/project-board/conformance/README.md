@@ -63,9 +63,9 @@ implementation language, but this fixture depends on that storage layout.
 A client with different local storage needs the fake board to seed mail
 through its public delivery interface.
 
-The worker mail case runs no relay. A send leaving the outbox is covered on
-the relay fixture below; the board's settlement receipt and remote attachment
-transfer still need cases there. The suite has been run
+The worker mail case runs no relay. A send leaving the outbox and the board's
+settlement receipt are covered on the relay fixture below; remote attachment
+transfer still needs a case there. The suite has been run
 against the existing client. A second client implementation has yet to
 be tested.
 
@@ -146,6 +146,12 @@ The relay cases check three things:
   `field_worker_not_found`. The relay heartbeats a project only while the
   agent's program runs on the machine, so the case starts a stand-in process
   the relay recognises (`codex ... resume <session>`).
+- **A settlement goes back to the board:** the board delivers a request as a
+  leased control (`control.pull`, its `payload_hash` the sha256 of the
+  payload's canonical JSON), `worker receive` leases it as the board sent it,
+  and after `worker settle` the next cycle publishes `control.worker_settle` on
+  that control, with the worker's outcome, summary, session and the delivered
+  message as its result.
 
 Not yet covered:
 
