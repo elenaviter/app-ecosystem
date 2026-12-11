@@ -1,0 +1,115 @@
+[
+ {
+  "env": {
+   "HOME": "/home/u"
+  },
+  "expected": {
+   "credential_locks": "/home/u/.cache/connection-hub/credential-locks",
+   "host": "/home/u/.config/connection-hub/host.json",
+   "installations": "/home/u/.config/connection-hub/client-installations.json",
+   "oauth_sessions": "/home/u/.config/connection-hub/oauth-sessions.json",
+   "profiles": "/home/u/.config/connection-hub/profiles.json",
+   "root": "/home/u/.config/connection-hub"
+  }
+ },
+ {
+  "env": {
+   "HOME": "/home/u",
+   "XDG_CACHE_HOME": "/x/cache",
+   "XDG_CONFIG_HOME": "/x/config"
+  },
+  "expected": {
+   "credential_locks": "/x/cache/connection-hub/credential-locks",
+   "host": "/x/config/connection-hub/host.json",
+   "installations": "/x/config/connection-hub/client-installations.json",
+   "oauth_sessions": "/x/config/connection-hub/oauth-sessions.json",
+   "profiles": "/x/config/connection-hub/profiles.json",
+   "root": "/x/config/connection-hub"
+  }
+ },
+ {
+  "env": {
+   "HOME": "/home/u",
+   "XDG_CACHE_HOME": "  ",
+   "XDG_CONFIG_HOME": "relative"
+  },
+  "expected": {
+   "credential_locks": "/home/u/.cache/connection-hub/credential-locks",
+   "host": "/home/u/.config/connection-hub/host.json",
+   "installations": "/home/u/.config/connection-hub/client-installations.json",
+   "oauth_sessions": "/home/u/.config/connection-hub/oauth-sessions.json",
+   "profiles": "/home/u/.config/connection-hub/profiles.json",
+   "root": "/home/u/.config/connection-hub"
+  }
+ },
+ {
+  "env": {
+   "HOME": "/home/u",
+   "XDG_CONFIG_HOME": " /padded/config "
+  },
+  "expected": {
+   "credential_locks": "/home/u/.cache/connection-hub/credential-locks",
+   "host": "/padded/config/connection-hub/host.json",
+   "installations": "/padded/config/connection-hub/client-installations.json",
+   "oauth_sessions": "/padded/config/connection-hub/oauth-sessions.json",
+   "profiles": "/padded/config/connection-hub/profiles.json",
+   "root": "/padded/config/connection-hub"
+  }
+ },
+ {
+  "env": {
+   "CONNECTION_HUB_STATE_DIR": "/state/here",
+   "HOME": "/home/u"
+  },
+  "expected": {
+   "credential_locks": "/home/u/.cache/connection-hub/credential-locks",
+   "host": "/state/here/host.json",
+   "installations": "/state/here/client-installations.json",
+   "oauth_sessions": "/state/here/oauth-sessions.json",
+   "profiles": "/state/here/profiles.json",
+   "root": "/state/here"
+  }
+ },
+ {
+  "env": {
+   "CONNECTION_HUB_STATE_DIR": "  ~/hub-state  ",
+   "HOME": "/home/u"
+  },
+  "expected": {
+   "credential_locks": "/home/u/.cache/connection-hub/credential-locks",
+   "host": "/home/u/hub-state/host.json",
+   "installations": "/home/u/hub-state/client-installations.json",
+   "oauth_sessions": "/home/u/hub-state/oauth-sessions.json",
+   "profiles": "/home/u/hub-state/profiles.json",
+   "root": "/home/u/hub-state"
+  }
+ },
+ {
+  "env": {
+   "CONNECTION_HUB_STATE_DIR": "   ",
+   "HOME": "/home/u"
+  },
+  "expected": {
+   "credential_locks": "/home/u/.cache/connection-hub/credential-locks",
+   "host": "/home/u/.config/connection-hub/host.json",
+   "installations": "/home/u/.config/connection-hub/client-installations.json",
+   "oauth_sessions": "/home/u/.config/connection-hub/oauth-sessions.json",
+   "profiles": "/home/u/.config/connection-hub/profiles.json",
+   "root": "/home/u/.config/connection-hub"
+  }
+ },
+ {
+  "env": {
+   "CONNECTION_HUB_STATE_DIR": "rel/state",
+   "HOME": "/home/u"
+  },
+  "expected": {
+   "credential_locks": "/home/u/.cache/connection-hub/credential-locks",
+   "host": "rel/state/host.json",
+   "installations": "rel/state/client-installations.json",
+   "oauth_sessions": "rel/state/oauth-sessions.json",
+   "profiles": "rel/state/profiles.json",
+   "root": "rel/state"
+  }
+ }
+]

@@ -1,0 +1,1422 @@
+{
+ "check_resource_allowed": [
+  {
+   "configured": "https://hub.example/mcp",
+   "requested": "https://hub.example/mcp",
+   "value": true
+  },
+  {
+   "configured": "https://hub.example/mcp",
+   "requested": "https://hub.example/mcp/x",
+   "value": true
+  },
+  {
+   "configured": "https://hub.example/mcp/",
+   "requested": "https://hub.example/mcp",
+   "value": true
+  },
+  {
+   "configured": "https://hub.example/mcp",
+   "requested": "https://hub.example/mcp2",
+   "value": false
+  },
+  {
+   "configured": "https://hub.example/",
+   "requested": "https://HUB.example/mcp",
+   "value": true
+  },
+  {
+   "configured": "https://hub.example/mcp",
+   "requested": "http://hub.example/mcp",
+   "value": false
+  },
+  {
+   "configured": "https://hub.example/mcp",
+   "requested": "https://hub.example:443/mcp",
+   "value": false
+  }
+ ],
+ "issuers": [
+  {
+   "issuer": "https://hub.example",
+   "value": [
+    "https://hub.example/.well-known/oauth-authorization-server"
+   ]
+  },
+  {
+   "issuer": "https://hub.example/",
+   "value": [
+    "https://hub.example/.well-known/oauth-authorization-server"
+   ]
+  },
+  {
+   "issuer": "https://hub.example/tenant/x/",
+   "value": [
+    "https://hub.example/tenant/x/.well-known/oauth-authorization-server",
+    "https://hub.example/.well-known/oauth-authorization-server/tenant/x"
+   ]
+  },
+  {
+   "error": "oauth_authorization_server_invalid",
+   "issuer": "https://hub.example/a?b"
+  },
+  {
+   "issuer": "http://localhost:9/x",
+   "value": [
+    "http://localhost:9/x/.well-known/oauth-authorization-server",
+    "http://localhost:9/.well-known/oauth-authorization-server/x"
+   ]
+  },
+  {
+   "error": "oauth_authorization_server_invalid",
+   "issuer": "http://hub.example"
+  }
+ ],
+ "prm_discovery": [
+  {
+   "challenge": "",
+   "server": "https://hub.example/mcp",
+   "value": [
+    "https://hub.example/.well-known/oauth-protected-resource/mcp",
+    "https://hub.example/.well-known/oauth-protected-resource"
+   ]
+  },
+  {
+   "challenge": "https://meta.example/prm",
+   "server": "https://hub.example/a/b/",
+   "value": [
+    "https://meta.example/prm",
+    "https://hub.example/.well-known/oauth-protected-resource/a/b/",
+    "https://hub.example/.well-known/oauth-protected-resource"
+   ]
+  },
+  {
+   "challenge": "",
+   "server": "https://hub.example",
+   "value": [
+    "https://hub.example/.well-known/oauth-protected-resource"
+   ]
+  },
+  {
+   "challenge": "",
+   "server": "https://hub.example/",
+   "value": [
+    "https://hub.example/.well-known/oauth-protected-resource"
+   ]
+  },
+  {
+   "challenge": "",
+   "server": "https://hub.example/a/../b/./c",
+   "value": [
+    "https://hub.example/.well-known/oauth-protected-resource/b/c",
+    "https://hub.example/.well-known/oauth-protected-resource"
+   ]
+  },
+  {
+   "challenge": "",
+   "server": "https://hub.example/x;p=1",
+   "value": [
+    "https://hub.example/.well-known/oauth-protected-resource/x",
+    "https://hub.example/.well-known/oauth-protected-resource"
+   ]
+  },
+  {
+   "challenge": "",
+   "server": "https://hub.example/a/..",
+   "value": [
+    "https://hub.example/.well-known/oauth-protected-resource/",
+    "https://hub.example/.well-known/oauth-protected-resource"
+   ]
+  }
+ ],
+ "resource_url": [
+  {
+   "url": "HTTPS://Hub.Example/MCP#frag",
+   "value": "https://hub.example/MCP"
+  },
+  {
+   "url": "https://hub.example/a?b=C",
+   "value": "https://hub.example/a?b=C"
+  },
+  {
+   "url": "https://hub.example",
+   "value": "https://hub.example"
+  }
+ ],
+ "resources": [
+  {
+   "input": "https://hub.example/mcp",
+   "value": "https://hub.example/mcp"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://HUB.example:8443/a/b?x=1#frag"
+  },
+  {
+   "input": "http://127.0.0.1:5000/mcp",
+   "value": "http://127.0.0.1:5000/mcp"
+  },
+  {
+   "input": "http://localhost/mcp",
+   "value": "http://localhost/mcp"
+  },
+  {
+   "input": "http://[::1]:9000/mcp",
+   "value": "http://[::1]:9000/mcp"
+  },
+  {
+   "input": "https://[::1]/",
+   "value": "https://[::1]/"
+  },
+  {
+   "input": "https://[v1.fe]/",
+   "value": "https://[v1.fe]/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://[vz.x]/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://[127.0.0.1]/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://user:pw@hub.example/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://user@hub.example/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://hub.example:99999/"
+  },
+  {
+   "input": "https://hub.example:/",
+   "value": "https://hub.example:/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://hub.example:abc/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "hub.example/mcp"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "//hub.example/mcp"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": ""
+  },
+  {
+   "input": "   https://a.b/ ",
+   "value": "https://a.b/"
+  },
+  {
+   "input": "https://a.b/p;params?q",
+   "value": "https://a.b/p;params?q"
+  },
+  {
+   "input": "HTTPS://A.B/",
+   "value": "https://A.B/"
+  },
+  {
+   "input": "https://a.b:0/",
+   "value": "https://a.b:0/"
+  },
+  {
+   "input": "https://a.b:65535/",
+   "value": "https://a.b:65535/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://a.b:65536/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "mailto:x@y"
+  },
+  {
+   "input": "urn:ietf:x",
+   "value": "urn:ietf:x"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://[::1"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://a]b/"
+  },
+  {
+   "input": "https://xn--fsq.example/",
+   "value": "https://xn--fsq.example/"
+  },
+  {
+   "input": "https://a.b/%20x",
+   "value": "https://a.b/%20x"
+  },
+  {
+   "input": "https://a.b?x",
+   "value": "https://a.b/?x"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://a.b#x"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "file:///etc/passwd"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "https://a.b:٣/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "\u0000https://a.b/"
+  },
+  {
+   "input": "https://a b/",
+   "value": "https://a b/"
+  },
+  {
+   "input": "https://localhost./",
+   "value": "https://localhost./"
+  },
+  {
+   "input": "http://sub.localhost:1/",
+   "value": "http://sub.localhost:1/"
+  },
+  {
+   "input": "http://127.1.2.3/",
+   "value": "http://127.1.2.3/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "http://[::ffff:127.0.0.1]/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "http://0177.0.0.1/"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "http://2130706433/"
+  },
+  {
+   "input": "https://[fe80::1%25eth0]/",
+   "value": "https://[fe80::1%25eth0]/"
+  },
+  {
+   "input": "urn:ietf:params:x",
+   "value": "urn:ietf:params:x"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "urn:"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "urn://x"
+  },
+  {
+   "error": "oauth_resource_invalid",
+   "input": "urn:a b"
+  },
+  {
+   "input": "URN:Thing",
+   "value": "urn:Thing"
+  },
+  {
+   "input": "https://a.b",
+   "value": "https://a.b/"
+  }
+ ],
+ "web": [
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://hub.example/mcp",
+   "value": "https://hub.example/mcp"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://hub.example/mcp"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://hub.example/mcp",
+   "value": "https://hub.example/mcp"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://hub.example/mcp"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://HUB.example:8443/a/b?x=1#frag"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://HUB.example:8443/a/b?x=1#frag"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://HUB.example:8443/a/b?x=1#frag"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://HUB.example:8443/a/b?x=1#frag"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "http://127.0.0.1:5000/mcp",
+   "value": "http://127.0.0.1:5000/mcp"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": true,
+   "url": "http://127.0.0.1:5000/mcp",
+   "value": "http://127.0.0.1:5000/mcp"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "http://127.0.0.1:5000/mcp",
+   "value": "http://127.0.0.1:5000/mcp"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": true,
+   "url": "http://127.0.0.1:5000/mcp",
+   "value": "http://127.0.0.1:5000/mcp"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "http://localhost/mcp",
+   "value": "http://localhost/mcp"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": true,
+   "url": "http://localhost/mcp",
+   "value": "http://localhost/mcp"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "http://localhost/mcp",
+   "value": "http://localhost/mcp"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": true,
+   "url": "http://localhost/mcp",
+   "value": "http://localhost/mcp"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "http://[::1]:9000/mcp",
+   "value": "http://[::1]:9000/mcp"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": true,
+   "url": "http://[::1]:9000/mcp",
+   "value": "http://[::1]:9000/mcp"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "http://[::1]:9000/mcp",
+   "value": "http://[::1]:9000/mcp"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": true,
+   "url": "http://[::1]:9000/mcp",
+   "value": "http://[::1]:9000/mcp"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://[::1]/",
+   "value": "https://[::1]/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": true,
+   "url": "https://[::1]/",
+   "value": "https://[::1]/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://[::1]/",
+   "value": "https://[::1]/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": true,
+   "url": "https://[::1]/",
+   "value": "https://[::1]/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://[v1.fe]/",
+   "value": "https://[v1.fe]/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://[v1.fe]/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://[v1.fe]/",
+   "value": "https://[v1.fe]/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://[v1.fe]/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://[vz.x]/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://[vz.x]/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://[vz.x]/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://[vz.x]/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://[127.0.0.1]/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://[127.0.0.1]/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://[127.0.0.1]/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://[127.0.0.1]/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://user:pw@hub.example/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://user:pw@hub.example/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://user:pw@hub.example/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://user:pw@hub.example/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://user@hub.example/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://user@hub.example/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://user@hub.example/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://user@hub.example/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://hub.example:99999/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://hub.example:99999/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://hub.example:99999/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://hub.example:99999/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://hub.example:/",
+   "value": "https://hub.example:/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://hub.example:/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://hub.example:/",
+   "value": "https://hub.example:/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://hub.example:/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://hub.example:abc/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://hub.example:abc/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://hub.example:abc/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://hub.example:abc/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "hub.example/mcp"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "hub.example/mcp"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "hub.example/mcp"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "hub.example/mcp"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "//hub.example/mcp"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "//hub.example/mcp"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "//hub.example/mcp"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "//hub.example/mcp"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": ""
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": ""
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": ""
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": ""
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "   https://a.b/ ",
+   "value": "https://a.b/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "   https://a.b/ "
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "   https://a.b/ ",
+   "value": "https://a.b/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "   https://a.b/ "
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://a.b/p;params?q",
+   "value": "https://a.b/p;params?q"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b/p;params?q"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://a.b/p;params?q"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b/p;params?q"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "HTTPS://A.B/",
+   "value": "https://A.B/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "HTTPS://A.B/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "HTTPS://A.B/",
+   "value": "https://A.B/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "HTTPS://A.B/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://a.b:0/",
+   "value": "https://a.b:0/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b:0/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://a.b:0/",
+   "value": "https://a.b:0/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b:0/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://a.b:65535/",
+   "value": "https://a.b:65535/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b:65535/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://a.b:65535/",
+   "value": "https://a.b:65535/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b:65535/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://a.b:65536/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b:65536/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://a.b:65536/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b:65536/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "mailto:x@y"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "mailto:x@y"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "mailto:x@y"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "mailto:x@y"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "urn:ietf:x"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "urn:ietf:x"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "urn:ietf:x"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "urn:ietf:x"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://[::1"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://[::1"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://[::1"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://[::1"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://a]b/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a]b/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://a]b/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a]b/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://xn--fsq.example/",
+   "value": "https://xn--fsq.example/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://xn--fsq.example/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://xn--fsq.example/",
+   "value": "https://xn--fsq.example/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://xn--fsq.example/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://a.b/%20x",
+   "value": "https://a.b/%20x"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b/%20x"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://a.b/%20x",
+   "value": "https://a.b/%20x"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b/%20x"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://a.b?x",
+   "value": "https://a.b/?x"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b?x"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://a.b?x"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b?x"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://a.b#x"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b#x"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://a.b#x"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b#x"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "file:///etc/passwd"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "file:///etc/passwd"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "file:///etc/passwd"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "file:///etc/passwd"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://a.b:٣/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b:٣/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://a.b:٣/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b:٣/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "\u0000https://a.b/",
+   "value": "https://a.b/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "\u0000https://a.b/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "\u0000https://a.b/",
+   "value": "https://a.b/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "\u0000https://a.b/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://a b/",
+   "value": "https://a b/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a b/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://a b/",
+   "value": "https://a b/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a b/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://localhost./",
+   "value": "https://localhost./"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": true,
+   "url": "https://localhost./",
+   "value": "https://localhost./"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://localhost./",
+   "value": "https://localhost./"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": true,
+   "url": "https://localhost./",
+   "value": "https://localhost./"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "http://sub.localhost:1/",
+   "value": "http://sub.localhost:1/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": true,
+   "url": "http://sub.localhost:1/",
+   "value": "http://sub.localhost:1/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "http://sub.localhost:1/",
+   "value": "http://sub.localhost:1/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": true,
+   "url": "http://sub.localhost:1/",
+   "value": "http://sub.localhost:1/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "http://127.1.2.3/",
+   "value": "http://127.1.2.3/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": true,
+   "url": "http://127.1.2.3/",
+   "value": "http://127.1.2.3/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "http://127.1.2.3/",
+   "value": "http://127.1.2.3/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": true,
+   "url": "http://127.1.2.3/",
+   "value": "http://127.1.2.3/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "http://[::ffff:127.0.0.1]/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "http://[::ffff:127.0.0.1]/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "http://[::ffff:127.0.0.1]/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "http://[::ffff:127.0.0.1]/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "http://0177.0.0.1/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "http://0177.0.0.1/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "http://0177.0.0.1/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "http://0177.0.0.1/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": false,
+   "url": "http://2130706433/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "http://2130706433/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "http://2130706433/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "http://2130706433/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://[fe80::1%25eth0]/",
+   "value": "https://[fe80::1%25eth0]/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://[fe80::1%25eth0]/"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://[fe80::1%25eth0]/",
+   "value": "https://[fe80::1%25eth0]/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://[fe80::1%25eth0]/"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://a.b",
+   "value": "https://a.b/"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "https://a.b",
+   "value": "https://a.b/"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "https://a.b/x?y=1",
+   "value": "https://a.b/x?y=1"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b/x?y=1"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": false,
+   "url": "https://a.b/x?y=1"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "https://a.b/x?y=1"
+  },
+  {
+   "allow_query": true,
+   "loopback_only": false,
+   "url": "HTTPS://A.B/x",
+   "value": "https://A.B/x"
+  },
+  {
+   "allow_query": true,
+   "error": "c",
+   "loopback_only": true,
+   "url": "HTTPS://A.B/x"
+  },
+  {
+   "allow_query": false,
+   "loopback_only": false,
+   "url": "HTTPS://A.B/x",
+   "value": "https://A.B/x"
+  },
+  {
+   "allow_query": false,
+   "error": "c",
+   "loopback_only": true,
+   "url": "HTTPS://A.B/x"
+  }
+ ]
+}

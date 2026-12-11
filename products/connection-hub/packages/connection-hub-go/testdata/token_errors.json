@@ -1,0 +1,64 @@
+{
+ "cases": [
+  {
+   "body": "{\"error\": \"invalid_grant\", \"error_description\": \"The refresh token was revoked.\"}",
+   "code": "invalid_grant",
+   "description": "The refresh token was revoked."
+  },
+  {
+   "body": "{\"error\": \"invalid_grant\", \"error_description\": \"token SecretRefreshValue123 is bad\"}",
+   "code": "invalid_grant",
+   "description": ""
+  },
+  {
+   "body": "{\"error\": \"invalid_grant\", \"error_description\": \"partial secretre echoed\"}",
+   "code": "invalid_grant",
+   "description": ""
+  },
+  {
+   "body": "{\"error\": \"invalid_grant\", \"error_description\": \"percent Secret%52efresh\"}",
+   "code": "invalid_grant",
+   "description": ""
+  },
+  {
+   "body": "{\"error\": \"invalid_grant\", \"error_description\": \"aaaaaaaaaaaaaaaaaaaa run\"}",
+   "code": "invalid_grant",
+   "description": ""
+  },
+  {
+   "body": "{\"error\": \"invalid_grant\", \"error_description\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+   "code": "invalid_grant",
+   "description": ""
+  },
+  {
+   "body": "{\"error\": \"invalid_grant\", \"error_description\": \"caf\\u00e9\"}",
+   "code": "invalid_grant",
+   "description": ""
+  },
+  {
+   "body": "{\"error\": \"invalid_grant\", \"error_description\": \"   \"}",
+   "code": "invalid_grant",
+   "description": ""
+  },
+  {
+   "body": "{\"error\": \"made_up\", \"error_description\": \"fine words\"}",
+   "code": "",
+   "description": "fine words"
+  },
+  {
+   "body": "{\"error\": \"slow_down\"}",
+   "code": "slow_down",
+   "description": ""
+  },
+  {
+   "body": "not json",
+   "code": "",
+   "description": ""
+  }
+ ],
+ "submitted": {
+  "client_id": "client-xyz-1",
+  "grant_type": "refresh_token",
+  "refresh_token": "SecretRefreshValue123"
+ }
+}

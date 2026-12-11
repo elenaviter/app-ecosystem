@@ -1,0 +1,852 @@
+{
+ "records": [
+  {
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "record": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "https://hub.example",
+     "revocation_endpoint": "https://hub.example/oauth/revoke",
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "https://hub.example",
+     "revocation_endpoint": "https://hub.example/oauth/revoke",
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "record": {
+    "access_id": "acc_7",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "conn-1",
+    "oauth": {
+     "card_kind": "connector",
+     "client_id": "client-123",
+     "client_metadata_url": null,
+     "client_source": "dcr",
+     "issuer": "https://hub.example",
+     "protected_resource_metadata_url": "https://hub.example/.well-known/oauth-protected-resource/mcp",
+     "resource": "https://hub.example/mcp",
+     "revocation_endpoint": null,
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": "acc_7",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "conn-1",
+    "oauth": {
+     "card_kind": "connector",
+     "client_id": "client-123",
+     "client_metadata_url": null,
+     "client_source": "dcr",
+     "issuer": "https://hub.example",
+     "protected_resource_metadata_url": "https://hub.example/.well-known/oauth-protected-resource/mcp",
+     "resource": "https://hub.example/mcp",
+     "revocation_endpoint": null,
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "record": {
+    "access_id": null,
+    "auth_type": null,
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "record": {
+    "access_id": null,
+    "auth_type": "",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "extra": "kept?",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 1,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "  padded  ",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "padded",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_name",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "-bad",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_name",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": 12345,
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "12345",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "insecure_endpoint",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "http://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "http://127.0.0.1:9/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "http://127.0.0.1:9/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "endpoint_contains_query",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp?x=1",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "endpoint_contains_credentials",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://u:p@hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_endpoint",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "ftp://hub.example/",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_endpoint",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example:70000/",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_profile_record",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "ABCDEF0123456789abcdef0123456789",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_profile_record",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "short",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_access_id",
+   "record": {
+    "access_id": "has space",
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_access_id",
+   "record": {
+    "access_id": "",
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "record": {
+    "access_id": 77,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": "77",
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_profile_record",
+   "record": {
+    "access_id": null,
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_profile_record",
+   "record": {
+    "access_id": null,
+    "auth_type": "magic",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_profile_record",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "https://hub.example",
+     "revocation_endpoint": "https://hub.example/oauth/revoke",
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_profile_record",
+   "record": {
+    "access_id": null,
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "https://hub.example",
+     "revocation_endpoint": "https://hub.example/oauth/revoke",
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_oauth_profile_record",
+   "record": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "https://hub.example",
+     "resource": "https://hub.example/mcp",
+     "revocation_endpoint": "https://hub.example/oauth/revoke",
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_oauth_profile_record",
+   "record": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "robot",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "https://hub.example",
+     "revocation_endpoint": "https://hub.example/oauth/revoke",
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_oauth_profile_record",
+   "record": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "magic",
+     "issuer": "https://hub.example",
+     "revocation_endpoint": "https://hub.example/oauth/revoke",
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_oauth_profile_record",
+   "record": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "http://hub.example",
+     "revocation_endpoint": "https://hub.example/oauth/revoke",
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_oauth_profile_record",
+   "record": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "https://hub.example",
+     "revocation_endpoint": "https://hub.example/oauth/revoke",
+     "scope": "badé",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "record": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "https://hub.example",
+     "revocation_endpoint": "https://hub.example/oauth/revoke",
+     "scope": null,
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "https://hub.example",
+     "revocation_endpoint": "https://hub.example/oauth/revoke",
+     "scope": "",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "record": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "https://hub.example",
+     "revocation_endpoint": "",
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   },
+   "value": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "card.agent",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "https://hub.example/client.json",
+     "client_metadata_url": "https://hub.example/client.json",
+     "client_source": "cimd",
+     "issuer": "https://hub.example",
+     "revocation_endpoint": null,
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_oauth_profile_record",
+   "record": {
+    "access_id": "acc_7",
+    "auth_type": "oauth",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "conn-1",
+    "oauth": {
+     "card_kind": "connector",
+     "client_id": "client-123",
+     "client_metadata_url": null,
+     "client_source": "dcr",
+     "issuer": "https://hub.example",
+     "protected_resource_metadata_url": "https://hub.example/.well-known/oauth-protected-resource/mcp",
+     "resource": null,
+     "revocation_endpoint": null,
+     "scope": "mcp:tools",
+     "token_endpoint": "https://hub.example/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  },
+  {
+   "error": "invalid_profile_record",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "name": "relay",
+    "oauth": null,
+    "record_version": 3
+   }
+  },
+  {
+   "error": "invalid_profile_record",
+   "record": {
+    "access_id": null,
+    "auth_type": "static_bearer",
+    "created_at": "2026-12-11T10:00:00+00:00",
+    "credential_ref": "0123456789abcdef0123456789abcdef",
+    "endpoint": "https://hub.example/mcp",
+    "oauth": null,
+    "record_version": 3,
+    "updated_at": "2026-12-11T10:00:00+00:00"
+   }
+  }
+ ],
+ "store": {
+  "bytes": "{\n  \"profiles\": {\n    \"card.agent\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-11T10:00:00+00:00\",\n      \"credential_ref\": \"0123456789abcdef0123456789abcdef\",\n      \"endpoint\": \"https://hub.example/mcp\",\n      \"name\": \"card.agent\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"https://hub.example/client.json\",\n        \"client_metadata_url\": \"https://hub.example/client.json\",\n        \"client_source\": \"cimd\",\n        \"issuer\": \"https://hub.example\",\n        \"revocation_endpoint\": \"https://hub.example/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"https://hub.example/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-11T10:00:00+00:00\"\n    },\n    \"relay\": {\n      \"access_id\": null,\n      \"auth_type\": \"static_bearer\",\n      \"created_at\": \"2026-12-11T10:00:00+00:00\",\n      \"credential_ref\": \"0123456789abcdef0123456789abcdef\",\n      \"endpoint\": \"https://hub.example/other\",\n      \"name\": \"relay\",\n      \"oauth\": null,\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-11T11:00:00+00:00\"\n    },\n    \"zeta\": {\n      \"access_id\": \"id-\\u00e9\\u4e2d\\ud83d\\ude00\",\n      \"auth_type\": \"static_bearer\",\n      \"created_at\": \"2026-12-11T10:00:00+00:00\",\n      \"credential_ref\": \"0123456789abcdef0123456789abcdef\",\n      \"endpoint\": \"https://hub.example/mcp\",\n      \"name\": \"zeta\",\n      \"oauth\": null,\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-11T10:00:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+  "steps": [
+   {
+    "op": "add",
+    "record": {
+     "access_id": null,
+     "auth_type": "static_bearer",
+     "created_at": "2026-12-11T10:00:00+00:00",
+     "credential_ref": "0123456789abcdef0123456789abcdef",
+     "endpoint": "https://hub.example/mcp",
+     "name": "relay",
+     "oauth": null,
+     "record_version": 3,
+     "updated_at": "2026-12-11T10:00:00+00:00"
+    }
+   },
+   {
+    "op": "add",
+    "record": {
+     "access_id": "acc_42",
+     "auth_type": "oauth",
+     "created_at": "2026-12-11T10:00:00+00:00",
+     "credential_ref": "0123456789abcdef0123456789abcdef",
+     "endpoint": "https://hub.example/mcp",
+     "name": "card.agent",
+     "oauth": {
+      "card_kind": "agent",
+      "client_id": "https://hub.example/client.json",
+      "client_metadata_url": "https://hub.example/client.json",
+      "client_source": "cimd",
+      "issuer": "https://hub.example",
+      "revocation_endpoint": "https://hub.example/oauth/revoke",
+      "scope": "mcp:tools",
+      "token_endpoint": "https://hub.example/oauth/token"
+     },
+     "record_version": 3,
+     "updated_at": "2026-12-11T10:00:00+00:00"
+    }
+   },
+   {
+    "op": "add",
+    "record": {
+     "access_id": "id-é中😀",
+     "auth_type": "static_bearer",
+     "created_at": "2026-12-11T10:00:00+00:00",
+     "credential_ref": "0123456789abcdef0123456789abcdef",
+     "endpoint": "https://hub.example/mcp",
+     "name": "zeta",
+     "oauth": null,
+     "record_version": 3,
+     "updated_at": "2026-12-11T10:00:00+00:00"
+    }
+   },
+   {
+    "op": "add",
+    "record": {
+     "access_id": null,
+     "auth_type": "static_bearer",
+     "created_at": "2026-12-11T10:00:00+00:00",
+     "credential_ref": "0123456789abcdef0123456789abcdef",
+     "endpoint": "https://hub.example/mcp",
+     "name": "gone",
+     "oauth": null,
+     "record_version": 3,
+     "updated_at": "2026-12-11T10:00:00+00:00"
+    }
+   },
+   {
+    "op": "update",
+    "record": {
+     "access_id": null,
+     "auth_type": "static_bearer",
+     "created_at": "2026-12-11T10:00:00+00:00",
+     "credential_ref": "0123456789abcdef0123456789abcdef",
+     "endpoint": "https://hub.example/other",
+     "name": "relay",
+     "oauth": null,
+     "record_version": 3,
+     "updated_at": "2026-12-11T11:00:00+00:00"
+    }
+   },
+   {
+    "name": "gone",
+    "op": "remove"
+   }
+  ]
+ }
+}
