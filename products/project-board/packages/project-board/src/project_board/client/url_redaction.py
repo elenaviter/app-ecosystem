@@ -1,4 +1,4 @@
-"""Reduce every URL in a message to its scheme and host.
+"""Reduce every URL in a message to its scheme and host (with its port, never its userinfo).
 
 Transcription messages can carry short-lived signed links (a recording, a
 result sink). Anything logged, returned or attached goes through
@@ -15,12 +15,18 @@ _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+")
 
 
 def redact(text: str) -> str:
-    """Every URL reduced to scheme and host, then bounded."""
+    """Every URL reduced to scheme and host, then bounded.
+
+    The host is the authority without its userinfo: ``https://user:secret@proxy:8080/x`` becomes
+    ``https://proxy:8080/…``. The authority ends at the first ``/`` or ``?``, and its userinfo is everything up to
+    and including its last ``@``, so an ``@`` in the path is never read as one.
+    """
 
     def short(match: re.Match[str]) -> str:
         value = match.group(0)
         scheme, _, rest = value.partition("://")
-        host = rest.split("/", 1)[0].split("?", 1)[0]
+        authority = rest.split("/", 1)[0].split("?", 1)[0]
+        host = authority.rpartition("@")[2]
         return f"{scheme}://{host}/…"
 
     cleaned = _URL.sub(short, str(text or "")).strip()
