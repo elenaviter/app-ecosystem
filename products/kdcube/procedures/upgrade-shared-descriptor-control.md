@@ -62,7 +62,9 @@ this with any Python that has PyYAML (the host `kdcube` CLI's interpreter
 does):
 
 ```bash
-python3 - <workdir>/config/bundles.yaml <<'EOF'
+# The runtime's workdir; set your own (this one is an example).
+WORKDIR="$HOME/.kdcube/kdcube-runtime/demo-tenant__demo-project"
+python3 - "$WORKDIR/config/bundles.yaml" <<'EOF'
 import sys, yaml
 
 doc = yaml.safe_load(open(sys.argv[1]))
@@ -176,7 +178,7 @@ worktree is checked out before the refresh.
 
 ## 4. Window: verify the platform half
 
-- **Attestation:** `kdcube info --workdir <workdir>` matches the platform
+- **Attestation:** `kdcube info --workdir "$WORKDIR"` matches the platform
   commit, and `kdcube bundle status connection-hub@1-0 --live` shows
   Source Attestation MATCH.
 - **The index, per schema** (the name is `idx_` + schema + `_conv_state_one`):
