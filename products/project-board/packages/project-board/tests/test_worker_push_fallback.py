@@ -81,8 +81,14 @@ def test_a_failed_owner_key_stops_the_push_with_its_code(tmp_path, monkeypatch, 
     assert _push() != 0
     assert _branch(deploy) == "", "the deploy-key remote received nothing"
     err = capsys.readouterr().err
-    assert f"owner key {word} ({code})" in err
-    assert "nothing was pushed through the deploy key" in err
+    if availability:
+        assert f"owner key {word} ({code})" in err
+        assert "nothing was pushed through the deploy key" in err
+    else:
+        # W1393: a refusal is the owner-named sentence, with the code under details, never "(card_denies)".
+        assert "hasn't allowed it for this project: tick Use GitHub on the agent's card." in err
+        assert f"  details: {code}" in err and f"({code})" not in err
+        assert "Nothing was pushed through the deploy key or another credential." in err
     assert "pushed with the deploy key" not in err
 
 
