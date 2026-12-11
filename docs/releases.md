@@ -61,7 +61,9 @@ runs.
    made in the set's packages.
 
    It sets the version in every file of the set and checks that no file
-   still names the old one. The managed procedure package
+   still names the old one. Each package's own current version is replaced, so
+   a package released on its own since the last set (connection-hub and
+   app-foundation 2026.12.11.1837) moves with the rest. The managed procedure package
    (`project_board/procedures/`) is left alone: its own revision ledger
    versions it, and a version named there is the release a behaviour came
    with. The gate runs with `PB_REQUIRE_REVISION_RECORDED=1`, so procedure

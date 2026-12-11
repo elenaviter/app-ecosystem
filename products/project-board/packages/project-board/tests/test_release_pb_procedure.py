@@ -91,6 +91,39 @@ def test_prepare_sets_the_new_version_everywhere_and_leaves_no_old_one(tmp_path:
     assert product["components"]["python_package"]["version"] == new
 
 
+def test_prepare_moves_a_package_released_on_its_own(tmp_path: Path) -> None:
+    """A package released on its own carries its own version (connection-hub and app-foundation 2026.12.11.1837).
+
+    A sweep of project-board's version alone left it, and the floors naming it, behind, so the set's publish would
+    have tried that package's already published version again."""
+
+    root = _copy_of_the_set(tmp_path)
+    alone = "2098.07.06.0504"
+    for relative in ("packages/app-foundation/pyproject.toml",
+                     "packages/app-foundation/src/app_foundation/__init__.py",
+                     "packages/app-foundation/release.yaml"):
+        path = root / relative
+        text = path.read_text(encoding="utf-8")
+        own = release_pb.read_versions(root)["app-foundation"]
+        path.write_text(text.replace(own, alone), encoding="utf-8")
+    hub = root / "products/connection-hub/packages/connection-hub/pyproject.toml"
+    hub.write_text(re.sub(r'("app-foundation(?:\[[^\]]*\])?>=)[\d.]+', rf"\g<1>{alone}", hub.read_text(encoding="utf-8")),
+                   encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "app-foundation released on its own")
+    assert release_pb.read_versions(root)["app-foundation"] == alone
+    assert release_pb.newest_version(root) == alone
+    new = "2099.01.02.0304"
+
+    release_pb.apply_version(root, release_pb.read_version(root), new, "What changed.")
+
+    assert set(release_pb.read_versions(root).values()) == {new}
+    assert release_pb.still_names(root, alone) == []
+    assert alone not in hub.read_text(encoding="utf-8")
+    with pytest.raises(release_pb.ReleaseError, match="not newer"):
+        release_pb.check_new_version(alone, "2098.01.01.0100")
+
+
 def test_the_sweep_moves_only_the_cli_floors_never_its_version_or_readme(tmp_path: Path) -> None:
     """W1016: the CLI is versioned on its own; #940 had to restore its README floor by hand."""
 
