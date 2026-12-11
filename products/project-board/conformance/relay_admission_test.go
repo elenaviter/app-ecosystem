@@ -203,3 +203,23 @@ func TestTheFakeBoardAdmitsOnlyWhatKDCubeAdmits(t *testing.T) {
 		}
 	}
 }
+
+// A Card publishing outside its own worker stream is refused as the board
+// refuses it: a 403 in details.domain_status, which the client reads as the
+// status (without it the client would read 500).
+func TestTheFakeBoardRefusesAnotherPartitionWith403(t *testing.T) {
+	bus := newDataBus(t, "b")
+	batch, _ := json.Marshal(map[string]any{"bundle_id": busBundle, "messages": []map[string]any{
+		{"message_id": "m-1", "subject": "problem_board.command.v1", "object_ref": "work:worker-stream:other"},
+	}})
+	ack, outcomes := bus.event("data_bus.publish", []json.RawMessage{batch})
+	if status := ack.(map[string]any)["status"]; status != "accepted" || len(outcomes) != 1 {
+		t.Fatalf("the publish is accepted and answered once: ack=%v outcomes=%v", ack, outcomes)
+	}
+	data := outcomes[0]["data"].(map[string]any)["data"].(map[string]any)
+	details, _ := data["details"].(map[string]any)
+	if outcomes[0]["type"] != "kdcube.data_bus.error" || data["code"] != "work_worker_stream_partition_denied" ||
+		details["domain_status"] != 403 {
+		t.Fatalf("want a 403 partition refusal, got %v", outcomes[0])
+	}
+}

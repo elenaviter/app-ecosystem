@@ -106,10 +106,11 @@ func newFakeBoard(t *testing.T, boardRoutes http.Handler) *fakeBoard {
 			switch r.PostForm.Get("grant_type") {
 			case "urn:ietf:params:oauth:grant-type:device_code":
 				switch {
-				case clientID == "":
+				case clientID == "" || r.PostForm.Get("device_code") == "":
 					problem = "invalid_request"
 				case r.PostForm.Get("device_code") != "conformance-device-code":
-					problem = "invalid_grant"
+					// the device store has no such code
+					problem = "expired_token"
 				case clientID != "conformance-client":
 					problem = "device_client_mismatch"
 				}
@@ -117,8 +118,11 @@ func newFakeBoard(t *testing.T, boardRoutes http.Handler) *fakeBoard {
 				board.mu.Lock()
 				revoked := board.cardRevoked
 				board.mu.Unlock()
-				if r.PostForm.Get("refresh_token") != "conformance-refresh" || revoked ||
-					(clientID != "" && clientID != "conformance-client") {
+				switch {
+				case r.PostForm.Get("refresh_token") == "":
+					problem = "invalid_request"
+				case r.PostForm.Get("refresh_token") != "conformance-refresh" || revoked ||
+					(clientID != "" && clientID != "conformance-client"):
 					problem = "invalid_grant"
 				}
 			default:

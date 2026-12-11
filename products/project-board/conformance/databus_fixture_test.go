@@ -307,8 +307,10 @@ func (b *dataBus) event(name string, args []json.RawMessage) (any, []map[string]
 		switch {
 		case message.ObjectRef != partition:
 			// the board's handler: the Card publishes only on its own worker stream
+			// a 403 the board carries in details.domain_status (entrypoint.py problem_board_command)
 			outcome = busOutcome{Error: true, Data: map[string]any{"code": "work_worker_stream_partition_denied",
-				"message": "The worker stream partition does not belong to this card."}}
+				"message": "The worker stream partition does not belong to this card.",
+				"details": map[string]any{"domain_status": 403}}}
 		case handle != nil:
 			outcome = handle(message)
 		}
