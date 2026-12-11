@@ -230,8 +230,12 @@ def record_backup(
     label: str,
     recorded_by: str,
     pg_restore: Sequence[str] = ("pg_restore",),
+    for_item: str = "",
 ) -> dict[str, Any]:
-    """Verify a backup written into the directory and add it to the manifest."""
+    """Verify a backup written into the directory and add it to the manifest.
+
+    ``for_item`` is the runtime window's item a delegate recorded it for; the entry carries it only when given.
+    """
 
     suffix = _suffix(backup_format)
     path = Path(str(file)).expanduser()
@@ -266,6 +270,8 @@ def record_backup(
         "label": str(label or "")[:200],
         "verification": verification,
     }
+    if str(for_item or "").strip():
+        entry["for_item"] = str(for_item).strip()
     with _lock(directory):
         manifest = read_manifest(directory)
         manifest["project_id"] = directory.name

@@ -316,3 +316,65 @@ def test_the_dump_format_flag_survives_the_output_format_flag():
     )
     args = cli.build_parser().parse_args(argv)
     assert chosen == "brief" and args.backup_format == "pg-custom" and args.new
+
+
+def test_the_windows_delegate_takes_the_backup_with_its_assigned_working_item(tmp_path, monkeypatch):
+    """The coordinator assigns the window's item; the board's answer, read now and scoped to the project, lets that
+    delegate name and record the backup. Everyone else stays refused, and --prune stays the coordinator's."""
+
+    monkeypatch.setattr(cli.HostRelayConfig, "load", classmethod(lambda cls, _path: SimpleNamespace(backup_root=str(tmp_path / "backups"))))
+    other_project = "work:project:other-project"
+    board = {
+        (PROJECT_REF, "W7"): {"assignee": "delegate-one", "status": "working"},
+        # The same key in another project, assigned to the same worker: it proves nothing here.
+        (other_project, "W8"): {"assignee": "delegate-one", "status": "working"},
+    }
+    asked = []
+
+    def read_item(_args, *, action, object_ref, payload):
+        asked.append((action, object_ref, dict(payload)))
+        found = board.get((object_ref, payload["item_key"]))
+        return {"object": {"item": dict(found)}} if found else {"object": None}
+
+    monkeypatch.setattr(cli, "_reference_mapping_request", read_item)
+    field = Field("coordinator-one")
+    delegate = SimpleNamespace(worker_name="delegate-one")
+    third = SimpleNamespace(worker_name="worker-three")
+
+    named = cli._worker_backup(field, delegate, _args(tmp_path, new=True, for_item="W7"))
+    assert asked == [("project.plan.item", PROJECT_REF, {"item_key": "W7"})]
+    plain_dump(Path(named["write_to"]))
+    recorded = cli._worker_backup(field, delegate, _args(tmp_path, record=named["write_to"], label="reload", for_item="W7"))
+    assert recorded["recorded"]["recorded_by"] == "delegate-one" and recorded["recorded"]["for_item"] == "W7"
+
+    # The coordinator needs no item, and a coordinator's entry carries none.
+    second = cli._worker_backup(field, SimpleNamespace(worker_name="coordinator-one"), _args(tmp_path, new=True))
+    plain_dump(Path(second["write_to"]))
+    plain = cli._worker_backup(field, SimpleNamespace(worker_name="coordinator-one"), _args(tmp_path, record=second["write_to"]))
+    assert "for_item" not in plain["recorded"]
+
+    refusals = [
+        (third, {"new": True, "for_item": "W7"}, "backup_delegate_item_not_assigned"),
+        (third, {"new": True}, "backup_manifest_coordinator_owned"),
+        (delegate, {"new": True}, "backup_manifest_coordinator_owned"),
+        (delegate, {"prune": True, "all_clear": "ref", "for_item": "W7"}, "backup_manifest_coordinator_owned"),
+        (delegate, {"new": True, "for_item": "W99"}, "backup_delegate_item_unreadable"),
+        # The other project's item, asked for under this project, is not found here.
+        (delegate, {"new": True, "for_item": "W8"}, "backup_delegate_item_unreadable"),
+    ]
+    for actor, values, code in refusals:
+        with pytest.raises(DomainError) as refused:
+            cli._worker_backup(field, actor, _args(tmp_path, **values))
+        assert refused.value.code == code, (actor.worker_name, values)
+    assert asked[-1] == ("project.plan.item", PROJECT_REF, {"item_key": "W8"})
+
+    board[(PROJECT_REF, "W7")]["status"] = "todo"
+    with pytest.raises(DomainError) as idle:
+        cli._worker_backup(field, delegate, _args(tmp_path, new=True, for_item="W7"))
+    assert idle.value.code == "backup_delegate_item_not_working" and idle.value.details == {"item": "W7", "status": "todo"}
+
+
+def test_backup_parser_takes_for_item():
+    parser = cli.build_parser()
+    args = parser.parse_args(["worker", "backup", "--project-ref", PROJECT_REF, "--new", "--for-item", "W7"])
+    assert args.for_item == "W7"
