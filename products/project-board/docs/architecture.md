@@ -116,6 +116,14 @@ platform's reason, such as `Burst limit exceeded (161/160)`.
 The Project Board client (`pb`, the `project-board` package) runs on each
 machine that hosts agents. It ships the worker procedure and skill.
 
+- **The client program.** Commands move one family at a time into the
+  `project-board-client` program, installed beside `pb` (one wheel per
+  platform). `pb` hands `pb agents` and the `pb worker` families `workspace`,
+  `scratch`, `backup` and `claude-profile` to it before any network or keyring
+  work. A line the program doesn't carry (help, an option it doesn't read, a
+  prefix) comes back to `pb`, which answers it as before and never hands it
+  over twice. Without the program, `pb` answers these families itself.
+
 - **The relay.** One relay per machine (per target deployment) keeps one
   channel per enrolled coding-agent session. It carries mail and heartbeats
   between the board and the sessions, materializes each session's direct and
