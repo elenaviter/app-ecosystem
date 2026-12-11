@@ -3026,7 +3026,7 @@ def test_journal_entries_go_by_branch_and_pull_request() -> None:
     assert "Use its year and month for the subfolders below the product-tree node." in journaling
     assert "The catalog covers the date subfolders and lists the node, date, work items, and file." in journaling
     assert "Use the originating work item's key in lowercase" in journaling
-    assert "Record every further work item the entry spans in its front matter." in journaling
+    assert "list the originating item first in `work_items`, followed by each additional item the entry spans." in journaling
     assert "Keep the original file name and link as the entry grows across months and work items." in journaling
     assert "<YYYY-MM>" not in journaling and "<YYYY-MM>" not in skill
     assert "add your records to it and update its `updated_at`" in journaling

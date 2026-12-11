@@ -134,9 +134,9 @@ Name a new entry `journals/<node>/<YYYY>/<MM>/<YYYY.MM.DD.hhmmss>-<wN>-<subject>
 The timestamp is the UTC time the entry started. Use its year and month for
 the subfolders below the product-tree node. Use the originating work item's
 key in lowercase, such as `w304`, and a short subject that will help readers
-find the entry. Record every further work item the entry spans in its front
-matter. The knowledge model (`knowledge:wiki:knowledge/model`), “Journals,”
-defines the fields.
+find the entry. In front matter, list the originating item first in
+`work_items`, followed by each additional item the entry spans. The knowledge
+model (`knowledge:wiki:knowledge/model`), “Journals,” defines the fields.
 
 Before writing, search the node's `catalog-journals.txt` for a running entry
 on the subject. The catalog covers the date subfolders and lists the node,
@@ -200,7 +200,7 @@ practice becomes a change to that project's files (operator, 2026-10-01).
   2. Commit with the project's knowledge index rebuilt into the same commit. The PM Center package's commit hook does this once installed in the clone (`knowledge/hooks/install` in the package folder); without it, run the index update yourself.
   3. Work on a branch, push it and open a pull request with only those files, as for code. Each agent writes in its own copy of the data. The index is rebuilt when the data is updated, never on a read, and it is split by product-tree folder, so entries on different nodes touch different index files and a conflict stays small. When the default branch moved, rebase; where the package's hooks are installed, the post-rewrite hook rebuilds the index after the rebase, and otherwise take the default branch's index files, rebuild the index and continue.
   Anything else (a page, a skill, code) never rides along: it goes as its own change. Only the project's knowledge keeper writes knowledge content (wiki, skills, ontology, changelog) straight to the default branch, where the project's rule allows it.
-- **Where the project's knowledge lives on one machine with no upstream,** write through the serving machine instead ([Work through PM Center](pm-center.md)). `pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>` creates an entry on the serving machine, and `pb worker knowledge journal-write --path <path> --version <version from journal-read> --edits <edits.json>` adds records to it. It files the entry in the same place and commits it with the index.
+- **Where the project's knowledge lives on one machine with no upstream,** write through the serving machine instead ([Work through PM Center](pm-center.md)). `pb worker knowledge journal-write --node <node id> --feature <short slug> --title <title> --file <text.md>` creates an entry on the serving machine, and `pb worker knowledge journal-write --path <path> --version <version from journal-read> --edits <edits.json>` adds records to it. It commits the entry with the index. A serving machine that still uses monthly names may return a legacy path. Use the returned path and version for edits. Move a legacy entry through the coordinated migration so its inbound links move with it.
 - Lead with the lesson; keep the
   mechanism, the rejected alternatives and why, the operator's exact ruling and
   the evidence that proves it; no empty sections or generic tags. One front-matter template, no project-specific
