@@ -381,6 +381,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="The join id in the copy line (none with -). Without one, this machine joins the board "
                               "itself: approve it on your own device with the link and code shown.")
 
+    connect.add_argument("--no-service", action="store_true",
+                         help="Enroll this machine without a user service and print the foreground relay command.")
+
     machines = sub.add_parser(
         "machines", help="What this machine serves on the board.")
     machines.add_argument("--config", default="", help="This machine's host config, when it has more than one board.")
@@ -11417,7 +11420,7 @@ def main(argv: list[str] | None = None) -> int:
         # one sentence on a refusal, and no profile to select before the line itself names the board.
         from .connect import connect_command
 
-        return connect_command(args.endpoint, args.join_id)
+        return connect_command(args.endpoint, args.join_id, no_service=args.no_service)
     if args.command == "machine" and getattr(args, "machine_command", "") == "account-check":
         from .machine_agents import account_check
 

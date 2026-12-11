@@ -313,6 +313,7 @@ When `next.step` is `configure_target`:
 When `next.step` is `install_relay`: say that the relay runs in the background
 for this user account and starts with the machine. Propose
 `pb relay-service install` and run it after they approve.
+For a machine that will run its relay in the foreground, use `pb connect --no-service` with its board address or Add a machine line and run the printed relay command after approval.
 
 ## `relay_stopped`
 

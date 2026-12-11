@@ -372,6 +372,8 @@ channel, and a re-authorization for a transport fault changes nothing.
    calls succeeded, the fault is this worker's channel. When they failed
    too, it is the relay or the server.
 
+For a foreground-only machine, `pb connect --no-service` enrolls its Card and prints `pb relay --config <config>`, which you run to start delivery.
+
 Report the finding as the layer, the evidence from each layer read, and the
 next step, before repairing anything. A relay restart follows
 [runtime actions](runtime-actions.md): the agents on the host agree first.

@@ -165,6 +165,43 @@ def test_a_machine_line_from_the_board_is_approved_there_and_registers_with_the_
     assert JOIN not in "".join(out) and JOIN not in caplog.text
 
 
+@pytest.mark.parametrize("join_id", ["", JOIN], ids=["address", "machine-line"])
+def test_foreground_machine_join_enrolls_without_contacting_service_manager(tmp_path, monkeypatch, join_id):
+    config = str(tmp_path / "space in path" / "relay.json")
+    fake = FakeMachine(targets=[{"readable": True, "endpoint": ENDPOINT, "config": config}])
+    board = Board({"project_join_info": {"ok": True, "state": "open", "kind": "machine", "project_ref": ""},
+                   "project_join_report": {"ok": True, "state": "prompted"}})
+    monkeypatch.setattr(connect, "_pb_command", lambda: ["/opt/pb field/bin/pb"])
+    out = []
+
+    code = connect.connect_command(ENDPOINT, join_id, no_service=True, machine=fake.machine(tmp_path), post=board,
+                                   out=SimpleNamespace(write=out.append, flush=lambda: None))
+
+    assert code == 0
+    assert fake.ran == []
+    assert fake.registered == [(config, join_id)]
+    if join_id:
+        assert fake.join_authorized[1]["kind"] == "machine"
+    else:
+        assert fake.authorized == [config]
+    assert out[-1] == f"Start the relay in the foreground: '/opt/pb field/bin/pb' relay --config '{config}'\n"
+    assert JOIN not in "".join(out)
+
+
+@pytest.mark.parametrize("kind", ["worker", "resident"])
+def test_foreground_option_refuses_non_machine_lines_before_setup(tmp_path, kind):
+    fake = FakeMachine()
+    board = Board({"project_join_info": {"ok": True, "state": "open", "kind": kind, "project_ref": "work:project:one"}})
+    out = []
+
+    code = connect.connect_command(ENDPOINT, JOIN, no_service=True, machine=fake.machine(tmp_path), post=board,
+                                   out=SimpleNamespace(write=out.append, flush=lambda: None))
+
+    assert code == 1
+    assert fake.ran == fake.authorized == fake.registered == []
+    assert "Add a machine line" in "".join(out)
+
+
 # --- the machine Card's calls ------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -272,6 +309,8 @@ def test_the_cli_has_the_machine_commands():
     assert (args.command, args.machine_command, args.attach) == ("machine", "projects", "work:project:a")
     assert parser.parse_args(["machines"]).command == "machines"
     assert parser.parse_args(["connect", ENDPOINT]).join_id == ""
+    assert not parser.parse_args(["connect", ENDPOINT]).no_service
+    assert parser.parse_args(["connect", "--no-service", ENDPOINT]).no_service
 
 
 def test_the_confirm_link_prefers_the_boards_own_url_and_joins_a_query_to_the_origin():
