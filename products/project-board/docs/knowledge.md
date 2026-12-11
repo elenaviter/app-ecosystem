@@ -625,7 +625,8 @@ For a project with an empty Card file list and a `host:` knowledge location,
 `pb worker context` builds the workspace instructions and verified project skill
 links from a local copy of the project area on the named machine. The folder
 must be inside an approved root. On other machines the workspace instructions
-show that context is waiting for the storage machine.
+name the storage machine and say it must be switched on or connected to the
+board. The command keeps no copy of the project on those machines.
 
 Journal writes for a host project run on the storage machine. A journal path
 with no repository or host is relative to the project folder. An explicitly

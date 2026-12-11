@@ -9856,7 +9856,8 @@ def _core_context_resolver(args: Any, workspace: str, project_id: str, knowledge
                 raise CoreViewError(exc.code, str(exc), step="location") from exc
             if place.host_id != getattr(config, "host_id", None):
                 raise CoreViewError("core_view_host_elsewhere",
-                                    "Waiting for the machine that stores the project.", step="location")
+                                    f"The storage machine {place.host_id} must be switched on or connected to the board.",
+                                    step="location")
             return host_context_snapshot(
                 folder=Path(place.path), allowed_roots=config.allowed_roots,
                 state_root=Path(workspace) / ".pb", project_id=project_id)
