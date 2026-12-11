@@ -12,6 +12,8 @@ import base64
 import inspect
 import logging
 
+import pytest
+
 from project_board.client import machine_terminal as mt
 from project_board.client.relay import ProblemBoardHostRelayAdapter
 from project_board.client.terminal_stream import TAIL_QUIET_SECONDS
@@ -624,6 +626,93 @@ def test_a_held_terminal_on_a_room_the_board_still_has_stays_and_redraws_once_th
         await settle(0.2)
         assert len(client.pieces()) > sent and len([p for p in world.board if p.get("state") == "screen"]) == 1, \
             "then the room again"
+        await world.host.aclose()
+
+    run(go())
+
+
+# --- a paste over the room (W1183, the operator 11 Dec 2026 about 13:55Z: "the big text buffeer must be solved now";
+# and "we do not want old path": a paste goes over the room, never around it) ------------------------------------
+
+def _paste(n, paste_id, part, parts, text, member=None):
+    message = _key(n, text, member=member)
+    message["data"].update(paste=True, paste_id=paste_id, part=part, parts=parts)
+    return message
+
+
+def _box_table(rows):
+    return "\n".join(["┌" + "─" * 40 + "┐"] + ["│ " + f"row {i:03d}".ljust(38) + " │" for i in range(rows)]
+                     + ["└" + "─" * 40 + "┘"]) + "\n"
+
+
+@pytest.mark.parametrize("rows", [48, 100])   # 2.5 KB (typed before, its lines run together) and 5.1 KB (refused before)
+def test_a_box_table_pasted_over_the_room_arrives_as_one_bracketed_paste_with_its_lines(tmp_path, rows):
+    from test_w1183_machine_terminal import push, run, settle
+
+    BOX_TABLE = _box_table(rows)
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
+        await settle(0.1)
+        client.hear("message", _paste(1, "p1", 1, 1, BOX_TABLE))
+        await settle(0.1)
+        assert [text for _, text in world.tmux.pastes] == [BOX_TABLE]
+        assert not [kind for kind, _ in world.tmux.sent if kind == "text"], "nothing typed"
+        assert not [d for _, d, _ in client.sent if d.get("t") == "refused"]
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_40_kb_paste_in_parts_over_the_room_arrives_whole_in_order_between_the_keys_around_it(tmp_path):
+    from test_w1183_machine_terminal import push, run, settle
+
+    text = "".join(f"line {i:05d} " + "x" * 60 + "\n" for i in range(560))   # about 40 KB
+    parts = [text[i:i + 12 * 1024] for i in range(0, len(text), 12 * 1024)]
+    assert len(parts) == 4
+    client = RoomClient()
+    world = _world(tmp_path, client)
+    order: list[str] = []
+    world.tmux.paste = lambda session, buffer, value: order.append("paste") or world.tmux.pastes.append((buffer, value)) or True
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
+        await settle(0.1)
+        messages = [_key(1, "a")] + [_paste(2 + i, "p40", i + 1, 4, part) for i, part in enumerate(parts)] + [_key(6, "z")]
+        for message in [messages[0], messages[3], messages[2], messages[4], messages[1], messages[5]]:   # out of order
+            client.hear("message", message)
+        await settle(0.2)
+        assert [value for _, value in world.tmux.pastes] == [text]
+        assert [text for kind, text in world.tmux.sent if kind == "text"] == ["a", "z"]
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_refused_room_input_is_answered_over_the_room_with_its_code_and_n(tmp_path):
+    from test_w1183_machine_terminal import push, run, settle
+
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
+        await settle(0.1)
+        client.hear("message", _key(1, "k" * (mt.KEYS_MAX + 1), member="m1"))     # typing too long
+        big = "y" * (mt.PASTE_MAX // 2 + 1)
+        client.hear("message", _paste(2, "pbig", 1, 2, big, member="m1"))          # a paste over the cap
+        client.hear("message", _paste(3, "pbig", 2, 2, big, member="m1"))
+        client.hear("message", _paste(4, "bad id!", 1, 1, "z", member="m1"))       # malformed
+        client.hear("message", _key(5, "ok", member="m1"))
+        await settle(0.2)
+        refused = sorted((d["n"], d["code"], d.get("member_id")) for _, d, _ in client.sent if d.get("t") == "refused")
+        assert refused == [(1, "work_agent_terminal_keys_too_large", "m1"), (3, "work_agent_terminal_paste_too_large", "m1"),
+                           (4, "work_agent_terminal_input_invalid", "m1")], refused
+        assert world.tmux.pastes == []
+        assert [text for kind, text in world.tmux.sent if kind == "text"] == ["ok"], "later keys still typed"
+        assert all(n is not None for _, d, n in client.sent if d.get("t") == "refused"), "every card send carries its n"
         await world.host.aclose()
 
     run(go())
