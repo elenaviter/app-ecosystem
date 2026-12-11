@@ -512,3 +512,118 @@ def test_a_terminal_without_a_room_says_no_tail_at_all(tmp_path):
         await world.host.aclose()
 
     run(go())
+
+
+# A held terminal the board forgot (its close lost while the agent's channel reconnected) never locks the agent out,
+# whatever its lane or pause: a refused open asks the board about it the board's way; not_found ends it, and the board's
+# renewal of the open then opens.
+
+def _forgetting(world):
+    from project_board.contract.errors import DomainError
+
+    forgotten: set[str] = set()
+
+    async def board(project_ref, action, payload):
+        world.board.append(dict(payload))
+        if payload.get("terminal_id") in forgotten:
+            raise DomainError("work_agent_terminal_not_found", "gone")
+
+    world.host.stream_for = lambda name: board
+    return forgotten
+
+
+def _lock_then_clear(tmp_path, client, prepare):
+    from test_w1183_machine_terminal import TID, push, run, settle
+
+    world = _world(tmp_path, client)
+    forgotten = _forgetting(world)
+    second = "term_zzzzzzzzzzzz"
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
+        await settle(0.2)
+        held = world.host.terminals[TID]
+        await prepare(world, held)
+        forgotten.add(TID)
+        other = push("open", 1, worker_name="agent-a", mode="stream", room=NEW_ROOM)
+        other["data"]["payload"]["terminal_id"] = second
+        world.send(other)
+        await settle(0.3)
+        assert [p.get("code") for p in world.published if p.get("state") == "refused"] == [
+            "work_agent_terminal_already_open"]
+        assert TID not in world.host.terminals, "asked the board's way, not_found, ended"
+        renewal = push("open", 2, worker_name="agent-a", mode="stream", room=NEW_ROOM)
+        renewal["data"]["payload"]["terminal_id"] = second
+        world.send(renewal)
+        await settle(0.2)
+        assert set(world.host.terminals) == {second}
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_held_terminal_on_a_joined_room_the_board_forgot_ends_when_another_open_is_refused(tmp_path):
+    client = RoomClient()
+
+    async def prepare(world, held):
+        assert held.room_joined and not [p for p in world.board if p.get("state") in {"screen", "output"}]
+
+    _lock_then_clear(tmp_path, client, prepare)
+
+
+def test_a_held_terminal_whose_room_was_left_the_board_forgot_ends_when_another_open_is_refused(tmp_path):
+    from test_w1183_machine_terminal import settle
+
+    client = RoomClient()
+
+    async def prepare(world, held):
+        client.send_answer = {"ok": False, "error": "room_not_joined"}
+        held.chunks.resync()
+        await settle(0.2)
+        assert not held.room_joined and held.room_lane
+
+    _lock_then_clear(tmp_path, client, prepare)
+
+
+def test_a_paused_held_terminal_the_board_forgot_ends_when_another_open_is_refused(tmp_path):
+    from test_w1183_machine_terminal import settle
+
+    client = RoomClient()
+
+    async def prepare(world, held):
+        # a password prompt in front: the relay pauses it and says so once (as _pump does), then sends nothing
+        world.tmux.in_front = lambda session_id, program: False
+        held.chunks.pause()
+        await world.host._send_stream(held, {"state": "paused", "code": "work_agent_terminal_paused"})
+        said = len(world.board)
+        await settle(0.3)
+        assert held.chunks.paused and len(world.board) == said, "nothing more while paused"
+
+    _lock_then_clear(tmp_path, client, prepare)
+
+
+def test_a_held_terminal_on_a_room_the_board_still_has_stays_and_redraws_once_the_boards_way(tmp_path):
+    from test_w1183_machine_terminal import TID, push, run, settle
+
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
+        await settle(0.2)
+        held = world.host.terminals[TID]
+        other = push("open", 1, worker_name="agent-a", mode="stream", room=NEW_ROOM)
+        other["data"]["payload"]["terminal_id"] = "term_zzzzzzzzzzzz"
+        world.send(other)
+        await settle(0.3)
+        assert world.host.terminals[TID] is held and held.room_joined
+        assert [p["state"] for p in world.board if p.get("state") in {"screen", "output"}] == ["screen"], \
+            "one whole screen the board's way"
+        sent = len(client.pieces())
+        held.chunks.resync()
+        await settle(0.2)
+        assert len(client.pieces()) > sent and len([p for p in world.board if p.get("state") == "screen"]) == 1, \
+            "then the room again"
+        await world.host.aclose()
+
+    run(go())

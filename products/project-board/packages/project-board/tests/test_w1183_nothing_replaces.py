@@ -68,3 +68,58 @@ def test_the_window_gets_its_size_back_when_the_terminal_ends(tmp_path):
         await world.host.aclose()
 
     run(go())
+
+
+# A terminal the board no longer has (its close was lost while the agent's channel reconnected) never locks the agent
+# out: the refused open asks the one held for a whole screen at once; the board's not_found ends it, and the board's next
+# renewal of the open opens. One the board still has stays, and the open stays refused.
+
+def _forgetting_world(tmp_path, forgotten):
+    world = World(tmp_path)
+    original = world.host._send
+
+    async def send(worker_name, project_ref, payload):
+        if payload.get("terminal_id") in forgotten:
+            world.published.append(dict(payload))
+            return "work_agent_terminal_not_found"
+        return await original(worker_name, project_ref, payload)
+
+    world.host._send = send
+    return world
+
+
+def test_a_held_frame_terminal_the_board_forgot_ends_when_another_open_is_refused(tmp_path):
+    forgotten = set()
+    world = _forgetting_world(tmp_path, forgotten)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle(0.05)
+        forgotten.add(TID)                                    # the board ended it; the relay never heard
+        world.send(push("open", 1, worker_name="agent-a", terminal_id=TID2))
+        await settle(0.1)
+        assert [p.get("code") for p in world.published if p.get("state") == "refused"] == [
+            "work_agent_terminal_already_open"]
+        assert TID not in _ids(world), "the forgotten one ended at its next screen"
+        world.send(push("open", 2, worker_name="agent-a", terminal_id=TID2))   # the board's renewal
+        await settle(0.05)
+        assert _ids(world) == {TID2}
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_held_terminal_the_board_still_has_stays_and_only_redraws(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle(0.05)
+        before = sum(1 for p in world.frames() if p["terminal_id"] == TID)
+        world.send(push("open", 1, worker_name="agent-a", terminal_id=TID2))
+        await settle(0.05)
+        assert _ids(world) == {TID}
+        assert sum(1 for p in world.frames() if p["terminal_id"] == TID) > before, "asked for a screen at once"
+        await world.host.aclose()
+
+    run(go())
