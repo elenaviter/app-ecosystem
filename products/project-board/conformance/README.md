@@ -64,10 +64,33 @@ A client with different local storage needs the fake board to seed mail
 through its public delivery interface.
 
 The worker mail case runs no relay. A send leaving the outbox, the board's
-settlement receipt and remote attachment transfer still need cases on the
-relay fixture below. The suite has been run
-against the existing client. A second client implementation has yet to
-be tested.
+settlement receipt and a sent file's upload are covered on the relay fixture
+below. A file the board delivers is not covered yet.
+
+## Running against a client that hands commands on
+
+A client may answer some commands itself and hand the rest to another
+client. The cases set a minimal environment for each command, so give
+`PB_CLIENT` a small launcher that supplies the hand-off itself. To record
+which client answered, have the launcher and the client it hands to each
+append a line per command to a log:
+
+```sh
+#!/bin/sh
+# launcher, given as PB_CLIENT
+printf 'invoked\t%.70s\n' "$*" >> /abs/answered.log
+HANDOFF_VARIABLE=/abs/handoff exec /abs/new-client "$@"
+```
+
+```sh
+#!/bin/sh
+# handoff: the client the new one hands commands to
+printf 'handed-on\t%.70s\n' "$*" >> /abs/answered.log
+exec /abs/existing-client "$@"
+```
+
+A command logged as invoked with no handed-on line was answered by the new
+client. Give the run with its count of each.
 
 ## Optional source activation
 
@@ -132,6 +155,33 @@ The relay cases check three things:
 - **Refusal:** a Card the board refuses is refreshed once and presented again.
   Nothing is published, and the relay names the refusal. A revoked Card ends
   the channel; another refusal leaves it pending.
+- **A sent mail leaves the outbox:** `worker send` queues the mail, and the
+  next cycle publishes it as `mail.route` on the Card's worker stream, aimed at
+  the project, carrying what was sent and its idempotency key. The board's
+  receipt marks the outbox row `sent` and `accepted`.
+
+  A send needs three things the board gives first, each through a relay
+  cycle: the worker's attendance of the project (`worker.publish` answers
+  `attendances`), the project itself (`worker.heartbeat` answers
+  `assignment_project`), and the recipient in the project's directory (the
+  same answer's `mail_recipients`). Without the first the client refuses with
+  `field_mail_sender_not_attending`; without the directory, with
+  `field_worker_not_found`. The relay heartbeats a project only while the
+  agent's program runs on the machine, so the case starts a stand-in process
+  the relay recognises (`codex ... resume <session>`).
+- **A settlement goes back to the board:** the board delivers a request as a
+  leased control (`control.pull`, its `payload_hash` the sha256 of the
+  payload's canonical JSON), `worker receive` leases it as the board sent it,
+  and after `worker settle` the next cycle publishes `control.worker_settle` on
+  that control, with the worker's outcome, summary, session and the delivered
+  message as its result.
+- **A sent file goes up before its mail:** the relay asks the board for an
+  upload slot in the mail's project (`attachment.request_upload`), posts the
+  file's bytes to the slot's `upload_url`, and the `mail.route` it publishes
+  names the slot's staged ref, never the machine's file path. The fake board
+  takes such posts under `/conformance-upload/<slot>` and records each, and
+  refuses a `mail.route` whose file isn't uploaded yet, so a relay that routes
+  first fails the case; the file is posted exactly once.
 
 Not yet covered:
 
