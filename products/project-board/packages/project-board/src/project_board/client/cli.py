@@ -76,7 +76,7 @@ from .prose_arguments import (
     refuse_unresolved_slots,
 )
 from .commands import load_json
-from .relay_pacing import channel_pending_refusal, channel_reconnect_state
+from .relay_pacing import channel_pending_refusal, channel_reconnect_state, host_relay_hold
 from .relay_channel_status import channel_status, local_work_scanner_status
 from .coordinate_contract import coordinate_contract, require_coordinate_shape
 from .coordinate_recovery import (
@@ -8764,6 +8764,18 @@ def _worker_command(args: Any) -> dict[str, Any]:
         )
         if return_context is not None:
             reconciliation.record_request(project_ref, return_context, result)
+        hold = host_relay_hold(path) if channel is not None else None
+        if hold is not None and result.get("delivery_status") == "queued":
+            # The relay is paused for a rate limit: this mail waits until then.
+            result = {
+                **result,
+                **hold,
+                "held": (
+                    f"Queued and held: the host relay is paused by the board's rate limit until "
+                    f"{hold['held_until']} (in {hold['retry_after_seconds']} s). It is sent then by itself; "
+                    "do not send it again."
+                ),
+            }
         return result
     if args.worker_command == "settle":
         from .return_reconciliation import ReturnReconciliation

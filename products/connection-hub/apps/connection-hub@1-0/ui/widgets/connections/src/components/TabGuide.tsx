@@ -165,6 +165,17 @@ const GUIDES: Record<ConnectionsTab, Guide> = {
       },
     ],
   },
+  controlCards: {
+    summary:
+      'Control Cards: the ceilings Agent Cards are issued under. Apps manage their own; platform administrators '
+      + 'also see each agent\'s KDCube native descriptor Control and move per-user copies to the shared one.',
+    links: [
+      {
+        label: 'Connection Hub solution map',
+        href: `${DOCS}/sdk/solutions/connections/connection-hub-solution-README.md`,
+      },
+    ],
+  },
 };
 
 export function TabGuide({ tab }: { tab: ConnectionsTab }) {

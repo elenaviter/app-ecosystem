@@ -38,14 +38,14 @@ def test_an_ordinary_user_still_authenticates(monkeypatch) -> None:
     assert module._platform_user_payload(object())["user_id"] == "user-1"
 
 
-def _migrate_call(module, monkeypatch, roles, payload):
+def _migrate_call(module, monkeypatch, roles, payload, *, role=None):
     import asyncio
 
     calls = []
 
-    async def migrate(host, store, *, apply, publish_shared=None):
+    async def migrate(host, store, *, apply, publish_shared=None, expected_digest=None):
         assert callable(publish_shared)
-        calls.append(apply)
+        calls.append((apply, expected_digest) if apply else apply)
         return {"ok": True, "applied": apply}
 
     async def service(*_a, **_k):
@@ -58,7 +58,7 @@ def _migrate_call(module, monkeypatch, roles, payload):
     monkeypatch.setattr(module, "_guarded_card_store", lambda *_a, **_k: object())
     monkeypatch.setattr(module, "_lifecycle_lock_scope", lambda *_a: "scope")
     import connection_hub.delegated_credentials.cards.locks as locks
-    monkeypatch.setattr(locks, "current_process_role", lambda: locks.CARD_WRITER_ROLE)
+    monkeypatch.setattr(locks, "current_process_role", lambda: role or locks.CARD_WRITER_ROLE)
     entry = object.__new__(module.ConnectionHubEntrypoint) if hasattr(module, "ConnectionHubEntrypoint") else None
     target = entry if entry is not None else next(
         value for value in vars(module).values()
@@ -80,8 +80,64 @@ def test_the_migration_is_for_a_platform_administrator_and_dry_runs_by_default(m
     dry, calls = _migrate_call(module, monkeypatch, ["kdcube:role:super-admin"], {})
     assert dry == {"ok": True, "applied": False} and calls == [False]
 
-    applied, calls = _migrate_call(module, monkeypatch, ["kdcube:role:super-admin"], {"apply": True})
-    assert applied == {"ok": True, "applied": True} and calls == [True]
+    applied, calls = _migrate_call(module, monkeypatch, ["kdcube:role:super-admin"],
+                                   {"apply": True, "expected_digest": "sha256:abc"})
+    assert applied == {"ok": True, "applied": True} and calls == [(True, "sha256:abc")]
+
+
+def test_an_apply_without_the_reviewed_digest_is_refused_before_any_read(monkeypatch) -> None:
+    module = _entrypoint_module()
+    refused, calls = _migrate_call(module, monkeypatch, ["kdcube:role:super-admin"], {"apply": True})
+    assert refused == {"ok": False, "error": "migration_digest_required", "status": 400} and calls == []
+
+
+def test_an_apply_outside_the_card_writer_process_is_refused_even_with_a_digest(monkeypatch) -> None:
+    module = _entrypoint_module()
+    refused, calls = _migrate_call(module, monkeypatch, ["kdcube:role:super-admin"],
+                                   {"apply": True, "expected_digest": "sha256:abc"}, role="ingress")
+    assert refused == {"ok": False, "error": "card_writer_process_required", "status": 409} and calls == []
+    # A dry run is a read: it runs in any process.
+    dry, calls = _migrate_call(module, monkeypatch, ["kdcube:role:super-admin"], {}, role="ingress")
+    assert dry == {"ok": True, "applied": False} and calls == [False]
+
+
+def test_the_migration_and_the_list_keep_their_csrf_classification() -> None:
+    module = _entrypoint_module()
+    assert "descriptor_controls_migrate" in module.CSRF_PROTECTED_OPERATION_ALIASES
+    assert "control_cards_list" not in module.CSRF_EXEMPT_POST_OPERATION_ALIASES  # a GET, never a POST
+
+
+def _list_call(module, monkeypatch, roles):
+    import asyncio
+
+    seen = []
+
+    async def listing(store, *, viewer_subject, platform_admin):
+        seen.append((viewer_subject, platform_admin))
+        return {"ok": True}
+
+    import connection_hub.delegated_credentials.control_cards_overview as overview
+    monkeypatch.setattr(overview, "list_control_cards", listing)
+    monkeypatch.setattr(module, "_platform_user_payload",
+                        lambda *_a, **_k: {"user_id": "user-1", "roles": roles} if roles is not None else {})
+    monkeypatch.setattr(module, "_guarded_card_store", lambda *_a, **_k: object())
+    monkeypatch.setattr(module, "_lifecycle_lock_scope", lambda *_a: "scope")
+    cls = next(value for value in vars(module).values()
+               if isinstance(value, type) and hasattr(value, "control_cards_list"))
+    target = cls.__new__(cls)
+    target.bundle_storage_root = lambda: "/tmp/cards"
+    method = getattr(cls.control_cards_list, "__wrapped__", cls.control_cards_list)
+    return asyncio.run(method(target)), seen
+
+
+def test_the_list_shows_the_native_section_only_to_a_platform_administrator(monkeypatch) -> None:
+    module = _entrypoint_module()
+    _answer, seen = _list_call(module, monkeypatch, ["kdcube:role:super-admin"])
+    assert seen == [("user-1", True)]
+    _answer, seen = _list_call(module, monkeypatch, ["kdcube:role:registered"])
+    assert seen == [("user-1", False)]
+    answer, seen = _list_call(module, monkeypatch, None)
+    assert answer == {"ok": False, "error": "delegated_access_requires_authenticated_user"} and seen == []
 
 
 def test_the_migration_asks_only_this_runtimes_application_to_publish_its_shared_control(monkeypatch) -> None:

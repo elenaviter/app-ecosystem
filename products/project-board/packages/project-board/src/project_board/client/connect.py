@@ -79,8 +79,12 @@ def retry_after_seconds(value: Any) -> int | None:
             seconds = int(text)
         else:
             import email.utils
+            import datetime as _dt
             import time as _time
-            seconds = int(email.utils.parsedate_to_datetime(text).timestamp() - _time.time())
+            when = email.utils.parsedate_to_datetime(text)
+            if when.tzinfo is None:  # "-0000" parses as a naive time; it is UTC, not the host's zone
+                when = when.replace(tzinfo=_dt.timezone.utc)
+            seconds = int(when.timestamp() - _time.time())
     except (TypeError, ValueError, OverflowError, OSError):
         return None
     return seconds if 0 <= seconds <= MAX_WAIT_SECONDS else None
