@@ -4,6 +4,7 @@ import { signedInAccount, switchPlatformAccount, type SignedInAccount } from './
 import { useAppDispatch, useAppSelector } from './app/hooks';
 import { AppShell, type ConnectionsTab } from './components/AppShell';
 import { AuthenticatorsPanel } from './features/authenticators/AuthenticatorsPanel';
+import { ControlCardsPanel } from './features/controlCards/ControlCardsPanel';
 import { clearAuthenticatorsError, loadAuthenticators } from './features/authenticators/authenticatorsSlice';
 import { AccessMapPanel } from './features/accessMap/AccessMapPanel';
 import { DelegatedAccessPanel } from './features/delegatedAccess/DelegatedAccessPanel';
@@ -52,6 +53,7 @@ type TelegramConnectStatus = 'idle' | 'connecting' | 'connected' | 'failed';
 function tabFromValue(raw: string): ConnectionsTab | null {
   const value = String(raw || '').trim().toLowerCase();
   if (value === 'authenticators') return value;
+  if (value === 'controlcards' || value === 'control-cards' || value === 'control_cards') return 'controlCards';
   // Linked identities live on the accounts tab now; old links still land.
   if (value === 'identity' || value === 'links') return 'delegatedToKdcube';
   if (value === 'accessmap' || value === 'access-map' || value === 'access_map') return 'accessMap';
@@ -489,6 +491,7 @@ export default function App() {
     >
       {activeTab === 'authenticators' && authenticatorsAllowed ? <AuthenticatorsPanel /> : null}
       {activeTab === 'accessMap' && authenticatorsAllowed ? <AccessMapPanel /> : null}
+      {activeTab === 'controlCards' ? <ControlCardsPanel /> : null}
       {activeTab === 'delegatedAccess' ? (
         delegatedAccessSummonState === 'loading' ? (
           <div className="notice" role="status">Loading current access cards and service catalog...</div>

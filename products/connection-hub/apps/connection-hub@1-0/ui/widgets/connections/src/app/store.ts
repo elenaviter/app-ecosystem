@@ -1,5 +1,6 @@
 import { configureStore } from '@reduxjs/toolkit';
 import authenticatorsReducer from '../features/authenticators/authenticatorsSlice';
+import controlCardsReducer from '../features/controlCards/controlCardsSlice';
 import accessMapReducer from '../features/accessMap/accessMapSlice';
 import dcrAllowlistReducer from '../features/dcrAllowlist/dcrAllowlistSlice';
 import delegatedAccessReducer from '../features/delegatedAccess/delegatedAccessSlice';
@@ -11,6 +12,7 @@ import remoteMcpReducer from '../features/remoteMcp/remoteMcpSlice';
 export const store = configureStore({
   reducer: {
     authenticators: authenticatorsReducer,
+    controlCards: controlCardsReducer,
     accessMap: accessMapReducer,
     dcrAllowlist: dcrAllowlistReducer,
     delegatedAccess: delegatedAccessReducer,

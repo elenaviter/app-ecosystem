@@ -53,7 +53,7 @@ async def test_a_dry_run_lists_each_copy_and_changes_nothing(tmp_path):
     assert report["administrator_edited_copies"] == 1
     [row] = report["copies"]
     assert row == {"agent": RESOURCE, "owner": OWNER, "control_id": copy.access_id, "administrator_edited": True,
-                   "differs_from_shared": [], "bound_agent_cards": 1, "expired_agent_cards": 0,
+                   "differs_from_shared": [], "changes": {}, "bound_agent_cards": 1, "expired_agent_cards": 0,
                    "own_connectors_lost": []}
     assert await _current(store, card) == card and await _current(store, copy) == copy
 
@@ -63,7 +63,7 @@ async def test_apply_rebinds_the_card_revokes_the_copy_and_is_idempotent(tmp_pat
     service, store, card, copy, shared = await _with_legacy_copy(tmp_path, edited=True)
     revoked = []
 
-    async def revoke(user, *, control_id):
+    async def revoke(user, *, control_id, expected_card_revision=None, precondition=None):
         # The revocation itself is the ordinary Card lifecycle (tested there);
         # this fixture's persistence does not model it.
         revoked.append((user, control_id))
@@ -105,7 +105,7 @@ async def test_the_report_names_a_card_it_could_not_rebind_and_keeps_the_copy(tm
     service._persist_descriptor_agent_edit = refuse
     revoked = []
 
-    async def revoke(user, *, control_id):
+    async def revoke(user, *, control_id, expected_card_revision=None, precondition=None):
         revoked.append(control_id)
         return {"ok": True}
 
@@ -123,7 +123,7 @@ async def test_the_report_names_a_card_it_could_not_rebind_and_keeps_the_copy(tm
 async def test_the_report_names_a_copy_it_could_not_revoke(tmp_path):
     service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
 
-    async def refused(user, *, control_id):
+    async def refused(user, *, control_id, expected_card_revision=None, precondition=None):
         return {"ok": False, "error": "control_card_unavailable", "status": 503}
 
     service.control_card_revoke = refused
@@ -159,7 +159,7 @@ async def test_a_dry_run_names_the_agents_whose_shared_control_the_apply_publish
 
 
 @pytest.mark.asyncio
-async def test_apply_publishes_a_missing_shared_control_first_then_rebinds_to_it(tmp_path):
+async def test_apply_publishes_a_missing_shared_control_and_the_next_apply_rebinds_to_it(tmp_path):
     service, store, card, copy, shared = await _upgraded_in_place(tmp_path)
     asked = []
 
@@ -170,18 +170,27 @@ async def test_apply_publishes_a_missing_shared_control_first_then_rebinds_to_it
                                               expected_revision=0, now=int(time.time()))
         return "published"
 
-    async def revoke(user, *, control_id):
+    async def revoke(user, *, control_id, expected_card_revision=None, precondition=None):
         return {"ok": True}
 
     service.control_card_revoke = revoke
 
     report = await migrate_descriptor_controls(service, store, apply=True, publish_shared=publish)
 
+    # The run acts only on what it read: the shared Control it just published is not in that read,
+    # so the copy and its Agent Card stay for the next run.
     assert asked == [RESOURCE]
-    assert report["shared_controls"] == 1 and report["shared_to_publish"] == []
     [row] = report["copies"]
-    assert row["shared_publication"] == "published" and row["differs_from_shared"] != ["shared_control_not_published"]
+    assert row["shared_publication"] == "published" and row["differs_from_shared"] == ["shared_control_not_published"]
     assert report["counts"]["shared_publication_published"] == 1
+    assert report["counts"]["skipped_shared_published_this_run"] == 1
+    assert "agent_cards_rebound" not in report["counts"]
+    assert await _current(store, card) == card
+
+    digest = (await migrate_descriptor_controls(service, store, apply=False))["report_digest"]
+    report = await migrate_descriptor_controls(service, store, apply=True, publish_shared=publish,
+                                               expected_digest=digest)
+    assert asked == [RESOURCE] and report["shared_controls"] == 1
     assert report["counts"]["agent_cards_rebound"] == 1
     published = await _current(store, shared)
     rebound = await _current(store, card)
@@ -245,7 +254,7 @@ async def test_a_publisher_that_raises_is_reported_not_propagated(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_card_unreadable_after_publication_is_counted(tmp_path):
+async def test_nothing_is_read_after_publication(tmp_path):
     service, store, card, copy, shared = await _upgraded_in_place(tmp_path)
     read = store.read_current_authority
     published = []
@@ -265,7 +274,9 @@ async def test_a_card_unreadable_after_publication_is_counted(tmp_path):
 
     report = await migrate_descriptor_controls(service, store, apply=True, publish_shared=publish)
 
-    assert report["counts"]["read_error_after_publication_OSError"] == 1
+    # The plan comes from the one read before publication; a store that fails afterwards is never asked.
+    assert published == [RESOURCE]
+    assert not any(key.startswith("read_error") for key in report["counts"])
 
 
 async def _expire(service, store, card):
@@ -287,7 +298,7 @@ async def test_an_expired_card_is_left_unrenewed_and_its_copy_is_revoked(tmp_pat
     async def edit(*args, **kwargs):
         edits.append(args)
 
-    async def revoke(user, *, control_id):
+    async def revoke(user, *, control_id, expected_card_revision=None, precondition=None):
         revoked.append(control_id)
         return {"ok": True}
 
@@ -325,7 +336,7 @@ async def test_a_card_whose_expiry_cannot_be_read_is_still_rebound(tmp_path):
     cards = service._cards
     service._cards = lambda: Unreadable(cards())
 
-    async def revoke(user, *, control_id):
+    async def revoke(user, *, control_id, expected_card_revision=None, precondition=None):
         return {"ok": True}
 
     service.control_card_revoke = revoke

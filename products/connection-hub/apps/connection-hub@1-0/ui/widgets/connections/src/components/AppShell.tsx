@@ -3,7 +3,7 @@ import { CopyButton } from './CopyControls';
 import { TabGuide } from './TabGuide';
 import { SWITCH_ACCOUNT_HINT } from './signedInAccount';
 
-export type ConnectionsTab = 'identity' | 'delegatedToKdcube' | 'providerConnections' | 'remoteMcp' | 'delegatedAccess' | 'accessMap' | 'authenticators';
+export type ConnectionsTab = 'identity' | 'delegatedToKdcube' | 'providerConnections' | 'remoteMcp' | 'delegatedAccess' | 'accessMap' | 'authenticators' | 'controlCards';
 
 export interface AppShellProps {
   errors: string[];
@@ -160,6 +160,14 @@ export function AppShell({
             Authenticators
           </button>
         ) : null}
+        {/* Everyone sees it: the native section inside is for platform administrators only. */}
+        <button
+          type="button"
+          className={`tab ${activeTab === 'controlCards' ? 'active' : ''}`}
+          onClick={() => onTabChange('controlCards')}
+        >
+          Control cards
+        </button>
       </nav>
       </div>
       <TabGuide tab={activeTab} />

@@ -286,14 +286,43 @@ code.
 the earlier per-user copies: a dry run lists each copy, its owner, whether an
 administrator edited it and how it differs from the shared Control, and names
 in `shared_to_publish` the agents that have copies but no shared Control yet;
-`{"apply": true}` first asks each of those agents' applications to publish its
-shared Control (as opening the Control does), then rebinds every Agent Card
-still on its owner's copy and revokes the copy. A runtime upgraded in place can
+the apply asks each of those agents' applications to publish its shared Control
+(as opening the Control does), and rebinds every Agent Card still on its owner's
+copy to an existing shared Control and revokes the copy. The copies of an agent
+whose shared Control was published in that run are moved by the next dry run
+and apply, since the reviewed read did not hold that Control. A runtime upgraded in place can
 hold copies without a shared Control because a deployment skips its resource
 step for an application whose source and props did not change. An agent whose
 application cannot publish (`unavailable`, `busy`, a refusal) keeps its copy;
 its report row says why, and a later apply publishes and rebinds it. Copies are listed, never carried over. A Card the
 migration misses moves on its owner's next sync.
+
+Each dry-run row also says what the move changes for that owner, field by field
+(`changes`): the resources, operations and named-service actions they `gains` and
+`loses`, and the names of the properties that differ (never their values). The dry
+run carries `report_digest`, a hash of everything the apply acts on (each row, and
+the revision of every Control and bound Agent Card). The apply must send it back as
+`expected_digest`. The apply reads the Card store once: when that read's digest is
+not the reviewed one it refuses with `migration_state_changed` (status 409) and
+writes nothing; an apply without the digest is refused with
+`migration_digest_required` (status 400). Every write is planned from that same
+read and conditioned at commit on what that read recorded:
+- a rebind commits only at the Agent Card's revision, and reserves the source
+  copy and the shared Control at their reviewed revisions in the same Card
+  transaction (prepare refuses with `card_dependency_moved` and fences both until
+  the decision); it is not retried against a newer Control;
+- a revoke commits only at the copy's reviewed revision and only while no
+  unexpired Agent Card is bound to the copy, both checked inside the copy's
+  mutation section before the revoked revision commits. A Hub write that binds a
+  descriptor Agent Card reserves its Control in its own transaction, which needs
+  that section, so none can bind meanwhile.
+
+A Card that changed is left alone and counted (`rebind_skipped_changed`,
+`revoke_skipped_changed`, `revoke_skipped_bound`); its Agent Cards stay on the
+copy. A copy that appeared is not in the read. Each apply,
+refused or not, is logged with the administrator, the digest and the counts.
+The Connection Hub page's **Control cards** tab runs the same dry run and apply,
+showing each row's changes before Apply is offered.
 The maintainer steps for a runtime upgraded in place, before, during and after
 the window, are in
 [Upgrade a runtime to the shared descriptor Control](../../../products/kdcube/procedures/upgrade-shared-descriptor-control.md).
