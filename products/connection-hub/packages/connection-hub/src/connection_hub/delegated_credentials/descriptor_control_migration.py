@@ -35,10 +35,11 @@ error code in its report row.
 Each row also says, field by field, what the move changes for the copy's owner
 (``changes``: the operations, resources and named-service actions the owner
 gains or loses, and the names of the properties that differ). A dry run carries
-``report_digest``, a hash of everything the apply would act on; an apply given
-``expected_digest`` first takes the same read and refuses with
-``migration_state_changed``, writing nothing, when the state is no longer the one
-that was reviewed.
+``report_digest``, a hash of everything the apply would act on. The store is read
+once per call: an apply given ``expected_digest`` refuses with
+``migration_state_changed``, writing nothing, unless that one read has the
+reviewed digest, and then plans every write from it. Each rebind and revoke is
+conditioned on the revision that read recorded.
 """
 
 from __future__ import annotations
@@ -188,41 +189,20 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
                                       expected_digest: Optional[str] = None) -> dict[str, Any]:
     """Report (and with ``apply`` publish, rebind and revoke) the per-user descriptor Control copies.
 
-    With ``expected_digest`` the apply acts only on the state a dry run reported under that digest:
-    it reads that state again first and refuses, writing nothing, when the digest differs.
+    The Card store is read once. The report, its digest and, on an apply, every write come from that one
+    snapshot. With ``expected_digest`` an apply refuses, writing nothing, unless the snapshot's digest is
+    the reviewed one. Each write is fenced by the revision the snapshot recorded: an Agent Card or copy
+    that moved since is left alone and counted (``rebind_skipped_changed``, ``revoke_skipped_changed``).
+    A shared Control the apply publishes is not acted on in the same run (the snapshot did not hold it):
+    those copies are kept and the next dry run and apply moves them.
     """
 
     from connection_hub.delegated_credentials.automation_access import record_from_card
-
-    reviewed_digest = ""
-    if apply and expected_digest is not None:
-        reviewed = await migrate_descriptor_controls(host, store, apply=False)
-        reviewed_digest = str(reviewed.get("report_digest") or "")
-        if not reviewed_digest or reviewed_digest != str(expected_digest):
-            return {"ok": False, "error": "migration_state_changed", "status": 409, "applied": False,
-                    "expected_digest": str(expected_digest), "report_digest": reviewed_digest}
 
     counts: Counter = Counter()
     cards = await _active_cards(store, counts)
     shared, copies = _split(cards)
     unpublished = sorted({copy.issuer_ref for copy in copies if copy.issuer_ref not in shared})
-    publications: dict[str, str] = {}
-    if apply and unpublished and publish_shared is not None:
-        for issuer_ref in unpublished:
-            try:
-                outcome = str(await publish_shared(issuer_ref) or "failed")
-            except Exception as exc:  # noqa: BLE001 - the agent's copies are skipped and reported
-                LOGGER.warning("Descriptor Control migration: publishing the shared Control failed: agent=%s error=%s",
-                               issuer_ref, type(exc).__name__)
-                outcome = "failed:" + type(exc).__name__
-            publications[issuer_ref] = outcome
-            counts["shared_publication_" + outcome.split(":", 1)[0]] += 1
-        # Re-read: a publication wrote the shared Control this run rebinds to.
-        reread: Counter = Counter()
-        cards = await _active_cards(store, reread)
-        for key, value in reread.items():
-            counts[key.replace("read_error_", "read_error_after_publication_", 1)] += value
-        shared, copies = _split(cards)
     bound: dict[str, list[Any]] = {}
     for card in cards:
         binding = card.control_card
@@ -238,11 +218,11 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
         except Exception as exc:  # noqa: BLE001 - unknown expiry: the rebind is tried and reports its own error
             counts["expiry_read_error_" + type(exc).__name__] += 1
 
+    ordered = sorted(copies, key=lambda c: (c.issuer_ref, c.grantor_subject))
     report = []
-    for copy in sorted(copies, key=lambda c: (c.issuer_ref, c.grantor_subject)):
+    for copy in ordered:
         target = shared.get(copy.issuer_ref)
-        copy_expired = sum(1 for card in bound.get(copy.access_id, ()) if card.access_id in expired)
-        row = {
+        report.append({
             "agent": copy.issuer_ref,
             "owner": copy.grantor_subject,
             "control_id": copy.access_id,
@@ -253,19 +233,40 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
             "bound_agent_cards": len(bound.get(copy.access_id, ())),
             # Of those, the expired ones: they keep naming the copy until
             # their owner's next sync, and do not hold the copy back.
-            "expired_agent_cards": copy_expired,
+            "expired_agent_cards": sum(1 for card in bound.get(copy.access_id, ()) if card.access_id in expired),
             # The owner's own connectors this copy listed. After the
             # move they reach the agent only through the descriptor's resource
             # families; with none declared they are no longer admitted.
             "own_connectors_lost": _connectors_lost(copy, target),
-        }
+        })
+    digest = _report_digest(report, shared=shared, copies=copies, bound=bound,
+                            expired=expired, unpublished=unpublished, counts=counts)
+    if apply and expected_digest is not None and digest != str(expected_digest):
+        return {"ok": False, "error": "migration_state_changed", "status": 409, "applied": False,
+                "expected_digest": str(expected_digest), "report_digest": digest}
+
+    publications: dict[str, str] = {}
+    if apply and unpublished and publish_shared is not None:
+        for issuer_ref in unpublished:
+            try:
+                outcome = str(await publish_shared(issuer_ref) or "failed")
+            except Exception as exc:  # noqa: BLE001 - the agent's copies are kept and reported
+                LOGGER.warning("Descriptor Control migration: publishing the shared Control failed: agent=%s error=%s",
+                               issuer_ref, type(exc).__name__)
+                outcome = "failed:" + type(exc).__name__
+            publications[issuer_ref] = outcome
+            counts["shared_publication_" + outcome.split(":", 1)[0]] += 1
+
+    for copy, row in zip(ordered, report):
         if copy.issuer_ref in publications:
             row["shared_publication"] = publications[copy.issuer_ref]
-        report.append(row)
         if not apply:
             continue
+        target = shared.get(copy.issuer_ref)
         if target is None:
-            counts["skipped_shared_not_published"] += 1
+            # Not in the reviewed snapshot: a Control published just now is moved to by the next run.
+            counts["skipped_shared_published_this_run" if publications.get(copy.issuer_ref) == "published"
+                   else "skipped_shared_not_published"] += 1
             continue
         try:
             expected = descriptor_control_coordinates(copy.issuer_ref)
@@ -290,14 +291,24 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
                     counts["rebind_skipped_not_active"] += 1
                     continue
                 original = loaded[0]
+                if (original.card_revision != card.card_revision or original.control_card is None
+                        or original.control_card.control_id != copy.access_id):
+                    # Moved since the reviewed snapshot: never written against a newer state.
+                    counts["rebind_skipped_changed"] += 1
+                    remaining += 1
+                    failed.append({"access_id": card.access_id, "owner": card.grantor_subject,
+                                   "error": "card_changed_since_review"})
+                    continue
                 rebound = dataclasses.replace(original, card_revision=original.card_revision + 1,
                     control_card=dataclasses.replace(original.control_card, control_id=target.access_id,
                                                      holder_subject=target.grantor_subject,
                                                      control_revision=target.card_revision))
+                # The commit is conditioned on the Card's snapshot revision and on the shared Control's
+                # snapshot revision; a Control that moved is refused, not retried against the newer one.
                 await host._persist_descriptor_agent_edit(
                     original, rebound, control=record_from_card(target),
                     active_catalog=await host._active_catalog(), actor_subject=card.grantor_subject,
-                    request_id=f"w41-migration-{card.access_id}")
+                    request_id=f"w41-migration-{card.access_id}", retry_on_control_move=False)
                 counts["agent_cards_rebound"] += 1
             except Exception as exc:  # noqa: BLE001 - counted; the owner's next sync rebinds it
                 counts["rebind_error_" + type(exc).__name__] += 1
@@ -308,14 +319,20 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
             counts["copies_kept_still_bound"] += 1
             continue
         try:
-            answer = await host.control_card_revoke({"user_id": copy.grantor_subject}, control_id=copy.access_id)
+            # Revoked only at the revision the reviewed snapshot holds.
+            answer = await host.control_card_revoke({"user_id": copy.grantor_subject}, control_id=copy.access_id,
+                                                    expected_card_revision=copy.card_revision)
         except Exception as exc:  # noqa: BLE001
             counts["revoke_error_" + type(exc).__name__] += 1
             row["revoke_failed"] = str(getattr(exc, "reason", "") or type(exc).__name__)
             continue
         revoked = answer.get("ok") is True
+        if not revoked and answer.get("error") == "delegated_card_revision_conflict":
+            counts["revoke_skipped_changed"] += 1
+            row["revoke_failed"] = "copy_changed_since_review"
+            continue
         counts["copies_revoked" if revoked else "revoke_refused"] += 1
-        if revoked and copy_expired:
+        if revoked and row["expired_agent_cards"]:
             counts["copies_revoked_with_expired_cards"] += 1
         if not revoked:
             row["revoke_failed"] = str(answer.get("error") or "revoke_refused")
@@ -332,10 +349,9 @@ async def migrate_descriptor_controls(host: Any, store: Any, *, apply: bool,
         "counts": dict(sorted(counts.items())),
     }
     if not apply:
-        answer["report_digest"] = _report_digest(report, shared=shared, copies=copies, bound=bound,
-                                                 expired=expired, unpublished=unpublished, counts=counts)
-    elif reviewed_digest:
-        answer["reviewed_digest"] = reviewed_digest
+        answer["report_digest"] = digest
+    elif expected_digest is not None:
+        answer["reviewed_digest"] = digest
     return answer
 
 

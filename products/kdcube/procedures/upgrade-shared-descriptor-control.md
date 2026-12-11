@@ -214,13 +214,61 @@ carries ids, counts and field names, never a credential. Keep its
 | Field | What it means | What to do |
 | --- | --- | --- |
 | `per_user_copies` | the per-user copies still in use | `0`: nothing to migrate; skip step 6 |
-| `shared_to_publish` | agents that have copies but no shared Control yet | the apply publishes these first; each must be ready (step 4) |
+| `shared_to_publish` | agents that have copies but no shared Control yet | the apply publishes these; each must be ready (step 4). Their copies move in the next dry run and apply |
 | `copies[].differs_from_shared` | how the copy differs from the shared Control; `shared_control_not_published` when there is none yet | information: copies are listed, **never carried over** |
 | `copies[].administrator_edited` | an administrator narrowed their own copy | **the narrowing is not kept.** Tell that administrator; they set it again on the shared Control if they still want it |
 | `copies[].own_connectors_lost` | the owner's own remote MCP or A2A connectors on the copy, which the agent loses after the move because its descriptor declares no resource families | **stop for a decision** if not empty: declare the resource families in the agent's descriptor first, or accept the loss and tell the owner |
 | `copies[].bound_agent_cards`, `expired_agent_cards` | Agent Cards on the copy, and how many of them have expired | expired Cards stay as they are (step 7) |
 | `copies[].changes` | per differing field, what the owner `gains` and `loses` (properties: the names that differ) | information for the owners and the decisions above |
 | `report_digest` | a hash of everything the apply acts on | send it as `expected_digest` in step 6 |
+
+**The console script (steps 5 and 6).** Signed in to the runtime as a platform
+administrator, open the browser's developer console (F12) on any page of the
+runtime's public address and paste the script below. With `APPLY = false` it
+runs the dry run, prints the report, copies it to the clipboard and remembers
+its `report_digest`. With `APPLY = true` it applies exactly that dry run,
+sending the digest. A runtime older than the digest returns no
+`report_digest`; the script then sends the apply without one, which that
+runtime takes.
+
+```js
+(async () => {
+  // The runtime's tenant and project, as its bundles.yaml names them. Placeholders: replace both.
+  const TENANT = 'TENANT';
+  const PROJECT = 'PROJECT';
+  // false = dry run (reads only; remembers its digest). true = apply exactly the last reviewed dry run.
+  const APPLY = false;
+
+  const url = `${location.origin}/api/integrations/bundles/${encodeURIComponent(TENANT)}/${encodeURIComponent(PROJECT)}`
+    + '/connection-hub@1-0/operations/descriptor_controls_migrate';
+  const read = async (r) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { raw: t }; } };
+  const data = { apply: APPLY };
+  if (APPLY) {
+    if (!window.__kdcubeMigrationReviewed) { console.error('Run the dry run first (APPLY = false) and review it.'); return; }
+    // A runtime older than the digest returns none; it takes the apply without one.
+    if (window.__kdcubeMigrationDigest) data.expected_digest = window.__kdcubeMigrationDigest;
+    else console.warn('This runtime returned no report_digest: applying without one.');
+  }
+
+  const c = await fetch(`${url}/csrf`, { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
+  const csrf = await read(c);
+  if (!c.ok) { console.error('CSRF step failed', c.status, csrf); return; }
+  const headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
+  if (csrf.csrf_required) headers['X-KDCube-CSRF-Token'] = csrf.csrf_token;
+
+  const r = await fetch(url, { method: 'POST', credentials: 'include', headers, body: JSON.stringify({ data }) });
+  const body = await read(r);
+  const report = body.descriptor_controls_migrate ?? body;
+  if (!APPLY && report.ok === true) {
+    window.__kdcubeMigrationReviewed = true;
+    window.__kdcubeMigrationDigest = report.report_digest;
+  }
+  // Applied or refused, the reviewed dry run is spent: the next apply needs a new one.
+  if (APPLY) { window.__kdcubeMigrationReviewed = false; window.__kdcubeMigrationDigest = undefined; }
+  console.log(`HTTP ${r.status}`, APPLY ? 'APPLY' : 'DRY RUN', report);
+  if (typeof copy === 'function') { copy(JSON.stringify(report, null, 2)); console.log('The report is in the clipboard.'); }
+})();
+```
 
 ## 6. Migration: the apply
 
@@ -237,21 +285,34 @@ POST https://<runtime public host>/api/integrations/bundles/<tenant>/<project>/c
 {"apply": true, "expected_digest": "<the dry run's report_digest>"}
 ```
 
-The apply acts only on the dry run you reviewed. It reads the same state again
-first; if any Control or bound Agent Card changed since, it refuses with
-`migration_state_changed` (status 409) and writes nothing: run step 5 again and
-review the new report. Without `expected_digest` it refuses with
-`migration_digest_required` (status 400). The Control cards tab sends the digest
-of the dry run on screen.
+Or run the console script from step 5 again with `APPLY = true`.
+
+The apply acts only on the dry run you reviewed. It reads the Card store once;
+if that read's digest is not the reviewed one (any Control or bound Agent Card
+changed since), it refuses with `migration_state_changed` (status 409) and
+writes nothing: run step 5 again and review the new report. Without
+`expected_digest` it refuses with `migration_digest_required` (status 400). The
+Control cards tab sends the digest of the dry run on screen.
+
+Every write is then planned from that same read and conditioned on the revision
+it recorded. An Agent Card or copy that changes during the apply is left as it
+is, counted (`rebind_skipped_changed`, `revoke_skipped_changed`) and named in
+its row (`card_changed_since_review`, `copy_changed_since_review`). A copy that
+appears during the apply is not in the read and is not touched.
 
 **A `card_writer_process_required` answer** means the call reached the wrong
 process. Nothing was written: correct the address and call again.
 
 **What it does, in order:**
-1. publishes the shared Control of each agent in `shared_to_publish`;
+1. publishes the shared Control of each agent in `shared_to_publish`. Those
+   agents' copies are kept in this run (`skipped_shared_published_this_run`),
+   since the reviewed read has no shared Control for them; the next dry run
+   and apply moves them;
 2. rebinds every unexpired Agent Card on a copy to the shared Control, through
-   the owner's own Card edit, one transaction per Card;
-3. revokes each copy no unexpired Card is bound to any more.
+   the owner's own Card edit, one transaction per Card, at the Card's and the
+   shared Control's reviewed revisions;
+3. revokes each copy no unexpired Card is bound to any more, at its reviewed
+   revision.
 
 **Read `counts`:**
 - `agent_cards_rebound` and `copies_revoked` should account for the dry run's
@@ -259,13 +320,18 @@ process. Nothing was written: correct the address and call again.
 - `revoke_refused`, `skipped_shared_not_published`, `skipped_invalid_agent`,
   `skipped_shared_not_canonical`, and any `rebind_error_…` or `revoke_error_…`
   should be absent. A row that names one says why;
+- `skipped_shared_published_this_run`: expected when `shared_to_publish` was not
+  empty. Run step 5 and this step again for those agents;
+- `rebind_skipped_changed`, `revoke_skipped_changed`: a Card changed during the
+  apply and was left alone. Run step 5 and this step again;
 - `shared_publication_<outcome>` per agent: `unavailable`, `busy` or a refusal
   leaves that agent's copies in place.
 
 **Then run the dry run again.**
 - **Expected:** `per_user_copies: 0`, or only the rows the apply explained.
 - The apply is idempotent: a second apply finds nothing to rebind or revoke,
-  and it publishes and rebinds what an earlier run could not.
+  and it publishes and rebinds what an earlier run could not. Each apply needs
+  the digest of its own dry run.
 
 ## 7. After: what to check, and what is expected
 

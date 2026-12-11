@@ -14,16 +14,22 @@ from types import SimpleNamespace
 import pytest
 
 from connection_hub.delegated_credentials.cards.store import subject_hash_for
+from connection_hub.delegated_credentials.controls.model import control_card_id_for_issuer
+import connection_hub.delegated_credentials.descriptor_control_migration as migration
 from connection_hub.delegated_credentials.descriptor_control_migration import _changes, migrate_descriptor_controls
-from test_agent_capability_control_sync import OWNER
+from test_agent_capability_control_sync import OWNER, RESOURCE
 from test_descriptor_agent_card_transaction import _current
 from test_descriptor_control_migration import _with_legacy_copy, card_service_of
 
 
 def _revoking(service, store, copy, revoked):
-    async def revoke(user, *, control_id):
-        revoked.append(control_id)
+    # As revoke_access does: with an expected revision, a Card that moved is refused, not revoked.
+    async def revoke(user, *, control_id, expected_card_revision=None):
         current = await _current(store, copy)
+        if expected_card_revision is not None and current.card_revision != expected_card_revision:
+            return {"ok": False, "error": "delegated_card_revision_conflict", "reason": "card_revision_moved",
+                    "status": 409}
+        revoked.append(control_id)
         await card_service_of(service).commit(replace(current, card_revision=current.card_revision + 1,
                                                       state="revoked"),
                                               subject_hash=subject_hash_for(OWNER),
@@ -83,6 +89,150 @@ async def test_an_unknown_digest_refuses_and_writes_nothing(tmp_path):
 
     assert refused["error"] == "migration_state_changed" and revoked == []
     assert await _current(store, card) == card and await _current(store, copy) == copy
+
+
+async def _bump(service, store, card, owner=OWNER, **changes):
+    current = await _current(store, card)
+    moved = replace(current, card_revision=current.card_revision + 1, **changes)
+    await card_service_of(service).commit(moved, subject_hash=subject_hash_for(owner),
+                                          expected_revision=current.card_revision, now=int(time.time()))
+    return moved
+
+
+# After the digest is validated, the state moves. Each case injects the change at a seam inside the
+# run (the host read before a write, the write before the revoke, the store read itself), never by timing.
+
+@pytest.mark.asyncio
+async def test_an_agent_card_that_moves_after_validation_is_not_rebound(tmp_path):
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+    revoked = []
+    service.control_card_revoke = _revoking(service, store, copy, revoked)
+    digest = (await migrate_descriptor_controls(service, store, apply=False))["report_digest"]
+    load = service._load_record_any_state
+    moved = []
+
+    async def load_after_owner_edit(access_id, *, grantor_subject):
+        if access_id == card.access_id and not moved:
+            moved.append(await _bump(service, store, card, label="Edited by its owner"))
+        return await load(access_id, grantor_subject=grantor_subject)
+
+    service._load_record_any_state = load_after_owner_edit
+
+    report = await migrate_descriptor_controls(service, store, apply=True, expected_digest=digest)
+
+    assert report["ok"] is True and report["counts"]["rebind_skipped_changed"] == 1
+    assert "agent_cards_rebound" not in report["counts"] and revoked == []
+    [row] = report["copies"]
+    assert row["rebind_failed"] == [{"access_id": card.access_id, "owner": OWNER,
+                                     "error": "card_changed_since_review"}]
+    # Nothing was written for it: the owner's edit is the current Card, still on the copy.
+    assert await _current(store, card) == moved[0]
+
+
+@pytest.mark.asyncio
+async def test_a_copy_that_moves_after_validation_is_not_revoked(tmp_path):
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+    revoked = []
+    service.control_card_revoke = _revoking(service, store, copy, revoked)
+    digest = (await migrate_descriptor_controls(service, store, apply=False))["report_digest"]
+    persist = service._persist_descriptor_agent_edit
+    moved = []
+
+    async def persist_then_copy_edited(*args, **kwargs):
+        result = await persist(*args, **kwargs)
+        moved.append(await _bump(service, store, copy, label="Edited after the review"))
+        return result
+
+    service._persist_descriptor_agent_edit = persist_then_copy_edited
+
+    report = await migrate_descriptor_controls(service, store, apply=True, expected_digest=digest)
+
+    assert report["counts"]["agent_cards_rebound"] == 1 and report["counts"]["revoke_skipped_changed"] == 1
+    assert "copies_revoked" not in report["counts"] and revoked == []
+    assert report["copies"][0]["revoke_failed"] == "copy_changed_since_review"
+    assert (await _current(store, moved[0])).state == "active"
+
+
+@pytest.mark.asyncio
+async def test_a_copy_that_appears_after_validation_is_not_acted_on(tmp_path, monkeypatch):
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+    revoked = []
+    service.control_card_revoke = _revoking(service, store, copy, revoked)
+    digest = (await migrate_descriptor_controls(service, store, apply=False))["report_digest"]
+    other = "user-arrived-later"
+    late = replace(copy, access_id=control_card_id_for_issuer("kdcube_agent_descriptor", RESOURCE,
+                                                              grantor_subject=other),
+                   grantor_subject=other, card_revision=1)
+    read = migration._active_cards
+    reads = []
+
+    async def read_then_a_copy_appears(store_, counts):
+        cards = await read(store_, counts)
+        reads.append(len(cards))
+        if len(reads) == 1:
+            await card_service_of(service).commit(late, subject_hash=subject_hash_for(other), expected_revision=0,
+                                                  now=int(time.time()))
+        return cards
+
+    monkeypatch.setattr(migration, "_active_cards", read_then_a_copy_appears)
+
+    report = await migrate_descriptor_controls(service, store, apply=True, expected_digest=digest)
+
+    assert report["ok"] is True and report["per_user_copies"] == 1
+    assert [row["control_id"] for row in report["copies"]] == [copy.access_id]
+    assert revoked == [copy.access_id] and (await _current(store, late)).state == "active"
+
+
+@pytest.mark.asyncio
+async def test_control_card_revoke_passes_the_expected_revision_to_the_revoke(tmp_path):
+    service, store, card, copy, shared = await _with_legacy_copy(tmp_path)
+    seen = []
+
+    async def revoke_access(user, *, access_id, expected_access_id=None, expected_card_revision=None):
+        seen.append((access_id, expected_access_id, expected_card_revision))
+        return {"ok": True}
+
+    service.revoke_access = revoke_access
+    await service.control_card_revoke({"user_id": OWNER}, control_id=copy.access_id,
+                                      expected_card_revision=copy.card_revision)
+    await service.control_card_revoke({"user_id": OWNER}, control_id=copy.access_id)
+
+    assert seen == [(copy.access_id, copy.access_id, copy.card_revision), (copy.access_id, None, None)]
+
+
+def test_a_rebind_bound_to_a_reviewed_control_is_not_retried_against_a_newer_one():
+    import asyncio
+
+    from connection_hub.delegated_credentials.automation_access import AutomationAccessService
+    from connection_hub.delegated_credentials.descriptor_agent_card import DescriptorAgentCardRefused
+
+    attempts = []
+
+    class Host:
+        async def _persist_descriptor_agent_edit_once(self, original, record, *, control, **kwargs):
+            attempts.append(control.card_revision)
+            if len(attempts) == 1:
+                raise DescriptorAgentCardRefused("agent_capability_control_revision_conflict", retryable=True)
+            return record
+
+        async def _load_record_any_state(self, access_id, *, grantor_subject):
+            return SimpleNamespace(card_revision=9), "active"
+
+        async def _active_catalog(self):
+            return None
+
+    original = SimpleNamespace(control_card=SimpleNamespace(holder_subject="holder"))
+    control = SimpleNamespace(access_id="control", grantor_subject="holder", card_revision=3)
+    edit = AutomationAccessService._persist_descriptor_agent_edit
+
+    with pytest.raises(DescriptorAgentCardRefused):
+        asyncio.run(edit(Host(), original, "record", control=control, active_catalog=None, actor_subject="o",
+                         retry_on_control_move=False))
+    assert attempts == [3]
+    attempts.clear()
+    assert asyncio.run(edit(Host(), original, "record", control=control, active_catalog=None,
+                            actor_subject="o")) == "record"
+    assert attempts == [3, 9]
 
 
 def test_each_differing_field_says_what_the_owner_gains_and_loses():

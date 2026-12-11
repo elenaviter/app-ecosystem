@@ -84,7 +84,14 @@ export interface PreviewRow {
   connectorsLost: string[];
   /** Why this copy stays, when the apply would skip it. */
   skipped: string;
+  /** After an apply: each write that was not made, and why. */
+  problems: string[];
 }
+
+const WRITE_PROBLEMS: Record<string, string> = {
+  card_changed_since_review: 'changed after the dry run; left as it is',
+  copy_changed_since_review: 'The copy changed after the dry run, so it was not revoked',
+};
 
 const SKIP_REASONS: Record<string, string> = {
   shared_control_not_published: "the agent's shared Control is not published yet; the apply asks its application first",
@@ -110,6 +117,11 @@ export function previewRows(report: MigrationReport | null | undefined): Preview
       lines,
       connectorsLost: row.own_connectors_lost ?? [],
       skipped: reason ? SKIP_REASONS[reason] : '',
+      problems: [
+        ...(row.rebind_failed ?? []).map((failed) =>
+          `Agent Card ${failed.access_id}: ${WRITE_PROBLEMS[failed.error] ?? `not moved (${failed.error})`}`),
+        ...(row.revoke_failed ? [WRITE_PROBLEMS[row.revoke_failed] ?? `The copy was not revoked (${row.revoke_failed})`] : []),
+      ],
     };
   });
 }
@@ -145,7 +157,7 @@ export function appliedSummary(report: MigrationReport | null | undefined): stri
   const rebound = counts.agent_cards_rebound ?? 0;
   const revoked = counts.copies_revoked ?? 0;
   const kept = Object.entries(counts)
-    .filter(([key]) => key.startsWith('copies_kept') || key.startsWith('skipped_'))
+    .filter(([key]) => key.startsWith('copies_kept') || key.startsWith('skipped_') || key === 'revoke_skipped_changed')
     .reduce((sum, [, value]) => sum + value, 0);
   const parts = [`${rebound} Agent Card${rebound === 1 ? '' : 's'} moved to the shared Control`,
     `${revoked} cop${revoked === 1 ? 'y' : 'ies'} revoked`];

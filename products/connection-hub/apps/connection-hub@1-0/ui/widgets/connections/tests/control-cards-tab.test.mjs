@@ -35,6 +35,15 @@ test('each copy reads as what its owner gains and loses, by field', () => {
   assert.deepEqual(previewRows(null), [])
 })
 
+test('after an apply, each write that was not made says why', () => {
+  const [row] = previewRows({ ok: true, applied: true, copies: [{ agent: 'a', owner: 'o', control_id: 'c',
+    rebind_failed: [{ access_id: 'card-1', owner: 'o', error: 'card_changed_since_review' }],
+    revoke_failed: 'copy_changed_since_review' }] })
+  assert.deepEqual(row.problems, ['Agent Card card-1: changed after the dry run; left as it is',
+    'The copy changed after the dry run, so it was not revoked'])
+  assert.match(appliedSummary({ ok: true, applied: true, counts: { revoke_skipped_changed: 1 } }), /1 copy kept/)
+})
+
 test('apply is offered only for a successful dry run that found copies, with its digest', () => {
   assert.equal(applyDigest(dryRun), 'sha256:abc')
   assert.equal(applyDigest({ ...dryRun, per_user_copies: 0 }), '')

@@ -3718,6 +3718,7 @@ class AutomationAccessService:
         control: AutomationAccessRecord, active_catalog: Any, actor_subject: str,
         request_id: str = "", before_commit: Callable[[], Awaitable[None]] | None = None,
         expected_issuer_digest: str = "", effects: Sequence[Mapping[str, Any]] = (),
+        retry_on_control_move: bool = True,
     ) -> AutomationAccessRecord:
         """One owner edit, with the stored Control and catalog held through the Hub decision.
 
@@ -3751,6 +3752,9 @@ class AutomationAccessService:
             # The Control moved: one retry against it. An issuer or caller gate
             # decided the first candidate, so a gated write is not retried.
             if before_commit is not None or expected_issuer_digest:
+                raise
+            # A caller bound to a reviewed Control revision (the migration) takes the refusal instead.
+            if not retry_on_control_move:
                 raise
             return await self._persist_descriptor_agent_edit_once(
                 original, record, control=current[0], active_catalog=await self._active_catalog(),
@@ -10258,8 +10262,13 @@ class AutomationAccessService:
         user: Mapping[str, Any],
         *,
         control_id: str,
+        expected_card_revision: int | None = None,
     ) -> dict[str, Any]:
-        """Revoke one Control Card through the regular Card lifecycle."""
+        """Revoke one Control Card through the regular Card lifecycle.
+
+        With ``expected_card_revision`` the revoke is conditioned on that revision
+        (``delegated_card_revision_conflict`` when the Card moved).
+        """
 
         grantor_subject = _subject_from_user(user)
         if not grantor_subject:
@@ -10283,7 +10292,11 @@ class AutomationAccessService:
         refused = self._managed_project_control_refused(record)
         if refused is not None:
             return refused
-        result = await self.revoke_access(user, access_id=record.access_id)
+        if expected_card_revision is None:
+            result = await self.revoke_access(user, access_id=record.access_id)
+        else:
+            result = await self.revoke_access(user, access_id=record.access_id, expected_access_id=record.access_id,
+                                              expected_card_revision=expected_card_revision)
         if result.get("ok") is True:
             result["control_id"] = record.access_id
         return result

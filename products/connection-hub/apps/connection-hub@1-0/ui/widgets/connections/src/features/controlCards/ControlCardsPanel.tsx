@@ -119,6 +119,7 @@ function MigrationPanel() {
                           {line.changed.length ? <span> differ: {line.changed.join(', ')}</span> : null}
                         </div>
                       ))}
+                      {row.problems.map((problem) => <div key={problem} className="lose">{problem}</div>)}
                       {row.connectorsLost.length ? (
                         <div className="lose">Own connectors lost: {row.connectorsLost.join(', ')}</div>
                       ) : null}
