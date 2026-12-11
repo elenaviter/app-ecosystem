@@ -2,7 +2,8 @@
 
 workspace, scratch, backup and claude-profile are answered by the program byte for byte with this client. The entry
 point hands such a line over only when its subcommand is certain (read as the program's routeWorker reads it), the
-program is installed, and there is a pb for the program to send a declined line back to (PB_PYTHON_CLIENT). The
+program is installed and lists that subcommand in `project-board-client capabilities`, and there is a pb for the
+program to send a declined line back to (PB_PYTHON_CLIENT). A program from before `capabilities` declares nothing. The
 program marks a line it sends back with PB_GO_FALLBACK; pb then answers it itself and never hands it over again. The
 Python handlers stay, so a machine without the program answers as before.
 """
@@ -37,6 +38,19 @@ from project_board.client.claude_settings import INVOKED_PB_ENV
 def test_the_subcommand_is_read_only_when_certain(argv, expected):
     assert client_program.worker_subcommand(argv) == expected
 
+CAPABLE = (
+    'if [ "$1" = capabilities ]; then echo \'{"ok":true,"capabilities":1,'
+    '"worker_commands":["backup","claude-profile","scratch","watch","workspace"]}\'; exit 0; fi'
+)
+BEFORE_CAPABILITIES = (   # what 2026.12.08.1135 prints for any command it doesn't have
+    'echo "ERROR project_board_client_command_unknown"; exit 1'
+)
+
+
+def _program(path, body):
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+
 
 @pytest.fixture
 def installed(tmp_path, monkeypatch):
@@ -44,9 +58,9 @@ def installed(tmp_path, monkeypatch):
 
     program = tmp_path / client_program.PROGRAM
     launcher = tmp_path / "pb"
-    for path in (program, launcher):
-        path.write_text("#!/bin/sh\n", encoding="utf-8")
-        path.chmod(0o755)
+    _program(program, CAPABLE)
+    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    launcher.chmod(0o755)
     monkeypatch.setenv(client_program.PROGRAM_ENV, str(program))
     monkeypatch.setattr(sys, "argv", [str(launcher)])
     monkeypatch.delenv(client_program.FALLBACK_ENV, raising=False)
@@ -117,3 +131,46 @@ def test_the_entry_point_answers_a_sent_back_line_itself(installed, monkeypatch)
     monkeypatch.setattr(entrypoint, "run_worker_client", lambda argv: pytest.fail("handed over a second time"))
     monkeypatch.setattr(entrypoint.cli, "main", lambda *a, **k: 7)
     assert entrypoint.main() == 7
+
+
+def test_a_program_from_before_capabilities_gets_nothing(installed):
+    program, _ = installed
+    _program(program, BEFORE_CAPABILITIES)
+    for family in sorted(client_program.CLIENT_WORKER_COMMANDS):
+        assert not client_program.hand_worker_over(["worker", family])
+
+
+def test_only_the_families_the_program_lists_are_handed_over(installed):
+    program, _ = installed
+    _program(program, 'echo \'{"ok": true, "capabilities": 1, "worker_commands": ["scratch"]}\'')
+    assert client_program.hand_worker_over(["worker", "scratch"])
+    assert not client_program.hand_worker_over(["worker", "claude-profile"])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "exit 0",                                                   # prints nothing
+        "echo not json",
+        'echo \'{"ok": false, "worker_commands": ["scratch"]}\'',
+        'echo \'{"ok": true, "worker_commands": "scratch"}\'',
+        'echo \'["scratch"]\'',
+        'echo \'{"ok": true, "worker_commands": ["scratch"]}\'; exit 3',
+    ],
+)
+def test_a_program_that_cannot_say_declares_nothing(installed, body):
+    program, _ = installed
+    _program(program, body)
+    assert client_program.declared_worker_commands(str(program)) == frozenset()
+    assert not client_program.hand_worker_over(["worker", "scratch"])
+
+
+def test_a_program_that_hangs_declares_nothing(installed, monkeypatch):
+    program, _ = installed
+    _program(program, "sleep 5")
+    monkeypatch.setattr(client_program, "CAPABILITIES_TIMEOUT_SECONDS", 0.2)
+    assert client_program.declared_worker_commands(str(program)) == frozenset()
+
+
+def test_a_program_that_cannot_run_declares_nothing(tmp_path):
+    assert client_program.declared_worker_commands(str(tmp_path / "missing")) == frozenset()

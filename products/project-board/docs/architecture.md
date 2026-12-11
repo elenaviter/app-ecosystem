@@ -120,7 +120,9 @@ machine that hosts agents. It ships the worker procedure and skill.
   `project-board-client` program, installed beside `pb` (one wheel per
   platform). `pb` hands `pb agents` and the `pb worker` families `workspace`,
   `scratch`, `backup` and `claude-profile` to it before any network or keyring
-  work. A line the program doesn't carry (help, an option it doesn't read, a
+  work, each family only when the program lists it in
+  `project-board-client capabilities`. An older program declares nothing, so
+  `pb` answers those families itself. A line the program doesn't carry (help, an option it doesn't read, a
   prefix) comes back to `pb`, which answers it as before and never hands it
   over twice. Without the program, `pb` answers these families itself.
 
