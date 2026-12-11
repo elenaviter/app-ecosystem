@@ -367,10 +367,10 @@ def test_a_pip_child_that_times_out_is_a_failed_check(monkeypatch) -> None:
 
 def test_the_publish_wait_names_the_set_floors_and_installs_what_the_tests_install() -> None:
     project_board = REPOSITORY_ROOT / "products/project-board/packages/project-board"
-    version = release_pb.read_version(REPOSITORY_ROOT)
-    assert {"app-foundation", "connection-hub", "service-foundation"} <= set(
-        publish_wait.waiting_for(project_board / "pyproject.toml", version)
-    )
+    # Each first-party floor names its package's own version (one version after a set release).
+    for name, version in release_pb.read_versions(REPOSITORY_ROOT).items():
+        if name != "project-board":
+            assert name in publish_wait.waiting_for(project_board / "pyproject.toml", version), name
     assert publish_wait.waiting_for(project_board / "pyproject.toml", "2000.01.01.0100") == []
     assert publish_wait.install_target("p", True) == "p[test]"
     assert publish_wait.install_target("p", False) == "p"
