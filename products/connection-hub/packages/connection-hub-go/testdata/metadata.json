@@ -1,0 +1,251 @@
+{
+ "authorization_server": [
+  {
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token"
+    ],
+    "issuer": "https://hub.example/",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "issuer": "https://hub.example",
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "supports_refresh": true,
+    "token_endpoint": "https://hub.example/oauth/token"
+   }
+  },
+  {
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "grant_types_supported": [
+     "authorization_code"
+    ],
+    "issuer": "https://hub.example/",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "issuer": "https://hub.example",
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "supports_refresh": false,
+    "token_endpoint": "https://hub.example/oauth/token"
+   }
+  },
+  {
+   "error": "oauth_issuer_mismatch",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token"
+    ],
+    "issuer": "https://other.example",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "error": "oauth_pkce_unsupported",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "code_challenge_methods_supported": [
+     "plain"
+    ],
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token"
+    ],
+    "issuer": "https://hub.example/",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "error": "oauth_public_client_unsupported",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token"
+    ],
+    "issuer": "https://hub.example/",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "client_secret_basic"
+    ]
+   }
+  },
+  {
+   "error": "oauth_device_authorization_endpoint_missing",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "grant_types_supported": [
+     "authorization_code",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "error": "oauth_token_endpoint_invalid",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token"
+    ],
+    "issuer": "https://hub.example/",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "token_endpoint": "http://hub.example/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "error": "oauth_authorization_code_unsupported",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token"
+    ],
+    "issuer": "https://hub.example/",
+    "response_types_supported": [
+     "token"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  }
+ ],
+ "protected_resource": [
+  {
+   "expected": "https://hub.example/mcp",
+   "payload": {
+    "authorization_servers": [
+     "https://hub.example/"
+    ],
+    "resource": "https://hub.example/mcp",
+    "scopes_supported": [
+     "a",
+     "b"
+    ]
+   },
+   "value": {
+    "authorization_server": "https://hub.example",
+    "resource": "https://hub.example/mcp",
+    "scopes_supported": [
+     "a",
+     "b"
+    ]
+   }
+  },
+  {
+   "error": "oauth_authorization_server_missing",
+   "expected": "https://hub.example/mcp",
+   "payload": {
+    "authorization_servers": [],
+    "resource": "https://hub.example/mcp"
+   }
+  },
+  {
+   "error": "oauth_authorization_server_selection_required",
+   "expected": "https://hub.example/mcp",
+   "payload": {
+    "authorization_servers": [
+     "https://a",
+     "https://b"
+    ],
+    "resource": "https://hub.example/mcp"
+   }
+  },
+  {
+   "error": "oauth_resource_mismatch",
+   "expected": "https://hub.example/mcp",
+   "payload": {
+    "authorization_servers": [
+     "https://a"
+    ],
+    "resource": "https://hub.example/other"
+   }
+  },
+  {
+   "error": "oauth_authorization_server_invalid",
+   "expected": "https://hub.example/mcp",
+   "payload": {
+    "authorization_servers": [
+     "http://hub.example"
+    ],
+    "resource": "https://hub.example/mcp"
+   }
+  }
+ ]
+}

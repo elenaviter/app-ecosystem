@@ -1,0 +1,59 @@
+[
+ {
+  "attempt": "",
+  "client_id": "client-1",
+  "form": {
+   "client_id": "client-1",
+   "grant_type": "refresh_token",
+   "refresh_token": "rt-1",
+   "scope": "mcp:tools"
+  },
+  "refresh_token": "rt-1",
+  "resource": "",
+  "scope": "mcp:tools"
+ },
+ {
+  "attempt": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+  "client_id": "client-1",
+  "form": {
+   "client_id": "client-1",
+   "grant_type": "refresh_token",
+   "refresh_attempt": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+   "refresh_token": "rt-2",
+   "resource": "https://hub.example/mcp"
+  },
+  "refresh_token": " rt-2 ",
+  "resource": "https://hub.example/mcp",
+  "scope": "  "
+ },
+ {
+  "attempt": "bad",
+  "client_id": "client-1",
+  "form": {
+   "client_id": "client-1",
+   "grant_type": "refresh_token",
+   "refresh_token": "rt-3",
+   "resource": "urn:example:thing",
+   "scope": "a b"
+  },
+  "refresh_token": "rt-3",
+  "resource": "urn:example:thing",
+  "scope": "a b"
+ },
+ {
+  "attempt": "",
+  "client_id": "client-1",
+  "error": "oauth_value_invalid",
+  "refresh_token": "",
+  "resource": "",
+  "scope": ""
+ },
+ {
+  "attempt": "",
+  "client_id": "client-1",
+  "error": "oauth_value_invalid",
+  "refresh_token": "rté",
+  "resource": "",
+  "scope": ""
+ }
+]

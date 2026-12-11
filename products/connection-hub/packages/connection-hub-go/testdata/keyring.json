@@ -1,0 +1,16 @@
+{
+ "oauth_get": "{\"access_id\":\"acc_42\",\"access_token\":\"oauth-access\",\"card_kind\":\"agent\",\"expires_at\":1900000000,\"refresh_token\":\"oauth-refresh\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}",
+ "records": [
+  {
+   "account": "0123456789abcdef0123456789abcdef",
+   "service": "tech.kdcube.connection-hub.delegated-caller",
+   "value": "static-token-value"
+  },
+  {
+   "account": "fedcba9876543210fedcba9876543210",
+   "service": "tech.kdcube.connection-hub.oauth-profile",
+   "value": "{\"access_id\":\"acc_42\",\"access_token\":\"oauth-access\",\"card_kind\":\"agent\",\"expires_at\":1900000000,\"refresh_token\":\"oauth-refresh\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+  }
+ ],
+ "static_get": "static-token-value"
+}

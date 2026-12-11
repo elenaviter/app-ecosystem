@@ -253,6 +253,7 @@ Claude Desktop's local bridge entry is written to its per-user configuration:
 process that consumes the same profile directly. It resolves and refreshes an
 OAuth-backed profile through the same session service used by `mcp serve`.
 Callers receive connected MCP tools and never receive refresh credentials.
+A Go process uses the same profiles, native-store entries and errors through the Go caller package, [`connection-hub-go`](../../products/connection-hub/packages/connection-hub-go/README.md).
 
 ## Native Credential Stores
 

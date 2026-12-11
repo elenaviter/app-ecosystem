@@ -1,0 +1,94 @@
+[
+ {
+  "code": "mcp_authorization_rejected",
+  "details": {},
+  "message": "The Connection Hub MCP endpoint rejected the selected caller profile.",
+  "retry_after": null,
+  "status": 401
+ },
+ {
+  "code": "mcp_authorization_rejected",
+  "details": {},
+  "message": "The Connection Hub MCP endpoint rejected the selected caller profile.",
+  "retry_after": null,
+  "status": 403
+ },
+ {
+  "code": "mcp_rate_limited",
+  "details": {
+   "retry_after_seconds": 30,
+   "status": 429
+  },
+  "message": "The remote MCP endpoint is rate-limiting this caller; it asked to wait 30 s.",
+  "retry_after": "30",
+  "status": 429
+ },
+ {
+  "code": "mcp_rate_limited",
+  "details": {
+   "status": 429
+  },
+  "message": "The remote MCP endpoint is rate-limiting this caller.",
+  "retry_after": null,
+  "status": 429
+ },
+ {
+  "code": "mcp_rate_limited",
+  "details": {
+   "status": 429
+  },
+  "message": "The remote MCP endpoint is rate-limiting this caller.",
+  "retry_after": "9999999999",
+  "status": 429
+ },
+ {
+  "code": "mcp_busy",
+  "details": {
+   "retry_after_seconds": 5,
+   "status": 503
+  },
+  "message": "The remote MCP endpoint is busy; it asked to wait 5 s.",
+  "retry_after": "5",
+  "status": 503
+ },
+ {
+  "code": "mcp_connection_failed",
+  "details": {},
+  "message": "The Connection Hub MCP endpoint rejected or could not complete the MCP connection.",
+  "retry_after": null,
+  "status": 503
+ },
+ {
+  "code": "mcp_connection_failed",
+  "details": {},
+  "message": "The Connection Hub MCP endpoint rejected or could not complete the MCP connection.",
+  "retry_after": null,
+  "status": 500
+ },
+ {
+  "code": "mcp_connection_failed",
+  "details": {},
+  "message": "The Connection Hub MCP endpoint rejected or could not complete the MCP connection.",
+  "retry_after": null,
+  "status": 404
+ },
+ {
+  "code": "mcp_rate_limited",
+  "details": {
+   "retry_after_seconds": 12,
+   "status": 429
+  },
+  "message": "The remote MCP endpoint is rate-limiting this caller; it asked to wait 12 s.",
+  "retry_after": " 12 ",
+  "status": 429
+ },
+ {
+  "code": "mcp_rate_limited",
+  "details": {
+   "status": 429
+  },
+  "message": "The remote MCP endpoint is rate-limiting this caller.",
+  "retry_after": "1e3",
+  "status": 429
+ }
+]
