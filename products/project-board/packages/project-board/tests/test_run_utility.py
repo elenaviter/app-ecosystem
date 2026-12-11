@@ -41,22 +41,54 @@ def test_run_utility_help_example_parses_runner_options_before_the_id(capsys):
 
 @pytest.mark.parametrize("option", ["--code", "--secrets", "--clone", "--project-ref"])
 @pytest.mark.parametrize("attached_value", [False, True])
-@pytest.mark.parametrize("separator", [[], ["--"]])
-def test_run_utility_refuses_misplaced_runner_options(
-    option, attached_value, separator, monkeypatch, capsys,
+@pytest.mark.parametrize("after_id", [False, True])
+def test_run_utility_accepts_runner_options_on_either_side_of_the_id(
+    option, attached_value, after_id, monkeypatch,
 ):
-    def unexpected_run(args):
-        pytest.fail("A misplaced runner option reached the utility runner")
+    def run(args):
+        assert getattr(args, option[2:].replace("-", "_")) == "example"
+        assert args.utility_id == UTILITY
+        assert args.command_args == ["tool"]
+        return 7
 
-    monkeypatch.setattr(cli, "_run_utility_command", unexpected_run)
-    misplaced = [f"{option}=example"] if attached_value else [option, "example"]
-    assert cli.main(["worker", "run-utility", UTILITY, *misplaced, *separator, "tool"]) == 2
-    assert f"place {option} before the utility ID" in capsys.readouterr().err
+    monkeypatch.setattr(cli, "_run_utility_command", run)
+    runner_option = [f"{option}=example"] if attached_value else [option, "example"]
+    runner_args = [UTILITY, *runner_option] if after_id else [*runner_option, UTILITY]
+    assert cli.main(["worker", "run-utility", *runner_args, "--", "tool"]) == 7
+
+
+@pytest.mark.parametrize("runner_args", [
+    ["--unknown", UTILITY],
+    [UTILITY, "--unknown"],
+])
+def test_run_utility_unknown_option_lists_the_known_options(runner_args, capsys):
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["worker", "run-utility", *runner_args, "--", "tool"])
+    assert exited.value.code == 2
+    assert "unknown run-utility argument '--unknown'. Runner options: --code, --secrets, --clone, --project-ref." in (
+        capsys.readouterr().err
+    )
+
+
+def test_run_utility_accepts_matching_duplicates_and_refuses_conflicting_values(monkeypatch, capsys):
+    def run(args):
+        assert args.code == "example"
+        return 7
+
+    monkeypatch.setattr(cli, "_run_utility_command", run)
+    prefix = ["worker", "run-utility", "--code", "example", UTILITY]
+    assert cli.main([*prefix, "--code=example", "--", "tool"]) == 7
+    with pytest.raises(SystemExit) as exited:
+        cli.main([*prefix, "--code=other", "--", "tool"])
+    assert exited.value.code == 2
+    assert "--code: given more than once with different values" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", [
     ["--code", "example"],
     ["tool", "--secrets=example", "--clone", "path", "--project-ref", "project"],
+    ["tool", "--format", "tool-format", "--brief"],
+    ["--", "--code", "example"],
 ])
 def test_run_utility_keeps_runner_named_flags_after_separator(command, monkeypatch):
     def run(args):

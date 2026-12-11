@@ -283,6 +283,7 @@ def _project_board_version() -> str:
 
 
 _GIVEN = "_pb_options_given"
+_RUN_UTILITY_OPTIONS = ("--code", "--secrets", "--clone", "--project-ref")
 
 
 class _StoreOnce(argparse._StoreAction):
@@ -1581,12 +1582,13 @@ def build_parser() -> argparse.ArgumentParser:
     command = worker_commands.add_parser(
         "run-utility",
         help="Run a project script or a recorded Go utility.",
+        allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Run a project utility with approved secrets. The utility receives the\n"
             "values through its environment, and pb masks them in its output.\n"
             "If the first run requests approval, run it again after approval.\n"
-            "Place runner options, including --clone and --project-ref, before the ID.\n"
+            "Runner options can go before or after the utility ID, before --.\n"
             "For a recorded Go utility, give its ID followed by -- and its arguments."
         ),
         epilog=(
@@ -7097,8 +7099,6 @@ def _run_utility_command(args: Any) -> int:
     from .run_utility import run_utility
 
     command = list(args.command_args or [])
-    if command[:1] == ["--"]:
-        command = command[1:]
     try:
         identity = _identity(args)
         config = HostRelayConfig.load(resolve_host_config_path(getattr(args, "config", None)))
@@ -11313,17 +11313,56 @@ def _kdcube_profile_view(args: Any) -> dict[str, Any]:
     return {"name": name, "selected_by": selected_by, "config": str(path), "known": known_profiles()}
 
 
+def _parse_run_utility_args(parser: argparse.ArgumentParser, argv: list[str]) -> Any:
+    args, unknown = parser.parse_known_args(argv)
+    known = ", ".join(_RUN_UTILITY_OPTIONS)
+    if unknown:
+        parser.error(f"unknown run-utility argument {unknown[0]!r}. Runner options: {known}.")
+
+    remainder = args.command_args
+    start = len(argv) - len(remainder)
+    if not remainder or argv[start - 1] == "--":
+        return args
+    if "--" in remainder:
+        separator = remainder.index("--")
+    elif remainder[0].startswith("-"):
+        separator = len(remainder)
+    else:
+        # Keep the existing delimiter-free form when it starts with the tool.
+        return args
+
+    index = 0
+    while index < separator:
+        option, equals, _ = remainder[index].partition("=")
+        if option not in _RUN_UTILITY_OPTIONS:
+            parser.error(f"unknown run-utility argument {option!r}. Runner options: {known}.")
+        if not equals:
+            index += 1
+            if index >= separator or remainder[index].startswith("-"):
+                parser.error(f"{option} expects a value.")
+        index += 1
+    # Reuse the runner parser's single-value check for options on both sides.
+    return parser.parse_args([*argv[:start - 1], *remainder[:separator], args.utility_id, *remainder[separator:]])
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     try:
-        cleaned_argv, output_format = select_format(raw_argv, os.environ)
+        separator = raw_argv.index("--") if "--" in raw_argv else len(raw_argv)
+        cleaned_argv, output_format = select_format(raw_argv[:separator], os.environ)
+        run_utility = cleaned_argv[:2] == ["worker", "run-utility"]
+        if run_utility:
+            cleaned_argv.extend(raw_argv[separator:])
+        elif separator < len(raw_argv):
+            cleaned_argv, output_format = select_format(raw_argv, os.environ)
     except ValueError as exc:
         print(
             json.dumps({"ok": False, "error": {"code": "problem_board_format_invalid", "message": str(exc)}}, sort_keys=True),
             file=sys.stderr,
         )
         return 1
-    args = build_parser().parse_args(cleaned_argv)
+    parser = build_parser()
+    args = _parse_run_utility_args(parser, cleaned_argv) if run_utility else parser.parse_args(cleaned_argv)
     if args.command == "connect":
         # A person or agent pastes the board's line, often on a machine with nothing set up yet: plain progress lines,
         # one sentence on a refusal, and no profile to select before the line itself names the board.
@@ -11377,21 +11416,6 @@ def main(argv: list[str] | None = None) -> int:
         # git's own output and exit code are the command's.
         return _push_command(args)
     if args.command == "worker" and getattr(args, "worker_command", "") == "run-utility":
-        # argparse can consume the separator immediately after the utility ID.
-        # Check the corresponding suffix of argv before inspecting the remainder.
-        command_start = len(cleaned_argv) - len(args.command_args)
-        if cleaned_argv[command_start - 1] != "--":
-            for value in args.command_args:
-                if value == "--":
-                    break
-                option = value.partition("=")[0]
-                if option in {"--code", "--secrets", "--clone", "--project-ref"}:
-                    print(
-                        f"pb run-utility: place {option} before the utility ID. "
-                        "Use pb worker run-utility [runner options] <utility_id> -- <command or args>.",
-                        file=sys.stderr,
-                    )
-                    return 2
         # The utility's own output (masked) and exit code are the command's.
         return _run_utility_command(args)
     if args.command == "do":
