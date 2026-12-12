@@ -47,7 +47,10 @@ Part of [coordinator](../coordinator.md).
    that mean"). The report table is the exception: its Item column carries
    each row's key ([keep the work moving](keep-the-work-moving.md)).
 4. Search the plan before filing. A finding that already has an item gets a
-   note on that item.
+   note on that item. File each new item with one or more exact
+   `product-path=<tree path>` tags and an explicit `need-journal=true` or
+   `need-journal=false` tag. Use [Rule 14](../collaboration/rule-14-search-before-you-file-an-item.md)
+   to choose the values and handle filing or Review refusals.
 5. Set the new item's dependencies in the same call. `depends_on` lists the
    `identity_ref` of every item that must land first; an item that is related
    but does not block goes in the description as "Related:". Recheck both
