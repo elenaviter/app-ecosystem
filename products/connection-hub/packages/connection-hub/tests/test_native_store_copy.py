@@ -196,3 +196,85 @@ def test_the_default_security_tool_times_out_before_the_copys_guard(tmp_path, mo
     assert built["timeout"] == 7.0
     assert [item.outcome for item in report.items] == ["present"]
     assert seen and all(seconds == 7.0 + copy_module.DEADLINE_MARGIN_SECONDS for seconds in seen)
+
+
+class _Security:
+    """A fake /usr/bin/security for the real security-tool backend: one line of at most 4096 bytes per write."""
+
+    def __init__(self):
+        self.items = {}
+
+    @staticmethod
+    def _words(line):
+        words, i = [], 0
+        while i < len(line):
+            if line[i] == " ":
+                i += 1
+            elif line[i] == "'":
+                i, word = i + 1, []
+                while line[i] != "'":
+                    i += line[i] == "\\"
+                    word.append(line[i])
+                    i += 1
+                words.append("".join(word))
+                i += 1
+            else:
+                end = line.find(" ", i)
+                end = len(line) if end < 0 else end
+                words.append(line[i:end])
+                i = end
+        return words
+
+    def __call__(self, argv, **kwargs):
+        import subprocess
+
+        if argv[1] == "-i":
+            assert len(kwargs["input"].encode()) <= 4096
+            words = self._words(kwargs["input"].rstrip("\n"))
+            options = dict(zip(words[2::2], words[3::2]))
+            self.items[(options["-s"], options["-a"])] = options["-w"]
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        options = dict(zip(argv[2::2], argv[3::2]))
+        key = (options["-s"], options["-a"])
+        if argv[1] == "find-generic-password":
+            found = key in self.items
+            return subprocess.CompletedProcess(argv, 0 if found else 44, self.items.get(key, "") + "\n", "")
+        found = self.items.pop(key, None) is not None
+        return subprocess.CompletedProcess(argv, 0 if found else 44, "", "")
+
+
+def _long_source(paths, size):
+    from app_foundation.secrets import NativeSecretValueStore
+
+    backend = Store()
+    value = '{"access_token":"' + "a" * (size - 41) + '","token_type":"Bearer"}'
+    assert len(value) == size
+    NativeSecretValueStore(service=KEYRING_SERVICE, backend=backend, platform_name="Darwin",
+                           enforce_native_backend=False).replace(R(0), value)
+    return backend, value
+
+
+def test_the_dry_run_reports_each_credentials_size_and_store_items_and_never_its_value(tmp_path):
+    from app_foundation.secrets import MacOSSecurityToolBackend
+
+    paths, _ = _paths(tmp_path, "a")
+    source, value = _long_source(paths, 5379)          # an OAuth profile's size on a Mac, December 2026
+    tool = _Security()
+    report = _run(paths, source, MacOSSecurityToolBackend(runner=tool))
+    [row] = report.to_dict()["items"]
+    assert row["outcome"] == "present" and row["value_bytes"] == 5379 and row["store_items"] == 4
+    assert tool.items == {} and value not in json.dumps(report.to_dict())
+
+
+def test_a_credential_longer_than_one_line_is_copied_as_chunks_and_read_back_equal(tmp_path):
+    from app_foundation.secrets import MacOSSecurityToolBackend, NativeSecretValueStore
+
+    paths, _ = _paths(tmp_path, "a")
+    source, value = _long_source(paths, 5379)
+    tool = _Security()
+    report = _run(paths, source, MacOSSecurityToolBackend(runner=tool), apply=True)
+    assert report.counts() == {"copied": 1} and report.selection_written
+    assert len(tool.items) == 4
+    copy = NativeSecretValueStore(service=KEYRING_SERVICE + SECURITY_TOOL_SERVICE_SUFFIX,
+                                  backend=MacOSSecurityToolBackend(runner=tool), platform_name="Darwin")
+    assert copy.get(R(0)) == value

@@ -54,10 +54,12 @@ from connection_hub.caller.authorization.models import (
     validate_web_url,
 )
 from connection_hub.caller.authorization.session import (
+    OAUTH_PROFILE_KEYRING_SERVICE,
     NativeOAuthProfileCredentialStore,
 )
 from connection_hub.caller.credentials import NativeCredentialStore, normalize_bearer
 from connection_hub.caller.errors import ConnectionHubClientError
+from connection_hub.caller.native_store import SECURITY_TOOL_SERVICE_SUFFIX
 from connection_hub.caller.models import (
     CallerProfile,
     validate_access_id,
@@ -363,6 +365,82 @@ def keyring_case() -> dict:
     }
 
 
+class SecurityToolRunner:
+    """A fake /usr/bin/security for the Python store's security-tool backend: it keeps what each line stores."""
+
+    def __init__(self) -> None:
+        self.values: dict[tuple[str, str], str] = {}
+
+    @staticmethod
+    def _words(line: str) -> list[str]:
+        words, index = [], 0
+        while index < len(line):
+            if line[index] == " ":
+                index += 1
+            elif line[index] == "'":
+                index, word = index + 1, []
+                while line[index] != "'":
+                    index += line[index] == "\\"
+                    word.append(line[index])
+                    index += 1
+                words.append("".join(word))
+                index += 1
+            else:
+                end = line.find(" ", index)
+                end = len(line) if end < 0 else end
+                words.append(line[index:end])
+                index = end
+        return words
+
+    def __call__(self, argv, **kwargs):
+        if argv[1] == "-i":
+            words = self._words(kwargs["input"].rstrip("\n"))
+            options = dict(zip(words[2::2], words[3::2]))
+            self.values[(options["-s"], options["-a"])] = options["-w"]
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        options = dict(zip(argv[2::2], argv[3::2]))
+        key = (options["-s"], options["-a"])
+        found = key in self.values
+        if argv[1] == "find-generic-password":
+            return subprocess.CompletedProcess(argv, 0 if found else 44, self.values.get(key, "") + "\n", "")
+        self.values.pop(key, None)
+        return subprocess.CompletedProcess(argv, 0 if found else 44, "", "")
+
+
+def native_chunked_case() -> dict:
+    """What the Python store writes through the security tool for a value too long for one line.
+
+    The generation is fixed, so the Go store, given the same generation, must write the same items.
+    """
+
+    from app_foundation.secrets import MacOSSecurityToolBackend, NativeSecretValueStore
+    from app_foundation.secrets import native as native_module
+
+    service = OAUTH_PROFILE_KEYRING_SERVICE + SECURITY_TOOL_SERVICE_SUFFIX
+    account = "fedcba9876543210fedcba9876543210"
+    generation = "0123456789abcdef0123456789abcdef"
+    cases = []
+    for name, value in (
+        ("fits-one-line", '{"access_token":"' + "a" * 2900 + '","token_type":"Bearer"}'),
+        ("oauth-profile-size", '{"access_token":"' + "a" * 5338 + '","token_type":"Bearer"}'),
+        ("not-ascii", '{"name":"Zo\u00eb"}'),
+    ):
+        runner = SecurityToolRunner()
+        store = NativeSecretValueStore(service=service, backend=MacOSSecurityToolBackend(runner=runner),
+                                       platform_name="Darwin")
+        original = native_module.secrets.token_hex
+        native_module.secrets.token_hex = lambda _n: generation
+        try:
+            store.replace(account, value)
+        finally:
+            native_module.secrets.token_hex = original
+        cases.append({
+            "name": name, "value": value, "items": store.items_for(account, value),
+            "records": [{"service": s, "account": a, "value": v} for (s, a), v in sorted(runner.values.items())],
+        })
+    return {"service": service, "account": account, "generation": generation, "cases": cases}
+
+
 class RecordingTransport:
     def __init__(self) -> None:
         self.forms: list[tuple[str, dict]] = []
@@ -559,6 +637,7 @@ def main() -> None:
         "profiles.json": {"records": profile_records(), "store": store_bytes_case()},
         "tokens.json": token_cases(),
         "keyring.json": keyring_case(),
+        "native_chunked.json": native_chunked_case(),
         "refresh_form.json": refresh_form_cases(),
         "mcp_errors.json": mcp_error_cases(),
         "retry_after.json": retry_after_cases(),

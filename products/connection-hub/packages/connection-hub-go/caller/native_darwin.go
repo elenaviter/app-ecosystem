@@ -118,6 +118,19 @@ func (b keychainBackend) addLine(service, account, value string) (string, error)
 
 func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 
+// fitsOneLine says whether the value goes raw, on one line the tool reads back unchanged: printable ASCII
+// only (find-generic-password -w prints any other value as hex) and a line within the tool's limit. Any other
+// value is stored as chunks, whose base64 always fits.
+func (b keychainBackend) fitsOneLine(service, account, value string) bool {
+	for _, r := range value {
+		if r < 0x20 || r > 0x7e {
+			return false
+		}
+	}
+	_, err := b.addLine(service, account, value)
+	return err == nil
+}
+
 func (b keychainBackend) Delete(ctx context.Context, service, account string) (bool, error) {
 	args := append([]string{"delete-generic-password", "-s", service, "-a", account}, b.target()...)
 	cmd := exec.CommandContext(ctx, securityTool, args...)

@@ -9,7 +9,10 @@ compares, and only when every item read back equal writes ``native-store.json``.
 copied items; the originals are left exactly as they were, so removing the file is the rollback.
 
 It never changes an item's access list, never deletes or rewrites an original, and never prints or returns a value:
-the report holds service names, credential refs, the owning profile or session, and outcomes.
+the report holds service names, credential refs, the owning profile or session, outcomes, and for each value found
+its size in bytes and how many store items its copy takes. The security tool reads one line of at most 4096 bytes;
+a value that doesn't fit one line (an OAuth profile's token set, about 5400 bytes) is written as the native store's
+chunked manifest and its chunks, so the dry run's item count says what the copy will write.
 
 Run it with the relay stopped. Each OAuth profile credential is copied under the credential lock a refresh takes, so
 no refresh rotates a token in the middle of its copy; a refresh by a relay still running after the copy would leave
@@ -82,6 +85,8 @@ class CopyItem:
     target: CopyTarget
     outcome: str = "pending"   # present | missing | copied | mismatch | failed
     code: str = ""
+    value_bytes: int = 0       # sizes only, never the value
+    store_items: int = 0       # the items its copy takes: 1, or its chunks and their manifest
 
     def to_dict(self) -> dict[str, Any]:
         row = {
@@ -92,6 +97,9 @@ class CopyItem:
         }
         if self.code:
             row["code"] = self.code
+        if self.store_items:
+            row["value_bytes"] = self.value_bytes
+            row["store_items"] = self.store_items
         return row
 
 
@@ -279,6 +287,8 @@ def _copy_one(report: CopyReport, item: CopyItem, source: NativeSecretValueStore
         if value is None:
             item.outcome = "missing"
             return True
+        item.value_bytes = len(value.encode("utf-8"))
+        item.store_items = target.items_for(ref, value)
         if not apply:
             item.outcome = "present"
             return True

@@ -102,16 +102,28 @@ class MacOSSecurityToolBackend:
                 raise KeyringError("The Keychain did not store the item: a control character is not allowed.")
         if not password.isascii():
             raise KeyringError("The Keychain command line tool stores only printable ASCII values.")
+        line = self._render_line(service, username, password)
+        if len(line.encode("utf-8")) > MAX_SECURITY_COMMAND_BYTES:
+            raise KeyringError("The value is too long for the Keychain command line tool.")
+        return line
+
+    def command_bytes(self, service: str, username: str, password: str) -> int:
+        """How many bytes the one line storing this value takes; nothing is stored or checked.
+
+        A caller compares it with ``MAX_SECURITY_COMMAND_BYTES`` to say in advance that a value will not fit,
+        and reports only the number, never the value.
+        """
+
+        return len(self._render_line(service, username, password).encode("utf-8"))
+
+    def _render_line(self, service: str, username: str, password: str) -> str:
         line = (
             f"add-generic-password -U -s {quote_for_security(service)} -a {quote_for_security(username)}"
             f" -w {quote_for_security(password)}"
         )
         if self._keychain:
             line += f" {quote_for_security(self._keychain)}"
-        line += "\n"
-        if len(line.encode("utf-8")) > MAX_SECURITY_COMMAND_BYTES:
-            raise KeyringError("The value is too long for the Keychain command line tool.")
-        return line
+        return line + "\n"
 
     def set_password(self, service: str, username: str, password: str) -> None:
         result = self._call(["-i"], stdin=self.add_line(service, username, password))
