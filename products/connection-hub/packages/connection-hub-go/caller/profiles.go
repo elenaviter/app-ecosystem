@@ -89,7 +89,10 @@ func (s *CallerServices) ProbeProfile(ctx context.Context, name string) (ProbeRe
 // server, then remove its credential and record, as one credential-lock
 // operation. The refresh token is revoked (the access token when there is
 // none) at the revocation endpoint recorded at sign-in; if the record cannot
-// be removed, the credential is put back. A profile that MCP clients still
+// be removed, the credential is put back. The record is read again under
+// the credential lock: when it is gone or names another credential (it was
+// replaced by a new sign-in under the same name meanwhile), nothing is
+// revoked or removed (profile_changed). A profile that MCP clients still
 // name is refused with profile_in_use unless options.Force.
 func (s *CallerServices) Disconnect(ctx context.Context, name string, options DisconnectOptions) (ProfileRemoval, error) {
 	profile, err := s.Profiles.Require(ctx, name)

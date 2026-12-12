@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -179,5 +180,156 @@ func TestRemoveMatchingRefusesANonCanonicalName(t *testing.T) {
 	profile.Name = " card"
 	if _, err := f.services.Profiles.RemoveMatching(context.Background(), profile); CodeOf(err) != "invalid_name" {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// replaceBySignIn does what another process does when it forgets the profile
+// and signs in again under the same name: the old credential and record go,
+// and a new record names a new credential. It returns the new record.
+func replaceBySignIn(t *testing.T, run *flowRun, old CallerProfile) CallerProfile {
+	t.Helper()
+	ctx := context.Background()
+	sessions := run.services.OAuthProfileSessions
+	token, held, err := sessions.credentials.Get(ctx, old.CredentialRef)
+	if err != nil || !held {
+		t.Fatalf("the old credential: %v, %v", held, err)
+	}
+	if _, err := sessions.credentials.Remove(ctx, old.CredentialRef); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.services.Profiles.Remove(ctx, old.Name); err != nil {
+		t.Fatal(err)
+	}
+	replacement := old
+	replacement.CredentialRef = "9a8b7c6d5e4f40312a1b2c3d4e5f6a7b"
+	if err := sessions.credentials.Put(ctx, replacement.CredentialRef, token); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.services.Profiles.Add(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	return replacement
+}
+
+func fakeRequests(fake *fakeAuthorizationServer) []flowRequest {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	return append([]flowRequest(nil), fake.requests...)
+}
+
+// W279 (a): Disconnect read the record, and before it took that record's
+// credential lock another process forgot the profile and signed in again
+// under the same name. The replacement holds a different credential lock, so
+// only the read under the lock can see it: nothing is revoked (no request at
+// all reaches the server), and the new record and its credential stay.
+func TestDisconnectRefusesARecordReplacedBeforeTheLock(t *testing.T) {
+	run, fake := disconnectFixture(t)
+	ctx := context.Background()
+	read, err := run.services.Profiles.Require(ctx, "relay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := replaceBySignIn(t, run, read)
+	keyringBefore := run.keyring(t)
+	_, err = run.services.OAuthProfileSessions.revokeAndRetire(ctx, read)
+	e, ok := AsError(err)
+	if !ok || e.Code != "profile_changed" || e.Message !=
+		"Caller profile 'relay' changed while it was being disconnected; nothing was revoked or removed." {
+		t.Fatalf("got %v", err)
+	}
+	if requests := fakeRequests(fake); len(requests) != 0 {
+		t.Errorf("requests sent: %v, want none", requests)
+	}
+	current, err := run.services.Profiles.Require(ctx, "relay")
+	if err != nil || !current.equal(replacement) {
+		t.Errorf("the new record: %+v, %v", current, err)
+	}
+	if after := run.keyring(t); !jsonEqual(keyringBefore, after) {
+		t.Errorf("credential records %v, want %v", after, keyringBefore)
+	}
+}
+
+// W279 (a), through Disconnect: the replacement is made concurrently, in the
+// window between Disconnect's read and its credential lock.
+func TestDisconnectRefusesAConcurrentReplacement(t *testing.T) {
+	run, fake := disconnectFixture(t)
+	ctx := context.Background()
+	sessions := run.services.OAuthProfileSessions
+	read, err := run.services.Profiles.Require(ctx, "relay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inWindow, replaced := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	sessions.beforeCredentialLock = func(credentialRef string) {
+		once.Do(func() {
+			close(inWindow)
+			<-replaced
+		})
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := run.services.Disconnect(ctx, "relay", DisconnectOptions{})
+		done <- err
+	}()
+	<-inWindow
+	replacement := replaceBySignIn(t, run, read)
+	keyringBefore := run.keyring(t)
+	close(replaced)
+	err = <-done
+	if CodeOf(err) != "profile_changed" {
+		t.Fatalf("got %v", err)
+	}
+	if requests := fakeRequests(fake); len(requests) != 0 {
+		t.Errorf("requests sent: %v, want none", requests)
+	}
+	if current, err := run.services.Profiles.Require(ctx, "relay"); err != nil || !current.equal(replacement) {
+		t.Errorf("the new record: %+v, %v", current, err)
+	}
+	if after := run.keyring(t); !jsonEqual(keyringBefore, after) {
+		t.Errorf("credential records %v, want %v", after, keyringBefore)
+	}
+}
+
+// W279 (b): a refresh commit between the read and the lock changes the record
+// but not its credential. The record read under the lock is the one revoked
+// and removed, so the change is no reason to refuse.
+func TestDisconnectAfterARefreshCommitBeforeTheLockStillDisconnects(t *testing.T) {
+	run, fake := disconnectFixture(t)
+	ctx := context.Background()
+	read, err := run.services.Profiles.Require(ctx, "relay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := *read.OAuth
+	metadata.Scope = "mcp:tools offline_access"
+	refreshed, err := read.withOAuthReplaced(metadata, "2026-12-12T09:31:00+00:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run.services.Profiles.Update(ctx, refreshed); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := run.services.OAuthProfileSessions.revokeAndRetire(ctx, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !removed.equal(refreshed) {
+		t.Errorf("removed %+v, want the refreshed record %+v", removed, refreshed)
+	}
+	revocations := 0
+	for _, request := range fakeRequests(fake) {
+		if request.Path == "/oauth/revoke" {
+			revocations++
+		}
+	}
+	if revocations != 1 {
+		t.Errorf("revocation requests: %d, want 1", revocations)
+	}
+	if _, err := run.services.Profiles.Require(ctx, "relay"); CodeOf(err) != "profile_not_found" {
+		t.Errorf("the record is still there: %v", err)
+	}
+	if after := run.keyring(t); len(after) != 0 {
+		t.Errorf("credential records left: %v", after)
 	}
 }

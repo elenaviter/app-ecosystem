@@ -50,7 +50,11 @@ type OAuthProfileSessions struct {
 	oauth             *oauthClient
 	credentialLockDir string
 	transactionLock   string
-	now               func() time.Time
+	// beforeCredentialLock, when set (tests only), runs before a credential
+	// lock is taken, so a test can change the state in the window between an
+	// operation's first read and its lock.
+	beforeCredentialLock func(credentialRef string)
+	now                  func() time.Time
 	// The sign-in's endpoint check, device polling clock, new credential
 	// reference and record timestamp; tests replace them.
 	probe            ProbeFunc
@@ -662,6 +666,9 @@ func (s *OAuthProfileSessions) credentialLockPath(credentialRef string) string {
 }
 
 func (s *OAuthProfileSessions) credentialLock(ctx context.Context, credentialRef string) (func(), error) {
+	if s.beforeCredentialLock != nil {
+		s.beforeCredentialLock(credentialRef)
+	}
 	lockPath := s.credentialLockPath(credentialRef)
 	if err := os.MkdirAll(s.credentialLockDir, 0o700); err != nil {
 		return nil, authorizationError("oauth_profile_directory_permissions", "Connection Hub cannot secure its credential lock directory.")

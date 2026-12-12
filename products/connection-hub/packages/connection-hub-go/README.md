@@ -29,7 +29,7 @@ release is tagged `products/connection-hub/packages/connection-hub-go/vX.Y.Z`.
 For example:
 
 ```bash
-go get github.com/elenaviter/app-ecosystem/products/connection-hub/packages/connection-hub-go@v0.2.0
+go get github.com/elenaviter/app-ecosystem/products/connection-hub/packages/connection-hub-go@v0.2.1
 ```
 
 It needs Go 1.22 or later. Its one dependency is `github.com/godbus/dbus/v5`,
@@ -101,7 +101,12 @@ does.
 
 - `Disconnect` revokes the profile's Card at its server, then removes its
   credential and record, under the profile's credential lock, so no refresh
-  or reconnect runs in between. It revokes the refresh token (the access
+  or reconnect runs in between. Under that lock it reads the record again:
+  when the record is gone or now names another credential (the profile was
+  forgotten and signed in again under the same name in the meantime), it
+  revokes nothing and removes nothing (`profile_changed`). Otherwise it
+  revokes and removes the record it read under the lock, and removes it only
+  while it is still exactly that record. It revokes the refresh token (the access
   token when there is none) at the revocation endpoint recorded at sign-in,
   which the server must still publish (`oauth_profile_server_changed`
   otherwise). If the record can't be removed, the credential is put back
@@ -256,6 +261,12 @@ Other differences:
   - a list element that is a float, a list or an object, which Python turns
     into its own `str` (`1.0` gives `'1.0'`, `[1, 2]` gives `'[1, 2]'`,
     `{"a": 1}` gives `"{'a': 1}"`).
+- **A profile replaced while `Disconnect` waits for its lock:** Go reads the
+  record again under the credential lock and refuses with `profile_changed`
+  when it is gone or names another credential, as described above. Python's
+  `disconnect` still removes the record by name after revoking, so it can
+  remove a replacement signed in meanwhile. The Python package gets the same
+  fix next, and this note goes away then.
 - **Cancelling a removal that has started:** `Disconnect` and `RetireRevoked`
   finish the removal of the credential and the record once it has begun, even
   when the context is cancelled, so neither is left half removed. They then
