@@ -210,3 +210,40 @@ func TestAStoreWithoutALineLimitStillWritesRaw(t *testing.T) {
 		t.Errorf("a store without a line limit wrote %d items", len(entries))
 	}
 }
+
+// failingBackend refuses one write and one delete, by account prefix, so a candidate's cleanup meets a failure.
+type failingBackend struct {
+	*lineBackend
+	failSet, failDelete string
+}
+
+func (b *failingBackend) Set(ctx context.Context, service, account, value string) error {
+	if b.failSet != "" && strings.HasPrefix(account, b.failSet) {
+		return nativeFailure("refused", "a write the test refuses")
+	}
+	return b.lineBackend.Set(ctx, service, account, value)
+}
+
+func (b *failingBackend) Delete(ctx context.Context, service, account string) (bool, error) {
+	if b.failDelete != "" && strings.HasSuffix(account, b.failDelete) {
+		return false, nativeFailure("refused", "a delete the test refuses")
+	}
+	return b.lineBackend.Delete(ctx, service, account)
+}
+
+func TestACandidatesCleanupTriesEveryChunkAfterOneFails(t *testing.T) {
+	fixedGeneration(t, strings.Repeat("a", 32))
+	backend := &failingBackend{lineBackend: newLineBackend(), failSet: "acct", failDelete: ".0000"}
+	store, err := newNativeValueStore("svc", backend, "darwin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The three chunks land, the manifest under "acct" is refused, chunk 0 can't be removed.
+	err = store.Replace(context.Background(), "acct", tokenSet(5379))
+	if err == nil || !strings.Contains(err.Error(), "could not be fully removed") {
+		t.Fatalf("a failed cleanup reported %v", err)
+	}
+	if left := len(backend.Entries()); left != 1 {
+		t.Errorf("%d chunks left; want only the one whose delete failed", left)
+	}
+}

@@ -263,11 +263,16 @@ func (s *nativeValueStore) replaceChunked(ctx context.Context, account, value st
 					"The native credential-store manifest could not be rolled back.")
 			}
 		}
+		// Every written chunk is tried, as the Python store's _cleanup_candidate does; one failure is reported after.
+		complete := true
 		for index := 0; index < written; index++ {
 			if _, err := s.delete(ctx, chunkKey(account, manifest.Generation, index)); err != nil {
-				return nativeFailure("native_secret_cleanup_failed",
-					"An incomplete native credential-store candidate could not be fully removed.")
+				complete = false
 			}
+		}
+		if !complete {
+			return nativeFailure("native_secret_cleanup_failed",
+				"An incomplete native credential-store candidate could not be fully removed.")
 		}
 		return cause
 	}
