@@ -2389,13 +2389,19 @@ class ResidentRunner:
                                         raise relay_core_view.CoreViewError(
                                             GITHUB_LINK_MISSING_CODE,
                                             "The serving machine's owner hasn't connected GitHub.", step="snapshot")
-                                    self._github_missing.pop(scope)
+                                    if link_changed:
+                                        self._github_missing.pop(scope)
+                                    else:
+                                        # Consume the owner's check before the call. A timeout or transport failure
+                                        # leaves the known refusal in place until another check or a linked revision.
+                                        self._github_missing[scope] = (refused_at, lease.github_check)
                                 try:
                                     issued = await asyncio.wait_for(_issuer(resident.project_ref, repository),
                                                                     timeout=CALL_TIMEOUT_SECONDS)
                                 except Exception as exc:  # noqa: BLE001 - record the refusal without the token
                                     if getattr(exc, "code", "") == GITHUB_LINK_MISSING_CODE:
                                         self._github_missing[scope] = (generation, lease.github_check)
+                                    if scope in self._github_missing:
                                         raise relay_core_view.CoreViewError(
                                             GITHUB_LINK_MISSING_CODE,
                                             "The serving machine's owner hasn't connected GitHub.", step="snapshot") from exc
@@ -2404,6 +2410,7 @@ class ResidentRunner:
                                         "Connection Hub gave this machine's resident no GitHub key for "
                                         f"{repository}: {getattr(exc, 'code', '') or type(exc).__name__}.",
                                         step="snapshot") from exc
+                                self._github_missing.pop(scope, None)
                                 emails[repository] = str(getattr(issued, "commit_email", "") or "")
                                 return str(getattr(issued, "token", "") or "")
 

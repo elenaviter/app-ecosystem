@@ -902,7 +902,7 @@ def test_runner_uses_owner_link_generation_and_explicit_checks_to_retry_issuance
     assert attempted == [(PROJECT_REF, "example/core")] * 4
 
 
-@pytest.mark.parametrize("recovery", ["linked", "explicit"])
+@pytest.mark.parametrize("recovery", ["linked", "explicit", "explicit_timeout"])
 def test_cold_runner_keeps_persisted_github_refusal_until_authorized_recovery(tmp_path, monkeypatch, recovery):
     missing = {"owner_key": "owner-a", "generation": 3, "linked": False, "check": 7}
     recovered = (dict(missing, generation=4, linked=True) if recovery == "linked" else dict(missing, check=8))
@@ -920,6 +920,8 @@ def test_cold_runner_keeps_persisted_github_refusal_until_authorized_recovery(tm
     class Client:
         async def github_key(self, project_ref, repository):
             attempted.append((project_ref, repository))
+            if recovery == "explicit_timeout":
+                raise TimeoutError
             return SimpleNamespace(token="stub-token")
 
         def set_event_hook(self, key, hook):
@@ -943,7 +945,17 @@ def test_cold_runner_keeps_persisted_github_refusal_until_authorized_recovery(tm
             assert error.value.code == "github_not_linked"
             assert not attempted
             await self.register()
-            assert await token() == "stub-token"
+            if recovery == "explicit_timeout":
+                with pytest.raises(cv.CoreViewError) as timeout:
+                    await token()
+                assert timeout.value.code == "github_not_linked"
+                assert isinstance(timeout.value.__cause__, TimeoutError)
+                for _ in range(2):
+                    with pytest.raises(cv.CoreViewError) as blocked:
+                        await token()
+                    assert blocked.value.code == "github_not_linked"
+            else:
+                assert await token() == "stub-token"
             raise asyncio.CancelledError
 
     # Surface assertion errors directly instead of letting the supervisor reconnect.
