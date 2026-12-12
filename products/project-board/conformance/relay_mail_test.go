@@ -38,6 +38,12 @@ func runningAgent(t *testing.T, session string) {
 func mailReadyRelay(t *testing.T) (relayFixture, admittedWorker, map[string]map[string]any) {
 	t.Helper()
 	fixture, worker := newAdmittedRelayFixture(t)
+	// A mail case transcribes nothing. On a machine whose client ships the speech
+	// programs, a relay with transcription on prepares its model when a channel
+	// connects, and a foreground cycle would wait for that download.
+	if out, err := fixture.run(t, fixture.bin, "host", "configure", "--config", fixture.config, "--transcribe", "off"); err != nil {
+		t.Fatalf("host configure --transcribe off: %v\n%s", err, out)
+	}
 	runningAgent(t, "conformance-session")
 	answers := map[string]map[string]any{
 		"worker.publish": {

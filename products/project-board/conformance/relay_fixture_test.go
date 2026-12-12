@@ -45,6 +45,31 @@ type fakeBoard struct {
 	// uploads: every post the client made to an attachment slot the board
 	// minted (uploadPath + the slot's name), by slot, in order
 	uploads map[string][]boardUpload
+	// downloads: the files the board offers behind a signed link (downloadPath
+	// + the file's name), and how many times each was fetched
+	downloads map[string][]byte
+	fetched   map[string]int
+}
+
+// downloadPath is where the fake board serves a file it delivers with a mail.
+const downloadPath = "/conformance-download/"
+
+// offer serves data behind a link the board would sign, and returns the link.
+func (b *fakeBoard) offer(name string, data []byte) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.downloads == nil {
+		b.downloads, b.fetched = map[string][]byte{}, map[string]int{}
+	}
+	b.downloads[name] = data
+	return b.origin() + downloadPath + name
+}
+
+// fetches is how many times the file offered as name was fetched.
+func (b *fakeBoard) fetches(name string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.fetched[name]
 }
 
 // uploadPath is where the fake board's attachment slots take their upload.
@@ -187,6 +212,20 @@ func newFakeBoard(t *testing.T, boardRoutes http.Handler) *fakeBoard {
 			board.uploads[slot] = append(board.uploads[slot], boardUpload{r.Header.Get("Content-Type"), body})
 			board.mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, downloadPath):
+			name := strings.TrimPrefix(r.URL.Path, downloadPath)
+			board.mu.Lock()
+			data, ok := board.downloads[name]
+			if ok {
+				board.fetched[name]++
+			}
+			board.mu.Unlock()
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(data)
 		case r.Method == http.MethodPost && r.URL.Path == "/oauth/revoke":
 			board.mu.Lock()
 			board.revoked++
@@ -347,24 +386,37 @@ func newAdmittedRelayFixtureWith(t *testing.T, configure func(*fakeBoard)) (rela
 	return fixture, admittedWorker{profile: listen.Result.Channel.Profile, name: listen.Result.Channel.WorkerName}
 }
 
-// run executes one command of bin in the fixture's home and environment.
+// run executes one command of bin in the fixture's home and environment, and fails the test when it hangs.
 func (f relayFixture) run(t *testing.T, bin string, args ...string) ([]byte, error) {
 	t.Helper()
+	out, err, timedOut := f.runBounded(bin, args...)
+	if timedOut != nil {
+		t.Fatalf("%v", timedOut)
+	}
+	return out, err
+}
+
+// runBounded is run without failing the test, so a goroutine other than the test's may call it: a command that
+// outlives its 60 s comes back as timedOut, named, for the test's own goroutine to report.
+func (f relayFixture) runBounded(bin string, args ...string) (out []byte, err, timedOut error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir, cmd.Env = f.home, f.env
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err = cmd.Output()
 	if ctx.Err() != nil {
-		t.Fatalf("%s: %v", strings.Join(args[:min(2, len(args))], " "), ctx.Err())
+		return out, err, fmt.Errorf("%s: %w", commandName(args), ctx.Err())
 	}
 	if err != nil {
 		err = fmt.Errorf("%w: %s", err, stderr.String())
 	}
-	return out, err
+	return out, err, nil
 }
+
+// commandName is a command's first two words, for a failure message.
+func commandName(args []string) string { return strings.Join(args[:min(2, len(args))], " ") }
 
 // relayOnce runs one foreground cycle of the relay under test.
 func (f relayFixture) relayOnce(t *testing.T) ([]byte, error) {
