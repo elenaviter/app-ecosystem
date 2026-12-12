@@ -399,6 +399,28 @@ def test_a_relay_killed_with_its_pipe_open_is_followed_by_one_that_opens_the_ter
     assert list(folder.glob("*.pane")) == []      # the new stream's record goes with its stop
 
 
+def test_the_start_sweep_closes_a_dead_relays_pipes_and_leaves_no_record(tmp_path):
+    folder = ts.stream_folder(tmp_path)
+    (folder / "term_piped0000000001.pane").write_text("$3\n", encoding="utf-8")
+    (folder / "term_quiet0000000002.pane").write_text("$4\n", encoding="utf-8")
+    os.mkfifo(folder / "term_piped0000000001.fifo")
+    piped = {"$3": True, "$4": False}
+    closed = []
+
+    class Tmux:
+        def pane_piped(self, session_id):
+            return piped[session_id]
+
+        def pipe(self, session_id, command):
+            closed.append((session_id, command))
+            piped[session_id] = bool(command)
+            return True
+
+    assert ts.sweep(tmp_path, Tmux()) == 1
+    assert closed == [("$3", "")]                 # only the pane still piped, and only closed
+    assert list(folder.iterdir()) == []           # no record outlives the restart, so none can close a later pipe
+
+
 def test_a_record_for_another_pane_never_closes_this_panes_pipe(tmp_path):
     folder = ts.stream_folder(tmp_path)
     (folder / "term_otherpane12345.pane").write_text("$7\n", encoding="utf-8")

@@ -1791,7 +1791,7 @@ class TerminalHost:
         from .terminal_stream import sweep as sweep_streams
 
         try:
-            sweep_streams(getattr(self.host, "field_root", "") or Path.home() / ".kdcube")   # W1183: stale FIFOs
+            sweep_streams(getattr(self.host, "field_root", "") or Path.home() / ".kdcube", self.tmux)   # stale FIFOs, pipes
         except OSError:
             pass
         folders = {str(row.get("folder") or "") for row in self.runner.record.read().values()}

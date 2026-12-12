@@ -76,11 +76,25 @@ def stream_folder(root: str | Path) -> Path:
     return folder
 
 
-def sweep(root: str | Path) -> int:
-    """Remove FIFOs a previous relay left (a crash, a kill): returns how many."""
+def sweep(root: str | Path, tmux: Any = None) -> int:
+    """At relay start: remove the FIFOs a previous relay left (a crash, a kill), and with ``tmux`` close the pipes it
+    left open on the panes its records name, then remove those records. Returns how many FIFOs went.
+
+    The folder belongs to one relay: two relays sharing a field root and a tmux server would close each other's live
+    pipes here."""
 
     folder = Path(root).expanduser() / "terminal-streams"
     gone = 0
+    if tmux is not None and folder.is_dir():
+        for record in sorted(folder.glob("*.pane")):
+            try:
+                session_id = record.read_text(encoding="utf-8").strip()
+                if session_id and tmux.pane_piped(session_id):
+                    tmux.pipe(session_id, "")       # the dead relay's pipe: closed now, before anyone else pipes
+                    _log("cleared", "work_agent_terminal_stream_stale_pipe", step="sweep")
+                record.unlink()
+            except OSError:
+                continue
     if folder.is_dir():
         for path in folder.iterdir():
             try:
