@@ -9,8 +9,12 @@ package caller
 type CallerServices struct {
 	Paths                StatePaths
 	Profiles             *ProfileStore
+	Installations        *InstallationStore
 	Credentials          *CredentialStore
 	OAuthProfileSessions *OAuthProfileSessions
+	// probe checks a static profile's bearer against its endpoint
+	// (ProfileService.probe); tests replace it.
+	probe ProbeFunc
 }
 
 // ServicesOption configures BuildCallerServices.
@@ -38,7 +42,11 @@ func withPlatform(goos string) ServicesOption {
 }
 
 // BuildCallerServices is build_caller_services. A zero paths value means
-// DefaultStatePaths(). When the native credential store is unavailable the
+// DefaultStatePaths(). The state root's native-store.json selects the native
+// store (ReadNativeStoreSelection): absent keeps the platform default, the
+// macOS security-tool selection moves every service name into its own
+// namespace, and an unusable selection leaves the stores unavailable rather
+// than falling back. When the native credential store is unavailable the
 // services are still built; their credential calls return the store's error.
 func BuildCallerServices(paths StatePaths, options ...ServicesOption) *CallerServices {
 	config := servicesConfig{}
@@ -48,9 +56,9 @@ func BuildCallerServices(paths StatePaths, options ...ServicesOption) *CallerSer
 	if paths.Root == "" {
 		paths = DefaultStatePaths()
 	}
+	selection, unavailable := ReadNativeStoreSelection(paths.Root, config.goos)
 	backend := config.backend
-	var unavailable error
-	if backend == nil {
+	if unavailable == nil && backend == nil {
 		selected, err := platformBackend()
 		if err != nil {
 			unavailable = err
@@ -66,13 +74,16 @@ func BuildCallerServices(paths StatePaths, options ...ServicesOption) *CallerSer
 		credentials = &CredentialStore{failed: static}
 		oauthCredentials = &OAuthCredentialStore{prefix: "oauth_profile", failed: unavailableOAuthError(static, "oauth_profile")}
 	} else {
-		credentials = NewCredentialStore(backend, config.goos)
-		oauthCredentials = NewOAuthProfileCredentialStore(backend, config.goos)
+		credentials = newCredentialStoreFor(selection.Service(KeyringServiceDelegatedCaller), backend, config.goos)
+		oauthCredentials = newOAuthCredentialStore(selection.Service(KeyringServiceOAuthProfile), "oauth_profile",
+			backend, config.goos)
 	}
 	return &CallerServices{
 		Paths:                paths,
 		Profiles:             profiles,
+		Installations:        NewInstallationStore(paths.Installations()),
 		Credentials:          credentials,
 		OAuthProfileSessions: NewOAuthProfileSessions(profiles, oauthCredentials, config.credentialLockDir),
+		probe:                ProbeRemoteTools,
 	}
 }

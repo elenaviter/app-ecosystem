@@ -11,9 +11,32 @@ import (
 	"errors"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 const securityTool = "/usr/bin/security"
+
+// securityTimeout bounds every security call (Python's
+// MacOSSecurityToolBackend uses the same 20 s). A call still running then is
+// most likely waiting on a Keychain dialog: it is stopped and reported,
+// never retried.
+var securityTimeout = 20 * time.Second
+
+var errSecurityTimeout = errors.New("the Keychain did not answer in time; it may be showing a dialog")
+
+// securityCommand is one bounded security invocation; done reports a
+// timeout in place of the command's own failure.
+func securityCommand(ctx context.Context, args ...string) (*exec.Cmd, func(error) error) {
+	bounded, cancel := context.WithTimeout(ctx, securityTimeout)
+	cmd := exec.CommandContext(bounded, securityTool, args...)
+	return cmd, func(err error) error {
+		defer cancel()
+		if err != nil && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+			return errSecurityTimeout
+		}
+		return err
+	}
+}
 
 // keychainBackend uses the login Keychain's generic passwords, addressed by
 // service and account as Python's keyring macOS backend addresses them. The
@@ -53,9 +76,12 @@ func exitCode(err error) int {
 func (b keychainBackend) Get(ctx context.Context, service, account string) (string, bool, error) {
 	var stdout bytes.Buffer
 	args := append([]string{"find-generic-password", "-s", service, "-a", account, "-w"}, b.target()...)
-	cmd := exec.CommandContext(ctx, securityTool, args...)
+	cmd, done := securityCommand(ctx, args...)
 	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
+	if err := done(cmd.Run()); err != nil {
+		if errors.Is(err, errSecurityTimeout) {
+			return "", false, err
+		}
 		if exitCode(err) == securityNotFound {
 			return "", false, nil
 		}
@@ -83,12 +109,16 @@ func (b keychainBackend) Set(ctx context.Context, service, account, value string
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, securityTool, "-i")
+	cmd, done := securityCommand(ctx, "-i")
 	cmd.Stdin = strings.NewReader(line)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	if err := cmd.Run(); err != nil || strings.Contains(output.String(), "error") {
+	err = done(cmd.Run())
+	if errors.Is(err, errSecurityTimeout) {
+		return err
+	}
+	if err != nil || strings.Contains(output.String(), "error") {
 		return errors.New("the Keychain did not store the item")
 	}
 	return nil
@@ -102,6 +132,15 @@ func (b keychainBackend) addLine(service, account, value string) (string, error)
 	for _, field := range []string{service, account, value, b.keychain} {
 		if strings.IndexFunc(field, isControl) >= 0 {
 			return "", errors.New("the Keychain did not store the item: a control character is not allowed")
+		}
+	}
+	// find-generic-password -w prints a value that is not printable ASCII
+	// back as hex, so such a value would be read back changed: refuse it on
+	// write rather than guess at the hex on read (Python's
+	// MacOSSecurityToolBackend.add_line refuses the same values).
+	for index := 0; index < len(value); index++ {
+		if value[index] >= 0x80 {
+			return "", errors.New("the Keychain command line tool stores only printable ASCII values")
 		}
 	}
 	line := "add-generic-password -U -s " + quoteForSecurity(service) + " -a " + quoteForSecurity(account) +
@@ -133,8 +172,11 @@ func (b keychainBackend) fitsOneLine(service, account, value string) bool {
 
 func (b keychainBackend) Delete(ctx context.Context, service, account string) (bool, error) {
 	args := append([]string{"delete-generic-password", "-s", service, "-a", account}, b.target()...)
-	cmd := exec.CommandContext(ctx, securityTool, args...)
-	if err := cmd.Run(); err != nil {
+	cmd, done := securityCommand(ctx, args...)
+	if err := done(cmd.Run()); err != nil {
+		if errors.Is(err, errSecurityTimeout) {
+			return false, err
+		}
 		if exitCode(err) == securityNotFound {
 			return false, nil
 		}

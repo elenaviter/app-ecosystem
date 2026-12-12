@@ -260,7 +260,10 @@ func (s *OAuthProfileSessions) readToken(ctx context.Context, profileName string
 	var profile CallerProfile
 	var token OAuthTokenSet
 	err := s.custodySection(ctx, profileName, func(current CallerProfile) error {
-		loaded, err := s.loadToken(ctx, current)
+		// _in_custody_read: a token read gives up after custodyDeadline (W558).
+		loaded, err := boundedRead(ctx, custodyTimeoutRead, func(readCtx context.Context) (OAuthTokenSet, error) {
+			return s.loadToken(readCtx, current)
+		})
 		profile, token = current, loaded
 		return err
 	})

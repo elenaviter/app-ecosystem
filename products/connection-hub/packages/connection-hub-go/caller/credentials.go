@@ -108,7 +108,11 @@ type CredentialStore struct {
 // NewCredentialStore opens the static-bearer store on backend (nil: this
 // platform's native store). goos "" means the running platform.
 func NewCredentialStore(backend NativeBackend, goos string) *CredentialStore {
-	values, err := openValues(KeyringServiceDelegatedCaller, backend, goos)
+	return newCredentialStoreFor(KeyringServiceDelegatedCaller, backend, goos)
+}
+
+func newCredentialStoreFor(service string, backend NativeBackend, goos string) *CredentialStore {
+	values, err := openValues(service, backend, goos)
 	if err != nil {
 		return &CredentialStore{failed: mapStaticStoreError(err)}
 	}
