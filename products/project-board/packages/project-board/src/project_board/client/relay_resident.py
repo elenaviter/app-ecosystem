@@ -738,15 +738,18 @@ def _cancelled_from_outside() -> bool:
 
 
 # W1165 PR 5, condition 2 (agreed on W1165): the places this machine refused, reported on its register so PM Center
-# can say so in one sentence. The board accepts these two codes only; this resident's own codes map onto them here, so
-# the board never needs this resident's internal names. Codes and a fingerprint travel, never a path.
+# can say so in one sentence. Map the resident's internal names to the Board's allowlisted codes.
+# Codes and a fingerprint travel, never a path.
 PLACE_OUTSIDE_CODE = "location_outside_allowed_roots"
 PLACE_MISSING_CODE = "location_missing"
+GITHUB_LINK_MISSING_CODE = "github_not_linked"
+GITHUB_LINK_RECHECK_SECONDS = 600
 _PLACE_CODES = {
     "core_view_location_outside_roots": PLACE_OUTSIDE_CODE,
     "location_outside_allowed_roots": PLACE_OUTSIDE_CODE,
     "core_view_core_unavailable": PLACE_MISSING_CODE,
     "location_missing": PLACE_MISSING_CODE,
+    GITHUB_LINK_MISSING_CODE: GITHUB_LINK_MISSING_CODE,
 }
 
 
@@ -1103,9 +1106,12 @@ class ResidentServer:
             try:
                 source = await self.source(index_machine=True)
             except relay_core_view.CoreViewError as exc:
-                # W1165 PR 5: a content folder this machine refuses is said on the next register, by code only
-                self._note_place("content", refused_place("content", exc.code, str(knowledge.get("location") or ""))
-                                 if str(knowledge.get("kind") or "") == "host" else None)
+                kind = str(knowledge.get("kind") or "")
+                if key == self._location_key():
+                    # Report only the current content place. An older warm may finish after a settings save.
+                    report = kind == "host" or (kind == "git" and exc.code == GITHUB_LINK_MISSING_CODE)
+                    self._note_place("content", refused_place("content", exc.code, str(knowledge.get("location") or ""))
+                                     if report else None)
                 raise
             self._note_place("content", None)
             commit = source.source_commit
@@ -1132,7 +1138,11 @@ class ResidentServer:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a person's read still works, only slower; the next pass retries
-            self._warm_failed = getattr(exc, "code", "") or type(exc).__name__
+            code = getattr(exc, "code", "") or type(exc).__name__
+            repeated_link_refusal = code == GITHUB_LINK_MISSING_CODE and self._warm_failed == code
+            self._warm_failed = code
+            if repeated_link_refusal:
+                return
             LOGGER.warning("Problem Board resident outcome=failed code=%s step=warm project=%s relay=%s commit=%s",
                            self._warm_failed, self.project_ref, self.relay_label, commit[:12] or "-")
             return
@@ -2326,16 +2336,28 @@ class ResidentRunner:
                     # The Card's commit email, per repository, from the key it issued: the clones' commit identity.
                     emails: dict[str, str] = {}
                     resident_name = f"{getattr(host, 'host_label', '') or host.host_id} resident"
+                    github_link_recheck_at = 0.0
 
                     def token_for(repository: str, _issuer: Any = issuer) -> Callable[[], Awaitable[str]] | None:
                         if not repository or _issuer is None:
                             return None
 
                         async def token() -> str:
+                            nonlocal github_link_recheck_at
+                            if time.monotonic() < github_link_recheck_at:
+                                raise relay_core_view.CoreViewError(
+                                    GITHUB_LINK_MISSING_CODE, "The serving machine's owner hasn't connected GitHub.",
+                                    step="snapshot")
                             try:
                                 issued = await asyncio.wait_for(_issuer(resident.project_ref, repository),
                                                                 timeout=CALL_TIMEOUT_SECONDS)
                             except Exception as exc:  # noqa: BLE001 - the refusal is named, never the token
+                                if getattr(exc, "code", "") == GITHUB_LINK_MISSING_CODE:
+                                    # The link belongs to this resident's owner, so another repository will not help.
+                                    github_link_recheck_at = time.monotonic() + GITHUB_LINK_RECHECK_SECONDS
+                                    raise relay_core_view.CoreViewError(
+                                        GITHUB_LINK_MISSING_CODE, "The serving machine's owner hasn't connected GitHub.",
+                                        step="snapshot") from exc
                                 raise relay_core_view.CoreViewError(
                                     "core_view_github_key_refused",
                                     "Connection Hub gave this machine's resident no GitHub key for "

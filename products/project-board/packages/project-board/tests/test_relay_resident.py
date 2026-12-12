@@ -848,6 +848,45 @@ def test_logs_carry_codes_never_inputs_or_answers(tmp_path, remotes, package, ca
 
 # --- the supervisor's part --------------------------------------------------------------------------------------
 
+def test_runner_cools_down_github_issuance_when_the_owner_has_no_link(tmp_path, monkeypatch):
+    attempted = []
+
+    class Client:
+        async def github_key(self, project_ref, repository):
+            attempted.append((project_ref, repository))
+            raise rr.DomainError("github_not_linked", "Missing link.")
+
+        def set_event_hook(self, key, hook):
+            pass
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        yield Client()
+
+    class ProbingServer:
+        hook_key = "test"
+
+        def __init__(self, *, token_for, **kwargs):
+            self.token_for = token_for
+
+        async def run(self):
+            for repository in ("example/core", "example/linked", "example/core"):
+                with pytest.raises(cv.CoreViewError) as error:
+                    await self.token_for(repository)()
+                assert error.value.code == "github_not_linked"
+            raise asyncio.CancelledError
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(rr, "ResidentServer", ProbingServer)
+    runner = rr.ResidentRunner(connector=connector, direct=None)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(runner._run_one(SimpleNamespace(host_id=HOST),
+                                    rr.ResidentConfig(PROJECT_REF, "resident-test"), tmp_path))
+    assert attempted == [(PROJECT_REF, "example/core")]
+
+
 def test_runner_names_the_clones_identity_from_the_key_the_card_issues(tmp_path, remotes, package):
     config = tmp_path / "relay.json"
     config.write_text("{}", encoding="utf-8")
@@ -1960,10 +1999,33 @@ def test_the_fingerprint_is_of_the_stored_location_exactly():
     ("location_missing", "location_missing"),
     ("core_view_location_invalid", ""),
     ("core_view_warm_refused", ""),
+    ("github_not_linked", "github_not_linked"),
 ])
-def test_this_residents_codes_map_onto_the_two_the_board_accepts(code, mapped):
+def test_this_residents_codes_map_onto_the_board_allowlist(code, mapped):
     assert rr.place_code(code) == mapped
     assert (rr.refused_place("content", code, "x") is None) == (not mapped)
+
+
+def test_missing_github_link_is_reported_for_the_current_git_place(tmp_path, monkeypatch, caplog):
+    answer = _answer()
+    answer["object"]["knowledge"]["location"] = "git:core/pm"
+    board = Board([answer])
+    server = _server(tmp_path, board)
+
+    async def missing_link(*, index_machine):
+        raise cv.CoreViewError("github_not_linked", "Missing link.", step="snapshot")
+
+    monkeypatch.setattr(server, "source", missing_link)
+    asyncio.run(server.register())
+    location = server.lease.knowledge["location"]
+    assert location.startswith("git:")
+    asyncio.run(server.warm())
+    asyncio.run(server.warm())
+    assert server.places == [rr.refused_place("content", "github_not_linked", location)]
+    assert server._woken.is_set()
+    asyncio.run(server.register())
+    assert board.calls[-1][1]["places"] == server.places
+    assert sum("code=github_not_linked step=warm" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_a_content_folder_outside_the_approved_roots_is_reported_and_registers_again_at_once(tmp_path, caplog):
