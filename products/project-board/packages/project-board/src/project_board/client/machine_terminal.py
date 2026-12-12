@@ -1625,10 +1625,9 @@ class TerminalHost:
             _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="room")
             self._room_refuse(terminal, member, n, exc.code)
             item = None      # its number is still used up, so later keys aren't held behind it
-        if body.get("paste") is not True:
-            _key_to_screen(terminal, body)
         sender = f"{member}:{generation}" if member else ""
-        self._room_take(terminal, sender, n, item)
+        if self._room_take(terminal, sender, n, item) and body.get("paste") is not True:
+            _key_to_screen(terminal, body)   # once per key: a resend carries the same time
 
     def _room_refuse(self, terminal: Terminal, member: str, n: int, code: str) -> None:
         """A room input the relay refused is answered over the room (``{t: "refused", n, code}``), so the page says so:
@@ -1644,7 +1643,9 @@ class TerminalHost:
             answer["member_id"] = member
         self._spawn(client.room_send(room_id, answer, n=terminal.room_out))
 
-    def _room_take(self, terminal: Terminal, sender_key: str, n: int, item: TerminalInput | None) -> None:
+    def _room_take(self, terminal: Terminal, sender_key: str, n: int, item: TerminalInput | None) -> bool:
+        """Take the room input ``n`` in its sender's order; False when it is a repeat, already taken or waiting."""
+
         sender = terminal.room_senders.get(sender_key)
         if sender is None:
             member = sender_key.split(":", 1)[0]
@@ -1653,11 +1654,12 @@ class TerminalHost:
                 terminal.room_senders.pop(key, None)
             sender = terminal.room_senders[sender_key] = RoomSender(member=member)
         if n < sender.next or n in sender.waiting:
-            return    # a repeat (the page's one resend after a nack that crossed the key)
+            return False    # a repeat (the page's one resend after a nack that crossed the key)
         sender.waiting[n] = (self.clock(), item)
         self._room_release(terminal, sender)
         if sender.waiting:
             self._room_later(terminal, sender_key)
+        return True
 
     @staticmethod
     def _room_release(terminal: Terminal, sender: RoomSender) -> None:

@@ -764,6 +764,7 @@ def test_the_pages_key_to_screen_time_is_logged_in_ms_with_the_agent_kind_and_no
         world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
         await settle(0.1)
         client.hear("message", timed(1, 137))
+        client.hear("message", timed(1, 137))             # the page's resend of the same key: timed once
         for n, value in enumerate((True, -1, mt.KEY_TO_SCREEN_MAX_MS + 1, "90", 2.5), start=2):
             client.hear("message", timed(n, value))       # never a number the page could have measured
         await settle(0.1)
