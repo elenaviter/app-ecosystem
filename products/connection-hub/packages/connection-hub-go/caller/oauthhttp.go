@@ -326,11 +326,26 @@ func newOAuthTransport(timeout time.Duration) *oauthTransport {
 }
 
 func (t *oauthTransport) getJSON(ctx context.Context, rawURL string) (map[string]any, error) {
-	return t.requestJSON(ctx, http.MethodGet, rawURL, nil, map[int]bool{200: true}, "oauth_metadata_request_failed")
+	return t.requestJSON(ctx, http.MethodGet, rawURL, requestBody{}, map[int]bool{200: true}, "oauth_metadata_request_failed")
 }
 
 func (t *oauthTransport) postForm(ctx context.Context, rawURL string, form map[string]string) (map[string]any, error) {
-	return t.requestJSON(ctx, http.MethodPost, rawURL, form, map[int]bool{200: true, 201: true}, "oauth_token_request_failed")
+	return t.requestJSON(ctx, http.MethodPost, rawURL, requestBody{form: form}, map[int]bool{200: true, 201: true}, "oauth_token_request_failed")
+}
+
+// postJSON is HttpxOAuthTransport.post_json: a client registration.
+func (t *oauthTransport) postJSON(ctx context.Context, rawURL string, payload map[string]any) (map[string]any, error) {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil, authorizationError("oauth_value_invalid", "An OAuth request value is invalid.")
+	}
+	return t.requestJSON(ctx, http.MethodPost, rawURL, requestBody{json: encoded}, map[int]bool{200: true, 201: true}, "oauth_client_registration_failed")
+}
+
+// requestBody is one request's form or JSON body; neither for a GET.
+type requestBody struct {
+	form map[string]string
+	json []byte
 }
 
 func encodeForm(form map[string]string) string {
@@ -350,15 +365,18 @@ func encodeForm(form map[string]string) string {
 	return strings.Join(parts, "&")
 }
 
-func (t *oauthTransport) requestJSON(ctx context.Context, method, rawURL string, form map[string]string, expected map[int]bool, failureCode string) (map[string]any, error) {
+func (t *oauthTransport) requestJSON(ctx context.Context, method, rawURL string, outgoing requestBody, expected map[int]bool, failureCode string) (map[string]any, error) {
 	endpoint, err := validateWebURL(rawURL, "oauth_endpoint_invalid", true, false)
 	if err != nil {
 		return nil, err
 	}
 	requestID := newRequestID()
+	form := outgoing.form
 	var body io.Reader
 	if form != nil {
 		body = strings.NewReader(encodeForm(form))
+	} else if outgoing.json != nil {
+		body = bytes.NewReader(outgoing.json)
 	}
 	request, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
@@ -369,6 +387,8 @@ func (t *oauthTransport) requestJSON(ctx context.Context, method, rawURL string,
 	request.Header.Set(requestIDHeader, requestID)
 	if form != nil {
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	} else if outgoing.json != nil {
+		request.Header.Set("Content-Type", "application/json")
 	}
 	response, err := t.client.Do(request)
 	if err != nil {

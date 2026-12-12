@@ -51,12 +51,52 @@ The Go names mirror the Python ones.
 | `connect_profile_tools`, `connect_remote_tools(endpoint, bearer)` | `CallerServices.ConnectProfileTools`, `ConnectRemoteTools(ctx, endpoint, bearer)` |
 | `ConnectionHubClientError`, `CredentialError`, `UpstreamError` (and the other kinds) | `*Error`, with `Kind`, `Code`, `Message`, `HTTPStatus`, `RetryAfterSeconds`, `Details` |
 | `normalize_bearer`, `validate_name`, `validate_endpoint`, `validate_access_id` | `NormalizeBearer`, `ValidateName`, `ValidateEndpoint`, `ValidateAccessID` |
+| `oauth_profile_sessions.authorize(name=, endpoint=, scope=, default_scope=, client_name=, client_metadata=, provisioned_client_id=, client_metadata_url=, whole_card=, callback_port=, device=, device_presenter=, timeout_seconds=, browser_opener=)` | `OAuthProfileSessions.Authorize(ctx, AuthorizeOptions{...})`, the same fields, returns `OAuthProfileAuthorizationResult{Profile, Probe}` |
+| `oauth_profile_sessions.reconnect(profile_name, callback_port=, device=, device_presenter=, timeout_seconds=, browser_opener=)` | `OAuthProfileSessions.Reconnect(ctx, name, ReconnectOptions{...})` |
+| `oauth_profile_sessions.verify_credential_store` | `OAuthProfileSessions.VerifyCredentialStore(ctx)` |
+| `probe_remote_tools`, `ProbeResult` | `ProbeRemoteTools(ctx, endpoint, bearer)`, `ProbeResult` |
+| `pkce.code_challenge`, `generate_pkce`, `PKCEParameters` | `CodeChallenge`, `GeneratePKCE`, `PKCEParameters` (the verifier stays unexported) |
+| `LoopbackCallbackServer(expected_state=, expected_issuer=, issuer_required=, port=)`, `.redirect_uri`, `.wait`, `.close`, `AuthorizationCallback` | `NewLoopbackCallbackServer(state, issuer, issuerRequired, port)`, `.RedirectURI()`, `.Wait(ctx, timeout)`, `.Close()`, `AuthorizationCallback` (the code stays unexported) |
+| `DeviceAuthorizationPrompt` (the device presenter's argument) | `DeviceAuthorizationPrompt`, `DevicePresenter` (the device code stays unexported) |
+| the command line's `--no-open` printer and device prompt | `PrintAuthorizationURL(w)`, `PrintDeviceAuthorization(w)`; `DefaultBrowserOpener` stands in for `webbrowser.open` |
+
+Inside, the sign-in ports what `authorize` and `reconnect` use, unexported:
+authorization server metadata with its device and CIMD fields, the MCP
+endpoint discovery's scope choice, `OAuthClient` (native client
+registration by DCR, a provisioned client or a client metadata document,
+device client registration, the authorization URL, the code and device-code
+exchanges, device authorization, revocation), `OAuthClientRegistration`,
+`BrowserAuthorizationFlow.authorize_discovered`,
+`DeviceAuthorizationFlow.authorize_discovered` (polling with
+`authorization_pending` and `slow_down`), `client_uses_full_card_catalog`, and
+Python's `parse_qs`, `unquote`, `urlencode`, `html.escape` and
+`secrets.compare_digest` where the callback needs their exact behaviour.
+
+A sign-in in a Go process:
+
+```go
+sessions := caller.BuildCallerServices(caller.StatePaths{}).OAuthProfileSessions
+result, err := sessions.Authorize(ctx, caller.AuthorizeOptions{
+    Name: "relay", Endpoint: "https://hub.example/mcp",
+    BrowserOpener: caller.PrintAuthorizationURL(os.Stderr), // or nil: DefaultBrowserOpener
+})
+// Device login instead:
+// caller.AuthorizeOptions{..., Device: true, DevicePresenter: caller.PrintDeviceAuthorization(os.Stderr)}
+```
+
+It writes the same `profiles.json` record and credential-store entry as the
+Python caller, under the same locks
+(`profiles.json.<name>.oauth.authorize.lock`, the transaction lock and the
+credential lock), and revokes a grant it can't store, exactly where Python
+does.
 
 Every call that can wait takes a `context.Context`. Its cancellation stops the
-wait, with one exception, the same as in Python: a token refresh that has
+wait, with two exceptions, the same as in Python: a token refresh that has
 reached the token endpoint finishes and stores the rotated token even after its
 caller has gone. The server has rotated the token, so the replacement is the
-only copy. Call `DrainPendingRefreshes` before a process exits.
+only copy. Call `DrainPendingRefreshes` before a process exits. And a sign-in
+cancelled after the server issued its grant revokes the grant to completion
+before it returns, unless the grant is already stored.
 
 ### The credential stays opaque
 
@@ -114,17 +154,23 @@ in-memory store with the same addressing.
 
 ## Not ported yet
 
-Planned for a second change:
+Planned for a later change:
 
 - `ProfileStore.remove_matching`;
-- `oauth_profile_sessions.authorize` (browser and device sign-in),
-  `reconnect`, `credential_present_bounded`, `probe`, `revoke`, `retire_*`;
+- `oauth_profile_sessions.credential_present_bounded`, `probe`, `revoke`,
+  `retire_*`;
 - `profile_service.probe_profile`, `disconnect` (with `force`) and
   `retire_revoked`;
-- the installations, host and OAuth session stores.
+- the installations and host stores.
 
-A Go process can't create a profile or sign in yet. It uses profiles that
-`connection-hub` or `pb` created.
+Left out because sign-in doesn't use them:
+
+- the OAuth session store (`oauth-sessions.json`, `OAuthSessionStore`,
+  `OAuthSessionRepository`): only `BrowserAuthorizationFlow.authorize_and_store`
+  writes it, and profile sign-in goes through `authorize_discovered`;
+- `BrowserAuthorizationFlow.authorize_and_store` and the flows' own discovery
+  entry points (`authorize`, `DeviceAuthorizationFlow.authorize`); the sign-in
+  discovers through the MCP endpoint first, as Python's profile sign-in does.
 
 Profile names are validated and canonicalized the way `validate_name` does
 (surrounding whitespace stripped, then `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) at
@@ -140,10 +186,48 @@ Other differences:
   Python SDK tries the modern `2026-07-28` discovery first. Tool-list change
   subscriptions aren't ported. Server notifications reach `WithMessageHandler`.
 - **Request records:** lock and request spans (Python's `lock_spans` and
-  `request_records` telemetry) aren't written.
+  `request_records` telemetry, log lines only) aren't written.
 - **Failure kinds:** an unreachable OAuth endpoint's `failure_kind` uses
   httpx's class names (`ConnectError`, `ConnectTimeout`, `ReadTimeout`) as
   closely as Go's errors allow.
+
+Differences in sign-in:
+
+- **Defaults:** `AuthorizeOptions.ClientName` `""` means `DefaultClientName`
+  (`Connection Hub CLI`); Python's explicit `client_name=""` is refused with
+  `oauth_value_invalid` when it registers a client. `Timeout` 0 means
+  300 seconds; Python's `timeout_seconds=0` waits one second. A negative
+  `Timeout` waits one second, as Python's does.
+- **A cancelled commit:** once the credential and its profile start to be
+  stored, a cancellation of `ctx` no longer interrupts them, and `Authorize`
+  returns the stored profile. Python stores both too, then raises the
+  cancellation.
+- **Lock files that can't be opened:** an authorization lock that fails for
+  another reason than a timeout returns `oauth_profile_lock_failed`; Python
+  raises the raw `OSError`.
+- **One message:** `oauth_reconnect_device_client_unauthorized` says "the Card
+  continuity check" where Python's message names an internal work item before
+  "Card"; the fixture generator leaves that word out of the expected message.
+- **The loopback callback's HTTP:** it answers HTTP/1.1 with
+  `Connection: close` and no `Server` header; Python's `http.server` answers
+  HTTP/1.0 and names itself. The status, the HTML body and the other headers
+  (`Cache-Control: no-store`, `Pragma: no-cache`,
+  `X-Content-Type-Options: nosniff`) are Python's. A method other than GET gets
+  501 with a short body rather than `send_error`'s page, and a request Go's
+  HTTP server can't parse is refused by it (400) before the handler, where
+  `http.server` sends its own error page. A response whose state or issuer
+  isn't ASCII gets no response at all, as in Python, where
+  `secrets.compare_digest` raises.
+- **The default browser:** `DefaultBrowserOpener` runs `/usr/bin/open` on
+  macOS and `xdg-open` on Linux when `DISPLAY` or `WAYLAND_DISPLAY` is set,
+  and returns false elsewhere. Python's `webbrowser` also reads `BROWSER` and
+  tries console browsers. Pass `PrintAuthorizationURL` where no browser is.
+
+One behaviour is the same in both but easy to miss: a token endpoint that
+answers `device_authorization_restart_required` over HTTP isn't recognized,
+because the code isn't in the registered token error codes, so the device
+login ends with `oauth_token_request_failed` rather than
+`oauth_device_authorization_restart_required`.
 
 ## Conformance fixtures
 
@@ -155,7 +239,21 @@ Python caller itself. It covers:
 - token JSON, bearer normalization, the refresh form, and both Retry-After
   parsers;
 - token-error sanitizing, OAuth discovery metadata, and the MCP error mapping;
-- the keyring records both stores write through a fake backend.
+- the keyring records both stores write through a fake backend;
+- sign-in (`signin.json`, `signin_flows.json`, written by
+  `conformance/signin_fixtures.py`): PKCE, query parsing, authorization server
+  metadata and its refusals, client registration requests and responses, the
+  authorization URL, the code, device and revocation forms, device prompts and
+  polling (`authorization_pending`, `slow_down`, `expired_token`,
+  `access_denied` and the other refusals, the deadline), the loopback callback
+  driven over a socket (state mismatch, provider errors, issuer checks, paths,
+  strict query parsing), and whole sign-ins and reconnects against a fake
+  authorization server, with the `profiles.json` bytes and the
+  credential-store records they leave.
+
+The Go sign-in tests run the same sign-ins against an `httptest` server and
+compare the profile, the stored files, the credential records and every
+request with the fixture.
 
 The Go tests read the fixtures. Regenerate them after the Python caller
 changes; a changed fixture is a behaviour the Go port must follow.

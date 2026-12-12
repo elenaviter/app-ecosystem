@@ -38,18 +38,25 @@ var (
 	unsplitRunning      int
 )
 
-// OAuthProfileSessions is OAuthProfileSessionService for the operations an
-// existing profile needs: its current access token, a forced refresh, the
-// token's expiry. Browser and device authorization are not ported yet.
+// OAuthProfileSessions is OAuthProfileSessionService: sign-in (Authorize,
+// Reconnect) and the operations an existing profile needs (its current access
+// token, a forced refresh, the token's expiry).
 type OAuthProfileSessions struct {
 	profiles          *ProfileStore
 	credentials       *OAuthCredentialStore
 	transport         *oauthTransport
 	discovery         *oauthDiscovery
 	endpointDiscovery *endpointDiscovery
+	oauth             *oauthClient
 	credentialLockDir string
 	transactionLock   string
 	now               func() time.Time
+	// The sign-in's endpoint check, device polling clock, new credential
+	// reference and record timestamp; tests replace them.
+	probe            ProbeFunc
+	deviceClock      deviceClock
+	newCredentialRef func() (string, error)
+	timestamp        func() string
 }
 
 // NewOAuthProfileSessions builds the session service over profiles and credentials.
@@ -59,7 +66,7 @@ func NewOAuthProfileSessions(profiles *ProfileStore, credentials *OAuthCredentia
 	if credentialLockDir == "" {
 		credentialLockDir = DefaultCredentialLockDir()
 	}
-	return &OAuthProfileSessions{
+	sessions := &OAuthProfileSessions{
 		profiles:          profiles,
 		credentials:       credentials,
 		transport:         transport,
@@ -68,7 +75,13 @@ func NewOAuthProfileSessions(profiles *ProfileStore, credentials *OAuthCredentia
 		credentialLockDir: credentialLockDir,
 		transactionLock:   profiles.Path() + ".oauth.transaction.lock",
 		now:               time.Now,
+		probe:             ProbeRemoteTools,
+		deviceClock:       realDeviceClock(),
+		newCredentialRef:  uuid4Hex,
+		timestamp:         utcNow,
 	}
+	sessions.oauth = &oauthClient{transport: transport, now: func() time.Time { return sessions.now() }}
+	return sessions
 }
 
 // AccessToken is access_token: the profile's current access token, refreshed
@@ -433,7 +446,9 @@ func (s *OAuthProfileSessions) discoverServer(ctx context.Context, profile Calle
 		metadata.Resource != nil && *metadata.Resource != "" {
 		_, server, err = s.discovery.discover(ctx, *metadata.ProtectedResourceMetadataURL, *metadata.Resource)
 	} else {
-		server, err = s.endpointDiscovery.discover(ctx, profile.Endpoint, metadata.Scope)
+		var located mcpOAuthDiscoveryResult
+		located, err = s.endpointDiscovery.discover(ctx, profile.Endpoint, metadata.Scope)
+		server = located.AuthorizationServer
 	}
 	if err != nil {
 		return authorizationServerMetadata{}, err
@@ -480,12 +495,21 @@ func metadataForRefreshedToken(metadata ProfileOAuthMetadata, token OAuthTokenSe
 // replaceToken is _replace_token for a refreshed token: the credential first,
 // then the profile record, the credential rolled back if the record fails.
 func (s *OAuthProfileSessions) replaceToken(ctx context.Context, profile CallerProfile, previous *OAuthTokenSet, replacement OAuthTokenSet) error {
+	return s.replaceTokenWith(ctx, profile, previous, replacement, nil)
+}
+
+// replaceTokenWith is _replace_token: oauth replaces the profile's metadata,
+// or nil derives it from the refreshed token.
+func (s *OAuthProfileSessions) replaceTokenWith(ctx context.Context, profile CallerProfile, previous *OAuthTokenSet,
+	replacement OAuthTokenSet, oauth *ProfileOAuthMetadata) error {
 	current, err := requireOAuth(profile)
 	if err != nil {
 		return err
 	}
-	replacementOAuth, err := metadataForRefreshedToken(current, replacement)
-	if err != nil {
+	var replacementOAuth ProfileOAuthMetadata
+	if oauth != nil {
+		replacementOAuth = *oauth
+	} else if replacementOAuth, err = metadataForRefreshedToken(current, replacement); err != nil {
 		return err
 	}
 	if current.CardKind != "" && replacementOAuth.CardKind != current.CardKind {
@@ -494,7 +518,7 @@ func (s *OAuthProfileSessions) replaceToken(ctx context.Context, profile CallerP
 	if err := s.credentials.Put(ctx, profile.CredentialRef, replacement); err != nil {
 		return err
 	}
-	updated, err := profile.withOAuthReplaced(replacementOAuth, "")
+	updated, err := profile.withOAuthReplaced(replacementOAuth, s.timestamp())
 	if err == nil {
 		err = s.profiles.Update(ctx, updated)
 	}
@@ -614,11 +638,19 @@ func (s *OAuthProfileSessions) timedLock(ctx context.Context, lockPath, timeoutM
 		}
 		return nil, authorizationError("oauth_profile_lock_failed", "Connection Hub cannot secure its OAuth profile lock.")
 	}
-	if err := os.Chmod(lockPath, 0o600); err != nil {
+	if err := chmodLock(lockPath); err != nil {
 		lock.release()
-		return nil, authorizationError("oauth_profile_lock_failed", "Connection Hub cannot secure its OAuth profile lock.")
+		return nil, err
 	}
 	return lock.release, nil
+}
+
+// chmodLock is _secure_lock.
+func chmodLock(lockPath string) error {
+	if err := os.Chmod(lockPath, 0o600); err != nil {
+		return authorizationError("oauth_profile_lock_failed", "Connection Hub cannot secure its OAuth profile lock.")
+	}
+	return nil
 }
 
 func (s *OAuthProfileSessions) credentialLockPath(credentialRef string) string {
