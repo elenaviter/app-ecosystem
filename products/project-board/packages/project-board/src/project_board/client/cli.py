@@ -7718,6 +7718,40 @@ def _agent_workspace_for(config: Any, identity: Any, project_ref: str = "") -> s
     return _project_folder(workspace, recorded, project_ref)
 
 
+def _reconcile_workspace_project_blocks(config: HostRelayConfig, channel: WorkerChannelConfig | None, attended: set[str]) -> None:
+    from .host_config import project_workspace_folder
+    from .relay_core_view import directory_lock
+    from .workspace_instructions import remove_unattended_project_blocks
+
+    if channel is None:
+        return
+    workspace, _, _ = agent_workspace(
+        config, recorded=channel.working_directory, alias=channel.worker_alias, worker_name=channel.worker_name,
+    )
+    if not workspace:
+        return
+    root = Path(workspace)
+    if root.is_symlink() or root.name != channel.worker_alias:
+        return
+    try:
+        project_ids = {parse_ref(ref).object_id for ref in attended}
+        folders = {root}
+        for ref in attended | set(channel.project_profiles):
+            if channel.uses_project_folder(ref):
+                folders.add(Path(project_workspace_folder(root, ref)))
+        for folder in sorted(folders):
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            with directory_lock(folder):
+                remove_unattended_project_blocks(
+                    folder, alias=channel.worker_alias, attended_project_ids=project_ids,
+                )
+    except (DomainError, OSError, UnicodeError) as exc:
+        logging.getLogger(__name__).warning(
+            "pb could not reconcile workspace project imports: %s", type(exc).__name__,
+        )
+
+
 def _record_project_files_seen(config: Any, field: Any, identity: Any, project_ref: str) -> None:
     try:
         project_id = parse_ref(project_ref).object_id
@@ -8081,6 +8115,10 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 else str(previous_authorization.get("action") or "authorize")
             ),
         )
+        if "attended_project_refs" in previous_worker:
+            _reconcile_workspace_project_blocks(
+                config, channel, set(previous_worker["attended_project_refs"] or []),
+            )
         listening = listen_worker_input(
             field,
             worker_name=identity.worker_name,
@@ -8508,16 +8546,20 @@ def _worker_command(args: Any) -> dict[str, Any]:
                                local_workers=[worker.worker_name for worker in config.workers],
                                keyring_state=_keyring_state)
     if args.worker_command == "context":
+        try:
+            recorded_attendance = field.read_worker(identity.worker_name).get("attended_project_refs")
+        except DomainError:
+            recorded_attendance = None
+        attended = set(recorded_attendance or [])
+        if recorded_attendance is not None:
+            _reconcile_workspace_project_blocks(config, channel, attended)
         context = _worker_project_context(
-            config, field, str(args.project_ref), channel=config.worker(identity), args=args
+            config, field, str(args.project_ref), channel=config.worker(identity), args=args,
+            publish_project_files=str(args.project_ref) in attended,
         )
         # W370: reading the context is reading the project files; receive
         # names what changes after this.
         _record_project_files_seen(config, field, identity, str(args.project_ref))
-        try:
-            attended = set(field.read_worker(identity.worker_name).get("attended_project_refs") or [])
-        except DomainError:
-            attended = set()
         # Never serve a project record as if the agent still attended it
         # (rehearsal gap 7, 2026-09-26): an unlinked agent is told plainly.
         context["attending"] = str(args.project_ref) in attended
@@ -9450,6 +9492,7 @@ def _worker_project_context(
     *,
     channel: Any = None,
     args: Any = None,
+    publish_project_files: bool = True,
 ) -> dict[str, Any]:
     """Where this worker's project stands on this host: its team first, then its journal (W304 finding 39).
 
@@ -9589,7 +9632,7 @@ def _worker_project_context(
         governs=_card_governs(field, parsed.object_id, str(getattr(channel, "worker_name", "") or ""), files,
                               knowledge, repositories.get("repositories") or []),
         builtins_root=_board_builtins_root(config),
-    ) if on_host else {})
+    ) if on_host and publish_project_files else {})
     # A project has no goal any more (removed 9 Dec 2026): none is returned.
     if files.get("known"):
         card_fields: dict[str, Any] = {"project_card": "known"}

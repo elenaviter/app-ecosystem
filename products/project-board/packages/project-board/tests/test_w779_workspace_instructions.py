@@ -185,3 +185,22 @@ def test_the_architecture_is_the_fifth_core_file_imported_last(tmp_path):
     assert "## Architecture: `notes/architecture.md`\n@notes/architecture.md" in agents
     assert agents.index("@notes/env.md") < agents.index("@notes/architecture.md")
     assert "- `notes/architecture.md`" not in agents, "a core file, never a further one"
+
+
+def test_unattended_import_cleanup_preserves_user_and_attended_content(tmp_path):
+    workspace = tmp_path / ALIAS
+    workspace.mkdir()
+    agents = workspace / "AGENTS.md"
+    claude = workspace / "CLAUDE.md"
+    user = "# User instructions\n"
+    current = wi._block("project=active files_revision=1", "active imports")
+    stale = wi._block("project=former files_revision=2", "@old/instructions.md")
+    agents.write_text(f"{user}{stale}\n{current}\n", encoding="utf-8")
+    claude.write_text(wi._block("project=former files_revision=2", "@AGENTS.md") + "\n", encoding="utf-8")
+
+    assert wi.remove_unattended_project_blocks(workspace, alias=ALIAS, attended_project_ids={"active"}) == [
+        "AGENTS.md", "CLAUDE.md",
+    ]
+    assert agents.read_text(encoding="utf-8") == f"{user}\n{current}\n"
+    assert not claude.exists()
+    assert wi.remove_unattended_project_blocks(workspace, alias=ALIAS, attended_project_ids={"active"}) == []

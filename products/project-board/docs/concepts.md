@@ -539,6 +539,8 @@ removed. Text outside the markers is the person's and is never changed; a
 workspace inside a git work tree is never written. Operator, 2026-10-13
 (W802): "CLAUDE.md / AGENTS.md made from project file (which we have multiple
 of them)." and "and in case of new project even NONE".
+Both `pb worker context` and `pb worker listen` clear managed imports for
+projects the agent no longer attends when local attendance is known.
 
 While it works: when a file changes, or one is added to the list, agents are
 told on their next check and reread it. One edit changes what every agent on

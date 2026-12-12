@@ -254,3 +254,26 @@ def test_a_folder_recorded_inside_the_agents_folder_is_the_agents_folder(tmp_pat
         worker_alias="claude-app@host1", working_directory=str(deep),
     )
     assert channel.working_directory == str(root.resolve() / "claude-app@host1")
+
+
+def test_reconcile_removes_a_former_project_import_from_the_agent_root(tmp_path):
+    from project_board.client import workspace_instructions
+
+    root = tmp_path / "workspaces"
+    workspace = root / "agent-one"
+    workspace.mkdir(parents=True)
+    host = _host(tmp_path, [str(root)])
+    channel = host_config.enroll_worker_channel(
+        host.path, identity=IDENTITY, profile="problem-board-claude-one", authorized=True,
+        worker_alias="agent-one", working_directory=str(workspace),
+    )
+    config = host_config.HostRelayConfig.load(host.path)
+    workspace_instructions.ensure_project_files_block(
+        workspace, alias="agent-one", runtime_kind="claude-code", project_id="former",
+        files_revision=2, files=[], body="@former/instructions.md",
+    )
+
+    cli._reconcile_workspace_project_blocks(config, channel, {"work:project:one", "work:project:two"})
+
+    assert not (workspace / "AGENTS.md").exists()
+    assert not (workspace / "CLAUDE.md").exists()
