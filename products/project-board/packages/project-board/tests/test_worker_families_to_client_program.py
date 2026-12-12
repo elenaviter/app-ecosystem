@@ -40,7 +40,8 @@ def test_the_subcommand_is_read_only_when_certain(argv, expected):
 
 CAPABLE = (
     'if [ "$1" = capabilities ]; then echo \'{"ok":true,"capabilities":2,'
-    '"worker_commands":["attachment-read","backup","busy-until","claude-profile","info","report","scratch","watch","workspace"],'
+    '"worker_commands":["attachment-read","backup","busy-until","claude-profile","idle","info","report","scratch",'
+    '"watch","workspace"],'
     '"commands":["coordinate"]}\'; exit 0; fi'
 )
 BEFORE_CAPABILITIES = (   # what 2026.12.08.1135 prints for any command it doesn't have
@@ -216,3 +217,15 @@ def test_only_the_command_word_itself_is_handed_over(installed, argv):
     stays with Python."""
 
     assert not client_program.hand_worker_over(argv)
+
+
+def test_idle_stays_with_python_until_the_program_lists_it(installed):
+    """A program from before idle lists the other families only: pb keeps every idle line."""
+
+    program, _ = installed
+    _program(program, 'echo \'{"ok": true, "capabilities": 2, "worker_commands": ["attachment-read", "backup", '
+                      '"busy-until", "claude-profile", "info", "report", "scratch", "watch", "workspace"], '
+                      '"commands": ["coordinate"]}\'')
+    idle = ["worker", "idle", "--reason", "finished", "--project-ref", "work:project:p"]
+    assert not client_program.hand_worker_over(idle)
+    assert client_program.hand_worker_over(["worker", "info", "show"])
