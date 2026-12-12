@@ -253,3 +253,22 @@ environment: (empty)
 No PyPI token is stored in this repository. A local manual upload is reserved
 for initial recovery and uses a credential supplied outside the repository
 without writing it into shell history or logs.
+
+### Build a native CLI artifact
+
+Release builders can package the Go CLI from a clean Applications checkout at
+an exact commit. The builder needs Git, Go, tar and a SHA-256 tool.
+
+```sh
+scripts/release-pb build-native /path/to/applications "$commit" linux-amd64 /path/to/new-output
+```
+
+The supported targets are `darwin-arm64`, `darwin-amd64`, `linux-arm64` and
+`linux-amd64`. The output contains `pb`, its SHA-256 digest, the source commit,
+the platform, and a compressed archive with an external checksum. The build
+tests the native entrypoint and checks the binary's embedded Git revision
+before packaging it. The native entrypoint runs compiled Go commands even
+when `PB_PYTHON_CLIENT` is set.
+
+This build step produces the CLI artifact. Release publication, source
+selection and relay-service integration are separate steps.
