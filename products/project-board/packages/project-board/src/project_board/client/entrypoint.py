@@ -234,7 +234,7 @@ def main() -> int:
         # W1198: a command the project-board-client program owns runs there, before any network or keyring work (board down too).
         return run_client(argv)
     if hand_worker_over(argv):
-        # workspace, scratch, backup and claude-profile are answered by the program; what it declines comes back.
+        # The carried pb worker families and top-level commands are answered by the program; what it declines comes back.
         return run_worker_client(argv)
     return int(cli.main())
 
