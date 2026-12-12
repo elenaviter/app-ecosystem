@@ -144,8 +144,9 @@ A value either caller writes, the other reads.
   (`credential_store_locked`, `credential_store_missing`) and never prompts.
 - **macOS:** the login Keychain through `/usr/bin/security`. The value goes on
   standard input, never in a process argument. A value is limited to about
-  4 KB. A Keychain item that Python created may ask the person once to allow
-  `security` to read it.
+  4 KB, and must be printable ASCII: `find-generic-password -w` prints any
+  other value as hex. A Keychain item that Python created may ask the person
+  once to allow `security` to read it.
 - **Windows:** not supported yet (`unsupported_credential_store`), and
   neither are the state-file locks there.
 
@@ -292,7 +293,7 @@ per-platform selection, so a Linux run checks the macOS rules too. Windows
 cases aren't generated: platformdirs reads the Windows shell folder through
 `ctypes`, which a Linux run can't drive.
 
-Two live checks are opt-in:
+Three live checks are opt-in:
 
 - **MCP:** `conformance/live_mcp_server.py` serves the Python MCP SDK's
   Streamable HTTP server; `TestLivePythonMCPServer` runs against it (see the
@@ -301,3 +302,11 @@ Two live checks are opt-in:
   starts a throwaway session bus and keyring. In it, the Python caller writes,
   the Go caller reads, replaces and removes, the Python caller checks, and a
   locked keyring is refused at once.
+- **Keychain (macOS):** `CONNECTION_HUB_GO_LIVE_KEYCHAIN=1 go test ./caller -run
+  TestLiveThrowawayKeychain` creates a keychain in a temporary folder and runs
+  the backend's writes, replaces, reads and removes against it, then removes
+  it. Every command names that file, so the login keychain is never used, and
+  the test fails if the user's keychain search list or default keychain
+  changed. Each call has 20 seconds; a call that doesn't answer is taken as a
+  Keychain dialog. Python's `keyring` can't be pointed at another keychain, so
+  Python and Go sharing items is not part of this check.
