@@ -618,6 +618,29 @@ def test_a_resize_fits_the_agents_window_in_order_and_sends_the_screen_at_once(t
     run(go())
 
 
+def test_resizes_that_follow_within_the_settle_window_apply_only_the_last_and_the_same_size_does_nothing(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle(0.03)
+        world.send(push("resize", 2, cols=120, rows=40))       # at once
+        world.send(push("resize", 3, cols=100, rows=30))       # views fighting over the size: these wait
+        world.send(push("resize", 4, cols=90, rows=25))
+        world.send(push("resize", 5, cols=110, rows=35))
+        await settle(0.03)
+        assert world.tmux.sizes == [(120, 40)]
+        await settle(mt.RESIZE_SETTLE_SECONDS + 0.05)
+        assert world.tmux.sizes == [(120, 40), (110, 35)]       # only the last one, when the window ended
+        await settle(mt.RESIZE_SETTLE_SECONDS)
+        world.send(push("resize", 6, cols=110, rows=35))       # the size already there
+        await settle()
+        assert world.tmux.sizes == [(120, 40), (110, 35)]
+        await world.host.aclose()
+
+    run(go())
+
+
 def test_a_resize_while_paused_does_nothing(tmp_path):
     world = World(tmp_path)
 

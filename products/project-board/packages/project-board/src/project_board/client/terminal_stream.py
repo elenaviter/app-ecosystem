@@ -26,8 +26,12 @@ Each message counts once in :attr:`ChunkQueue.seq` except ``tail`` and a targete
 when output arrives (``on_ready``, never a polling tick), and merges whatever arrived meanwhile into the next message,
 up to :data:`CHUNK_MAX`: the order never depends on the carrier's (the Data Bus
 subject is serial per agent, not first-in-first-out; claude-e-main's condition 1), and a fast burst costs few messages.
-More than :data:`RATE_MAX` bytes a second is dropped and a full screen follows (condition 2: the Data Bus keeps each
-message about 6 h, and Redis does not evict).
+Output is paced by a token bucket per terminal: :data:`RATE_MAX` bytes a second with a burst of :data:`BURST_MAX` on the
+board's durable lane (condition 2: the Data Bus keeps each message about 6 h, and Redis does not evict), and
+:data:`ROOM_RATE_MAX` with :data:`ROOM_BURST_MAX` on a terminal room, which stores nothing. Output over the bucket is
+dropped and a whole screen follows, at most one every :data:`CAPPED_SCREEN_SECONDS` while it stays over: a fixed
+one-second window used to cap every read after the screen too, so a busy agent cost a pane capture and a whole screen
+per read.
 """
 
 from __future__ import annotations
@@ -47,7 +51,11 @@ LOGGER = logging.getLogger("project_board.relay.terminal_stream")
 
 CHUNK_MAX = 4096           # raw bytes per output message (claude-e-main's bound)
 TICK_SECONDS = 0.025       # kept for readers; the stream no longer waits for it (it sends when there is output)
-RATE_MAX = 64 * 1024       # bytes a second per terminal before output is dropped and a full screen follows
+RATE_MAX = 64 * 1024       # durable lane: bytes a second per terminal the bucket refills with
+BURST_MAX = 512 * 1024     # durable lane: what the bucket holds, so a screenful of output passes whole
+ROOM_RATE_MAX = 256 * 1024     # a terminal room (stores nothing): the refill
+ROOM_BURST_MAX = 1024 * 1024   # a terminal room: what the bucket holds
+CAPPED_SCREEN_SECONDS = 0.25   # over the bucket: one whole screen at most this often, instead of the dropped output
 TARGETED_TRIES = 3         # captures for one viewer's screen while output keeps coming, then a screen for everyone
 READ_MAX = 65536
 TAIL_QUIET_SECONDS = 1.0     # W1183 S5: quiet this long after the last piece, the stream says its last seq
@@ -179,8 +187,12 @@ class ChunkQueue:
     need_targeted: bool = False
     targeted_tries: int = 0
     paused: bool = False
-    window_start: float = 0.0
-    window_bytes: int = 0
+    rate: int = RATE_MAX
+    burst: int = BURST_MAX
+    tokens: float = -1.0              # filled to ``burst`` at the first read
+    filled_at: float = 0.0
+    capped: bool = False              # over the bucket since the last output that fitted
+    screen_not_before: float = 0.0    # while capped: when the next whole screen may be taken
     dropped: int = 0
     sent_messages: int = 0
     first_read_ms: float = 0.0
@@ -203,21 +215,40 @@ class ChunkQueue:
         if self.paused or self.need_screen:
             return                       # the next full screen shows the result
         now = self.clock()
-        if now - self.window_start >= 1.0:
-            self.window_start, self.window_bytes = now, 0
-        self.window_bytes += len(data)
-        if self.window_bytes > RATE_MAX:
-            if not self.need_screen:
-                _log("capped", "work_agent_terminal_stream_rate_capped", bytes_per_second=self.window_bytes)
+        if self.tokens < 0:
+            self.tokens, self.filled_at = float(self.burst), now
+        self.tokens = min(float(self.burst), self.tokens + (now - self.filled_at) * self.rate)
+        self.filled_at = now
+        if len(data) > self.tokens:
+            if not self.capped:
+                _log("capped", "work_agent_terminal_stream_rate_capped", rate=self.rate, burst=self.burst,
+                     bytes=len(data) + len(self.pending))
+            self.capped = True
+            self.tokens = 0.0                 # the dropped output was produced too: the bucket refills from empty
             self.dropped += len(data)
             self.pending.clear()
-            self.need_screen = True       # condition 2: a fresh screen instead of the burst
+            self.need_screen = True       # condition 2: a fresh screen instead of the burst, paced while capped
             self._ready()
             return
+        self.tokens -= len(data)
+        self.capped = False
         if not self.pending:
             self.first_read_ms = self.wall() * 1000
         self.pending += data
         self._ready()
+
+    def use_room_rate(self, room: bool) -> None:
+        """A terminal room carries the stream (it stores nothing): its larger bucket; the durable lane's otherwise."""
+
+        self.rate, self.burst = (ROOM_RATE_MAX, ROOM_BURST_MAX) if room else (RATE_MAX, BURST_MAX)
+        self.tokens = min(self.tokens, float(self.burst))
+
+    def screen_in(self) -> float | None:
+        """Seconds until a due whole screen may be taken (0 when now), or None when none is due."""
+
+        if self.paused or not self.need_screen:
+            return None
+        return max(0.0, self.screen_not_before - self.clock())
 
     def resync(self, *, wake: bool = True) -> None:
         """A full screen is due. ``wake=False`` after a failed send: the retry is paced by the caller's backoff,
@@ -250,10 +281,14 @@ class ChunkQueue:
         if self.paused:
             return True
         if self.need_screen:
+            if self.clock() < self.screen_not_before:
+                return True               # over the bucket: the next screen waits its turn (screen_in)
             screen = await self.full_screen()
             if screen is None:
                 return True               # tried again at the next tick
             self.need_screen = False
+            if self.capped:
+                self.screen_not_before = self.clock() + CAPPED_SCREEN_SECONDS
             self.need_targeted, self.targeted_tries = False, 0   # it serves the viewers that asked too
             self.pending.clear()
             self.seq += 1
@@ -326,5 +361,6 @@ class ChunkQueue:
         return await self.send(payload)
 
 
-__all__ = ["CHUNK_MAX", "ChunkQueue", "OutputStream", "RATE_MAX", "TAIL_QUIET_SECONDS", "TAIL_REPEAT_SECONDS", "TICK_SECONDS",
+__all__ = ["BURST_MAX", "CAPPED_SCREEN_SECONDS", "CHUNK_MAX", "ChunkQueue", "OutputStream", "RATE_MAX", "ROOM_BURST_MAX",
+           "ROOM_RATE_MAX", "TAIL_QUIET_SECONDS", "TAIL_REPEAT_SECONDS", "TICK_SECONDS",
            "stream_folder", "sweep"]
