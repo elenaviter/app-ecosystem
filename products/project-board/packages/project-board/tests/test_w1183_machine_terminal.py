@@ -641,6 +641,30 @@ def test_resizes_that_follow_within_the_settle_window_apply_only_the_last_and_th
     run(go())
 
 
+def test_a_failing_whole_screen_is_retried_at_the_front_pace_not_in_a_tight_loop(tmp_path):
+    from types import SimpleNamespace as NS
+    from project_board.client import terminal_stream as ts
+
+    world = World(tmp_path)
+
+    async def no_screen():
+        return None
+
+    async def send(payload):
+        return True
+
+    chunks = ts.ChunkQueue(send=send, full_screen=no_screen, clock=world.host.clock, wall=lambda: 1.5)
+
+    async def go():
+        chunks.resync()
+        await chunks.flush()                     # the capture fails: the screen stays due
+        assert chunks.need_screen and not chunks.capped and chunks.screen_in() is None
+        terminal = NS(chunks=chunks, waiting=False, room_joined=False, stream_retry_at=0.0)
+        assert world.host._stream_wait(terminal) >= mt.STREAM_FRONT_SECONDS
+
+    run(go())
+
+
 def test_a_resize_while_paused_does_nothing(tmp_path):
     world = World(tmp_path)
 

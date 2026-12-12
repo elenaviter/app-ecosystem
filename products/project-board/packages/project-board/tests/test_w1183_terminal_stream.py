@@ -108,8 +108,8 @@ def test_while_over_the_bucket_one_whole_screen_at_most_every_quarter_second():
             await q.flush()
         assert q.screen_in() == ts.CAPPED_SCREEN_SECONDS
         now[0] += ts.CAPPED_SCREEN_SECONDS
-        assert q.screen_in() == 0.0
-        await q.flush()                          # its turn: one more screen
+        assert q.screen_in() is None             # its turn has come: nothing held back any more
+        await q.flush()                          # one more screen
 
     asyncio.run(go())
     assert [p["state"] for p in sent] == ["screen", "screen", "screen"]   # not one capture per read

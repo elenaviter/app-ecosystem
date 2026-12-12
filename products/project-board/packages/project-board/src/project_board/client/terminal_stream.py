@@ -244,11 +244,15 @@ class ChunkQueue:
         self.tokens = min(self.tokens, float(self.burst))
 
     def screen_in(self) -> float | None:
-        """Seconds until a due whole screen may be taken (0 when now), or None when none is due."""
+        """Seconds until a whole screen held back by the cap may be taken, or None when no capped turn is ahead.
+
+        A screen due without a capped turn ahead (a capture that failed) is paced by the caller's own retry bound,
+        never woken sooner: a 0 here would make a failing capture a 10 ms loop."""
 
         if self.paused or not self.need_screen:
             return None
-        return max(0.0, self.screen_not_before - self.clock())
+        ahead = self.screen_not_before - self.clock()
+        return ahead if ahead > 0 else None
 
     def resync(self, *, wake: bool = True) -> None:
         """A full screen is due. ``wake=False`` after a failed send: the retry is paced by the caller's backoff,
