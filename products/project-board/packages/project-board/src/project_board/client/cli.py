@@ -7718,6 +7718,13 @@ def _agent_workspace_for(config: Any, identity: Any, project_ref: str = "") -> s
     return _project_folder(workspace, recorded, project_ref)
 
 
+def _observed_project_attendance(worker: Mapping[str, Any]) -> set[str] | None:
+    """Distinguish a fresh registration from an observed empty attendance set."""
+    if not str(worker.get("attendances_observed_at") or "").strip():
+        return None
+    return set(worker.get("attended_project_refs") or [])
+
+
 def _reconcile_workspace_project_blocks(config: HostRelayConfig, channel: WorkerChannelConfig | None, attended: set[str]) -> None:
     from .host_config import project_workspace_folder
     from .relay_core_view import directory_lock
@@ -8115,10 +8122,9 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 else str(previous_authorization.get("action") or "authorize")
             ),
         )
-        if "attended_project_refs" in previous_worker:
-            _reconcile_workspace_project_blocks(
-                config, channel, set(previous_worker["attended_project_refs"] or []),
-            )
+        attended = _observed_project_attendance(previous_worker)
+        if attended is not None:
+            _reconcile_workspace_project_blocks(config, channel, attended)
         listening = listen_worker_input(
             field,
             worker_name=identity.worker_name,
@@ -8547,7 +8553,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
                                keyring_state=_keyring_state)
     if args.worker_command == "context":
         try:
-            recorded_attendance = field.read_worker(identity.worker_name).get("attended_project_refs")
+            recorded_attendance = _observed_project_attendance(field.read_worker(identity.worker_name))
         except DomainError:
             recorded_attendance = None
         attended = set(recorded_attendance or [])
@@ -8555,7 +8561,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
             _reconcile_workspace_project_blocks(config, channel, attended)
         context = _worker_project_context(
             config, field, str(args.project_ref), channel=config.worker(identity), args=args,
-            publish_project_files=str(args.project_ref) in attended,
+            publish_project_files=recorded_attendance is None or str(args.project_ref) in attended,
         )
         # W370: reading the context is reading the project files; receive
         # names what changes after this.

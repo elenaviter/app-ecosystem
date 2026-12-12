@@ -277,3 +277,66 @@ def test_reconcile_removes_a_former_project_import_from_the_agent_root(tmp_path)
 
     assert not (workspace / "AGENTS.md").exists()
     assert not (workspace / "CLAUDE.md").exists()
+
+
+def test_listen_and_context_wait_for_observed_attendance_before_removing_imports(tmp_path, monkeypatch):
+    from project_board.client import workspace_instructions
+    from project_board.client.store import SharedFieldStore
+
+    root = tmp_path / "workspaces"
+    workspace = root / "agent-one"
+    workspace.mkdir(parents=True)
+    host = _host(tmp_path, [str(root)])
+    channel = host_config.enroll_worker_channel(
+        host.path, identity=IDENTITY, profile="problem-board-claude-one", authorized=True,
+        worker_alias="agent-one", working_directory=str(workspace),
+    )
+    field = SharedFieldStore(host_config.HostRelayConfig.load(host.path).field_root)
+    field.register_worker(
+        worker_name=channel.worker_name, worker_alias=channel.worker_alias, runtime_kind="claude-code",
+        capabilities=[], authority_label="test", runtime_session_id=IDENTITY.runtime_session_id,
+    )
+    row = field.read_worker(channel.worker_name)
+    assert row["attended_project_refs"] == [] and row["attendances_observed_at"] == ""
+
+    def publish():
+        workspace_instructions.ensure_project_files_block(
+            workspace, alias="agent-one", runtime_kind="claude-code", project_id="one",
+            files_revision=1, files=[], body="@one/instructions.md",
+        )
+
+    def read_context(*args, publish_project_files, **kwargs):
+        if publish_project_files:
+            publish()
+        return {}
+
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(cli, "_worker_project_context", read_context)
+    monkeypatch.setattr(cli, "_record_project_files_seen", lambda *args: None)
+    monkeypatch.setattr(cli, "_runtime_procedure_state", lambda *args: {})
+    monkeypatch.setattr(cli, "_automatic_sweep", lambda *args: {})
+    monkeypatch.setattr(cli, "capture_runtime_launch", lambda *args: {})
+    monkeypatch.setattr(cli, "capture_claude_profile", lambda **kwargs: {})
+    monkeypatch.setattr(cli, "capture_session_binding", lambda *args: {})
+    monkeypatch.setattr(cli, "listen_worker_input", lambda *args, **kwargs: {})
+    parser = cli.build_parser()
+
+    def run(command, *extra):
+        return cli._worker_command(parser.parse_args([
+            "worker", command, "--config", str(host.path), "--runtime-kind", "claude-code",
+            "--runtime-session-id", IDENTITY.runtime_session_id, *extra,
+        ]))
+
+    files = [workspace / name for name in ("AGENTS.md", "CLAUDE.md")]
+    publish()
+    run("listen")
+    assert all(path.exists() for path in files)
+    run("context", "--project-ref", "work:project:one")
+    assert all(path.exists() for path in files)
+
+    field.sync_worker_attendances(channel.worker_name, [])
+    run("listen")
+    assert not any(path.exists() for path in files)
+    publish()
+    run("context", "--project-ref", "work:project:one")
+    assert not any(path.exists() for path in files)
