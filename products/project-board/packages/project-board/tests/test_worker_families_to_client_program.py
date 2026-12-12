@@ -1,6 +1,6 @@
 """pb hands the pb worker families the project-board-client program carries to it, and takes back what it declines.
 
-workspace, scratch, backup, claude-profile and report are answered by the program byte for byte with this client. The entry
+workspace, scratch, backup, claude-profile, report and info are answered by the program byte for byte with this client. The entry
 point hands such a line over only when its subcommand is certain (read as the program's routeWorker reads it), the
 program is installed and lists that subcommand in `project-board-client capabilities`, and there is a pb for the
 program to send a declined line back to (PB_PYTHON_CLIENT). A program from before `capabilities` declares nothing. The
@@ -40,7 +40,7 @@ def test_the_subcommand_is_read_only_when_certain(argv, expected):
 
 CAPABLE = (
     'if [ "$1" = capabilities ]; then echo \'{"ok":true,"capabilities":1,'
-    '"worker_commands":["backup","claude-profile","report","scratch","watch","workspace"]}\'; exit 0; fi'
+    '"worker_commands":["backup","claude-profile","info","report","scratch","watch","workspace"]}\'; exit 0; fi'
 )
 BEFORE_CAPABILITIES = (   # what 2026.12.08.1135 prints for any command it doesn't have
     'echo "ERROR project_board_client_command_unknown"; exit 1'
@@ -140,14 +140,15 @@ def test_a_program_from_before_capabilities_gets_nothing(installed):
         assert not client_program.hand_worker_over(["worker", family])
 
 
-def test_report_stays_with_python_until_the_program_lists_it(installed):
-    """A program built before it carried report lists the other families only: pb answers report itself."""
+def test_report_and_info_stay_with_python_until_the_program_lists_them(installed):
+    """A program built before it carried report and info lists the other families only: pb answers those itself."""
 
     program, _ = installed
     _program(program, 'echo \'{"ok": true, "capabilities": 1, "worker_commands": '
                       '["backup", "claude-profile", "scratch", "watch", "workspace"]}\'')
     assert client_program.hand_worker_over(["worker", "workspace", "status"])
     assert not client_program.hand_worker_over(["worker", "report", "--project-ref", "work:project:p"])
+    assert not client_program.hand_worker_over(["worker", "info", "show"])
 
 
 def test_only_the_families_the_program_lists_are_handed_over(installed):
