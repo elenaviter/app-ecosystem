@@ -1765,7 +1765,7 @@ def _render_receive(result: Mapping[str, Any], flags: list[str]) -> list[str]:
 
     down = result.get("channel_down")
     if isinstance(down, Mapping):
-        # W1423: first, so "items 0" below is never read as an empty inbox. The command exits 3.
+        # First, so "items 0" below is never read as an empty inbox. The command exits 3.
         retry = ""
         if down.get("next_attempt_at"):
             retry = " · attempt {}, next attempt {}".format(down.get("attempts", "?"), down["next_attempt_at"])

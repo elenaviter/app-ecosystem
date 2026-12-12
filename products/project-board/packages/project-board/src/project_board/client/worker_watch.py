@@ -57,7 +57,7 @@ def worker_watch_events(
 
     ``channel_check`` returns why this session's channel can't carry new mail, or ``None`` while it can. The watch
     yields ``problem_board.channel_down`` once when the channel goes down (or is down when the watch starts) and
-    ``problem_board.channel_restored`` once when it is back (W1423): a quiet watch on a down channel looked like an
+    ``problem_board.channel_restored`` once when it is back: a quiet watch on a down channel looked like an
     empty inbox for five hours on 12 Dec 2026. The relay's retries move ``next_attempt_at`` each time; only a change of
     state, code or reason is a new event.
     """
