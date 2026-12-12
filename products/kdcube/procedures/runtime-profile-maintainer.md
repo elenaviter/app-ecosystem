@@ -9,9 +9,6 @@ see_also:
   - ./maintainer-rebuild.md
   - ./platform-suite.md
   - ./upgrade-shared-descriptor-control.md
-  - ../../project-board/docs/projects-runtimes-and-refs.md
-  - ../../project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/runtime-actions.md
-  - ../../project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/coordinator.md
 ---
 
 # KDCube Maintainer Runtime Profile
@@ -22,8 +19,8 @@ This is the profile for a runtime of kind `kdcube` that this team maintains:
 a KDCube deployment whose platform, SDK and apps the team changes, refreshes
 and reloads. The generic Project Board worker procedure carries no runtime's
 commands; they are here. The concepts (runtime, ref, profile, repository
-alias) are in
-[projects, runtimes and refs](repo:app-ecosystem/products/project-board/docs/projects-runtimes-and-refs.md).
+alias) are in the Project Board client's documentation, "Projects, runtimes
+and refs".
 
 A worker reaches this page through its project: `pb worker context` returns
 `runtimes`, and a runtime of this kind names this document as its
@@ -34,11 +31,11 @@ such runtime never needs this page.
 **Every action releases, in each repository it loads, the commit its ref
 names** (`releases`: a platform refresh loads `kdcube` and the `app-ecosystem`
 packages it stages, an app reload its app's repository, a client switch
-`app-ecosystem`). Before it, the coordinator integrates the
+`applications` for the client and `app-ecosystem` for the packages it depends
+on). Before it, the coordinator integrates the
 commits to go live onto each ref, pushes it and fetches it on the runtime's
-machine (worker procedure,
-[coordinator](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/coordinator.md),
-Reload, refresh, restart, step 1). The action then loads that commit: the
+machine (worker procedure, coordinator reference, Reload, refresh, restart,
+step 1). The action then loads that commit: the
 exports a refresh stages are clean exports of it, and an app's deploy worktree
 is checked out at it. **Its receipt names each of those commits**, and a receipt
 that names another commit is a failed action, reported as failed with both commits.
@@ -61,11 +58,10 @@ flags supported by that installed version.
 | Widget `src/` | the app deploy below for the widget's bundle; the pipeline builds `dist/`, and the reload returns before that build finishes | editing `src/` alone, building widgets by hand, or reading the reload receipt as the widget being live |
 | Descriptor content (`bundles.yaml`) | `bundle config apply` or `bundle reload <bundle-id>`. A prop change on a live app is a widget-wide readiness change: the deployed widget manifest records a fingerprint of all the app's props, and serving answers `widget_artifact_stale` (`application_properties_mismatch`) for every user until the app is prepared again with the new props, so make it with `bundle config apply --descriptors-location <dir> --reload`, inside a window | `refresh`, which preserves `$WORKDIR/config`; a prop edit without the reload that prepares the app; a per-user or per-agent switch kept in a deployment prop (it belongs in app state or user props) |
 | An app under `apps/` | the app's **deploy worktree**, a git worktree used for nothing but deploying, is the app's only path, and the app's entry in the staged `config/bundles.yaml` carries **no `activation` block** (neither `commit` nor `require_commit`): `git -C <deploy-worktree> checkout --detach <approved-sha>`, then `kdcube bundle reload <bundle-id>`, whose receipt must read `Loaded: mounted tree at head <approved-sha>, clean`. Web requests, the Data Bus workers and a restart all load that folder, so a restart keeps the commit. The deploy worktrees and commits are on the project facts page. Setting or moving an app's folder is `kdcube bundle <bundle-id> --tenant <t> --project <p> --local-path <container-path>`, then a reload | a reload of an app whose path is a working checkout, which stages whatever that checkout holds at that instant; `activation.commit` in the descriptor, which a restart and the Data Bus workers ignore, so it is not the guarantee until W333 lands, and which a commitless reload still applies in the web proc (`Loaded: snapshot of ...`), splitting it from the Data Bus workers; `--local-path`, which keeps an existing `activation` block |
-| A change that adds, removes or renames a board operation, on either side: an operation id in `project_board/contract/worker_operation_contract.py` (App Ecosystem) or a handler in `services/operation_dispatch.py` (applications) | both halves change together, in this order: (1) check the approved board commit out in its deploy worktree **without reloading**; (2) the platform rebuild that stages the matching `project-board` package (the `app-ecosystem` row above), whose restart loads the new board against the new contract; (3) verify the board's receipt and that it answers. At import the board reconciles its handler table with the contract (`reconcile_operation_handlers` in `services/operation_dispatch.py`, W368): an operation the contract names with no handler makes the board **refuse to start**, and a handler the contract does not name is **withheld**, not served, and logged as waiting for a platform rebuild. So a contract that is newer than the board is an outage, and a board that is newer than the contract serves without its new operations until the rebuild. Find the case with the checks below before the window is planned | a platform rebuild before the board commit is checked out (its restart re-imports the old board against a contract that names operations it has no handler for, and the board refuses to start); a board reload alone treated as the whole change (it loads, but the new operations stay withheld until the platform rebuild). Before W368 a board reload alone failed to load with `Project Board operation policy and handler table differ` (2026-09-26, W326, down 03:32–03:36Z) |
+| A change that adds, removes or renames a board operation, on either side: an operation id in `project_board/contract/worker_operation_contract.py` (the Project Board client's package, `src/project-board/packages/project-board` in applications) or a handler in `services/operation_dispatch.py` (applications) | both halves change together, in this order: (1) check the approved board commit out in its deploy worktree **without reloading**; (2) the platform rebuild that stages the matching `project-board` package (the `app-ecosystem` row above), whose restart loads the new board against the new contract; (3) verify the board's receipt and that it answers. At import the board reconciles its handler table with the contract (`reconcile_operation_handlers` in `services/operation_dispatch.py`): an operation the contract names with no handler makes the board **refuse to start**, and a handler the contract does not name is **withheld**, not served, and logged as waiting for a platform rebuild. So a contract that is newer than the board is an outage, and a board that is newer than the contract serves without its new operations until the rebuild. Find the case with the checks below before the window is planned | a platform rebuild before the board commit is checked out (its restart re-imports the old board against a contract that names operations it has no handler for, and the board refuses to start); a board reload alone treated as the whole change (it loads, but the new operations stay withheld until the platform rebuild). Before that reconciliation a board reload alone failed to load with `Project Board operation policy and handler table differ` (2026-09-26, down 03:32–03:36Z) |
 
 The Project Board host's own actions (relay restart, client source, procedure
-install) are in the worker procedure's
-[runtime actions](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/runtime-actions.md);
+install) are in the worker procedure's runtime actions (in the Project Board client's procedures, `problem-board-worker/references/runtime-actions.md`);
 a bundle reload never restarts the relay, and a relay restart never moves a
 bundle.
 
@@ -79,11 +75,11 @@ while every test still passes.
 Run both checks before planning a window, each with the commit the runtime
 runs now and the commit to deploy.
 
-In the App Ecosystem checkout (the operation contract):
+In the applications checkout (the operation contract, in the Project Board client's package):
 
 ```bash
 git diff --unified=0 <running-commit> <target-commit> -- \
-  products/project-board/packages/project-board/src/project_board/contract/worker_operation_contract.py \
+  src/project-board/packages/project-board/src/project_board/contract/worker_operation_contract.py \
   | grep -E '^[-+][[:space:]]*"[a-z][a-z0-9_.]*": \{'
 ```
 
@@ -243,14 +239,18 @@ Execute the action the table names for the tree, at the commit the ref names:
   to the running stack: the pre-refresh disk gate above is unchanged, but
   memory is shared with the running services.
 - **The Project Board client** on the same host: select only the approved
-  App Ecosystem commit, under the host agreement in the worker procedure's
-  [client source selection](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/runtime-actions.md#client-source-selection):
+  commits, the client's package from applications and the packages it depends
+  on from App Ecosystem, under the host agreement in the worker procedure's
+  client source selection (runtime actions):
 
   ```bash
   pb source use-code \
     --repository <app-ecosystem-repository> \
     --ref <released-ref> \
-    --expect <approved-app-ecosystem-sha>
+    --expect <approved-app-ecosystem-sha> \
+    --applications-repository <applications-repository> \
+    --applications-ref <released-applications-ref> \
+    --expect-applications <approved-applications-sha>
   ```
 
   Use the full approved commit. This selects the command and relay together,
