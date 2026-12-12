@@ -203,6 +203,9 @@ type fakeAuthorizationServer struct {
 	requests []flowRequest
 	device   []string
 	mcp      *fakeMCP
+	// afterRevoke, when set, runs once the revocation is answered (tests of
+	// what follows a revocation).
+	afterRevoke func()
 }
 
 func newFakeAuthorizationServer(t *testing.T) *fakeAuthorizationServer {
@@ -346,6 +349,9 @@ func (f *fakeAuthorizationServer) serve(w http.ResponseWriter, r *http.Request) 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte("{}"))
+		if f.afterRevoke != nil {
+			f.afterRevoke()
+		}
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)

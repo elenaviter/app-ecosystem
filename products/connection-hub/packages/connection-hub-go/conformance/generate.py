@@ -19,7 +19,8 @@ level can differ: 3.12.3 says ::ffff:127.0.0.1 is not loopback, 3.11.18 and
     conformance/regenerate.sh [output directory]   # default: ../testdata
 
 The sign-in fixtures (signin.json, signin_flows.json) are written by
-signin_fixtures.py, beside this script.
+signin_fixtures.py, and the profile operation fixtures
+(profile_operations.json) by profile_fixtures.py, beside this script.
 
 No fixture holds a real credential: every token below is made up here.
 """
@@ -74,6 +75,7 @@ from mcp.client.auth.oauth2 import (
     resource_url_from_server_url,
 )
 
+import profile_fixtures  # noqa: E402 - beside this script
 import signin_fixtures  # noqa: E402 - beside this script
 
 HERE = Path(__file__).resolve().parent
@@ -646,6 +648,7 @@ def main() -> None:
         "metadata.json": metadata_cases(),
         "signin.json": signin_fixtures.signin_cases(),
         "signin_flows.json": signin_fixtures.flow_cases(),
+        "profile_operations.json": profile_fixtures.profile_operation_cases(),
     }
     for name, value in fixtures.items():
         (output / name).write_text(json.dumps(value, indent=1, sort_keys=True, ensure_ascii=False) + "\n",

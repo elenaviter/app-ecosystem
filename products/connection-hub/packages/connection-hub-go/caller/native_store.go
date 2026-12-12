@@ -15,18 +15,18 @@ import (
 // (connection_hub.caller.native_store). A state root may carry
 // native-store.json beside profiles.json:
 //
-//	{"format": "connection_hub.native_store.v1", "backend": "macos-security-tool"}
+//		{"format": "connection_hub.native_store.v1", "backend": "macos-security-tool"}
 //
-//   - No file, or "backend": "default": the platform's default store.
-//   - "backend": "macos-security-tool": on macOS only, every service name
-//     moves into its own namespace by appending SecurityToolServiceSuffix. A
-//     Keychain lookup is not scoped by state root; the namespace keeps a root
-//     with this selection off every item the default store wrote, and the
-//     other way round. The Go caller always reaches the Keychain through
-//     /usr/bin/security, so here the selection changes only the names.
-//   - Anything else (unreadable, not exactly this shape, an unknown backend,
-//     a backend this platform lacks) is refused, and nothing falls back to
-//     the default.
+//	  - No file, or "backend": "default": the platform's default store.
+//	  - "backend": "macos-security-tool": on macOS only, every service name
+//	    moves into its own namespace by appending SecurityToolServiceSuffix. A
+//	    Keychain lookup is not scoped by state root; the namespace keeps a root
+//	    with this selection off every item the default store wrote, and the
+//	    other way round. The Go caller always reaches the Keychain through
+//	    /usr/bin/security, so here the selection changes only the names.
+//	  - Anything else (unreadable, not exactly this shape, an unknown backend,
+//	    a backend this platform lacks) is refused, and nothing falls back to
+//	    the default.
 const (
 	NativeStoreFile           = "native-store.json"
 	NativeStoreFormat         = "connection_hub.native_store.v1"
