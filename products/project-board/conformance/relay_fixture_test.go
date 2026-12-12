@@ -40,6 +40,31 @@ type fakeBoard struct {
 	// uploads: every post the client made to an attachment slot the board
 	// minted (uploadPath + the slot's name), by slot, in order
 	uploads map[string][]boardUpload
+	// downloads: the files the board offers behind a signed link (downloadPath
+	// + the file's name), and how many times each was fetched
+	downloads map[string][]byte
+	fetched   map[string]int
+}
+
+// downloadPath is where the fake board serves a file it delivers with a mail.
+const downloadPath = "/conformance-download/"
+
+// offer serves data behind a link the board would sign, and returns the link.
+func (b *fakeBoard) offer(name string, data []byte) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.downloads == nil {
+		b.downloads, b.fetched = map[string][]byte{}, map[string]int{}
+	}
+	b.downloads[name] = data
+	return b.origin() + downloadPath + name
+}
+
+// fetches is how many times the file offered as name was fetched.
+func (b *fakeBoard) fetches(name string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.fetched[name]
 }
 
 // uploadPath is where the fake board's attachment slots take their upload.
@@ -173,6 +198,20 @@ func newFakeBoard(t *testing.T, boardRoutes http.Handler) *fakeBoard {
 			board.uploads[slot] = append(board.uploads[slot], boardUpload{r.Header.Get("Content-Type"), body})
 			board.mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, downloadPath):
+			name := strings.TrimPrefix(r.URL.Path, downloadPath)
+			board.mu.Lock()
+			data, ok := board.downloads[name]
+			if ok {
+				board.fetched[name]++
+			}
+			board.mu.Unlock()
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(data)
 		case r.Method == http.MethodPost && r.URL.Path == "/oauth/revoke":
 			board.mu.Lock()
 			board.revoked++

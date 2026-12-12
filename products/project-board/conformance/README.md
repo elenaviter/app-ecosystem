@@ -80,7 +80,10 @@ for that download.
 
 The worker mail case runs no relay. A send leaving the outbox, the board's
 settlement receipt and a sent file's upload are covered on the relay fixture
-below. A file the board delivers is not covered yet.
+below. A file the board delivers is covered there too: the relay fetches it
+from its signed link before the mail lands, the leased mail names it without
+the link, attachment-read returns its verified bytes, and a file that fails the
+checksum the board recorded is never delivered.
 
 ## Running against a client that hands commands on
 
