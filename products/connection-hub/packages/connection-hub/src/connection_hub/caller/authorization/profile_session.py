@@ -285,6 +285,26 @@ def _token_endpoint_refused(error: AuthorizationError) -> bool:
     return isinstance(details, Mapping) and bool(details.get("oauth_error"))
 
 
+def _same_credential(
+    read: CallerProfile, current: CallerProfile | None, message: str
+) -> CallerProfile:
+    """The record read under ``read``'s credential lock, when it is still that credential's OAuth record.
+
+    ``profile_changed`` otherwise: the record is gone, no longer OAuth, or
+    names another credential (it was forgotten and signed in again under the
+    same name meanwhile).
+    """
+
+    if (
+        current is None
+        or current.auth_type != "oauth"
+        or current.oauth is None
+        or current.credential_ref != read.credential_ref
+    ):
+        raise ProfileError("profile_changed", message)
+    return current
+
+
 class OAuthProfileSessionService:
     """Own OAuth profile tokens without returning refresh credentials to callers."""
 
@@ -1041,7 +1061,10 @@ class OAuthProfileSessionService:
 
         It blocks on the credential lock, so it refuses to run on a thread with
         a running event loop: an async caller uses ``revoke_and_retire``, or
-        runs this in a worker thread (W464, P2-C2).
+        runs this in a worker thread (W464, P2-C2). Under the lock the record
+        is read again; when it is gone or names another credential nothing is
+        removed (``profile_changed``), and the record read under the lock is
+        the one removed.
         """
 
         self._require_oauth(profile)
@@ -1061,7 +1084,20 @@ class OAuthProfileSessionService:
         try:
             with FileLock(str(lock_path), timeout=10, mode=0o600):
                 self._secure_lock(lock_path)
-                return self._retire_unlocked(profile)
+                # The record read again under the credential lock, with the
+                # store-wide lock held only for the read: a record replaced
+                # meanwhile by a new sign-in under the same name names another
+                # credential, and is never removed.
+                self._prepare_lock(self._transaction_lock)
+                with FileLock(str(self._transaction_lock), timeout=10, mode=0o600):
+                    self._secure_lock(self._transaction_lock)
+                    current = self._profiles.get(profile.name)
+                current = _same_credential(
+                    profile,
+                    current,
+                    f"Caller profile '{profile.name}' changed while it was being removed; nothing was removed.",
+                )
+                return self._retire_unlocked(current)
         except Timeout:
             raise AuthorizationError(
                 "oauth_profile_lock_timeout", "Timed out waiting for the OAuth profile lock."
@@ -1107,24 +1143,57 @@ class OAuthProfileSessionService:
         """Revoke the Card at its server, then remove it locally, as one credential-lock operation.
 
         No other operation on this credential (a refresh commit, a reconnect)
-        runs between the revoke and the retire (W464, P2-C2).
+        runs between the revoke and the retire (W464, P2-C2). ``profile`` is
+        the record as the caller read it, before the lock: under the lock the
+        record is read again, and when it is gone or now names another
+        credential (it was forgotten and signed in again under the same name
+        meanwhile) nothing is revoked and nothing is removed
+        (``profile_changed``). Otherwise the record read under the lock is the
+        one revoked and removed, so a refresh commit that changed it in
+        between is no reason to refuse.
         """
 
         self._require_oauth(profile)
         async with self._credential_lock(
             profile.name, profile.credential_ref, operation="disconnect"
         ):
-            await self.revoke(profile)
-            return await self._in_custody(self._retire_unlocked, profile)
+            current = await self._reread_under_credential_lock(profile, operation="disconnect")
+            await self.revoke(current)
+            return await self._in_custody(self._retire_unlocked, current)
+
+    async def _reread_under_credential_lock(
+        self, profile: CallerProfile, *, operation: str
+    ) -> CallerProfile:
+        """The record named like ``profile``, read again; the caller holds its credential lock.
+
+        The store-wide lock is held only for the read. A record that is gone,
+        no longer OAuth or names another credential is refused with
+        ``profile_changed``.
+        """
+
+        async with self._transaction(
+            self._transaction_lock, profile_name=profile.name, operation=operation
+        ):
+            current = self._profiles.get(profile.name)
+        return _same_credential(
+            profile,
+            current,
+            f"Caller profile '{profile.name}' changed while it was being disconnected; "
+            "nothing was revoked or removed.",
+        )
 
     def _retire_unlocked(self, profile: CallerProfile) -> CallerProfile:
-        """Remove OAuth custody and metadata, restoring custody on state failure; the caller holds the lock."""
+        """Remove OAuth custody and metadata, restoring custody on state failure; the caller holds the lock.
+
+        ``profile`` is the record the caller read under that lock, and the
+        record is removed only while it is still exactly that one.
+        """
 
         previous = self._credentials.get(profile.credential_ref)
         if previous is not None:
             self._credentials.remove(profile.credential_ref)
         try:
-            return self._profiles.remove(profile.name)
+            return self._profiles.remove_matching(profile.name, profile)
         except Exception:
             if previous is not None:
                 try:

@@ -261,12 +261,6 @@ Other differences:
   - a list element that is a float, a list or an object, which Python turns
     into its own `str` (`1.0` gives `'1.0'`, `[1, 2]` gives `'[1, 2]'`,
     `{"a": 1}` gives `"{'a': 1}"`).
-- **A profile replaced while `Disconnect` waits for its lock:** Go reads the
-  record again under the credential lock and refuses with `profile_changed`
-  when it is gone or names another credential, as described above. Python's
-  `disconnect` still removes the record by name after revoking, so it can
-  remove a replacement signed in meanwhile. The Python package gets the same
-  fix next, and this note goes away then.
 - **Cancelling a removal that has started:** `Disconnect` and `RetireRevoked`
   finish the removal of the credential and the record once it has begun, even
   when the context is cancelled, so neither is left half removed. They then
@@ -344,7 +338,9 @@ Python caller itself. It covers:
 - the profile operations (`profile_operations.json`, written by
   `conformance/profile_fixtures.py`): `probe_profile`, `disconnect` (with and
   without force, without a refresh token, refused, with a moved or
-  unrecorded revocation endpoint), `retire_revoked`,
+  unrecorded revocation endpoint), `revoke_and_retire` with the record
+  replaced by a new sign-in or changed by a refresh between its read and the
+  credential lock, `retire_revoked`,
   `credential_present_bounded` and `remove_matching`, each from the state a
   sign-in and a static profile left, with the requests sent and the
   `profiles.json`, `client-installations.json` and credential records after,

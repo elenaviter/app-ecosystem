@@ -4,7 +4,8 @@
 
 generate.py writes them as ../testdata/profile_operations.json:
 
-- ``operations``: probe_profile, disconnect, retire_revoked,
+- ``operations``: probe_profile, disconnect, revoke_and_retire (with the
+  record changed between its read and the credential lock), retire_revoked,
   credential_present_bounded and remove_matching, each run by the Python
   ProfileService against a state that a sign-in (signin_fixtures'
   fake authorization server) and a static profile left. Each case records
@@ -103,6 +104,13 @@ OPERATION_SCENARIOS = [
     {"name": "profiles_trailing_brace", "op": ["probe", "relay"], "append_profiles": "}"},
     {"name": "profiles_trailing_bracket", "op": ["disconnect", "relay", False], "append_profiles": "]"},
     {"name": "profiles_trailing_whitespace", "op": ["probe", "relay"], "append_profiles": " \n\t "},
+    # revoke_and_retire with relay as read before a change made in the window
+    # between that read and the credential lock: "replaced" forgets relay and
+    # signs it in again under the same name (a new credential), a dict
+    # changes those fields of the stored record (as a refresh commit does).
+    {"name": "revoke_and_retire_replaced", "op": ["revoke_and_retire", "relay", "replaced"]},
+    {"name": "revoke_and_retire_refreshed",
+     "op": ["revoke_and_retire", "relay", {"updated_at": "2026-12-12T09:31:00+00:00"}]},
     {"name": "remove_matching", "op": ["remove_matching", "relay", {}]},
     {"name": "remove_matching_changed", "op": ["remove_matching", "relay", {"updated_at": "2026-12-12T09:31:00+00:00"}]},
     {"name": "remove_matching_not_found", "op": ["remove_matching", "static", {}], "static": True,
@@ -132,6 +140,27 @@ def _outcome(call) -> dict:
 
 def _removal(removal) -> dict:
     return {"profile": removal.profile.to_dict(), "dangling_installations": removal.dangling_installations}
+
+
+REPLACEMENT_REF = "4d5e6f7a8b9c40312a1b2c3d4e5f6a7b"
+
+
+def _change_after_read(directory: Path, profiles: ProfileStore, backend: MemoryKeyring,
+                       read: CallerProfile, change) -> None:
+    """Change relay's stored state after it was read, before the operation takes its lock."""
+
+    document = json.loads((directory / "profiles.json").read_text(encoding="utf-8"))
+    record = document["profiles"][read.name]
+    if change == "replaced":
+        # Forgotten and signed in again under the same name: the old
+        # credential is gone, and the new record names a new one.
+        for key in [key for key in backend.values if key[0] == OAUTH_SERVICE and key[1].startswith(read.credential_ref)]:
+            value = backend.values.pop(key)
+            backend.values[(key[0], REPLACEMENT_REF + key[1][len(read.credential_ref):])] = value
+        record["credential_ref"] = REPLACEMENT_REF
+    else:
+        record.update(change)
+    profiles.document.mutate(lambda value: value["profiles"].update(document["profiles"]))
 
 
 def run_operation(scenario: dict) -> dict:
@@ -174,8 +203,10 @@ def run_operation(scenario: dict) -> dict:
                 for key in [key for key in backend.values if key[0] == service and key[1].startswith(ref)]:
                     del backend.values[key]
             expected = None
-            if scenario["op"][0] == "remove_matching":
+            if scenario["op"][0] in ("remove_matching", "revoke_and_retire"):
                 expected = profiles.require(scenario["op"][1])
+            if scenario["op"][0] == "revoke_and_retire":
+                _change_after_read(directory, profiles, backend, expected, scenario["op"][2])
             if scenario.get("drop_profile"):
                 profiles.remove(scenario["drop_profile"])
             if scenario.get("append_profiles"):
@@ -198,6 +229,10 @@ def run_operation(scenario: dict) -> dict:
             elif op == "credential_present":
                 outcome = _outcome(lambda: asyncio.run(
                     setup.credential_present_bounded(profiles.require(args[0]))))
+            elif op == "revoke_and_retire":
+                read = expected
+                expected = read.to_dict()
+                outcome = _outcome(lambda: asyncio.run(oauth.revoke_and_retire(read)).to_dict())
             elif op == "remove_matching":
                 changed = CallerProfile.from_dict({**expected.to_dict(), **args[1]})
                 expected = changed.to_dict()
@@ -215,7 +250,7 @@ def run_operation(scenario: dict) -> dict:
         after = _state(directory, backend)
         case = {"name": scenario["name"], "scenario": {k: v for k, v in scenario.items() if k != "name"},
                 "before": before, "outcome": normalized(outcome), "requests": server.requests, "after": after}
-        if scenario["op"][0] == "remove_matching":
+        if scenario["op"][0] in ("remove_matching", "revoke_and_retire"):
             case["expected"] = expected
         return case
 

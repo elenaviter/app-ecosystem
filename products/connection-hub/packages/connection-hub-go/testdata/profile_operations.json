@@ -2944,6 +2944,160 @@
     "installations_json": "",
     "keyring": [
      {
+      "account": "4d5e6f7a8b9c40312a1b2c3d4e5f6a7b",
+      "service": "tech.kdcube.connection-hub.oauth-profile",
+      "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+     }
+    ],
+    "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"4d5e6f7a8b9c40312a1b2c3d4e5f6a7b\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n"
+   },
+   "before": {
+    "installations_json": "",
+    "keyring": [
+     {
+      "account": "4d5e6f7a8b9c40312a1b2c3d4e5f6a7b",
+      "service": "tech.kdcube.connection-hub.oauth-profile",
+      "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+     }
+    ],
+    "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"4d5e6f7a8b9c40312a1b2c3d4e5f6a7b\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n"
+   },
+   "expected": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-12T09:30:00+00:00",
+    "credential_ref": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+    "endpoint": "http://hub.localhost:8000/mcp",
+    "name": "relay",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "client-dcr-1",
+     "client_metadata_url": null,
+     "client_source": "dcr",
+     "issuer": "http://hub.localhost:8000",
+     "revocation_endpoint": "http://hub.localhost:8000/oauth/revoke",
+     "scope": "mcp:tools",
+     "token_endpoint": "http://hub.localhost:8000/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-12T09:30:00+00:00"
+   },
+   "name": "revoke_and_retire_replaced",
+   "outcome": {
+    "error": "profile_changed",
+    "message": "Caller profile 'relay' changed while it was being disconnected; nothing was revoked or removed."
+   },
+   "requests": [],
+   "scenario": {
+    "op": [
+     "revoke_and_retire",
+     "relay",
+     "replaced"
+    ]
+   }
+  },
+  {
+   "after": {
+    "installations_json": "",
+    "keyring": [],
+    "profiles_json": "{\n  \"profiles\": {},\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n"
+   },
+   "before": {
+    "installations_json": "",
+    "keyring": [
+     {
+      "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+      "service": "tech.kdcube.connection-hub.oauth-profile",
+      "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+     }
+    ],
+    "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:31:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n"
+   },
+   "expected": {
+    "access_id": "acc_42",
+    "auth_type": "oauth",
+    "created_at": "2026-12-12T09:30:00+00:00",
+    "credential_ref": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+    "endpoint": "http://hub.localhost:8000/mcp",
+    "name": "relay",
+    "oauth": {
+     "card_kind": "agent",
+     "client_id": "client-dcr-1",
+     "client_metadata_url": null,
+     "client_source": "dcr",
+     "issuer": "http://hub.localhost:8000",
+     "revocation_endpoint": "http://hub.localhost:8000/oauth/revoke",
+     "scope": "mcp:tools",
+     "token_endpoint": "http://hub.localhost:8000/oauth/token"
+    },
+    "record_version": 3,
+    "updated_at": "2026-12-12T09:30:00+00:00"
+   },
+   "name": "revoke_and_retire_refreshed",
+   "outcome": {
+    "value": {
+     "access_id": "acc_42",
+     "auth_type": "oauth",
+     "created_at": "2026-12-12T09:30:00+00:00",
+     "credential_ref": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "endpoint": "http://hub.localhost:8000/mcp",
+     "name": "relay",
+     "oauth": {
+      "card_kind": "agent",
+      "client_id": "client-dcr-1",
+      "client_metadata_url": null,
+      "client_source": "dcr",
+      "issuer": "http://hub.localhost:8000",
+      "revocation_endpoint": "http://hub.localhost:8000/oauth/revoke",
+      "scope": "mcp:tools",
+      "token_endpoint": "http://hub.localhost:8000/oauth/token"
+     },
+     "record_version": 3,
+     "updated_at": "2026-12-12T09:31:00+00:00"
+    }
+   },
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "token": "refresh-1",
+      "token_type_hint": "refresh_token"
+     },
+     "method": "POST",
+     "path": "/oauth/revoke"
+    }
+   ],
+   "scenario": {
+    "op": [
+     "revoke_and_retire",
+     "relay",
+     {
+      "updated_at": "2026-12-12T09:31:00+00:00"
+     }
+    ]
+   }
+  },
+  {
+   "after": {
+    "installations_json": "",
+    "keyring": [
+     {
       "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
       "service": "tech.kdcube.connection-hub.oauth-profile",
       "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
