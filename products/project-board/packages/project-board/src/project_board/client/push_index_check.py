@@ -7,6 +7,14 @@ on clones where it is installed; when an agent pushes without it, the repository
 GitHub and mails the operator (about 14 times from 4 to 6 Dec). So ``pb worker push`` checks first, read-only, with
 the program the commit hook uses, and refuses a push that would fail that check, naming the project and the fix.
 
+The check uses the ``knowledge`` program of the pushed commit's own package, built from that tree's source when Go is
+on the machine and kept per package tree, so a second push of the same package costs nothing. The installed
+pm-center wheel's program is only the fallback: it lags the repository's package, and on 11 Dec 2026 it answered a
+layout check it did not know yet instead of ``stale``, so two pushes with stale indexes went through and failed on
+GitHub. An explicit ``PM_CENTER_KNOWLEDGE`` still wins. The pushed tree is read into a scratch folder
+made a git repository, because the program resolves the utilities' records from the repository's root; in a bare
+folder it refused every project with utilities, so those pushes went on unchecked as well.
+
 Only the projects the pushed commits touch are checked (every project when the commits change the package itself);
 a repository without a PM Center package costs two ``git ls-files`` calls. A project is refused when ``knowledge
 index-check`` says its index is older than files in it (reason ``stale``), which is the failure the operator saw.
@@ -31,6 +39,59 @@ from typing import Callable, Sequence
 LOGGER = logging.getLogger(__name__)
 HOOK_SUFFIX = "/knowledge/hooks/pre-commit"
 CHECK_TIMEOUT_SECONDS = 120
+BUILD_TIMEOUT_SECONDS = 300
+PROGRAM_SOURCE = "./knowledge/backend/cmd/knowledge"
+
+
+def _go() -> str:
+    """The Go toolchain: ``go`` on PATH, else the standard install folder; "" when there is none."""
+
+    found = shutil.which("go")
+    if found:
+        return found
+    standard = Path("/usr/local/go/bin/go")
+    return str(standard) if os.access(standard, os.X_OK) else ""
+
+
+def _program_cache() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "pb" / "knowledge-programs"
+
+
+def build_pushed_program(package_dir: Path, tree: str, *, cache: Path | None = None,
+                         run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str:
+    """The ``knowledge`` program of the pushed package (``package_dir``, its git tree ``tree``), built from its own
+    source and kept under the cache by that tree; "" when Go is missing or the build fails, logged with its code."""
+
+    if not tree or not (package_dir / "go.mod").is_file():
+        return ""
+    target = (cache or _program_cache()) / tree / "knowledge"
+    if target.is_file() and os.access(target, os.X_OK):
+        return str(target)
+    go = _go()
+    if not go:
+        LOGGER.warning("pb push index check outcome=fallback code=work_push_index_program_installed step=build "
+                       "reason=no_go")
+        return ""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(f"knowledge.partial.{os.getpid()}")
+    env = {**os.environ, "CGO_ENABLED": "0", "GOFLAGS": "-mod=readonly"}
+    try:
+        built = run([go, "build", "-o", str(partial), PROGRAM_SOURCE], cwd=str(package_dir), env=env,
+                    capture_output=True, text=True, timeout=BUILD_TIMEOUT_SECONDS, check=False)
+    except (subprocess.SubprocessError, OSError) as exc:
+        LOGGER.warning("pb push index check outcome=fallback code=work_push_index_program_installed step=build "
+                       "tree=%s reason=%s", tree[:12], type(exc).__name__)
+        partial.unlink(missing_ok=True)
+        return ""
+    if built.returncode != 0 or not partial.is_file():
+        LOGGER.warning("pb push index check outcome=fallback code=work_push_index_program_installed step=build "
+                       "tree=%s reason=exit_%s", tree[:12], built.returncode)
+        partial.unlink(missing_ok=True)
+        return ""
+    os.replace(partial, target)
+    LOGGER.info("pb push index check outcome=built code=- step=build tree=%s", tree[:12])
+    return str(target)
 
 
 def knowledge_program() -> str:
@@ -107,10 +168,14 @@ def _extract(top: Path, source: str, paths: Sequence[str], into: Path) -> None:
             tar.extractall(into, filter="data")
         except TypeError:  # a Python without extraction filters: git's own archive of the pushed tree
             tar.extractall(into)
+    # The program finds the repository's root by git, and resolves the utilities' records from it; without a root
+    # it refuses every project with utilities (utility_unrecorded), so the push went on unchecked (12 Dec 2026).
+    subprocess.run(["git", "init", "-q", str(into)], capture_output=True, timeout=CHECK_TIMEOUT_SECONDS, check=True)
 
 
 def stale_projects(push_args: Sequence[str], remote: str, git: Callable[..., str], *,
-                   program: str | None = None, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> list[dict[str, str]]:
+                   program: str | None = None, run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+                   build: Callable[[Path, str], str] = build_pushed_program) -> list[dict[str, str]]:
     """The touched projects whose committed index is stale at the pushed commit, each with the fix command.
 
     Read-only: the pushed tree is read from git into a scratch folder, never from the working tree, so the answer
@@ -124,11 +189,9 @@ def stale_projects(push_args: Sequence[str], remote: str, git: Callable[..., str
     package, touched = _touched_projects(git, sources, remote)
     if not touched:
         return []
-    program = program if program is not None else knowledge_program()
-    if not program:
-        LOGGER.warning("pb push index check outcome=unchecked code=work_push_index_unchecked step=program "
-                       "projects=%s reason=no_program", ",".join(touched))
-        return []
+    explicit = os.environ.get("PM_CENTER_KNOWLEDGE", "")
+    explicit = program if program is not None else (explicit if explicit and os.access(explicit, os.X_OK) else "")
+    installed = "" if program is not None else knowledge_program()
     stale: list[dict[str, str]] = []
     for source in sources:
         with tempfile.TemporaryDirectory(prefix="pb-push-index-") as scratch:
@@ -137,6 +200,12 @@ def stale_projects(push_args: Sequence[str], remote: str, git: Callable[..., str
             except (subprocess.SubprocessError, OSError, tarfile.TarError) as exc:
                 LOGGER.warning("pb push index check outcome=unchecked code=work_push_index_unchecked step=extract "
                                "source=%s reason=%s", source, type(exc).__name__)
+                continue
+            # The pushed package's own program first, so the answer is the repository check's answer
+            program = explicit or build(Path(scratch) / package, git("rev-parse", f"{source}:{package}")) or installed
+            if not program:
+                LOGGER.warning("pb push index check outcome=unchecked code=work_push_index_unchecked step=program "
+                               "projects=%s reason=no_program", ",".join(touched))
                 continue
             for root in touched:
                 try:
@@ -159,4 +228,4 @@ def stale_projects(push_args: Sequence[str], remote: str, git: Callable[..., str
     return stale
 
 
-__all__ = ["knowledge_program", "stale_projects"]
+__all__ = ["build_pushed_program", "knowledge_program", "stale_projects"]
