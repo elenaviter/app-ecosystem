@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -154,6 +155,76 @@ func TestLiveThrowawayKeychain(t *testing.T) {
 	})
 	if !removedAgain {
 		t.Errorf("the store's remove found nothing")
+	}
+
+	liveChunkedValues(t, backend, path)
+}
+
+// liveChunkedValues stores a value longer than security's line through the
+// value store over the throwaway keychain, as chunks and their manifest, and
+// reads it back. With CONNECTION_HUB_GO_LIVE_PYTHON naming an interpreter that
+// imports app_foundation, the Python store reads what Go wrote and writes a
+// value Go reads: the two callers share one format on a real keychain. Python
+// prints only a digest, never a value.
+func liveChunkedValues(t *testing.T, backend keychainBackend, path string) {
+	const service = "connection-hub-go-throwaway-chunked"
+	store, err := newNativeValueStore(service, backend, "darwin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	goValue := `{"access_token":"` + randomHex(t, 2700) + `","token_type":"Bearer"}`
+	step(t, "chunked replace", func(ctx context.Context) error { return store.Replace(ctx, "go-wrote", goValue) })
+	var got string
+	var found bool
+	step(t, "chunked get", func(ctx context.Context) (err error) {
+		got, found, err = store.Get(ctx, "go-wrote")
+		return err
+	})
+	if !found || got != goValue {
+		t.Fatalf("a chunked value read back with %d bytes, want %d", len(got), len(goValue))
+	}
+
+	python := os.Getenv("CONNECTION_HUB_GO_LIVE_PYTHON")
+	if python == "" {
+		t.Log("CONNECTION_HUB_GO_LIVE_PYTHON is unset: the Python store's side was not run")
+	} else {
+		pyValue := `{"refresh_token":"` + randomHex(t, 2700) + `","token_type":"Bearer"}`
+		goDigest := sha256.Sum256([]byte(goValue))
+		script := `
+import hashlib, sys
+from app_foundation.secrets import MacOSSecurityToolBackend, NativeSecretValueStore
+path, service, value = sys.argv[1], sys.argv[2], sys.stdin.read()
+store = NativeSecretValueStore(service=service, backend=MacOSSecurityToolBackend(keychain=path), platform_name="Darwin")
+print(hashlib.sha256(store.get("go-wrote").encode()).hexdigest())
+store.replace("python-wrote", value)
+`
+		ctx, cancel := context.WithTimeout(context.Background(), 6*keychainStepTimeout)
+		cmd := exec.CommandContext(ctx, python, "-c", script, path, service)
+		cmd.Stdin = strings.NewReader(pyValue)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		cancel()
+		if err != nil {
+			t.Fatalf("the Python store: exit %d (%d bytes of output)", exitCode(err), stderr.Len())
+		}
+		if strings.TrimSpace(string(out)) != hex.EncodeToString(goDigest[:]) {
+			t.Errorf("the Python store read back a different value than the Go store wrote")
+		}
+		step(t, "get python-wrote", func(ctx context.Context) (err error) {
+			got, found, err = store.Get(ctx, "python-wrote")
+			return err
+		})
+		if !found || got != pyValue {
+			t.Errorf("the Go store read the Python store's value with %d bytes, want %d", len(got), len(pyValue))
+		}
+	}
+
+	for _, account := range []string{"go-wrote", "python-wrote"} {
+		step(t, "chunked remove "+account, func(ctx context.Context) error {
+			_, err := store.Remove(ctx, account)
+			return err
+		})
 	}
 }
 

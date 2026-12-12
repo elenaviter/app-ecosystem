@@ -5,6 +5,7 @@ package caller
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -45,7 +46,17 @@ const (
 	maxNativeSecretBytes   = 288 * 1024
 	maxNativeSecretChunks  = 512
 	nativeKeyMaxCharacters = 512
+	// securityToolChunkBytes is the Python store's _SECURITY_TOOL_CHUNK_BYTES: 2048 bytes are 2732 base64
+	// characters, which leave room on the security tool's 4096-byte line for the service, the key and quoting.
+	securityToolChunkBytes = 2048
 )
+
+// oneLineBackend is a store that takes a value raw only when it fits one command line: the macOS security
+// tool. A value it can't take raw (too long, or one it would read back changed) is written as the chunked
+// manifest both callers read, as the Python store writes it for the same backend.
+type oneLineBackend interface {
+	fitsOneLine(service, account, value string) bool
+}
 
 // nativeSecretError is NativeSecretError: a stable, secret-safe custody failure.
 type nativeSecretError struct {
@@ -72,8 +83,9 @@ func platformStoreName(goos string) string {
 }
 
 // nativeValueStore is NativeSecretValueStore: bounded text values under one
-// service. Values are stored raw on Linux and macOS; a chunked manifest (which
-// only the Python store's Windows path writes) is read but never written here.
+// service. Values are stored raw, except that a value the macOS security tool
+// can't take on one line is written as the chunked manifest; a manifest is read
+// on every platform, so a Windows value the Python store wrote reads too.
 type nativeValueStore struct {
 	service  string
 	backend  NativeBackend
@@ -171,7 +183,143 @@ func (s *nativeValueStore) Replace(ctx context.Context, account, value string) e
 		return nativeFailure("unsupported_native_secret_platform",
 			"The Go caller does not write the Windows credential store yet.")
 	}
-	return s.set(ctx, key, value)
+	lines, ok := s.backend.(oneLineBackend)
+	if !ok {
+		return s.set(ctx, key, value)
+	}
+	if lines.fitsOneLine(s.service, key, value) {
+		return s.replaceWhole(ctx, key, value)
+	}
+	return s.replaceChunked(ctx, key, value, securityToolChunkBytes)
+}
+
+// previousManifest reads what account holds now: its raw value and, when it is a manifest, that manifest.
+func (s *nativeValueStore) previousManifest(ctx context.Context, account string) (string, bool, *secretManifest, error) {
+	raw, ok, err := s.get(ctx, account)
+	if err != nil || !ok {
+		return "", false, nil, err
+	}
+	manifest, err := parseManifest(raw)
+	if err != nil {
+		return "", false, nil, err
+	}
+	return raw, true, manifest, nil
+}
+
+// replaceWhole writes the value raw; a chunked value it replaces is removed after, as the chunked write does.
+func (s *nativeValueStore) replaceWhole(ctx context.Context, account, value string) error {
+	_, _, previous, err := s.previousManifest(ctx, account)
+	if err != nil {
+		return err
+	}
+	if err := s.set(ctx, account, value); err != nil {
+		return err
+	}
+	if previous != nil && !s.deleteGeneration(ctx, account, previous) {
+		return nativeFailure("native_secret_cleanup_failed",
+			"The new native credential-store value is active, but the previous generation could not be fully removed.")
+	}
+	return nil
+}
+
+// replaceChunked is the Python store's _replace_chunked: the new generation's chunks first, then the manifest
+// that names them, each read back; a failure rolls the manifest back and removes the candidate, and only after
+// the new value is live are the previous generation's chunks removed. A reader sees the old value or the new
+// one, never a mix.
+func (s *nativeValueStore) replaceChunked(ctx context.Context, account, value string, chunkBytes int) error {
+	previousRaw, hadPrevious, previous, err := s.previousManifest(ctx, account)
+	if err != nil {
+		return err
+	}
+	generation, err := newGeneration()
+	if err != nil {
+		return nativeFailure("native_secret_write_failed", "The value could not be stored in "+s.storeName()+".")
+	}
+	encoded := []byte(value)
+	var chunks [][]byte
+	for offset := 0; offset < len(encoded); offset += chunkBytes {
+		chunks = append(chunks, encoded[offset:min(offset+chunkBytes, len(encoded))])
+	}
+	if len(chunks) == 0 {
+		chunks = [][]byte{{}}
+	}
+	if len(chunks) > maxNativeSecretChunks {
+		return nativeFailure("native_secret_too_large", "The secret value exceeds the supported native-store size.")
+	}
+	digest := sha256.Sum256(encoded)
+	manifest := &secretManifest{Generation: generation, UTF8Bytes: len(encoded),
+		Chunks: len(chunks), SHA256: hex.EncodeToString(digest[:])}
+	written, committed := 0, false
+	fail := func(cause error) error {
+		if committed {
+			var rollback error
+			if hadPrevious {
+				rollback = s.set(ctx, account, previousRaw)
+			} else if ok, deleteErr := s.delete(ctx, account); deleteErr != nil || !ok {
+				rollback = nativeFailure("native_secret_rollback_failed", "")
+			}
+			if rollback != nil {
+				return nativeFailure("native_secret_rollback_failed",
+					"The native credential-store manifest could not be rolled back.")
+			}
+		}
+		// Every written chunk is tried, as the Python store's _cleanup_candidate does; one failure is reported after.
+		complete := true
+		for index := 0; index < written; index++ {
+			if _, err := s.delete(ctx, chunkKey(account, manifest.Generation, index)); err != nil {
+				complete = false
+			}
+		}
+		if !complete {
+			return nativeFailure("native_secret_cleanup_failed",
+				"An incomplete native credential-store candidate could not be fully removed.")
+		}
+		return cause
+	}
+	for index, chunk := range chunks {
+		if err := s.set(ctx, chunkKey(account, manifest.Generation, index), base64.URLEncoding.EncodeToString(chunk)); err != nil {
+			return fail(err)
+		}
+		written++
+	}
+	if back, err := s.readGeneration(ctx, account, manifest); err != nil || back != value {
+		return fail(nativeFailure("native_secret_verification_failed",
+			"The native credential store did not verify a candidate value."))
+	}
+	if err := s.set(ctx, account, manifest.render()); err != nil {
+		return fail(err)
+	}
+	committed = true
+	if back, err := s.readGeneration(ctx, account, manifest); err != nil || back != value {
+		return fail(nativeFailure("native_secret_verification_failed",
+			"The native credential store did not verify the committed value."))
+	}
+	if previous != nil && !s.deleteGeneration(ctx, account, previous) {
+		return nativeFailure("native_secret_cleanup_failed",
+			"The new native credential-store value is active, but the previous generation could not be fully removed.")
+	}
+	return nil
+}
+
+// newGeneration names a chunked write's generation: 16 random bytes in hex, as Python's secrets.token_hex(16).
+// The cross-caller conformance test fixes it to compare the items each caller writes.
+var newGeneration = func() (string, error) {
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(random[:]), nil
+}
+
+// deleteGeneration removes every chunk of one generation; false when one could not be removed.
+func (s *nativeValueStore) deleteGeneration(ctx context.Context, account string, manifest *secretManifest) bool {
+	complete := true
+	for index := 0; index < manifest.Chunks; index++ {
+		if _, err := s.delete(ctx, chunkKey(account, manifest.Generation, index)); err != nil {
+			complete = false
+		}
+	}
+	return complete
 }
 
 // Get returns the value under account, or ok=false.
@@ -211,7 +359,21 @@ func (s *nativeValueStore) Remove(ctx context.Context, account string) (bool, er
 		return false, nativeFailure("unsupported_native_secret_platform",
 			"The Go caller does not write the Windows credential store yet.")
 	}
-	return s.delete(ctx, key)
+	if _, ok := s.backend.(oneLineBackend); !ok {
+		return s.delete(ctx, key)
+	}
+	_, found, manifest, err := s.previousManifest(ctx, key)
+	if err != nil || !found {
+		return false, err
+	}
+	partial := nativeFailure("native_secret_cleanup_failed", "The native credential-store value was only partially removed.")
+	if manifest != nil && !s.deleteGeneration(ctx, key, manifest) {
+		return false, partial
+	}
+	if ok, err := s.delete(ctx, key); err != nil || !ok {
+		return false, partial
+	}
+	return true, nil
 }
 
 type secretManifest struct {
@@ -231,6 +393,12 @@ func isLowerHex(value string, length int) bool {
 		}
 	}
 	return true
+}
+
+// render is the Python _Manifest.render: the prefix and its JSON with sorted keys and no spaces, byte for byte.
+func (m *secretManifest) render() string {
+	return fmt.Sprintf(`%s{"chunks":%d,"format":%q,"generation":%q,"sha256":%q,"utf8_bytes":%d}`,
+		manifestPrefix, m.Chunks, manifestFormat, m.Generation, m.SHA256, m.UTF8Bytes)
 }
 
 func parseManifest(value string) (*secretManifest, error) {

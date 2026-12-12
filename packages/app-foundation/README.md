@@ -50,7 +50,12 @@ The accepted backends are macOS Keychain
 (`keyring.backends.SecretService.Keyring`). Null, fail, chainer, file, and
 wrong-platform backends are rejected. Windows values use a versioned,
 integrity-checked chunk manifest so replacement either selects one complete
-new generation or leaves the previous generation readable. The shared bound
+new generation or leaves the previous generation readable. The macOS
+security-tool backend (`MacOSSecurityToolBackend`) uses the same manifest for
+a value it can't take on one 4096-byte `security -i` line, or one it would
+read back changed (not printable ASCII), in 2048-byte chunks; every other
+value it stores raw. The Go caller in Connection Hub writes and reads the same
+items. The shared bound
 is 288 KiB of UTF-8 text, which covers the largest OAuth record accepted by
 the Connection Hub CLI after JSON escaping.
 
