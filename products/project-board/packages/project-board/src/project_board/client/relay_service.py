@@ -416,8 +416,10 @@ class RelayService:
         if self.module_entrypoint and not self.executable.is_file():
             raise DomainError(
                 "work_client_release_environment_missing",
-                "Install and activate a Project Board release before installing "
-                "the relay service.",
+                # A newcomer meets this when no release is installed; the one fix is the board's
+                # Add a machine line, which installs Project Board and connects the machine.
+                "Project Board isn't installed on this machine yet. Paste the board's Add a machine "
+                "line in a terminal here: it installs Project Board and connects the machine.",
                 details={"python": str(self.executable)},
             )
         return self._install_definition()
