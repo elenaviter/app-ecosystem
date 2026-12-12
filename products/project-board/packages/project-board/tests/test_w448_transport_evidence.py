@@ -287,3 +287,24 @@ def test_darwin_reads_the_current_resident_size_from_libproc(monkeypatch) -> Non
     monkeypatch.setattr(relay_trace, "_libproc", _LibProc())
 
     assert process_memory()["rss_bytes"] == resident
+
+
+def test_a_minute_of_loop_lag_is_summarized_in_ms_only_when_some_wake_was_late(caplog) -> None:
+    clock = _Clock()
+    trace = RelayActivityTrace(monotonic=clock.monotonic, log=logging.getLogger("t.w448"))
+    caplog.set_level(logging.INFO, logger="t.w448")
+
+    for step in range(600):                      # a quiet minute: nothing is written
+        clock.value = step * 0.1
+        trace.record_loop_lag(0.002)
+    clock.value = 60.0
+    trace.record_loop_lag(0.002)
+    assert not [r for r in caplog.records if "relay loop lag" in r.message]
+
+    for step in range(1, 601):                   # a minute with a few late wakes
+        clock.value = 60.0 + step * 0.1
+        trace.record_loop_lag(0.180 if step % 100 == 0 else 0.004)
+    lines = [r.message for r in caplog.records if "relay loop lag" in r.message]
+    assert len(lines) == 1, lines
+    assert "samples=600 " in lines[0] and "p50_ms=4 " in lines[0]
+    assert "max_ms=180 " in lines[0] and lines[0].endswith("over_floor=6")

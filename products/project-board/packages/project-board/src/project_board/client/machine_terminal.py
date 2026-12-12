@@ -158,6 +158,29 @@ def _short(terminal_id: str) -> str:
     return terminal_id[:8]
 
 
+KEY_TO_SCREEN_MAX_MS = 600_000
+
+
+def _agent_kind(worker_name: str) -> str:
+    """The agent's program family as its stable name says it, for timings compared per kind; never the name itself."""
+
+    for prefix, kind in (("codex-", "codex"), ("claude-code-", "claude")):
+        if worker_name.startswith(prefix):
+            return kind
+    return "other"
+
+
+def _key_to_screen(terminal: "Terminal", body: Mapping[str, Any]) -> None:
+    """The page's own time from its previous key to that key's first change on screen, which it sends with the next
+    key (``last_key_ms``): logged here as milliseconds only, so real typing gives the number a person feels."""
+
+    value = body.get("last_key_ms")
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= KEY_TO_SCREEN_MAX_MS:
+        return
+    _log("timed", "", step="key_to_screen", ms=value, agent=_agent_kind(terminal.worker_name),
+         terminal=_short(terminal.terminal_id), lane="room")
+
+
 # --- what may pass --------------------------------------------------------------------------------------------------
 
 def typed_text(value: str) -> str:
@@ -1603,7 +1626,8 @@ class TerminalHost:
             self._room_refuse(terminal, member, n, exc.code)
             item = None      # its number is still used up, so later keys aren't held behind it
         sender = f"{member}:{generation}" if member else ""
-        self._room_take(terminal, sender, n, item)
+        if self._room_take(terminal, sender, n, item) and body.get("paste") is not True:
+            _key_to_screen(terminal, body)   # once per key: a resend carries the same time
 
     def _room_refuse(self, terminal: Terminal, member: str, n: int, code: str) -> None:
         """A room input the relay refused is answered over the room (``{t: "refused", n, code}``), so the page says so:
@@ -1619,7 +1643,9 @@ class TerminalHost:
             answer["member_id"] = member
         self._spawn(client.room_send(room_id, answer, n=terminal.room_out))
 
-    def _room_take(self, terminal: Terminal, sender_key: str, n: int, item: TerminalInput | None) -> None:
+    def _room_take(self, terminal: Terminal, sender_key: str, n: int, item: TerminalInput | None) -> bool:
+        """Take the room input ``n`` in its sender's order; False when it is a repeat, already taken or waiting."""
+
         sender = terminal.room_senders.get(sender_key)
         if sender is None:
             member = sender_key.split(":", 1)[0]
@@ -1628,11 +1654,12 @@ class TerminalHost:
                 terminal.room_senders.pop(key, None)
             sender = terminal.room_senders[sender_key] = RoomSender(member=member)
         if n < sender.next or n in sender.waiting:
-            return    # a repeat (the page's one resend after a nack that crossed the key)
+            return False    # a repeat (the page's one resend after a nack that crossed the key)
         sender.waiting[n] = (self.clock(), item)
         self._room_release(terminal, sender)
         if sender.waiting:
             self._room_later(terminal, sender_key)
+        return True
 
     @staticmethod
     def _room_release(terminal: Terminal, sender: RoomSender) -> None:

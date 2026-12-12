@@ -31,14 +31,19 @@ WAIT_CONTEXT_LIMIT = 32
 # this long and measures how late it wakes; a late wake means the loop or the
 # whole process did not run (a blocking call, a paging host), which no
 # transport timeout can tell apart from a slow server.
-LOOP_LAG_INTERVAL_SECONDS = 1.0
+# A tenth of a second, so the lag a person typing feels (a key's echo waits behind the loop) is sampled finely.
+LOOP_LAG_INTERVAL_SECONDS = 0.1
 LOOP_STALL_SECONDS = 1.0
 LOOP_STALL_LOG_EVERY_SECONDS = 30.0
+# Once a minute, the loop's lag in milliseconds (median, 95th percentile, largest), written only when some wake was
+# at least this late: a terminal's keys and screen pieces wait behind the same loop.
+LOOP_LAG_SUMMARY_SECONDS = 60.0
+LOOP_LAG_SUMMARY_FLOOR_SECONDS = 0.05
 # W456: a stalled loop reports its stall only after it runs again, and then
 # only the length. A watchdog thread reads the loop thread's Python stack
 # while the stall is happening, so the line names the code holding the loop.
 # The sampler beats every LOOP_LAG_INTERVAL_SECONDS, so a beat older than this
-# means the loop has not run for at least two seconds.
+# means the loop has not run for almost that long.
 LOOP_BLOCKED_SECONDS = 3.0
 LOOP_WATCHDOG_INTERVAL_SECONDS = 0.5
 LOOP_BLOCKED_FRAMES = 12
@@ -1182,6 +1187,9 @@ class RelayActivityTrace:
         self._stall_count = 0
         self._stall_max = 0.0
         self._stall_logged_at: float | None = None
+        # The minute's lag samples, for the summary line.
+        self._lag_window: list[float] = []
+        self._lag_window_started: float | None = None
         # Major page faults at the previous stall or slow-cycle line: the
         # delta says whether the relay itself was paging (W448).
         self._major_faults_at_line = major_faults()
@@ -1212,6 +1220,7 @@ class RelayActivityTrace:
 
         lag = max(0.0, float(lag_seconds))
         self._loop_lag_max = max(self._loop_lag_max, lag)
+        self._summarize_loop_lag(lag)
         if lag < LOOP_STALL_SECONDS:
             return
         self._stall_count += 1
@@ -1233,6 +1242,32 @@ class RelayActivityTrace:
         self._stall_logged_at = now
         self._stall_count = 0
         self._stall_max = 0.0
+
+    def _summarize_loop_lag(self, lag: float) -> None:
+        now = self._monotonic()
+        if self._lag_window_started is None:
+            self._lag_window_started = now
+        self._lag_window.append(lag)
+        elapsed = now - self._lag_window_started
+        if elapsed < LOOP_LAG_SUMMARY_SECONDS:
+            return
+        samples = sorted(self._lag_window)
+        self._lag_window, self._lag_window_started = [], now
+        if samples[-1] < LOOP_LAG_SUMMARY_FLOOR_SECONDS:
+            return
+
+        def ms(value: float) -> int:
+            return int(round(value * 1000))
+
+        self._log.info(
+            "Problem Board relay loop lag window_seconds=%d samples=%d p50_ms=%d p95_ms=%d max_ms=%d over_floor=%d",
+            int(round(elapsed)),
+            len(samples),
+            ms(samples[len(samples) // 2]),
+            ms(samples[min(len(samples) - 1, int(len(samples) * 0.95))]),
+            ms(samples[-1]),
+            sum(1 for value in samples if value >= LOOP_LAG_SUMMARY_FLOOR_SECONDS),
+        )
 
     async def sample_loop_lag(
         self, interval_seconds: float = LOOP_LAG_INTERVAL_SECONDS
