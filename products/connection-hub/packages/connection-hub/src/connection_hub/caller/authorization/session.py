@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
-from app_foundation.secrets import NativeSecretError, NativeSecretValueStore
+from app_foundation.secrets import MacOSSecurityToolBackend, NativeSecretError, NativeSecretValueStore
 from filelock import AsyncFileLock, FileLock, Timeout
 from keyring.backend import KeyringBackend
 
@@ -385,7 +385,7 @@ class NativeOAuthSessionCredentialStore:
     def __init__(
         self,
         *,
-        backend: KeyringBackend | None = None,
+        backend: KeyringBackend | MacOSSecurityToolBackend | None = None,
         platform_name: str | None = None,
         enforce_native_backend: bool = True,
         service: str = OAUTH_SESSION_KEYRING_SERVICE,
@@ -477,15 +477,16 @@ class NativeOAuthProfileCredentialStore(NativeOAuthSessionCredentialStore):
     def __init__(
         self,
         *,
-        backend: KeyringBackend | None = None,
+        backend: KeyringBackend | MacOSSecurityToolBackend | None = None,
         platform_name: str | None = None,
         enforce_native_backend: bool = True,
+        service: str = OAUTH_PROFILE_KEYRING_SERVICE,
     ) -> None:
         super().__init__(
             backend=backend,
             platform_name=platform_name,
             enforce_native_backend=enforce_native_backend,
-            service=OAUTH_PROFILE_KEYRING_SERVICE,
+            service=service,
             error_prefix="oauth_profile",
         )
 

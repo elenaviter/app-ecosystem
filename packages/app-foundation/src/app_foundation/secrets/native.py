@@ -13,6 +13,8 @@ import keyring
 from keyring.backend import KeyringBackend
 from keyring.errors import PasswordDeleteError
 
+from app_foundation.secrets.macos_security import MacOSSecurityToolBackend
+
 _BACKENDS = {
     "Darwin": ("keyring.backends.macOS", "Keyring", "macOS Keychain"),
     "Windows": (
@@ -173,7 +175,7 @@ class NativeSecretValueStore:
         self,
         *,
         service: str,
-        backend: KeyringBackend | None = None,
+        backend: KeyringBackend | MacOSSecurityToolBackend | None = None,
         platform_name: str | None = None,
         enforce_native_backend: bool = True,
         max_value_bytes: int = MAX_NATIVE_SECRET_VALUE_BYTES,
@@ -189,7 +191,9 @@ class NativeSecretValueStore:
                 self._unavailable_message(),
             ) from None
         backend_type = type(self._backend)
-        if enforce_native_backend and (
+        # The macOS security-tool backend is the one reviewed alternative; a caller state selects it explicitly.
+        selected_alternative = self._platform == "Darwin" and backend_type is MacOSSecurityToolBackend
+        if enforce_native_backend and not selected_alternative and (
             backend_type.__module__,
             backend_type.__qualname__,
         ) != (accepted_module, accepted_class):
@@ -217,7 +221,7 @@ class NativeSecretValueStore:
         return self._platform
 
     @property
-    def native_backend(self) -> KeyringBackend:
+    def native_backend(self) -> KeyringBackend | MacOSSecurityToolBackend:
         """Return the selected adapter for composing isolated service namespaces."""
 
         return self._backend
