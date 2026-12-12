@@ -16,7 +16,15 @@ no refresh rotates a token in the middle of its copy; a refresh by a relay still
 the copy stale.
 
 Every native call has a deadline (``CALL_TIMEOUT_SECONDS``). The first one that passes stops the copy: a call that
-does not return is waiting for a dialog, and the next would wait for another.
+does not return is waiting for a dialog, and the next would wait for another. The security tool is run with that
+timeout itself, and ``subprocess.run`` kills a child that passes it; the copy's own guard waits a few seconds longer
+(``DEADLINE_MARGIN_SECONDS``), so the tool's kill comes first and no ``security`` process outlives the run. The guard
+is what bounds a read through ``keyring``, which has no timeout of its own. A write whose guard passed may still land
+after its item's lock is released: harmless with the relay stopped, since nothing rotates the original meanwhile, and a
+rerun overwrites the copy.
+
+A state root with no credentials at all selects the security-tool store at once: there is nothing to copy, and the
+caller's next admissions are written there.
 """
 
 from __future__ import annotations
@@ -54,6 +62,7 @@ from connection_hub.caller.paths import StatePaths
 from connection_hub.caller.state import ProfileStore
 
 CALL_TIMEOUT_SECONDS = 20.0
+DEADLINE_MARGIN_SECONDS = 5.0   # the copy's guard waits this much past the tool's own timeout
 LOCK_TIMEOUT_SECONDS = 10.0
 REPORT_SCHEMA = "connection_hub.native_store_copy.v1"
 
@@ -198,7 +207,9 @@ def copy_to_security_tool(
     selection = read_native_store_selection(paths.root, platform_name=platform_name)
     targets = copy_targets(paths)
     report.items = [CopyItem(target) for target in targets]
-    target_tool = target_backend or MacOSSecurityToolBackend()
+    target_tool = target_backend or MacOSSecurityToolBackend(timeout_seconds=call_timeout)
+    # the margin only lets the security tool's own kill come first; a backend given by the caller has no child to kill
+    guard = call_timeout + (DEADLINE_MARGIN_SECONDS if target_backend is None else 0.0)
     if not selection.is_default:
         # Already selected: only confirm each copy is there. Nothing is written.
         report.already_selected = True
@@ -206,7 +217,7 @@ def copy_to_security_tool(
             store = NativeSecretValueStore(service=selection.service(item.target.service), backend=target_tool,
                                            platform_name=platform_name, enforce_native_backend=enforce_native_backend)
             if not _step(report, item, lambda store=store, item=item: store.get(item.target.credential_ref),
-                         call_timeout, present_outcome="copied"):
+                         guard, present_outcome="copied"):
                 break
         return report
 
@@ -229,7 +240,7 @@ def copy_to_security_tool(
             item.outcome, item.code = "failed", "native_store_copy_lock_timeout"
             continue
         try:
-            if not _copy_one(report, item, source, target, apply=apply, call_timeout=call_timeout):
+            if not _copy_one(report, item, source, target, apply=apply, call_timeout=guard):
                 break
         finally:
             if lock is not None:

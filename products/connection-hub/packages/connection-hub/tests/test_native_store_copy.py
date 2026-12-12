@@ -172,3 +172,27 @@ def test_off_macos_there_is_nothing_to_copy(tmp_path):
     with pytest.raises(CredentialError) as refused:
         copy_to_security_tool(StatePaths(tmp_path), platform_name="Linux")
     assert refused.value.code == "native_store_copy_unsupported"
+
+
+def test_the_default_security_tool_times_out_before_the_copys_guard(tmp_path, monkeypatch):
+    """The tool's own subprocess timeout kills a blocked ``security`` child; the copy's guard waits longer, so the
+    kill comes first and no child outlives the run."""
+
+    built = {}
+
+    class Tool(Store):     # the in-memory store, so no real Keychain is touched
+        def __init__(self, *, timeout_seconds):
+            super().__init__()
+            built["timeout"] = timeout_seconds
+
+    monkeypatch.setattr(copy_module, "MacOSSecurityToolBackend", Tool)
+    seen = []
+    monkeypatch.setattr(copy_module, "_with_deadline", lambda call, seconds: seen.append(seconds) or call())
+    paths, _ = _paths(tmp_path, "a")
+    source = _source_with(paths, [(KEYRING_SERVICE, R(0))])
+    report = copy_module.copy_to_security_tool(paths, apply=False, source_backend=source, platform_name="Darwin",
+                                               credential_lock_dir=paths.root / "locks", enforce_native_backend=False,
+                                               call_timeout=7.0)
+    assert built["timeout"] == 7.0
+    assert [item.outcome for item in report.items] == ["present"]
+    assert seen and all(seconds == 7.0 + copy_module.DEADLINE_MARGIN_SECONDS for seconds in seen)
