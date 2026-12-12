@@ -257,7 +257,8 @@ without writing it into shell history or logs.
 ### Build a native CLI artifact
 
 Release builders can package the Go CLI from a clean Applications checkout at
-an exact commit. The builder needs Git, Go, tar and a SHA-256 tool.
+an exact commit. The builder needs Git, Go and a SHA-256 tool. The native build selects the exact Go toolchain
+pinned in the Applications module.
 
 ```sh
 scripts/release-pb build-native /path/to/applications "$commit" linux-amd64 /path/to/new-output
@@ -265,10 +266,21 @@ scripts/release-pb build-native /path/to/applications "$commit" linux-amd64 /pat
 
 The supported targets are `darwin-arm64`, `darwin-amd64`, `linux-arm64` and
 `linux-amd64`. The output contains `pb`, its SHA-256 digest, the source commit,
-the platform, and a compressed archive with an external checksum. The build
+the platform, the pinned Go version, and a deterministic compressed archive with an external checksum. The build
 tests the native entrypoint and checks the binary's embedded Git revision
 before packaging it. The native entrypoint runs compiled Go commands even
 when `PB_PYTHON_CLIENT` is set.
+
+Place the four output directories under a common parent, named for their
+platforms. Generate the release manifest after all four builds succeed.
+
+```sh
+scripts/release-pb manifest-native "$version" /path/to/targets > manifest.json
+```
+
+The manifest records the release version, source commit, Go version and both
+checksums for each target. All four outputs must report the same source
+commit and Go version.
 
 This build step produces the CLI artifact. Release publication, source
 selection and relay-service integration are separate steps.
