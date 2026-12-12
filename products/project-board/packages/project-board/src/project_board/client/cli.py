@@ -3378,7 +3378,7 @@ def _raise_if_channel_reconnecting(config_path: Any, worker_name: str) -> None:
 
 
 # ``pb worker receive`` exits with this when its channel can't carry new mail: the inbox it printed may be empty only
-# because nothing can arrive (W1423). 1 is a refusal; 3 keeps "the channel is down" apart from both.
+# because nothing can arrive. 1 is a refusal; 3 keeps "the channel is down" apart from both.
 RECEIVE_EXIT_CHANNEL_DOWN = 3
 
 
@@ -3393,7 +3393,7 @@ def _receive_diagnostic(step: str, read: Callable[[], Any]) -> Any:
 
 
 def channel_down_view(config_path: Any, channel: WorkerChannelConfig | None) -> dict[str, Any] | None:
-    """Why this session's channel can't carry new board mail now, or ``None`` while it can (W1423).
+    """Why this session's channel can't carry new board mail now, or ``None`` while it can.
 
     The same refusal ``pb coordinate`` and ``pb worker send`` would give, so receive and watch name the same code,
     reason and next attempt: a channel the operator disabled, a parked or unauthorized one, or one the relay is
@@ -8303,14 +8303,14 @@ def _worker_command(args: Any) -> dict[str, Any]:
             backlog=args.backlog,
         )
         # The mail above is leased now. What follows only describes the channel: a read that fails here must never
-        # hide those leases, so each is best-effort, as the watch's channel check is (W1423 review).
+        # hide those leases, so each is best-effort, as the watch's channel check is.
         # W1116: a further project whose own Card the relay cannot connect gets no mail; receive says so.
         unavailable = _receive_diagnostic(
             "project_cards", lambda: list((channel_status(path, identity.worker_name) or {}).get("project_cards_unavailable") or [])
         )
         if unavailable:
             received = {**received, "project_cards_unavailable": unavailable}
-        # W1423: an empty inbox on a channel that can't carry mail is not an empty inbox. Say so, and exit 3.
+        # An empty inbox on a channel that can't carry mail is not an empty inbox. Say so, and exit 3.
         down = _receive_diagnostic("channel", lambda: channel_down_view(path, channel))
         if down is not None:
             received = {**received, "channel_down": down}
