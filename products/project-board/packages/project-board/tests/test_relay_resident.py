@@ -848,7 +848,7 @@ def test_logs_carry_codes_never_inputs_or_answers(tmp_path, remotes, package, ca
 
 # --- the supervisor's part --------------------------------------------------------------------------------------
 
-def test_runner_cools_down_github_issuance_when_the_owner_has_no_link(tmp_path, monkeypatch):
+def test_runner_uses_owner_link_generation_and_explicit_checks_to_retry_issuance(tmp_path, monkeypatch):
     attempted = []
 
     class Client:
@@ -868,12 +868,24 @@ def test_runner_cools_down_github_issuance_when_the_owner_has_no_link(tmp_path, 
 
         def __init__(self, *, token_for, **kwargs):
             self.token_for = token_for
+            self.lease = SimpleNamespace(github_owner_key="owner-a", github_linked=False,
+                                         github_link_generation=3, github_check=0)
 
         async def run(self):
-            for repository in ("example/core", "example/linked", "example/core"):
+            async def missing(repository):
                 with pytest.raises(cv.CoreViewError) as error:
                     await self.token_for(repository)()
                 assert error.value.code == "github_not_linked"
+
+            await asyncio.gather(missing("example/core"), missing("example/linked"))
+            self.lease.github_link_generation = 4
+            await missing("example/core")  # A newer unlinked revision grants no attempt.
+            self.lease.github_linked = True
+            await asyncio.gather(missing("example/core"), missing("example/linked"))
+            self.lease.github_check = 1
+            await asyncio.gather(missing("example/core"), missing("example/linked"))
+            self.lease.github_owner_key = "owner-b"
+            await missing("example/core")  # The other owner's refusal grants no state here.
             raise asyncio.CancelledError
 
         async def close(self):
@@ -884,7 +896,7 @@ def test_runner_cools_down_github_issuance_when_the_owner_has_no_link(tmp_path, 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(runner._run_one(SimpleNamespace(host_id=HOST),
                                     rr.ResidentConfig(PROJECT_REF, "resident-test"), tmp_path))
-    assert attempted == [(PROJECT_REF, "example/core")]
+    assert attempted == [(PROJECT_REF, "example/core")] * 4
 
 
 def test_runner_names_the_clones_identity_from_the_key_the_card_issues(tmp_path, remotes, package):

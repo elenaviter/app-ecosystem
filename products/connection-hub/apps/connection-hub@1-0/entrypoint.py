@@ -5161,6 +5161,21 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
     # ── an attending agent's GitHub token (W371) ────────────────────────────
 
+    @api(method="POST", alias="project_owner_github_link_state", route="operations",
+         peer_callers=("problem-board@1-0",))
+    async def project_owner_github_link_state(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """The Board supplies the verified grantor from its serving Card."""
+
+        payload = _payload(data, **kwargs)
+        owner = str(payload.get("owner_subject") or "").strip()
+        project_ref = str(payload.get("project_ref") or "").strip()
+        if not owner or not project_ref or is_application_authority_subject(owner):
+            return {"ok": False, "error": "project_github_link_state_requires_owner"}
+        key = await _project_github_key(self, request, {"user_id": owner})
+        return await key.link_state(project_ref=project_ref, request_id=_audit_request_id(request))
+
     @api(method="POST", alias="project_agent_github_token_issue", route="public")
     async def project_agent_github_token_issue(
         self,

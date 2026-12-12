@@ -112,6 +112,20 @@ def _store() -> DelegatedToKdcubeStore:
 
 
 @pytest.mark.asyncio
+async def test_link_state_reads_only_revision_and_live_link():
+    access, store = _Access(), _store()
+    key = _key(access, store)
+    state = await key.link_state(project_ref=PROJECT_REF, request_id="read")
+    assert state == {"ok": True, "generation": 3, "linked": False}
+    account = await _connect(store)
+    await key.link(project_ref=PROJECT_REF, account_id=account, request_id="link")
+    state = await key.link_state(project_ref=PROJECT_REF, request_id="read")
+    assert state == {"ok": True, "generation": 4, "linked": True}
+    access.properties[MY_CARD_GITHUB_PROPERTY]["account_id"] = "removed"
+    state = await key.link_state(project_ref=PROJECT_REF, request_id="read")
+    assert state == {"ok": True, "generation": 4, "linked": False}
+
+
 async def test_link_without_a_connected_account_says_connect_first():
     access, store = _Access(), _store()
 

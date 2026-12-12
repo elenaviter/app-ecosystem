@@ -114,6 +114,17 @@ class ProjectGitHubKey:
             self.user, project_ref=project_ref, target_subject=target_subject, request_id=request_id
         )
 
+    async def link_state(self, *, project_ref: str, request_id: str) -> dict[str, Any]:
+        """Read the My Card revision and whether its GitHub account still exists."""
+
+        settings = await self._settings(project_ref, request_id)
+        if settings.get("ok") is not True:
+            return {"ok": False, "error": "project_github_link_state_unavailable"}
+        link = (settings.get("properties") or {}).get(MY_CARD_GITHUB_PROPERTY)
+        account_id = as_str(link.get("account_id")) if isinstance(link, Mapping) else ""
+        linked = bool(account_id and await self.store.get_account(account_id) is not None)
+        return {"ok": True, "generation": settings["card_revision"], "linked": linked}
+
     async def link(self, *, project_ref: str, account_id: str = "", request_id: str) -> dict[str, Any]:
         """Link the person's GitHub connected account to their My Card for this project."""
 
