@@ -66,7 +66,7 @@ func TestReceiveSaysTheChannelIsDownFirstAndExits3(t *testing.T) {
 		t.Fatalf("receive on a down channel: exit %d, want 3\n%s", code, out)
 	}
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if len(lines) < 2 || lines[0] != "OK" {
+	if len(lines) < 3 || lines[0] != "OK" {
 		t.Fatalf("receive brief output does not start with OK:\n%s", out)
 	}
 	first := lines[1]
