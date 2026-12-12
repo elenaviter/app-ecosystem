@@ -63,6 +63,21 @@ implementation language, but this fixture depends on that storage layout.
 A client with different local storage needs the fake board to seed mail
 through its public delivery interface.
 
+- The worker's state commands, over the relay: `worker info` writes and clears
+  the agent's line, the next heartbeat carries it as `worker_info`, and `show`
+  says `on_board` only once the board echoes it; `worker idle` queues one
+  `worker.idle` project event the relay carries, keyed by the worker and since
+  when; `worker busy-until` sends `worker.estimate` (a time without `--note` is
+  refused before anything is sent, `--clear` sends an empty time); `coordinate`
+  passes an operation through the Card and returns the board's object or its
+  refusal code; `worker report` sends `assignment.report` through the outbox,
+  and the same report again replays its row and sends nothing.
+
+The mail fixture turns transcription off (`host configure --transcribe off`):
+on a machine whose client ships the speech programs, a relay with transcription
+on prepares its model when a channel connects, and a foreground cycle would wait
+for that download.
+
 The worker mail case runs no relay. A send leaving the outbox, the board's
 settlement receipt and a sent file's upload are covered on the relay fixture
 below. A file the board delivers is not covered yet.
