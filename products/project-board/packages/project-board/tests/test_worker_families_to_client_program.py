@@ -71,7 +71,11 @@ def installed(tmp_path, monkeypatch):
     return program, launcher
 
 
-@pytest.mark.parametrize("family", sorted(client_program.CLIENT_WORKER_COMMANDS))
+# By name, not from CLIENT_WORKER_COMMANDS: a family dropped from that set must fail here.
+CARRIED = ("attachment-read", "backup", "busy-until", "claude-profile", "idle", "info", "report", "scratch", "workspace")
+
+
+@pytest.mark.parametrize("family", CARRIED)
 def test_each_carried_family_is_handed_over(installed, family):
     assert client_program.hand_worker_over(["worker", family, "--format", "brief"])
 
@@ -138,7 +142,7 @@ def test_the_entry_point_answers_a_sent_back_line_itself(installed, monkeypatch)
 def test_a_program_from_before_capabilities_gets_nothing(installed):
     program, _ = installed
     _program(program, BEFORE_CAPABILITIES)
-    for family in sorted(client_program.CLIENT_WORKER_COMMANDS):
+    for family in CARRIED:
         assert not client_program.hand_worker_over(["worker", family])
 
 
