@@ -149,7 +149,9 @@ func runOperationCase(t *testing.T, c operationCase) {
 	}
 	if c.Outcome.Error != "" {
 		e, ok := AsError(err)
-		if !ok || e.Code != c.Outcome.Error || requestIDRE.ReplaceAllString(fake.normalizeFlow(e.Message).(string), "request_id <id>") != c.Outcome.Message {
+		if !ok || e.Code != c.Outcome.Error ||
+			// the fixture masks its state folder
+			requestIDRE.ReplaceAllString(fake.normalizeFlow(strings.ReplaceAll(e.Message, run.root, "<state>")).(string), "request_id <id>") != c.Outcome.Message {
 			t.Errorf("%s: got %v, want %s (%s)", c.Name, err, c.Outcome.Error, c.Outcome.Message)
 		}
 	} else if err != nil {
@@ -195,6 +197,8 @@ type profileOperationsFixture struct {
 		Reads          []struct {
 			Name       string         `json:"name"`
 			Records    map[string]any `json:"records"`
+			Document   string         `json:"document"`
+			GoRefuses  bool           `json:"go_refuses"`
 			List       storeOutcome   `json:"list"`
 			ForProfile storeOutcome   `json:"for_profile"`
 			Get        storeOutcome   `json:"get"`
@@ -273,21 +277,36 @@ func TestConformanceInstallationStore(t *testing.T) {
 	ctx := context.Background()
 	for _, read := range cases.Reads {
 		path := filepath.Join(t.TempDir(), "client-installations.json")
-		document, _ := json.Marshal(map[string]any{"schema": cases.Schema, "installations": read.Records})
+		// The exact text Python read: re-encoding the records here would turn
+		// 1.0 into 1 and hide the float cases.
+		document := []byte(read.Document)
+		if read.Document == "" {
+			document, _ = json.Marshal(map[string]any{"schema": cases.Schema, "installations": read.Records})
+		}
 		if err := os.WriteFile(path, document, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		store := NewInstallationStore(path)
-		list, err := store.List(ctx)
-		checkStoreOutcome(t, read.Name+" list", read.List, list, err)
-		forProfile, err := store.ForProfile(ctx, "relay")
-		checkStoreOutcome(t, read.Name+" for_profile", read.ForProfile, forProfile, err)
 		var key string
 		for key = range read.Records {
 		}
 		client, server, _ := strings.Cut(key, ":")
-		got, err := store.Get(ctx, client, server)
-		checkStoreOutcome(t, read.Name+" get", read.Get, got, err)
+		list, listErr := store.List(ctx)
+		forProfile, forProfileErr := store.ForProfile(ctx, "relay")
+		got, getErr := store.Get(ctx, client, server)
+		if read.GoRefuses {
+			// Documented difference (README, "Other differences"): Python reads
+			// these with its own str; Go refuses the record.
+			for label, err := range map[string]error{"list": listErr, "for_profile": forProfileErr, "get": getErr} {
+				if CodeOf(err) != "invalid_installation_record" {
+					t.Errorf("%s %s: got %v, want invalid_installation_record (Python read %v)", read.Name, label, err, read.List.Value)
+				}
+			}
+			continue
+		}
+		checkStoreOutcome(t, read.Name+" list", read.List, list, listErr)
+		checkStoreOutcome(t, read.Name+" for_profile", read.ForProfile, forProfile, forProfileErr)
+		checkStoreOutcome(t, read.Name+" get", read.Get, got, getErr)
 	}
 
 	bridge := func(client, profile, server string) ManagedInstallation {

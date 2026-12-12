@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"sort"
@@ -93,7 +94,10 @@ func decodeJSON(data []byte) (any, error) {
 	if err := decoder.Decode(&value); err != nil {
 		return nil, err
 	}
-	if decoder.More() {
+	// json.loads refuses anything but whitespace after the value ("Extra
+	// data"). decoder.More() is false before a stray "}" or "]", so read one
+	// more token: only io.EOF means the document ended.
+	if _, err := decoder.Token(); err != io.EOF {
 		return nil, fmt.Errorf("trailing data")
 	}
 	return value, nil

@@ -249,9 +249,17 @@ Other differences:
 - **An abandoned read:** when a credential-store read passes its 30 seconds,
   Go cancels it (a running `security` command is stopped); Python leaves the
   read running on its own thread and drops its result.
-- **An installation record's `args`:** Python reads a JSON object there as its
-  keys, in document order; Go refuses it as `invalid_installation_record`. A
-  list, a string and an absent value read the same in both.
+- **An installation record's `args`:** a string, an absent value and a list
+  of strings, integers (of any size), booleans and nulls read the same in both.
+  Go refuses the rest as `invalid_installation_record`:
+  - a JSON object, which Python reads as its keys in document order;
+  - a list element that is a float, a list or an object, which Python turns
+    into its own `str` (`1.0` gives `'1.0'`, `[1, 2]` gives `'[1, 2]'`,
+    `{"a": 1}` gives `"{'a': 1}"`).
+- **Cancelling a removal that has started:** `Disconnect` and `RetireRevoked`
+  finish the removal of the credential and the record once it has begun, even
+  when the context is cancelled, so neither is left half removed. They then
+  return the removed profile. Python raises the cancellation after finishing.
 - **Protocol version:** the MCP handshake is the Streamable HTTP
   `initialize` at protocol `2025-11-25`, which Connection Hub accepts. The
   Python SDK tries the modern `2026-07-28` discovery first. Tool-list change
@@ -328,8 +336,11 @@ Python caller itself. It covers:
   unrecorded revocation endpoint), `retire_revoked`,
   `credential_present_bounded` and `remove_matching`, each from the state a
   sign-in and a static profile left, with the requests sent and the
-  `profiles.json`, `client-installations.json` and credential records after;
-  and the installation store's reads, writes and refusals.
+  `profiles.json`, `client-installations.json` and credential records after,
+  and a `profiles.json` with trailing data, which both refuse; and the
+  installation store's reads, writes and refusals. The `args` elements Go
+  refuses (see "Other differences") are recorded with Python's reading and
+  marked `go_refuses`; the Go test requires `invalid_installation_record` there.
 
 The Go sign-in tests run the same sign-ins against an `httptest` server and
 compare the profile, the stored files, the credential records and every

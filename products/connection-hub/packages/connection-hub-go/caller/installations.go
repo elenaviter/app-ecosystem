@@ -5,6 +5,7 @@ package caller
 
 import (
 	"context"
+	"encoding/json"
 	"regexp"
 	"sort"
 )
@@ -141,6 +142,10 @@ func (m ManagedInstallation) toDict() map[string]any {
 // absent is empty, a list gives each item's str, a string gives its
 // characters. Anything else is refused (Python iterates a JSON object's keys
 // in document order, which a decoded map no longer holds).
+//
+// A list element must be a string, an integer, a boolean or null, whose str
+// Go reproduces exactly. A float, list or object element is refused: Python's
+// str of those (repr of floats, "[1, 2]", "{'a': 1}") is not reproduced.
 func installationArgs(value map[string]any) ([]string, bool) {
 	raw, present := value["args"]
 	if !present {
@@ -150,7 +155,11 @@ func installationArgs(value map[string]any) ([]string, bool) {
 	case []any:
 		args := make([]string, len(typed))
 		for index, item := range typed {
-			args[index] = pyStr(item)
+			text, ok := installationArg(item)
+			if !ok {
+				return nil, false
+			}
+			args[index] = text
 		}
 		return args, true
 	case string:
@@ -161,6 +170,29 @@ func installationArgs(value map[string]any) ([]string, bool) {
 		return args, true
 	}
 	return nil, false
+}
+
+// jsonInteger is a JSON number without a fraction or exponent: json.loads
+// reads it as an int, of any size.
+var jsonInteger = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+
+// installationArg is str(item) for one args list element, or false when Go
+// does not reproduce Python's str for its type.
+func installationArg(item any) (string, bool) {
+	switch typed := item.(type) {
+	case nil, string, bool:
+		return pyStr(typed), true
+	case json.Number:
+		text := string(typed)
+		if !jsonInteger.MatchString(text) {
+			return "", false
+		}
+		if text == "-0" {
+			return "0", true
+		}
+		return text, true
+	}
+	return "", false
 }
 
 // installationFromDict is ManagedInstallation.from_dict.

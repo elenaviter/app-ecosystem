@@ -78,6 +78,9 @@ func TestNativeStoreSelectionInvalidIsRefused(t *testing.T) {
 		{strings.Repeat("x", 5000), "too large"},
 		{"\xef\xbb\xbf" + selectedDocument, "not JSON"},
 		{selectedDocument + " {}", "not JSON"},
+		{selectedDocument + "}", "not JSON"},
+		{selectedDocument + "]", "not JSON"},
+		{selectedDocument + " } ", "not JSON"},
 	} {
 		root := t.TempDir()
 		writeSelection(t, root, c.document)
@@ -87,6 +90,15 @@ func TestNativeStoreSelectionInvalidIsRefused(t *testing.T) {
 			!strings.Contains(e.Message, filepath.Join(root, NativeStoreFile)) {
 			t.Errorf("%.40q: got %v", c.document, err)
 		}
+	}
+}
+
+func TestNativeStoreSelectionTrailingWhitespaceIsAccepted(t *testing.T) {
+	// json.loads allows whitespace after the value, and nothing else.
+	root := t.TempDir()
+	writeSelection(t, root, selectedDocument+" \n\t\r ")
+	if selection, err := ReadNativeStoreSelection(root, "darwin"); err != nil || selection.IsDefault() {
+		t.Fatalf("got %+v, %v", selection, err)
 	}
 }
 

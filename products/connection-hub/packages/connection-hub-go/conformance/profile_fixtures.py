@@ -99,6 +99,10 @@ OPERATION_SCENARIOS = [
     {"name": "credential_present", "op": ["credential_present", "relay"]},
     {"name": "credential_absent", "op": ["credential_present", "relay"], "drop_credential": "relay"},
     {"name": "credential_present_static", "op": ["credential_present", "static"], "static": True},
+    # json.loads refuses anything after the document but whitespace.
+    {"name": "profiles_trailing_brace", "op": ["probe", "relay"], "append_profiles": "}"},
+    {"name": "profiles_trailing_bracket", "op": ["disconnect", "relay", False], "append_profiles": "]"},
+    {"name": "profiles_trailing_whitespace", "op": ["probe", "relay"], "append_profiles": " \n\t "},
     {"name": "remove_matching", "op": ["remove_matching", "relay", {}]},
     {"name": "remove_matching_changed", "op": ["remove_matching", "relay", {"updated_at": "2026-12-12T09:31:00+00:00"}]},
     {"name": "remove_matching_not_found", "op": ["remove_matching", "static", {}], "static": True,
@@ -174,6 +178,9 @@ def run_operation(scenario: dict) -> dict:
                 expected = profiles.require(scenario["op"][1])
             if scenario.get("drop_profile"):
                 profiles.remove(scenario["drop_profile"])
+            if scenario.get("append_profiles"):
+                with open(directory / "profiles.json", "a", encoding="utf-8") as handle:
+                    handle.write(scenario["append_profiles"])
             before = _state(directory, backend)
             oauth_discovery.clear_discovery_cache()
             server = FakeAuthorizationServer(scenario)
@@ -197,6 +204,9 @@ def run_operation(scenario: dict) -> dict:
                 outcome = _outcome(lambda: profiles.remove_matching(args[0], changed).to_dict())
             else:
                 raise AssertionError(op)
+            if "message" in outcome:
+                # The state folder is a temporary path; both sides mask it.
+                outcome["message"] = outcome["message"].replace(str(directory), "<state>")
         finally:
             caller_models.uuid.uuid4 = original_uuid4
             caller_models.utc_now = original_now
@@ -246,6 +256,19 @@ INSTALLATION_DOCUMENTS = [
     {"name": "args_number", "records": {"codex:connection-hub": {**GOOD_RECORD, "args": 7}}},
     {"name": "args_null", "records": {"codex:connection-hub": {**GOOD_RECORD, "args": None}}},
     {"name": "args_mixed", "records": {"codex:connection-hub": {**GOOD_RECORD, "args": ["a", 1, True, None]}}},
+    {"name": "args_big_int", "records": {"codex:connection-hub": {
+        **GOOD_RECORD, "args": [12345678901234567890123, -3, 0]}}},
+    # Documented difference (README, "Other differences"): Go refuses a float,
+    # list or object element, whose Python str it does not reproduce. Python's
+    # reading is recorded; the Go test requires invalid_installation_record.
+    {"name": "args_float", "records": {"codex:connection-hub": {**GOOD_RECORD, "args": ["a", 1.0]}},
+     "go_refuses": True},
+    {"name": "args_float_exponent", "records": {"codex:connection-hub": {**GOOD_RECORD, "args": [1e-7]}},
+     "go_refuses": True},
+    {"name": "args_nested_list", "records": {"codex:connection-hub": {**GOOD_RECORD, "args": [[1, 2]]}},
+     "go_refuses": True},
+    {"name": "args_object_element", "records": {"codex:connection-hub": {**GOOD_RECORD, "args": [{"a": 1}]}},
+     "go_refuses": True},
     {"name": "unknown_client", "records": {"codex:connection-hub": {**GOOD_RECORD, "client": "vim"}}},
     {"name": "bad_marker", "records": {"codex:connection-hub": {**GOOD_RECORD, "installation_id": "XYZ"}}},
     {"name": "bridge_without_command", "records": {"codex:connection-hub": {**GOOD_RECORD, "command": ""}}},
@@ -273,6 +296,8 @@ def installation_cases() -> dict:
             path.write_text(json.dumps({"schema": InstallationStore.SCHEMA, "installations": case["records"]}))
             store = InstallationStore(path)
             reads.append({"name": case["name"], "records": case["records"],
+                          "document": path.read_text(encoding="utf-8"),
+                          "go_refuses": bool(case.get("go_refuses")),
                           "list": _store_outcome(store.list),
                           "for_profile": _store_outcome(lambda: store.for_profile("relay")),
                           "get": _store_outcome(lambda: store.get(*next(iter(case["records"])).split(":", 1)))})
