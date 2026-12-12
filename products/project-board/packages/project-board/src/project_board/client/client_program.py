@@ -22,7 +22,9 @@ CLIENT_COMMANDS = frozenset({"agents"})
 # Python handlers stay, so a revert is one commit; a line the program declines (help, an unknown option, a prefix)
 # comes back here through PYTHON_CLIENT_ENV, and FALLBACK_ENV, which the program sets then, stops a second handover.
 # A family is handed over only when the program lists it in `project-board-client capabilities`.
-CLIENT_WORKER_COMMANDS = frozenset({"workspace", "scratch", "backup", "claude-profile", "report", "info", "busy-until", "attachment-read"})
+CLIENT_WORKER_COMMANDS = frozenset({
+    "workspace", "scratch", "backup", "claude-profile", "report", "info", "busy-until", "attachment-read", "idle",
+})
 # Top-level commands handed over the same way, line by line: only when the program lists them under "commands" in its
 # capabilities (version 2), and the lines it declines come back here.
 CLIENT_HANDED_COMMANDS = frozenset({"coordinate"})
