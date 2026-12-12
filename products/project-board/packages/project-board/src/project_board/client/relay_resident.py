@@ -275,7 +275,7 @@ class ResidentLease:
     onboarding: Mapping[str, Any] | None = None
     github_owner_key: str = ""
     github_link_generation: int | None = None
-    github_linked: bool = False
+    github_linked: bool | None = None
     github_check: int = 0
 
     @classmethod
@@ -299,6 +299,7 @@ class ResidentLease:
         github = body.get("github_link")
         github = github if isinstance(github, Mapping) else {}
         generation = github.get("generation")
+        linked = github.get("linked")
         check = github.get("check")
         return cls(project_ref=str(body.get("project_ref") or ""), host_id=str(body.get("host_id") or ""),
                    card_revision=revision, renew_token=token,
@@ -308,7 +309,7 @@ class ResidentLease:
                    onboarding=dict(body["onboarding"]) if isinstance(body.get("onboarding"), Mapping) else None,
                    github_owner_key=str(github.get("owner_key") or ""),
                    github_link_generation=generation if type(generation) is int and generation >= 0 else None,
-                   github_linked=github.get("linked") is True,
+                   github_linked=linked if type(linked) is bool else None,
                    github_check=check if type(check) is int and check >= 0 else 0)
 
 
@@ -904,7 +905,8 @@ class ResidentServer:
                     and lease.github_link_generation is None and previous.github_link_generation is not None):
                 # Healthy renewals may omit link state. Keep its generation as the baseline for a new refusal,
                 # while requiring a fresh linked answer before recovering.
-                lease = replace(lease, github_link_generation=previous.github_link_generation)
+                lease = replace(lease, github_link_generation=previous.github_link_generation,
+                                github_linked=False if previous.github_linked is False else None)
             self.lease = lease
             self.last_code = ""
             self.superseded = ""
@@ -2246,6 +2248,7 @@ class ResidentRunner:
         self.servers: dict[str, ResidentServer] = {}
         self._github_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._github_missing: dict[tuple[str, str], tuple[int | None, int]] = {}
+        self._github_unlinked_generation: dict[tuple[str, str], int] = {}
 
     def wake(self, project_ref: str) -> bool:
         """Have ``project_ref``'s resident register now (a project admin approved this machine). False when this
@@ -2372,6 +2375,12 @@ class ResidentRunner:
                                     raise relay_core_view.CoreViewError(
                                         "core_view_github_key_refused", "The serving lease changed.", step="snapshot")
                                 generation = lease.github_link_generation
+                                if (owner_key and lease.github_linked is False and generation is not None
+                                        and self._github_unlinked_generation.get(scope) != generation):
+                                    self._github_unlinked_generation[scope] = generation
+                                    self._github_missing.setdefault(scope, (generation, lease.github_check))
+                                elif lease.github_linked is True:
+                                    self._github_unlinked_generation.pop(scope, None)
                                 if scope in self._github_missing:
                                     refused_at, check = self._github_missing[scope]
                                     link_changed = (lease.github_linked and generation is not None
