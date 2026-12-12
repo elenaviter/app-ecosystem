@@ -716,3 +716,33 @@ def test_a_refused_room_input_is_answered_over_the_room_with_its_code_and_n(tmp_
         await world.host.aclose()
 
     run(go())
+
+
+def test_typed_text_tmux_refuses_is_answered_over_the_room_and_logged_with_its_reason(tmp_path, caplog):
+    # The 12 Dec 2026 report: typed text tmux refused was only logged, with no reason, and the page said
+    # nothing. Now the page is told over the room, and the log says why (tmux's exit code and first line), never the text.
+    from test_w1183_machine_terminal import push, run, settle
+
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    def refuse(session_id, text):
+        world.tmux.last_failure = "rc=1 command send-keys: unknown flag -x"
+        return False
+
+    world.tmux.send_text = refuse
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
+        await settle(0.1)
+        with caplog.at_level(logging.WARNING, logger=mt.logger.name):
+            client.hear("message", _key(1, "-x secret words", member="m1"))
+            await settle(0.2)
+        refused = [(d["n"], d["code"], d.get("member_id")) for _, d, _ in client.sent if d.get("t") == "refused"]
+        assert refused == [(1, "work_agent_terminal_keys_failed", "m1")], refused
+        line = next(r.getMessage() for r in caplog.records if "work_agent_terminal_keys_failed" in r.getMessage())
+        assert 'reason="rc=1 command send-keys: unknown flag -x"' in line and "bytes=15" in line, line
+        assert "secret words" not in line, "the text is never logged"
+        await world.host.aclose()
+
+    run(go())
