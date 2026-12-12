@@ -842,11 +842,16 @@ class TerminalHost:
             await terminal.queue.put(early)
         if item.mode == "stream":
             refusal = self._start_stream(terminal)
-            if refusal:
-                await self._end(terminal, "refused", code=refusal)   # the panel says why; never screen copies instead
+            if refusal == "work_agent_terminal_stream_pipe_busy":
+                # Someone else's pipe on the pane (a person's own logging): it stays, and this terminal follows the
+                # screen by copies instead of ending; the panel still opens and still takes keys.
+                _log("screen", refusal, terminal=_short(item.terminal_id), agent=worker_name)
+            elif refusal:
+                await self._end(terminal, "refused", code=refusal)   # the panel says why
                 return
-            self._output_ready(terminal)    # the opening full screen goes out at once
-            self._room_offer(terminal, item)
+            else:
+                self._output_ready(terminal)    # the opening full screen goes out at once
+                self._room_offer(terminal, item)
         terminal.task = asyncio.get_running_loop().create_task(self._serve(terminal))
         _log("opened", "", terminal=_short(item.terminal_id), agent=worker_name, session=terminal.session_id,
              mode=item.mode or "screen")

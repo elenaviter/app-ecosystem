@@ -103,10 +103,50 @@ class OutputStream:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ours = False
 
+    @property
+    def record(self) -> Path:
+        """Which pane this stream piped, kept beside its FIFO while the pipe is ours: a relay killed with the pipe
+        open leaves it, and the next relay knows that pipe for its own (``_clear_own_stale_pipe``)."""
+
+        return self.path.with_suffix(".pane")
+
+    def _clear_own_stale_pipe(self) -> bool:
+        """Close the pane's pipe when a relay of this host piped it and is gone, and say whether the pane is free.
+
+        Only a pane a record in this folder names: this relay holds one stream per pane, so a record naming a pane
+        it is about to stream is a dead relay's (a kill or a crash skips ``stop``). A person's own pipe has no record
+        and stays."""
+
+        folder = self.path.parent
+        stale = []
+        for record in folder.glob("*.pane"):
+            try:
+                if record.read_text(encoding="utf-8").strip() == self.session_id:
+                    stale.append(record)
+            except OSError:
+                continue
+        if not stale:
+            return False
+        if self.tmux.pane_piped(self.session_id):
+            self.tmux.pipe(self.session_id, "")
+        for record in stale:
+            for leftover in (record, record.with_suffix(".fifo")):
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
+        free = self.tmux.pane_piped(self.session_id) is False
+        _log("cleared" if free else "failed", "work_agent_terminal_stream_stale_pipe", records=len(stale))
+        return free
+
     def start(self) -> bool:
         # Review of #1283: pipe-pane replaces any pipe already on the pane (a person's own logging, or a second tab's
         # stream). A pane that has one, or whose state can't be read, keeps its pipe; the terminal gets screen copies.
-        if self.tmux.pane_piped(self.session_id) is not False:
+        # The one exception is a pipe this host's own relay left when it was killed: that one is closed first.
+        piped = self.tmux.pane_piped(self.session_id)
+        if piped is True and self._clear_own_stale_pipe():
+            piped = False
+        if piped is not False:
             _log("refused", "work_agent_terminal_stream_pipe_busy")
             return False
         try:
@@ -123,6 +163,12 @@ class OutputStream:
         self._loop = asyncio.get_running_loop()
         self._loop.add_reader(self._read_fd, self._readable)
         command = f"exec cat >> {shlex.quote(str(self.path))}"
+        try:
+            self.record.write_text(self.session_id + "\n", encoding="utf-8")
+        except OSError as exc:
+            _log("failed", type(exc).__name__, step="record")
+            self.stop()
+            return False
         if not self.tmux.pipe(self.session_id, command):
             _log("failed", "work_agent_terminal_stream_pipe_failed")
             self.stop()
@@ -165,10 +211,11 @@ class OutputStream:
                 except OSError:
                     pass
         self._read_fd = self._write_fd = -1
-        try:
-            self.path.unlink()
-        except OSError:
-            pass
+        for path in (self.path, self.record):
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 @dataclass

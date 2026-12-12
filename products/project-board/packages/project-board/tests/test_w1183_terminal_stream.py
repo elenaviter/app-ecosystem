@@ -341,11 +341,13 @@ def test_without_a_data_bus_socket_the_panel_is_told_once_and_nothing_streams_by
     assert len(tries) <= 2                            # backing off, not one try per 25 ms tick
 
 
-def test_a_busy_pane_refuses_the_terminal_with_its_reason(tmp_path):
+def test_a_pane_with_someone_elses_pipe_follows_the_screen_by_copies_and_keeps_that_pipe(tmp_path):
     from test_w1183_machine_terminal import push, run, settle
 
     world = _world(tmp_path)
-    world.tmux.pane_piped = lambda session_id: True   # someone else's pipe
+    calls = []
+    world.tmux.pane_piped = lambda session_id: True   # someone else's pipe, no record of ours
+    world.tmux.pipe = lambda session_id, command: calls.append(command) or True
     world.host.stream_for = lambda name: None
 
     async def go():
@@ -354,8 +356,60 @@ def test_a_busy_pane_refuses_the_terminal_with_its_reason(tmp_path):
         await world.host.aclose()
 
     run(go())
-    assert [p.get("code") for p in world.published] == ["work_agent_terminal_stream_pipe_busy"]
-    assert not world.frames()
+    assert [p.get("code") for p in world.published if p.get("code")] == []    # not refused, not ended
+    assert world.frames()                                                      # the screen, by copies
+    assert calls == []                                                         # the pipe neither replaced nor closed
+
+
+def test_a_relay_killed_with_its_pipe_open_is_followed_by_one_that_opens_the_terminal(tmp_path):
+    from test_w1183_machine_terminal import push, run, settle
+
+    folder = ts.stream_folder(tmp_path)
+    killed = _PipeTmux(False)
+
+    async def before_the_kill():
+        stream = ts.OutputStream(killed, "$3", folder, "term_killedrelay1234", lambda b: None)
+        assert stream.start()                    # the pipe is open, and then the relay is killed: no stop()
+
+    asyncio.run(before_the_kill())
+    assert ts.sweep(tmp_path) == 1               # the next relay's start removes the FIFO; the record stays
+    assert [path.name for path in folder.glob("*.pane")] == ["term_killedrelay1234.pane"]
+
+    world = _world(tmp_path)
+    pipe = {"open": True, "calls": []}
+    world.tmux.pane_piped = lambda session_id: pipe["open"]
+
+    def piping(session_id, command):
+        pipe["calls"].append(command)
+        pipe["open"] = bool(command)
+        return True
+
+    world.tmux.pipe = piping
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream"))
+        await settle(0.2)
+        codes = [p.get("code") for p in world.published]
+        assert "work_agent_terminal_stream_pipe_busy" not in codes      # opened as a stream (no socket in this world)
+        assert pipe["calls"][0] == "" and pipe["calls"][1].startswith("exec cat >> ")   # closed, then ours again
+        assert [path.name for path in folder.glob("*.pane")] != ["term_killedrelay1234.pane"]
+        await world.host.aclose()
+
+    run(go())
+    assert list(folder.glob("*.pane")) == []      # the new stream's record goes with its stop
+
+
+def test_a_record_for_another_pane_never_closes_this_panes_pipe(tmp_path):
+    folder = ts.stream_folder(tmp_path)
+    (folder / "term_otherpane12345.pane").write_text("$7\n", encoding="utf-8")
+    tmux = _PipeTmux(True)
+
+    async def go():
+        stream = ts.OutputStream(tmux, "$1", folder, "term_abcdefgh1234", lambda b: None)
+        assert stream.start() is False
+
+    asyncio.run(go())
+    assert tmux.piped == [] and (folder / "term_otherpane12345.pane").exists()
 
 
 def test_one_pane_has_one_terminal_its_pipe_starts_once_and_ends_with_it(tmp_path):
