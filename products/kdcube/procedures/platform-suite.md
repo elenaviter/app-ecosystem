@@ -7,7 +7,6 @@ tags: [procedure, kdcube, connection-hub, testing, pytest, maintainer]
 keywords: [platform suite, chat-processor interpreter, PYTHONPATH overlay, KDCUBE_TEST_REDIS_URL, CONNECTION_HUB_TEST_POSTGRES_DSN, PB_TEST_POSTGRES_DSN, pgvector, dependency preflight]
 see_also:
   - ./maintainer-rebuild.md
-  - ../../project-board/packages/project-board/src/project_board/procedures/testing.md
 ---
 
 # Run The Platform And Connection Hub Test Suites From Source
@@ -40,6 +39,7 @@ Name the checkouts as variables, keep every path explicit:
 ```bash
 KD=<kdcube checkout>/app/ai-app/src/kdcube-ai-app
 AE=<app-ecosystem checkout>
+PB=<applications checkout>/src/project-board/packages/project-board   # the pb client's package
 
 export PYTHONPATH="\
 $KD:\
@@ -48,7 +48,7 @@ $AE/packages/app-foundation/src:\
 $AE/packages/service-foundation/src:\
 $AE/products/connection-hub/packages/connection-hub/src:\
 $AE/products/connection-hub/packages/connection-hub-cli/src:\
-$AE/products/project-board/packages/project-board/src"
+$PB/src"
 ```
 
 Run a KDCube suite from `$KD` with the chat-processor interpreter, and a
@@ -58,7 +58,7 @@ dependency preflight names the first declared distribution the interpreter
 lacks, in one sentence:
 
 ```bash
-<interpreter> "$AE/products/project-board/packages/project-board/src/project_board/procedures/dependency_preflight.py" \
+<interpreter> "$PB/src/project_board/procedures/dependency_preflight.py" \
   "$KD/pyproject.toml" "$KD/kdcube_cli/pyproject.toml" \
   "$AE/packages/app-foundation/pyproject.toml" \
   "$AE/packages/service-foundation/pyproject.toml" \
@@ -100,5 +100,5 @@ and never print it or paste it into a message. A Connection Hub suite reads
   real-backend rows.
 
 The Project Board application suite, with its own seven overlays and the exact
-application path, is in
-[the package testing procedure](../../project-board/packages/project-board/src/project_board/procedures/testing.md).
+application path, is in the package testing procedure,
+`src/project_board/procedures/testing.md` under `$PB`.

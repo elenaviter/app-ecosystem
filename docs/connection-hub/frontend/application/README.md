@@ -423,8 +423,8 @@ account at call time.
   shows neither that the Card is missing nor that it exists. Every other
   failure keeps "does not exist or is not visible to this account" with
   Connection Hub's reason. The widget does not retry on its own. What the
-  board side costs is in the [Project Board
-  architecture](../../../../products/project-board/docs/architecture.md).
+  board side costs is in the Project Board client's own architecture
+  documentation.
 - **A provider sign-in tab opens inside the click (W435).** Every Connect asks
   Connection Hub to start the sign-in (a one-time token, then the start call)
   before it knows the provider's address. Safari blocks a window opened after
