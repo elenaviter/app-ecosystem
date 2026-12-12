@@ -372,6 +372,10 @@ func (s *OAuthProfileSessions) authorizationSlot(ctx context.Context, profileNam
 	return lock.release, nil
 }
 
+// probeCleanupTimeout bounds the removal of VerifyCredentialStore's disposable
+// value, which runs even after the caller's context is cancelled.
+const probeCleanupTimeout = 10 * time.Second
+
 // VerifyCredentialStore is verify_credential_store: write, read back and
 // remove a disposable value, so a sign-in never starts against a store that
 // cannot hold its result.
@@ -401,7 +405,11 @@ func (s *OAuthProfileSessions) VerifyCredentialStore(ctx context.Context) error 
 	case !found || !stored.equal(token):
 		result = authorizationError("oauth_profile_store_probe_failed", "The OAuth profile store did not return its disposable check value.")
 	}
-	removed, err := s.credentials.Remove(ctx, credentialRef)
+	// The disposable value is stored now: its removal must not depend on the
+	// caller's context, or a cancellation during Get would strand it.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeCleanupTimeout)
+	defer cancel()
+	removed, err := s.credentials.Remove(cleanup, credentialRef)
 	if err != nil {
 		return err
 	}
