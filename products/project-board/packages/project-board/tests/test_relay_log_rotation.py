@@ -64,6 +64,10 @@ def test_relay_install_requires_an_active_release_environment(tmp_path: Path) ->
 
     assert failure.value.code == "work_client_release_environment_missing"
     assert not service.definition_path.exists()
+    # A newcomer reads one sentence and the one fix, in their words: no "release", no "relay service".
+    words = str(failure.value)
+    assert "Paste the board's Add a machine line" in words
+    assert "relay service" not in words and "activate" not in words
 
 
 def test_oversized_legacy_log_is_rotated_and_bounded_on_start(tmp_path: Path) -> None:
