@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -121,10 +122,17 @@ func TestRelayRefusesADeliveredFileThatFailsItsChecksum(t *testing.T) {
 		"items":    []any{deliveredControl(t, command, worker.name, link, len(content), wrong)},
 	}
 	answers["control.acknowledge"] = map[string]any{"state": "acknowledged"}
-	answers["control.reject"] = map[string]any{"state": "rejected"}
+	answers["control.refuse"] = map[string]any{"state": "refused"}
 	fixture.board.bus.answer(answers)
+	skip := publishCount(fixture)
 	_, _ = fixture.relayOnce(t)
 
+	if fixture.board.fetches("brief.txt") < 1 {
+		t.Fatalf("the relay should fetch the delivered file to check it")
+	}
+	if rejected := publishedSince(fixture, skip, "control.refuse"); len(rejected) == 0 {
+		t.Errorf("a delivered file that fails its checksum is refused to the board (control.refuse)")
+	}
 	out, err := fixture.run(t, fixture.bin, workerArgs(fixture, "worker", "receive")...)
 	if err != nil {
 		t.Fatalf("receive: %v\n%s", err, out)
@@ -135,14 +143,5 @@ func TestRelayRefusesADeliveredFileThatFailsItsChecksum(t *testing.T) {
 }
 
 func containsText(haystack []byte, needle string) bool {
-	return len(needle) > 0 && bytesContains(haystack, []byte(needle))
-}
-
-func bytesContains(haystack, needle []byte) bool {
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		if string(haystack[i:i+len(needle)]) == string(needle) {
-			return true
-		}
-	}
-	return false
+	return len(needle) > 0 && bytes.Contains(haystack, []byte(needle))
 }

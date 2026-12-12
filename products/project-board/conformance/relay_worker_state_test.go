@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 // The worker's state commands: the line everyone must know about an agent
@@ -15,8 +16,9 @@ import (
 
 // commandResult is one finished command of runWhileRelaying.
 type commandResult struct {
-	out []byte
-	err error
+	out      []byte
+	err      error
+	timedOut error
 }
 
 // runWhileRelaying runs one command of the client while the relay under test
@@ -25,21 +27,33 @@ func runWhileRelaying(t *testing.T, fixture relayFixture, args ...string) ([]byt
 	t.Helper()
 	done := make(chan commandResult, 1)
 	go func() {
-		out, err := fixture.run(t, fixture.bin, args...)
-		done <- commandResult{out, err}
+		// Never t.Fatal here: FailNow from another goroutine ends only that goroutine, and the wait below would hang.
+		out, err, timedOut := fixture.runBounded(fixture.bin, args...)
+		done <- commandResult{out, err, timedOut}
 	}()
+	finish := func(result commandResult) ([]byte, error) {
+		if result.timedOut != nil {
+			t.Fatalf("%v (the command did not answer while the relay ran)", result.timedOut)
+		}
+		return result.out, result.err
+	}
 	for cycle := 0; cycle < 12; cycle++ {
 		select {
 		case result := <-done:
-			return result.out, result.err
+			return finish(result)
 		default:
 		}
 		if out, err := fixture.relayOnce(t); err != nil {
-			t.Fatalf("relay cycle while %v: %v\n%s", args[:min(2, len(args))], err, out)
+			t.Fatalf("relay cycle while %s: %v\n%s", commandName(args), err, out)
 		}
 	}
-	result := <-done
-	return result.out, result.err
+	select {
+	case result := <-done:
+		return finish(result)
+	case <-time.After(70 * time.Second):
+		t.Fatalf("%s did not answer after 12 relay cycles", commandName(args))
+		return nil, nil
+	}
 }
 
 // workerArgs is a command of the fixture's admitted worker.
@@ -270,7 +284,7 @@ func TestBusyUntilSetsAndClearsTheBoardsEstimate(t *testing.T) {
 		t.Fatalf("busy-until sends one worker.estimate, sent %d", len(sent))
 	}
 	payload := innerPayload(sent[0])
-	if sent[0].Payload["object_ref"] != "work:worker:self" || payload["busy_until"] != "2026-12-31T10:00Z" ||
+	if sent[0].Payload["object_ref"] != "work:worker:self" || !sameInstant(payload["busy_until"], "2026-12-31T10:00:00Z") ||
 		payload["note"] != "conformance work" || payload["project_ref"] != mailProject {
 		t.Errorf("the estimate names the worker itself, the time, the note and the project, got %v", sent[0].Payload)
 	}
@@ -379,4 +393,20 @@ func TestReportCarriesAnAssignmentReportThroughTheOutbox(t *testing.T) {
 	if resent := publishedSince(fixture, skip, "assignment.report"); len(resent) != 0 {
 		t.Fatalf("a replayed report sends nothing new, sent %d", len(resent))
 	}
+}
+
+// sameInstant is true when value is a time naming the same instant as want, in any of the forms a client may send
+// (with or without seconds): the board parses the time, so the contract is the instant, not its spelling.
+func sameInstant(value any, want string) bool {
+	text, _ := value.(string)
+	wanted, err := time.Parse(time.RFC3339, want)
+	if err != nil {
+		return false
+	}
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04Z07:00"} {
+		if parsed, err := time.Parse(layout, text); err == nil {
+			return parsed.Equal(wanted)
+		}
+	}
+	return false
 }
