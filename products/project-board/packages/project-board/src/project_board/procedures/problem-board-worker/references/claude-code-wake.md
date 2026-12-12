@@ -42,6 +42,13 @@ checks without anyone typing into it (W304 finding 24). The relay's session
 notice cannot do this for Claude Code: it has no outside door, and a Codex
 session is woken by its relay's queue instead.
 
+After approval, the watch emits `problem_board.channel_down` when the channel
+goes down or starts in that state, and `problem_board.channel_restored` when
+it recovers. On channel down, run `pb status` and follow its next step. Ask
+for re-authorization only when the code is
+`work_worker_reauthorization_required`. On restoration, run
+`pb worker receive` and handle and settle the returned leases.
+
 ## The guard
 
 Schedule one recurring guard prompt through Claude Code's scheduled-prompt
@@ -100,7 +107,11 @@ Guard prompt, with `<id>` this session's runtime session id:
     | sort -n | awk 'NR>1{print $2}'); do kill $p; done`.
     3. run `pb worker receive --runtime-kind claude-code
     --runtime-session-id <id> --format brief` and handle and settle every
-    returned lease. Never end the turn between step 1 and step 3.
+    returned lease. Check for a first line of `CHANNEL DOWN:` or exit status 3
+    before treating zero items as an idle inbox. If the channel is down,
+    run `pb status` and follow its next step. Ask for re-authorization only
+    for `work_worker_reauthorization_required`. Never end the turn between
+    step 1 and step 3.
 
 Scheduled prompts expire after seven days, so a session that runs longer
 re-creates the guard. Stop the guard and the watch before `pb worker detach`.

@@ -125,6 +125,13 @@ its end notice, start it again and run `pb worker receive`
 exec pb worker watch --runtime-kind claude-code --runtime-session-id <id> 2>&1
 ```
 
+A `problem_board.channel_down` watch event, a `CHANNEL DOWN:` receive line,
+or receive exit status 3 means the channel cannot deliver new mail. An empty
+inbox during that outage does not mean delivery is healthy. Run `pb status`
+and follow its next step. Ask for re-authorization only when the code is
+`work_worker_reauthorization_required`. On `problem_board.channel_restored`,
+run `pb worker receive` and handle and settle the returned leases.
+
 Read [identity and authorization](references/identity-and-authorization.md) when
 enrollment, a Card, a profile, project attendance, or revocation is in question.
 
