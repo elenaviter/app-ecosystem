@@ -140,6 +140,14 @@ func (b *dataBus) refuseCards() {
 	b.bearer = ""
 }
 
+// admitOnly makes the board admit only bearer from now on: the Card's session was re-minted, and the bearer it
+// replaced is refused.
+func (b *dataBus) admitOnly(bearer string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.bearer = bearer
+}
+
 func (b *dataBus) script(handle func(busPublish) busOutcome) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
