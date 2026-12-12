@@ -3377,6 +3377,50 @@ def _raise_if_channel_reconnecting(config_path: Any, worker_name: str) -> None:
         raise _channel_reconnecting_error(worker_name, reconnect)
 
 
+# ``pb worker receive`` exits with this when its channel can't carry new mail: the inbox it printed may be empty only
+# because nothing can arrive (W1423). 1 is a refusal; 3 keeps "the channel is down" apart from both.
+RECEIVE_EXIT_CHANNEL_DOWN = 3
+
+
+def _receive_diagnostic(step: str, read: Callable[[], Any]) -> Any:
+    """``read()``, or ``None`` when it fails: receive has already leased its mail, and only prints it if it returns."""
+
+    try:
+        return read()
+    except Exception as exc:  # noqa: BLE001 - a channel description must not cost the leased mail
+        logging.getLogger(__name__).warning("pb worker receive step=%s code=receive_diagnostic_failed error=%s", step, type(exc).__name__)
+        return None
+
+
+def channel_down_view(config_path: Any, channel: WorkerChannelConfig | None) -> dict[str, Any] | None:
+    """Why this session's channel can't carry new board mail now, or ``None`` while it can (W1423).
+
+    The same refusal ``pb coordinate`` and ``pb worker send`` would give, so receive and watch name the same code,
+    reason and next attempt: a channel the operator disabled, a parked or unauthorized one, or one the relay is
+    reconnecting. A ``degraded`` channel (a retained socket with a failure on record) is not down.
+    """
+
+    if channel is None:
+        return None
+    error = _channel_not_usable_error(config_path, channel)
+    if error is None:
+        reconnect = channel_reconnect_state(config_path, channel.worker_name)
+        if reconnect is None or reconnect.get("state") == "degraded":
+            return None
+        error = _channel_reconnecting_error(channel.worker_name, reconnect)
+    details = error.details
+    view: dict[str, Any] = {
+        "state": str(details.get("channel_state") or channel.state),
+        "code": error.code,
+        "reason": str(details.get("last_error") or details.get("reason") or ""),
+        "message": str(error),
+    }
+    for key in ("attempts", "next_attempt_at", "attempt_in_progress", "attempt_started_at", "who_acts", "retryable"):
+        if key in details and details[key] not in ("", None):
+            view[key] = details[key]
+    return view
+
+
 def _send_channel_reconnecting_error(
     worker_name: str, reconnect: Mapping[str, Any], *, idempotency_key: str
 ) -> DomainError:
@@ -8214,10 +8258,18 @@ def _worker_command(args: Any) -> dict[str, Any]:
             work_ref=args.work_ref,
             backlog=args.backlog,
         )
+        # The mail above is leased now. What follows only describes the channel: a read that fails here must never
+        # hide those leases, so each is best-effort, as the watch's channel check is (W1423 review).
         # W1116: a further project whose own Card the relay cannot connect gets no mail; receive says so.
-        unavailable = list((channel_status(path, identity.worker_name) or {}).get("project_cards_unavailable") or [])
+        unavailable = _receive_diagnostic(
+            "project_cards", lambda: list((channel_status(path, identity.worker_name) or {}).get("project_cards_unavailable") or [])
+        )
         if unavailable:
             received = {**received, "project_cards_unavailable": unavailable}
+        # W1423: an empty inbox on a channel that can't carry mail is not an empty inbox. Say so, and exit 3.
+        down = _receive_diagnostic("channel", lambda: channel_down_view(path, channel))
+        if down is not None:
+            received = {**received, "channel_down": down}
         return _with_project_files_signals(received, config, field, identity)
     if args.worker_command == "backlog-mark":
         if args.clear:
@@ -8247,8 +8299,14 @@ def _worker_command(args: Any) -> dict[str, Any]:
     if args.worker_command == "watch":
         interval = max(5, min(int(args.check_interval), 300))
         coalesce = max(0.0, min(float(args.coalesce_seconds), 5.0))
+        def channel_check() -> dict[str, Any] | None:
+            # The relay rewrites the channel's state while a watch runs: read the host config again each time.
+            return channel_down_view(path, HostRelayConfig.load(path).worker(identity))
+
         if args.once:
-            return probe_worker_input(field, worker_name=identity.worker_name)
+            probe = probe_worker_input(field, worker_name=identity.worker_name)
+            down = _receive_diagnostic("channel", channel_check)
+            return {**probe, "channel_down": down} if down is not None else probe
         # A watch replaced by a newer one is stopped with SIGTERM (the Claude
         # Code guard does it every cycle). That is its normal end: exit 0 and
         # print nothing, since every stdout line is an event, so the harness
@@ -8282,6 +8340,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
                 worker_name=identity.worker_name,
                 check_interval_seconds=interval,
                 coalesce_seconds=coalesce,
+                channel_check=channel_check,
             ):
                 print(json.dumps(event, ensure_ascii=True, sort_keys=True), flush=True)
         finally:
@@ -11490,6 +11549,13 @@ def main(argv: list[str] | None = None) -> int:
         print(render_envelope(envelope, worker_flags=worker_flags), end="")
     else:
         print(json.dumps(envelope, ensure_ascii=True, indent=2, sort_keys=True))
+    if (
+        getattr(args, "command", "") == "worker"
+        and getattr(args, "worker_command", "") == "receive"
+        and isinstance(result, Mapping)
+        and result.get("channel_down")
+    ):
+        return RECEIVE_EXIT_CHANNEL_DOWN
     return 0
 
 

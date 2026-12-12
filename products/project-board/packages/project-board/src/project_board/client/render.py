@@ -1763,6 +1763,19 @@ def _render_receive(result: Mapping[str, Any], flags: list[str]) -> list[str]:
     active = result.get("active_leases") or {}
     lease_by_message = {l.get("message_ref"): l for l in acquired if isinstance(l, Mapping)}
 
+    down = result.get("channel_down")
+    if isinstance(down, Mapping):
+        # W1423: first, so "items 0" below is never read as an empty inbox. The command exits 3.
+        retry = ""
+        if down.get("next_attempt_at"):
+            retry = " · attempt {}, next attempt {}".format(down.get("attempts", "?"), down["next_attempt_at"])
+        lines.append(
+            "CHANNEL DOWN: {} · {}{} · new mail can't arrive until it is back ({})".format(
+                down.get("state") or "-", down.get("reason") or "-", retry, down.get("code") or "-",
+            )
+        )
+        if _present(down.get("message")):
+            lines.append(f"channel.explain: {down['message']}")
     lines.append(
         "delivery: items {} · remaining {} · has_more {} · limited_by {}".format(
             delivery.get("item_count", len(items)),
