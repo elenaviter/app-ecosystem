@@ -41,7 +41,7 @@ def test_the_subcommand_is_read_only_when_certain(argv, expected):
 CAPABLE = (
     'if [ "$1" = capabilities ]; then echo \'{"ok":true,"capabilities":2,'
     '"worker_commands":["attachment-read","backup","busy-until","claude-profile","idle","info","report","scratch",'
-    '"watch","workspace"],'
+    '"settle","watch","workspace"],'
     '"commands":["coordinate"]}\'; exit 0; fi'
 )
 BEFORE_CAPABILITIES = (   # what 2026.12.08.1135 prints for any command it doesn't have
@@ -72,7 +72,8 @@ def installed(tmp_path, monkeypatch):
 
 
 # By name, not from CLIENT_WORKER_COMMANDS: a family dropped from that set must fail here.
-CARRIED = ("attachment-read", "backup", "busy-until", "claude-profile", "idle", "info", "report", "scratch", "workspace")
+CARRIED = ("attachment-read", "backup", "busy-until", "claude-profile", "idle", "info", "report", "scratch", "settle",
+           "workspace")
 
 
 @pytest.mark.parametrize("family", CARRIED)
@@ -233,3 +234,15 @@ def test_idle_stays_with_python_until_the_program_lists_it(installed):
     idle = ["worker", "idle", "--reason", "finished", "--project-ref", "work:project:p"]
     assert not client_program.hand_worker_over(idle)
     assert client_program.hand_worker_over(["worker", "info", "show"])
+
+
+def test_settle_stays_with_python_until_the_program_lists_it(installed):
+    """A program from before settle lists the other families only: pb keeps every settle line."""
+
+    program, _ = installed
+    _program(program, 'echo \'{"ok": true, "capabilities": 2, "worker_commands": ["attachment-read", "backup", '
+                      '"busy-until", "claude-profile", "idle", "info", "report", "scratch", "watch", "workspace"], '
+                      '"commands": ["coordinate"]}\'')
+    settle = ["worker", "settle", "--message-ref", "work:mail:x", "--lease-id", "l", "--outcome", "acknowledged"]
+    assert not client_program.hand_worker_over(settle)
+    assert client_program.hand_worker_over(["worker", "idle", "--reason", "finished"])

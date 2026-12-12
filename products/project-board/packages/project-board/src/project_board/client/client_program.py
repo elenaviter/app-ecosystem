@@ -24,6 +24,7 @@ CLIENT_COMMANDS = frozenset({"agents"})
 # A family is handed over only when the program lists it in `project-board-client capabilities`.
 CLIENT_WORKER_COMMANDS = frozenset({
     "workspace", "scratch", "backup", "claude-profile", "report", "info", "busy-until", "attachment-read", "idle",
+    "settle",
 })
 # Top-level commands handed over the same way, line by line: only when the program lists them under "commands" in its
 # capabilities (version 2), and the lines it declines come back here.
