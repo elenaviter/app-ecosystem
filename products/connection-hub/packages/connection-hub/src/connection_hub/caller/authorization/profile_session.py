@@ -206,6 +206,15 @@ def default_credential_lock_dir() -> Path:
     return Path(user_cache_dir("connection-hub", appauthor=False)) / "credential-locks"
 
 
+def credential_lock_path(lock_dir: Path, credential_ref: str) -> Path:
+    """The lock file that serializes one OAuth profile credential, in every state root and process."""
+
+    key = hashlib.sha256(
+        f"{OAUTH_PROFILE_KEYRING_SERVICE}\0{credential_ref}".encode("utf-8")
+    ).hexdigest()[:32]
+    return lock_dir / f"cred-{key}.lock"
+
+
 def _record_custody_call(
     call: Callable[..., Any],
     seq: int | None,
@@ -887,10 +896,7 @@ class OAuthProfileSessionService:
             ) from None
 
     def _credential_lock_path(self, credential_ref: str) -> Path:
-        key = hashlib.sha256(
-            f"{OAUTH_PROFILE_KEYRING_SERVICE}\0{credential_ref}".encode("utf-8")
-        ).hexdigest()[:32]
-        return self._credential_lock_dir / f"cred-{key}.lock"
+        return credential_lock_path(self._credential_lock_dir, credential_ref)
 
     @asynccontextmanager
     async def _credential_lock(self, profile_name: str, credential_ref: str, *, operation: str):
@@ -1823,6 +1829,8 @@ class OAuthProfileSessionService:
 
 
 __all__ = [
+    "credential_lock_path",
+    "default_credential_lock_dir",
     "OAuthProfileAuthorizationResult",
     "OAuthProfileCredentialStore",
     "OAuthProfileSessionService",
