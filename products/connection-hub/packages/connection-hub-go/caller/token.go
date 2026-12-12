@@ -328,6 +328,14 @@ func (t OAuthTokenSet) withAccessID(accessID *string) OAuthTokenSet {
 	return t
 }
 
+// equal is the dataclass equality of two token sets: every field.
+func (t OAuthTokenSet) equal(other OAuthTokenSet) bool {
+	return t.accessToken == other.accessToken && t.refreshToken == other.refreshToken &&
+		t.TokenType == other.TokenType && t.ExpiresAt == other.ExpiresAt && t.Scope == other.Scope &&
+		sameOptional(t.AccessID, other.AccessID) && sameOptional(t.CardKind, other.CardKind) &&
+		t.refreshAttempt == other.refreshAttempt
+}
+
 // sameChain reports whether two token sets hold the same access and refresh tokens.
 func (t OAuthTokenSet) sameChain(other OAuthTokenSet) bool {
 	return t.accessToken == other.accessToken && t.refreshToken == other.refreshToken

@@ -1,0 +1,5182 @@
+{
+ "authorization_urls": [
+  {
+   "endpoint": "https://hub.example/authorize",
+   "extra": [],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "",
+   "scope": "",
+   "value": "https://hub.example/authorize?response_type=code&client_id=client-1&redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fcallback&state=state-xyz&code_challenge=challenge-abc&code_challenge_method=S256"
+  },
+  {
+   "endpoint": "https://hub.example/authorize",
+   "extra": [],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "https://hub.example/mcp",
+   "scope": "mcp:tools mcp:admin",
+   "value": "https://hub.example/authorize?response_type=code&client_id=client-1&redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fcallback&state=state-xyz&code_challenge=challenge-abc&code_challenge_method=S256&resource=https%3A%2F%2Fhub.example%2Fmcp&scope=mcp%3Atools+mcp%3Aadmin"
+  },
+  {
+   "endpoint": "https://hub.example/authorize?tenant=a%20b&x=",
+   "extra": [],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "urn:example:r",
+   "scope": "",
+   "value": "https://hub.example/authorize?tenant=a+b&x=&response_type=code&client_id=client-1&redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fcallback&state=state-xyz&code_challenge=challenge-abc&code_challenge_method=S256&resource=urn%3Aexample%3Ar"
+  },
+  {
+   "endpoint": "https://hub.example/authorize?state=1",
+   "error": "oauth_authorization_endpoint_parameter_conflict",
+   "extra": [],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "",
+   "scope": ""
+  },
+  {
+   "endpoint": "https://hub.example/authorize?k0=v&k1=v&k2=v&k3=v&k4=v&k5=v&k6=v&k7=v&k8=v&k9=v&k10=v&k11=v&k12=v&k13=v&k14=v&k15=v&k16=v&k17=v&k18=v&k19=v&k20=v&k21=v&k22=v&k23=v&k24=v&k25=v&k26=v&k27=v&k28=v&k29=v&k30=v&k31=v&k32=v&k33=v&k34=v&k35=v&k36=v&k37=v&k38=v&k39=v&k40=v&k41=v&k42=v&k43=v&k44=v&k45=v&k46=v&k47=v&k48=v&k49=v&k50=v&k51=v&k52=v&k53=v&k54=v&k55=v&k56=v&k57=v&k58=v&k59=v&k60=v&k61=v&k62=v&k63=v&k64=v&k65=v&k66=v&k67=v&k68=v&k69=v&k70=v&k71=v&k72=v&k73=v&k74=v&k75=v&k76=v&k77=v&k78=v&k79=v&k80=v&k81=v&k82=v&k83=v&k84=v&k85=v&k86=v&k87=v&k88=v&k89=v&k90=v&k91=v&k92=v&k93=v&k94=v&k95=v&k96=v&k97=v&k98=v&k99=v&k100=v&k101=v&k102=v&k103=v&k104=v&k105=v&k106=v&k107=v&k108=v&k109=v&k110=v&k111=v&k112=v&k113=v&k114=v&k115=v&k116=v&k117=v&k118=v&k119=v&k120=v&k121=v&k122=v&k123=v&k124=v&k125=v&k126=v&k127=v&k128=v",
+   "error": "oauth_authorization_endpoint_invalid",
+   "extra": [],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "",
+   "scope": ""
+  },
+  {
+   "endpoint": "https://hub.example/authorize?a=%zz&b=%C3",
+   "extra": [],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "",
+   "scope": "",
+   "value": "https://hub.example/authorize?a=%25zz&b=%EF%BF%BD&response_type=code&client_id=client-1&redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fcallback&state=state-xyz&code_challenge=challenge-abc&code_challenge_method=S256"
+  },
+  {
+   "endpoint": "https://hub.example/authorize",
+   "extra": [
+    [
+     "prompt",
+     "consent"
+    ],
+    [
+     "audience",
+     "x y"
+    ]
+   ],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "",
+   "scope": "",
+   "value": "https://hub.example/authorize?response_type=code&client_id=client-1&redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fcallback&state=state-xyz&code_challenge=challenge-abc&code_challenge_method=S256&prompt=consent&audience=x+y"
+  },
+  {
+   "endpoint": "https://hub.example/authorize",
+   "error": "oauth_parameter_reserved",
+   "extra": [
+    [
+     "scope",
+     "x"
+    ]
+   ],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "",
+   "scope": ""
+  },
+  {
+   "endpoint": "https://hub.example/authorize",
+   "extra": [
+    [
+     "bad key",
+     "x"
+    ]
+   ],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "",
+   "scope": "",
+   "value": "https://hub.example/authorize?response_type=code&client_id=client-1&redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fcallback&state=state-xyz&code_challenge=challenge-abc&code_challenge_method=S256&bad+key=x"
+  },
+  {
+   "endpoint": "https://hub.example/authorize",
+   "error": "oauth_registered_callback_mismatch",
+   "extra": [],
+   "redirect_uri": "http://127.0.0.1:9999/callback",
+   "resource": "",
+   "scope": ""
+  },
+  {
+   "endpoint": "https://hub.example/authorize",
+   "error": "oauth_resource_invalid",
+   "extra": [],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "ftp://x",
+   "scope": ""
+  },
+  {
+   "endpoint": "https://hub.example/authorize",
+   "error": "oauth_value_invalid",
+   "extra": [],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "",
+   "scope": "é"
+  },
+  {
+   "endpoint": "https://hub.example/a;p?b=1",
+   "extra": [],
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "resource": "",
+   "scope": "  s  ",
+   "value": "https://hub.example/a;p?b=1&response_type=code&client_id=client-1&redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fcallback&state=state-xyz&code_challenge=challenge-abc&code_challenge_method=S256&scope=s"
+  }
+ ],
+ "device_polls": [
+  {
+   "exchanges": 1,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "approved_first",
+   "presented": 1,
+   "script": [
+    "ok"
+   ],
+   "sleeps": [
+    5.0
+   ],
+   "timeout": -1,
+   "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "exchanges": 3,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "pending_then_ok",
+   "presented": 1,
+   "script": [
+    "authorization_pending",
+    "authorization_pending",
+    "ok"
+   ],
+   "sleeps": [
+    5.0,
+    5.0,
+    5.0
+   ],
+   "timeout": 300.0,
+   "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "exchanges": 4,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "slow_down",
+   "presented": 1,
+   "script": [
+    "slow_down",
+    "slow_down",
+    "authorization_pending",
+    "ok"
+   ],
+   "sleeps": [
+    5.0,
+    10.0,
+    15.0,
+    15.0
+   ],
+   "timeout": 300.0,
+   "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "error": "oauth_device_access_denied",
+   "exchanges": 2,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "access_denied",
+   "presented": 1,
+   "script": [
+    "authorization_pending",
+    "access_denied"
+   ],
+   "sleeps": [
+    5.0,
+    5.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "error": "oauth_device_expired",
+   "exchanges": 1,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "expired_token",
+   "presented": 1,
+   "script": [
+    "expired_token"
+   ],
+   "sleeps": [
+    5.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "error": "oauth_device_replayed",
+   "exchanges": 1,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "replayed",
+   "presented": 1,
+   "script": [
+    "device_code_replayed"
+   ],
+   "sleeps": [
+    5.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "error": "oauth_device_client_mismatch",
+   "exchanges": 1,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "client_mismatch",
+   "presented": 1,
+   "script": [
+    "device_client_mismatch"
+   ],
+   "sleeps": [
+    5.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "error": "oauth_device_card_mismatch",
+   "exchanges": 1,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "card_mismatch",
+   "presented": 1,
+   "script": [
+    "device_card_mismatch"
+   ],
+   "sleeps": [
+    5.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "error": "oauth_device_card_revision_conflict",
+   "exchanges": 1,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "revision_conflict",
+   "presented": 1,
+   "script": [
+    "device_card_revision_conflict"
+   ],
+   "sleeps": [
+    5.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "error": "oauth_device_card_continuity_required",
+   "exchanges": 1,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "continuity",
+   "presented": 1,
+   "script": [
+    "card_continuity_required"
+   ],
+   "sleeps": [
+    5.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "error": "oauth_device_authorization_restart_required",
+   "exchanges": 1,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "restart",
+   "presented": 1,
+   "script": [
+    "device_authorization_restart_required"
+   ],
+   "sleeps": [
+    5.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "error": "oauth_token_request_failed",
+   "exchanges": 1,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "other_refusal",
+   "presented": 1,
+   "script": [
+    "invalid_grant"
+   ],
+   "sleeps": [
+    5.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "error": "oauth_token_request_failed",
+   "exchanges": 1,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "server_error",
+   "presented": 1,
+   "script": [
+    "status:503"
+   ],
+   "sleeps": [
+    5.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "error": "oauth_device_expired",
+   "exchanges": 2,
+   "expires_in": 12,
+   "interval": 5,
+   "name": "prompt_expires",
+   "presented": 1,
+   "script": [
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending"
+   ],
+   "sleeps": [
+    5.0,
+    5.0,
+    2.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "error": "oauth_device_expired",
+   "exchanges": 1,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "timeout_bounds",
+   "presented": 1,
+   "script": [
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending"
+   ],
+   "sleeps": [
+    5.0,
+    2.0
+   ],
+   "timeout": 7.0
+  },
+  {
+   "error": "oauth_device_expired",
+   "exchanges": 0,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "timeout_floor",
+   "presented": 1,
+   "script": [
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending"
+   ],
+   "sleeps": [
+    1.0
+   ],
+   "timeout": 0.0
+  },
+  {
+   "error": "oauth_device_expired",
+   "exchanges": 2,
+   "expires_in": 20,
+   "interval": 5,
+   "name": "slow_down_past_deadline",
+   "presented": 1,
+   "script": [
+    "slow_down",
+    "slow_down",
+    "slow_down"
+   ],
+   "sleeps": [
+    5.0,
+    10.0,
+    5.0
+   ],
+   "timeout": -1
+  },
+  {
+   "error": "oauth_device_expired",
+   "exchanges": 0,
+   "expires_in": 3,
+   "interval": 10,
+   "name": "interval_beyond_expiry",
+   "presented": 1,
+   "script": [
+    "ok"
+   ],
+   "sleeps": [
+    3.0
+   ],
+   "timeout": -1
+  }
+ ],
+ "device_prompts": [
+  {
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   },
+   "value": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device"
+   },
+   "value": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 5,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": ""
+   }
+  },
+  {
+   "error": "oauth_device_interval_invalid",
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 0,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "error": "oauth_device_interval_invalid",
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 301,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": null,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   },
+   "value": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 5,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": "9",
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   },
+   "value": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 9,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 2.9,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   },
+   "value": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 2,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "error": "oauth_device_interval_invalid",
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": true,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "error": "oauth_device_interval_invalid",
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": "2.5",
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "error": "oauth_device_expiry_invalid",
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": null,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "error": "oauth_device_expiry_invalid",
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 86401,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": "60",
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   },
+   "value": {
+    "device_code": "dev-1",
+    "expires_in": 60,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "error": "oauth_device_code_missing",
+   "payload": {
+    "device_code": "",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "payload": {
+    "device_code": 12345,
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   },
+   "value": {
+    "device_code": "12345",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "error": "oauth_device_code_missing",
+   "payload": {
+    "device_code": "d",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "error": "oauth_user_code_missing",
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "error": "oauth_user_code_missing",
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": null,
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "error": "oauth_verification_uri_invalid",
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "http://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  },
+  {
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "  "
+   },
+   "value": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": ""
+   }
+  },
+  {
+   "error": "oauth_verification_uri_invalid",
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "ABCD-EFGH",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "ftp://x"
+   }
+  },
+  {
+   "payload": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": " Code é ",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   },
+   "value": {
+    "device_code": "dev-1",
+    "expires_in": 600,
+    "interval": 7,
+    "user_code": "Code é",
+    "verification_uri": "https://hub.example/device",
+    "verification_uri_complete": "https://hub.example/device?code=ABCD"
+   }
+  }
+ ],
+ "forms": {
+  "device_authorization": [
+   {
+    "access_id": "",
+    "calls": [
+     {
+      "kind": "post_form",
+      "payload": {
+       "client_id": "client-1"
+      },
+      "url": "https://hub.example/oauth/device"
+     }
+    ],
+    "continuity": "",
+    "resource": "",
+    "scope": "",
+    "server": "device",
+    "value": {
+     "device_code": "device-1",
+     "expires_in": 600,
+     "interval": 5,
+     "user_code": "ABCD",
+     "verification_uri": "https://hub.example/device",
+     "verification_uri_complete": ""
+    }
+   },
+   {
+    "access_id": " acc_42 ",
+    "calls": [
+     {
+      "kind": "post_form",
+      "payload": {
+       "access_id": "acc_42",
+       "client_id": "client-1",
+       "continuity_refresh_token": "refresh-old",
+       "resource": "https://hub.example/mcp",
+       "scope": "mcp:tools"
+      },
+      "url": "https://hub.example/oauth/device"
+     }
+    ],
+    "continuity": "refresh-old",
+    "resource": "https://hub.example/mcp",
+    "scope": " mcp:tools ",
+    "server": "device",
+    "value": {
+     "device_code": "device-1",
+     "expires_in": 600,
+     "interval": 5,
+     "user_code": "ABCD",
+     "verification_uri": "https://hub.example/device",
+     "verification_uri_complete": ""
+    }
+   },
+   {
+    "access_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "calls": [],
+    "continuity": "",
+    "error": "oauth_value_invalid",
+    "resource": "",
+    "scope": "",
+    "server": "device"
+   },
+   {
+    "access_id": "",
+    "calls": [],
+    "continuity": "",
+    "error": "oauth_device_authorization_unsupported",
+    "resource": "",
+    "scope": "",
+    "server": "none"
+   },
+   {
+    "access_id": "",
+    "calls": [],
+    "continuity": "",
+    "error": "oauth_resource_invalid",
+    "resource": "bad resource",
+    "scope": "",
+    "server": "device"
+   }
+  ],
+  "device_code": [
+   {
+    "calls": [
+     {
+      "kind": "post_form",
+      "payload": {
+       "client_id": "client-1",
+       "device_code": "device-1",
+       "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+      },
+      "url": "https://hub.example/oauth/token"
+     }
+    ],
+    "device_code": "device-1",
+    "scope": "",
+    "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+   },
+   {
+    "calls": [
+     {
+      "kind": "post_form",
+      "payload": {
+       "client_id": "client-1",
+       "device_code": "device-2",
+       "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+      },
+      "url": "https://hub.example/oauth/token"
+     }
+    ],
+    "device_code": " device-2 ",
+    "scope": "s",
+    "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"s\",\"token_type\":\"Bearer\"}"
+   },
+   {
+    "calls": [],
+    "device_code": "",
+    "error": "oauth_value_invalid",
+    "scope": ""
+   },
+   {
+    "calls": [
+     {
+      "kind": "post_form",
+      "payload": {
+       "client_id": "client-1",
+       "device_code": "dev ice",
+       "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+      },
+      "url": "https://hub.example/oauth/token"
+     }
+    ],
+    "device_code": "dev ice",
+    "scope": "",
+    "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+   }
+  ],
+  "exchange_code": [
+   {
+    "calls": [
+     {
+      "kind": "post_form",
+      "payload": {
+       "client_id": "client-1",
+       "code": "code-1",
+       "code_verifier": "verifier-1",
+       "grant_type": "authorization_code",
+       "redirect_uri": "http://127.0.0.1:8765/callback"
+      },
+      "url": "https://hub.example/oauth/token"
+     }
+    ],
+    "code": "code-1",
+    "redirect_uri": "http://127.0.0.1:8765/callback",
+    "resource": "",
+    "scope": "",
+    "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}",
+    "verifier": "verifier-1"
+   },
+   {
+    "calls": [
+     {
+      "kind": "post_form",
+      "payload": {
+       "client_id": "client-1",
+       "code": "code-2",
+       "code_verifier": "v",
+       "grant_type": "authorization_code",
+       "redirect_uri": "http://127.0.0.1:8765/callback",
+       "resource": "https://hub.example/mcp"
+      },
+      "url": "https://hub.example/oauth/token"
+     }
+    ],
+    "code": " code-2 ",
+    "redirect_uri": "http://127.0.0.1:8765/callback",
+    "resource": "https://hub.example/mcp",
+    "scope": "default:scope",
+    "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"default:scope\",\"token_type\":\"Bearer\"}",
+    "verifier": "v"
+   },
+   {
+    "calls": [],
+    "code": "code",
+    "error": "oauth_callback_invalid",
+    "redirect_uri": "https://hub.example/callback",
+    "resource": "",
+    "scope": "",
+    "verifier": "v"
+   },
+   {
+    "calls": [],
+    "code": "co de\u0001",
+    "error": "oauth_value_invalid",
+    "redirect_uri": "http://127.0.0.1:8765/callback",
+    "resource": "",
+    "scope": "",
+    "verifier": "v"
+   },
+   {
+    "calls": [],
+    "code": "code",
+    "error": "oauth_value_invalid",
+    "redirect_uri": "http://127.0.0.1:8765/callback",
+    "resource": "",
+    "scope": "",
+    "verifier": ""
+   }
+  ],
+  "revoke": [
+   {
+    "calls": [
+     {
+      "kind": "post_form",
+      "payload": {
+       "client_id": "client-1",
+       "token": "refresh-1",
+       "token_type_hint": "refresh_token"
+      },
+      "url": "https://hub.example/oauth/revoke"
+     }
+    ],
+    "hint": "refresh_token",
+    "server": "server",
+    "token": "refresh-1",
+    "value": null
+   },
+   {
+    "calls": [
+     {
+      "kind": "post_form",
+      "payload": {
+       "client_id": "client-1",
+       "token": "access-1",
+       "token_type_hint": "access_token"
+      },
+      "url": "https://hub.example/oauth/revoke"
+     }
+    ],
+    "hint": "access_token",
+    "server": "server",
+    "token": "access-1",
+    "value": null
+   },
+   {
+    "calls": [],
+    "error": "oauth_revocation_hint_invalid",
+    "hint": "id_token",
+    "server": "server",
+    "token": "x"
+   },
+   {
+    "calls": [],
+    "error": "oauth_revocation_unsupported",
+    "hint": "access_token",
+    "server": "none",
+    "token": "x"
+   },
+   {
+    "calls": [],
+    "error": "oauth_value_invalid",
+    "hint": "access_token",
+    "server": "server",
+    "token": ""
+   }
+  ]
+ },
+ "full_card": [
+  {
+   "input": null,
+   "value": false
+  },
+  {
+   "input": {},
+   "value": false
+  },
+  {
+   "input": {
+    "kdcube_credential_use": "multi_resource"
+   },
+   "value": true
+  },
+  {
+   "input": {
+    "kdcube_credential_use": " Multi_Resource "
+   },
+   "value": true
+  },
+  {
+   "input": {
+    "kdcube_credential_use": "single"
+   },
+   "value": false
+  },
+  {
+   "input": {
+    "client_metadata": {
+     "kdcube_credential_use": "multi_resource"
+    }
+   },
+   "value": true
+  },
+  {
+   "input": {
+    "client_metadata": "x",
+    "kdcube_credential_use": "multi_resource"
+   },
+   "value": true
+  },
+  {
+   "input": {
+    "client_metadata": {},
+    "kdcube_credential_use": "multi_resource"
+   },
+   "value": false
+  },
+  {
+   "input": {
+    "kdcube_credential_use": true
+   },
+   "value": false
+  }
+ ],
+ "pkce": {
+  "challenges": [
+   {
+    "challenge": "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0",
+    "verifier": "abc"
+   },
+   {
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+   },
+   {
+    "challenge": "JNobgdCxbfZCju5zxp_LKpPHa8bfcG8MZnD-a_6ABGQ",
+    "verifier": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "challenge": "RC-Gy8r_lk_ij1JpPlyKIKFe90CQLAflXFv_Tw-gfa4",
+    "verifier": "-_~."
+   }
+  ],
+  "generated": {
+   "challenge_length": 43,
+   "state_length": 43,
+   "verifier_length": 86
+  }
+ },
+ "query": {
+  "parse_qsl": [
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "",
+    "strict": false,
+    "value": []
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "",
+    "strict": false,
+    "value": []
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "",
+    "strict": true,
+    "value": []
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "",
+    "strict": true,
+    "value": []
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "",
+    "strict": false,
+    "value": []
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "",
+    "strict": false,
+    "value": []
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "",
+    "strict": true,
+    "value": []
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "",
+    "strict": true,
+    "value": []
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=1&b=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "b",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=1&b=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "b",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=1&b=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "b",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=1&b=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "b",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=1&b=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "b",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=1&b=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "b",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=1&b=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "b",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=1&b=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "b",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=1&&b=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "b",
+      "2"
+     ]
+    ]
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=1&&b=2",
+    "strict": false
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=1&&b=2",
+    "strict": true
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=1&&b=2",
+    "strict": true
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=1&&b=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "b",
+      "2"
+     ]
+    ]
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=1&&b=2",
+    "strict": false
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=1&&b=2",
+    "strict": true
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=1&&b=2",
+    "strict": true
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a",
+    "strict": false,
+    "value": []
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a",
+    "strict": false,
+    "value": []
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a",
+    "strict": true
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a",
+    "strict": true
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      ""
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      ""
+     ]
+    ]
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a",
+    "strict": true
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a",
+    "strict": true
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=",
+    "strict": false,
+    "value": []
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=",
+    "strict": false,
+    "value": []
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=",
+    "strict": true,
+    "value": []
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=",
+    "strict": true,
+    "value": []
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      ""
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      ""
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      ""
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      ""
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "=x",
+    "strict": false,
+    "value": [
+     [
+      "",
+      "x"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "=x",
+    "strict": false,
+    "value": [
+     [
+      "",
+      "x"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "=x",
+    "strict": true,
+    "value": [
+     [
+      "",
+      "x"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "=x",
+    "strict": true,
+    "value": [
+     [
+      "",
+      "x"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "=x",
+    "strict": false,
+    "value": [
+     [
+      "",
+      "x"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "=x",
+    "strict": false,
+    "value": [
+     [
+      "",
+      "x"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "=x",
+    "strict": true,
+    "value": [
+     [
+      "",
+      "x"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "=x",
+    "strict": true,
+    "value": [
+     [
+      "",
+      "x"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=1&a=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "a",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=1&a=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "a",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=1&a=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "a",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=1&a=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "a",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=1&a=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "a",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=1&a=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "a",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=1&a=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "a",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=1&a=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1"
+     ],
+     [
+      "a",
+      "2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a+b=c+d",
+    "strict": false,
+    "value": [
+     [
+      "a b",
+      "c d"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a+b=c+d",
+    "strict": false,
+    "value": [
+     [
+      "a b",
+      "c d"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a+b=c+d",
+    "strict": true,
+    "value": [
+     [
+      "a b",
+      "c d"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a+b=c+d",
+    "strict": true,
+    "value": [
+     [
+      "a b",
+      "c d"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a+b=c+d",
+    "strict": false,
+    "value": [
+     [
+      "a b",
+      "c d"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a+b=c+d",
+    "strict": false,
+    "value": [
+     [
+      "a b",
+      "c d"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a+b=c+d",
+    "strict": true,
+    "value": [
+     [
+      "a b",
+      "c d"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a+b=c+d",
+    "strict": true,
+    "value": [
+     [
+      "a b",
+      "c d"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=%20%2B%zz%4",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      " +%zz%4"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=%20%2B%zz%4",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      " +%zz%4"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=%20%2B%zz%4",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      " +%zz%4"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=%20%2B%zz%4",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      " +%zz%4"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=%20%2B%zz%4",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      " +%zz%4"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=%20%2B%zz%4",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      " +%zz%4"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=%20%2B%zz%4",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      " +%zz%4"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=%20%2B%zz%4",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      " +%zz%4"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%C3%A9",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "é"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%C3%A9",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "é"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%C3%A9",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "é"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%C3%A9",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "é"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%C3%A9",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "é"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%C3%A9",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "é"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%C3%A9",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "é"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%C3%A9",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "é"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%C3",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%C3",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%C3",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%C3",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%C3",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%C3",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%C3",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%C3",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%E2%82",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%E2%82",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%E2%82",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%E2%82",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%E2%82",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%E2%82",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%E2%82",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%E2%82",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%ED%A0%80",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "���"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%ED%A0%80",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "���"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%ED%A0%80",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "���"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%ED%A0%80",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "���"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%ED%A0%80",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "���"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%ED%A0%80",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "���"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%ED%A0%80",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "���"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%ED%A0%80",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "���"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%F0%80",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "��"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%F0%80",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "��"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%F0%80",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "��"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%F0%80",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "��"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%F0%80",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "��"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%F0%80",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "��"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%F0%80",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "��"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%F0%80",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "��"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%FF",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%FF",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=%FF",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=%FF",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%FF",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%FF",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=%FF",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=%FF",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "�"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "&",
+    "strict": false,
+    "value": []
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "&",
+    "strict": false,
+    "value": []
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "&",
+    "strict": true
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "&",
+    "strict": true
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "&",
+    "strict": false,
+    "value": []
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "&",
+    "strict": false,
+    "value": []
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "&",
+    "strict": true
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "&",
+    "strict": true
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=1&",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=1&",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ]
+    ]
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=1&",
+    "strict": true
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=1&",
+    "strict": true
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=1&",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=1&",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1"
+     ]
+    ]
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=1&",
+    "strict": true
+   },
+   {
+    "error": "ValueError",
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=1&",
+    "strict": true
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=é%C3%A9",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "éé"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=é%C3%A9",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "éé"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "x=é%C3%A9",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "éé"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "x=é%C3%A9",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "éé"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=é%C3%A9",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "éé"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=é%C3%A9",
+    "strict": false,
+    "value": [
+     [
+      "x",
+      "éé"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "x=é%C3%A9",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "éé"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "x=é%C3%A9",
+    "strict": true,
+    "value": [
+     [
+      "x",
+      "éé"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "k=v=w",
+    "strict": false,
+    "value": [
+     [
+      "k",
+      "v=w"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "k=v=w",
+    "strict": false,
+    "value": [
+     [
+      "k",
+      "v=w"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "k=v=w",
+    "strict": true,
+    "value": [
+     [
+      "k",
+      "v=w"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "k=v=w",
+    "strict": true,
+    "value": [
+     [
+      "k",
+      "v=w"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "k=v=w",
+    "strict": false,
+    "value": [
+     [
+      "k",
+      "v=w"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "k=v=w",
+    "strict": false,
+    "value": [
+     [
+      "k",
+      "v=w"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "k=v=w",
+    "strict": true,
+    "value": [
+     [
+      "k",
+      "v=w"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "k=v=w",
+    "strict": true,
+    "value": [
+     [
+      "k",
+      "v=w"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=1;b=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1;b=2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=1;b=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1;b=2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 0,
+    "qs": "a=1;b=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1;b=2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": false,
+    "max_fields": 2,
+    "qs": "a=1;b=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1;b=2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=1;b=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1;b=2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=1;b=2",
+    "strict": false,
+    "value": [
+     [
+      "a",
+      "1;b=2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 0,
+    "qs": "a=1;b=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1;b=2"
+     ]
+    ]
+   },
+   {
+    "keep_blank": true,
+    "max_fields": 2,
+    "qs": "a=1;b=2",
+    "strict": true,
+    "value": [
+     [
+      "a",
+      "1;b=2"
+     ]
+    ]
+   }
+  ],
+  "unquote": [
+   {
+    "input": "plain",
+    "value": "plain"
+   },
+   {
+    "input": "%41%42",
+    "value": "AB"
+   },
+   {
+    "input": "%4",
+    "value": "%4"
+   },
+   {
+    "input": "%",
+    "value": "%"
+   },
+   {
+    "input": "%%41",
+    "value": "%A"
+   },
+   {
+    "input": "a%2fb",
+    "value": "a/b"
+   },
+   {
+    "input": "%e2%82%ac",
+    "value": "€"
+   },
+   {
+    "input": "%E2%82",
+    "value": "�"
+   },
+   {
+    "input": "x%C3%A9y",
+    "value": "xéy"
+   },
+   {
+    "input": "é%41",
+    "value": "éA"
+   },
+   {
+    "input": "%C3é%A9",
+    "value": "�é�"
+   },
+   {
+    "input": "%F4%90%80%80",
+    "value": "����"
+   },
+   {
+    "input": "%C0%AF",
+    "value": "��"
+   },
+   {
+    "input": "%E0%80%AF",
+    "value": "���"
+   },
+   {
+    "input": "%F0%9F%98%80",
+    "value": "😀"
+   }
+  ],
+  "urlencode": [
+   {
+    "pairs": [
+     [
+      "a",
+      "b c"
+     ],
+     [
+      "d",
+      "e+f"
+     ]
+    ],
+    "value": "a=b+c&d=e%2Bf"
+   },
+   {
+    "pairs": [
+     [
+      "x",
+      "é/?&=#"
+     ]
+    ],
+    "value": "x=%C3%A9%2F%3F%26%3D%23"
+   },
+   {
+    "pairs": [
+     [
+      "k",
+      "-_.~!*'()"
+     ]
+    ],
+    "value": "k=-_.~%21%2A%27%28%29"
+   },
+   {
+    "pairs": [
+     [
+      "",
+      ""
+     ]
+    ],
+    "value": "="
+   }
+  ]
+ },
+ "registration": [
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "name": "dcr",
+   "options": {},
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "client_id": "client-dcr-1",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token",
+       "urn:ietf:params:oauth:grant-type:device_code"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "name": "dcr_device",
+   "options": {
+    "device_authorization": true
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "client_id": "client-dcr-1",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "name": "dcr_no_refresh",
+   "options": {},
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "client_id": "client-dcr-1",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "kdcube_credential_use": "multi_resource",
+      "nested": {
+       "a": [
+        1,
+        2
+       ]
+      },
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "software_id": "pb",
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "name": "dcr_metadata",
+   "options": {
+    "client_metadata": {
+     "kdcube_credential_use": "multi_resource",
+     "nested": {
+      "a": [
+       1,
+       2
+      ]
+     },
+     "software_id": "pb"
+    }
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "client_id": "client-dcr-1",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Other",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "name": "dcr_metadata_overrides_name",
+   "options": {
+    "client_metadata": {
+     "client_name": "Other"
+    }
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "client_id": "client-dcr-1",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "calls": [],
+   "error": "oauth_client_metadata_reserved",
+   "name": "reserved_metadata",
+   "options": {
+    "client_metadata": {
+     " Redirect_URIS ": [
+      "x"
+     ]
+    }
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [],
+   "error": "oauth_client_metadata_requires_registration",
+   "name": "metadata_with_provisioned",
+   "options": {
+    "client_metadata": {
+     "a": 1
+    },
+    "provisioned_client_id": "c"
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [],
+   "name": "provisioned",
+   "options": {
+    "provisioned_client_id": "  client-p  "
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "client_id": "client-p",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "provisioned",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "calls": [],
+   "error": "oauth_value_invalid",
+   "name": "provisioned_blank",
+   "options": {
+    "provisioned_client_id": "   "
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [],
+   "error": "oauth_value_invalid",
+   "name": "provisioned_bad",
+   "options": {
+    "provisioned_client_id": "clïent"
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [],
+   "name": "cimd",
+   "options": {
+    "client_metadata_url": "https://client.example/meta.json"
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "client_id": "https://client.example/meta.json",
+    "client_metadata_url": "https://client.example/meta.json",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "cimd",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "name": "cimd_unsupported_falls_to_dcr",
+   "options": {
+    "client_metadata_url": "https://client.example/meta.json"
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": false,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "client_id": "client-dcr-1",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "calls": [],
+   "error": "oauth_client_metadata_url_invalid",
+   "name": "cimd_root_path",
+   "options": {
+    "client_metadata_url": "https://client.example/"
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [],
+   "error": "oauth_client_metadata_url_invalid",
+   "name": "cimd_http_loopback",
+   "options": {
+    "client_metadata_url": "http://127.0.0.1/meta.json"
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [],
+   "error": "oauth_client_metadata_url_invalid",
+   "name": "cimd_params_root",
+   "options": {
+    "client_metadata_url": "https://client.example/;p"
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [],
+   "error": "oauth_provisioned_client_required",
+   "name": "no_registration_endpoint",
+   "options": {},
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [],
+   "error": "oauth_value_invalid",
+   "name": "bad_client_name",
+   "options": {
+    "client_name": "bad\u0001name"
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [],
+   "error": "oauth_value_invalid",
+   "name": "long_client_name",
+   "options": {
+    "client_name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Café agent",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "name": "unicode_client_name",
+   "options": {
+    "client_name": " Café agent "
+   },
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "client_id": "client-dcr-1",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "calls": [],
+   "error": "oauth_callback_invalid",
+   "name": "bad_redirect",
+   "options": {
+    "redirect_uri": "https://hub.example/callback"
+   },
+   "redirect_uri": "https://hub.example/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "error": "oauth_registered_callback_mismatch",
+   "name": "response_other_redirect",
+   "options": {},
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "error": "oauth_client_registration_invalid",
+   "name": "response_secret_method",
+   "options": {},
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "error": "oauth_client_registration_invalid",
+   "name": "response_no_client",
+   "options": {},
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "error": "oauth_client_registration_invalid",
+   "name": "response_remote_redirect",
+   "options": {},
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "name": "response_extra_redirects",
+   "options": {},
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "client_id": "c",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://localhost:1/x",
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "calls": [
+    {
+     "kind": "post_json",
+     "payload": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:8765/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "url": "https://hub.example/oauth/register"
+    }
+   ],
+   "error": "oauth_client_registration_failed",
+   "name": "registration_refused",
+   "options": {},
+   "redirect_uri": "http://127.0.0.1:8765/callback",
+   "server": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  }
+ ],
+ "registration_responses": [
+  {
+   "expected": "http://127.0.0.1:8765/callback",
+   "response": {
+    "client_id": "c",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ]
+   },
+   "value": {
+    "client_id": "c",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "error": "oauth_callback_invalid",
+   "expected": "http://hub.example/callback",
+   "response": {
+    "client_id": "c",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ]
+   }
+  },
+  {
+   "expected": "http://127.0.0.1:8765/callback",
+   "response": {
+    "client_id": " c ",
+    "redirect_uris": [
+     "HTTP://127.0.0.1:8765/callback"
+    ],
+    "token_endpoint_auth_method": ""
+   },
+   "value": {
+    "client_id": "c",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "error": "oauth_callback_invalid",
+   "expected": "http://hub.example/callback",
+   "response": {
+    "client_id": " c ",
+    "redirect_uris": [
+     "HTTP://127.0.0.1:8765/callback"
+    ],
+    "token_endpoint_auth_method": ""
+   }
+  },
+  {
+   "error": "oauth_client_registration_invalid",
+   "expected": "http://127.0.0.1:8765/callback",
+   "response": {
+    "client_id": "c",
+    "redirect_uris": []
+   }
+  },
+  {
+   "error": "oauth_callback_invalid",
+   "expected": "http://hub.example/callback",
+   "response": {
+    "client_id": "c",
+    "redirect_uris": []
+   }
+  },
+  {
+   "error": "oauth_client_registration_invalid",
+   "expected": "http://127.0.0.1:8765/callback",
+   "response": {
+    "client_id": "c",
+    "redirect_uris": "http://127.0.0.1:8765/callback"
+   }
+  },
+  {
+   "error": "oauth_callback_invalid",
+   "expected": "http://hub.example/callback",
+   "response": {
+    "client_id": "c",
+    "redirect_uris": "http://127.0.0.1:8765/callback"
+   }
+  },
+  {
+   "expected": "http://127.0.0.1:8765/callback",
+   "response": {
+    "client_id": 42,
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ]
+   },
+   "value": {
+    "client_id": "42",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "error": "oauth_callback_invalid",
+   "expected": "http://hub.example/callback",
+   "response": {
+    "client_id": 42,
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ]
+   }
+  },
+  {
+   "error": "oauth_client_registration_invalid",
+   "expected": "http://127.0.0.1:8765/callback",
+   "response": {
+    "client_id": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ]
+   }
+  },
+  {
+   "error": "oauth_callback_invalid",
+   "expected": "http://hub.example/callback",
+   "response": {
+    "client_id": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ]
+   }
+  },
+  {
+   "error": "oauth_client_registration_invalid",
+   "expected": "http://127.0.0.1:8765/callback",
+   "response": {
+    "client_id": "c",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback",
+     ""
+    ]
+   }
+  },
+  {
+   "error": "oauth_callback_invalid",
+   "expected": "http://hub.example/callback",
+   "response": {
+    "client_id": "c",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback",
+     ""
+    ]
+   }
+  },
+  {
+   "expected": "http://127.0.0.1:8765/callback",
+   "response": {
+    "client_id": "c",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "token_endpoint_auth_method": "none "
+   },
+   "value": {
+    "client_id": "c",
+    "client_metadata_url": "",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "source": "dcr",
+    "token_endpoint_auth_method": "none"
+   }
+  },
+  {
+   "error": "oauth_callback_invalid",
+   "expected": "http://hub.example/callback",
+   "response": {
+    "client_id": "c",
+    "redirect_uris": [
+     "http://127.0.0.1:8765/callback"
+    ],
+    "token_endpoint_auth_method": "none "
+   }
+  }
+ ],
+ "server_metadata": [
+  {
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_issuer_required": true,
+    "client_id_metadata_document_supported": true,
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "issuer": "https://hub.example",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "supports_device_authorization": true,
+    "supports_refresh": true,
+    "token_endpoint": "https://hub.example/oauth/token"
+   }
+  },
+  {
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "grant_types_supported": [
+     "authorization_code"
+    ],
+    "issuer": "https://hub.example/",
+    "response_types_supported": [
+     "code"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_issuer_required": true,
+    "client_id_metadata_document_supported": true,
+    "device_authorization_endpoint": "",
+    "issuer": "https://hub.example",
+    "registration_endpoint": "",
+    "revocation_endpoint": "",
+    "scopes_supported": [],
+    "supports_device_authorization": false,
+    "supports_refresh": false,
+    "token_endpoint": "https://hub.example/oauth/token"
+   }
+  },
+  {
+   "error": "oauth_device_authorization_endpoint_missing",
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "error": "oauth_device_authorization_endpoint_invalid",
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "http://hub.example/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/d",
+    "grant_types_supported": [
+     "authorization_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_issuer_required": true,
+    "client_id_metadata_document_supported": true,
+    "device_authorization_endpoint": "https://hub.example/d",
+    "issuer": "https://hub.example",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "supports_device_authorization": false,
+    "supports_refresh": false,
+    "token_endpoint": "https://hub.example/oauth/token"
+   }
+  },
+  {
+   "error": "oauth_registration_endpoint_invalid",
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "ftp://hub.example/r",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "error": "oauth_revocation_endpoint_invalid",
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "http://hub.example/r",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize?tenant=a",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "authorization_endpoint": "https://hub.example/authorize?tenant=a",
+    "authorization_response_issuer_required": true,
+    "client_id_metadata_document_supported": true,
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "issuer": "https://hub.example",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "supports_device_authorization": true,
+    "supports_refresh": true,
+    "token_endpoint": "https://hub.example/oauth/token"
+   }
+  },
+  {
+   "error": "oauth_authorization_endpoint_invalid",
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize#f",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   }
+  },
+  {
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": "yes",
+    "client_id_metadata_document_supported": 0,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_issuer_required": true,
+    "client_id_metadata_document_supported": false,
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "issuer": "https://hub.example",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "supports_device_authorization": true,
+    "supports_refresh": true,
+    "token_endpoint": "https://hub.example/oauth/token"
+   }
+  },
+  {
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": "",
+    "client_id_metadata_document_supported": [
+     1
+    ],
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_issuer_required": false,
+    "client_id_metadata_document_supported": true,
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "issuer": "https://hub.example",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "supports_device_authorization": true,
+    "supports_refresh": true,
+    "token_endpoint": "https://hub.example/oauth/token"
+   }
+  },
+  {
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "a",
+     ""
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_issuer_required": true,
+    "client_id_metadata_document_supported": true,
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "issuer": "https://hub.example",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [],
+    "supports_device_authorization": true,
+    "supports_refresh": true,
+    "token_endpoint": "https://hub.example/oauth/token"
+   }
+  },
+  {
+   "expected_issuer": "https://hub.example",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "https://hub.example/",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/token?x=1",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_issuer_required": true,
+    "client_id_metadata_document_supported": true,
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "issuer": "https://hub.example",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "supports_device_authorization": true,
+    "supports_refresh": true,
+    "token_endpoint": "https://hub.example/token?x=1"
+   }
+  },
+  {
+   "expected_issuer": "http://localhost:9000",
+   "payload": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": true,
+    "code_challenge_methods_supported": [
+     "S256"
+    ],
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "grant_types_supported": [
+     "authorization_code",
+     "refresh_token",
+     "urn:ietf:params:oauth:grant-type:device_code"
+    ],
+    "issuer": "http://localhost:9000",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "response_types_supported": [
+     "code"
+    ],
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "token_endpoint": "https://hub.example/oauth/token",
+    "token_endpoint_auth_methods_supported": [
+     "none"
+    ]
+   },
+   "value": {
+    "authorization_endpoint": "https://hub.example/authorize",
+    "authorization_response_issuer_required": true,
+    "client_id_metadata_document_supported": true,
+    "device_authorization_endpoint": "https://hub.example/oauth/device",
+    "issuer": "http://localhost:9000",
+    "registration_endpoint": "https://hub.example/oauth/register",
+    "revocation_endpoint": "https://hub.example/oauth/revoke",
+    "scopes_supported": [
+     "mcp:tools",
+     "mcp:admin"
+    ],
+    "supports_device_authorization": true,
+    "supports_refresh": true,
+    "token_endpoint": "https://hub.example/oauth/token"
+   }
+  }
+ ],
+ "token_responses": [
+  {
+   "default_scope": "",
+   "error": "oauth_token_response_invalid",
+   "input": {
+    "access_id": "acc 1",
+    "access_token": "a"
+   }
+  },
+  {
+   "default_scope": "",
+   "input": {
+    "access_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "access_token": "a"
+   },
+   "value": "{\"access_id\":null,\"access_token\":\"a\",\"card_kind\":null,\"expires_at\":0,\"refresh_token\":\"\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "default_scope": "",
+   "input": {
+    "access_id": "",
+    "access_token": "a"
+   },
+   "value": "{\"access_id\":null,\"access_token\":\"a\",\"card_kind\":null,\"expires_at\":0,\"refresh_token\":\"\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "default_scope": "",
+   "input": {
+    "access_token": "a",
+    "card_kind": " connector "
+   },
+   "value": "{\"access_id\":null,\"access_token\":\"a\",\"card_kind\":\"connector\",\"expires_at\":0,\"refresh_token\":\"\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "default_scope": "",
+   "error": "oauth_token_response_invalid",
+   "input": {
+    "access_token": "a",
+    "card_kind": "control"
+   }
+  },
+  {
+   "default_scope": "",
+   "error": "oauth_token_response_invalid",
+   "input": {
+    "access_token": "a",
+    "scope": 5
+   }
+  },
+  {
+   "default_scope": "fallback",
+   "input": {
+    "access_token": "a",
+    "scope": ""
+   },
+   "value": "{\"access_id\":null,\"access_token\":\"a\",\"card_kind\":null,\"expires_at\":0,\"refresh_token\":\"\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"fallback\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "default_scope": "",
+   "input": {
+    "access_token": "a",
+    "expires_in": true
+   },
+   "value": "{\"access_id\":null,\"access_token\":\"a\",\"card_kind\":null,\"expires_at\":1800000001,\"refresh_token\":\"\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "default_scope": "",
+   "input": {
+    "access_token": "a",
+    "refresh_token": null
+   },
+   "value": "{\"access_id\":null,\"access_token\":\"a\",\"card_kind\":null,\"expires_at\":0,\"refresh_token\":\"\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "default_scope": "",
+   "error": "oauth_token_response_invalid",
+   "input": {
+    "access_token": "a",
+    "refresh_token": 7
+   }
+  },
+  {
+   "default_scope": "",
+   "input": {
+    "access_token": " a "
+   },
+   "value": "{\"access_id\":null,\"access_token\":\"a\",\"card_kind\":null,\"expires_at\":0,\"refresh_token\":\"\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "default_scope": "",
+   "input": {
+    "access_token": "a",
+    "token_type": null
+   },
+   "value": "{\"access_id\":null,\"access_token\":\"a\",\"card_kind\":null,\"expires_at\":0,\"refresh_token\":\"\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "default_scope": "",
+   "error": "oauth_token_response_invalid",
+   "input": []
+  }
+ ]
+}

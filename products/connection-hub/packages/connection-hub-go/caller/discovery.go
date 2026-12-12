@@ -190,12 +190,23 @@ func protectedResourceFromMapping(value map[string]any, expectedResource string)
 		ScopesSupported: sequenceOfText(value["scopes_supported"])}, nil
 }
 
-// authorizationServerMetadata is the part of AuthorizationServerMetadata a refresh uses.
+// deviceGrantType is DEVICE_GRANT_TYPE.
+const deviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
+
+// authorizationServerMetadata is AuthorizationServerMetadata. An optional
+// endpoint Python holds as None is "".
 type authorizationServerMetadata struct {
-	Issuer             string
-	TokenEndpoint      string
-	RevocationEndpoint string
-	SupportsRefresh    bool
+	Issuer                              string
+	AuthorizationEndpoint               string
+	TokenEndpoint                       string
+	RegistrationEndpoint                string
+	RevocationEndpoint                  string
+	ScopesSupported                     []string
+	SupportsRefresh                     bool
+	AuthorizationResponseIssuerRequired bool
+	ClientIDMetadataDocumentSupported   bool
+	DeviceAuthorizationEndpoint         string
+	SupportsDeviceAuthorization         bool
 }
 
 func authorizationServerFromMapping(value map[string]any, expectedIssuer string) (authorizationServerMetadata, error) {
@@ -233,19 +244,22 @@ func authorizationServerFromMapping(value map[string]any, expectedIssuer string)
 	registrationRaw := textOf(value["registration_endpoint"], 8192)
 	revocationRaw := textOf(value["revocation_endpoint"], 8192)
 	deviceRaw := textOf(value["device_authorization_endpoint"], 8192)
-	if containsString(grants, "urn:ietf:params:oauth:grant-type:device_code") && deviceRaw == "" {
+	supportsDevice := containsString(grants, deviceGrantType)
+	if supportsDevice && deviceRaw == "" {
 		return none, authorizationError("oauth_device_authorization_endpoint_missing",
 			"The authorization server advertises device login without its endpoint.")
 	}
-	if _, err := validateWebURL(value["authorization_endpoint"], "oauth_authorization_endpoint_invalid", true, false); err != nil {
+	authorizationEndpoint, err := validateWebURL(value["authorization_endpoint"], "oauth_authorization_endpoint_invalid", true, false)
+	if err != nil {
 		return none, err
 	}
 	tokenEndpoint, err := validateWebURL(value["token_endpoint"], "oauth_token_endpoint_invalid", true, false)
 	if err != nil {
 		return none, err
 	}
+	registration := ""
 	if registrationRaw != "" {
-		if _, err := validateWebURL(registrationRaw, "oauth_registration_endpoint_invalid", true, false); err != nil {
+		if registration, err = validateWebURL(registrationRaw, "oauth_registration_endpoint_invalid", true, false); err != nil {
 			return none, err
 		}
 	}
@@ -255,13 +269,26 @@ func authorizationServerFromMapping(value map[string]any, expectedIssuer string)
 			return none, err
 		}
 	}
+	scopes := sequenceOfText(value["scopes_supported"])
+	device := ""
 	if deviceRaw != "" {
-		if _, err := validateWebURL(deviceRaw, "oauth_device_authorization_endpoint_invalid", true, false); err != nil {
+		if device, err = validateWebURL(deviceRaw, "oauth_device_authorization_endpoint_invalid", true, false); err != nil {
 			return none, err
 		}
 	}
-	return authorizationServerMetadata{Issuer: issuer, TokenEndpoint: tokenEndpoint, RevocationEndpoint: revocation,
-		SupportsRefresh: containsString(grants, "refresh_token")}, nil
+	return authorizationServerMetadata{
+		Issuer:                              issuer,
+		AuthorizationEndpoint:               authorizationEndpoint,
+		TokenEndpoint:                       tokenEndpoint,
+		RegistrationEndpoint:                registration,
+		RevocationEndpoint:                  revocation,
+		ScopesSupported:                     scopes,
+		SupportsRefresh:                     containsString(grants, "refresh_token"),
+		AuthorizationResponseIssuerRequired: pyTruthy(value["authorization_response_iss_parameter_supported"]),
+		ClientIDMetadataDocumentSupported:   pyTruthy(value["client_id_metadata_document_supported"]),
+		DeviceAuthorizationEndpoint:         device,
+		SupportsDeviceAuthorization:         supportsDevice,
+	}, nil
 }
 
 func errorStatus(err error) int {
@@ -281,6 +308,13 @@ var (
 	discoveryCacheMu sync.Mutex
 	discoveryCache   = map[[2]string]discoveryCacheEntry{}
 )
+
+// clearDiscoveryCache is clear_discovery_cache.
+func clearDiscoveryCache() {
+	discoveryCacheMu.Lock()
+	defer discoveryCacheMu.Unlock()
+	discoveryCache = map[[2]string]discoveryCacheEntry{}
+}
 
 // oauthDiscovery is OAuthDiscovery.
 type oauthDiscovery struct{ transport *oauthTransport }
@@ -475,8 +509,17 @@ func newEndpointDiscovery(transport *oauthTransport, timeout time.Duration) *end
 	return &endpointDiscovery{transport: transport, oauth: &oauthDiscovery{transport: transport}, client: newHTTPClient(timeout)}
 }
 
-func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope string) (authorizationServerMetadata, error) {
-	var none authorizationServerMetadata
+// mcpOAuthDiscoveryResult is McpOAuthDiscoveryResult.
+type mcpOAuthDiscoveryResult struct {
+	Endpoint                     string
+	ProtectedResourceMetadataURL string
+	ProtectedResource            protectedResourceMetadata
+	AuthorizationServer          authorizationServerMetadata
+	Scope                        string
+}
+
+func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope string) (mcpOAuthDiscoveryResult, error) {
+	var none mcpOAuthDiscoveryResult
 	target, err := validateWebURL(endpoint, "oauth_mcp_endpoint_invalid", true, false)
 	if err != nil {
 		return none, err
@@ -525,6 +568,7 @@ func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope
 	}
 	challenge := response.Header.Get("WWW-Authenticate")
 	challengeMetadata := wwwAuthField(challenge, "resource_metadata")
+	challengeScope := pyStrip(wwwAuthField(challenge, "scope"))
 	var unanswered error
 	for _, candidate := range protectedResourceDiscoveryURLs(challengeMetadata, target) {
 		payload, err := d.transport.getJSON(ctx, candidate)
@@ -558,8 +602,21 @@ func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope
 		if err != nil {
 			return none, err
 		}
-		_, server, err := d.oauth.discover(ctx, metadataURL, resource.Resource)
-		return server, err
+		discovered, server, err := d.oauth.discover(ctx, metadataURL, resource.Resource)
+		if err != nil {
+			return none, err
+		}
+		// The challenge's scope first, then the caller's declared needs, then
+		// everything the resource advertises.
+		scope := challengeScope
+		if scope == "" {
+			scope = pyStrip(defaultScope)
+		}
+		if scope == "" {
+			scope = strings.Join(resource.ScopesSupported, " ")
+		}
+		return mcpOAuthDiscoveryResult{Endpoint: target, ProtectedResourceMetadataURL: metadataURL,
+			ProtectedResource: discovered, AuthorizationServer: server, Scope: scope}, nil
 	}
 	if unanswered != nil {
 		return none, unanswered
