@@ -268,6 +268,38 @@ def ensure_project_files_block(
     return {"workspace": str(root), "state": "written" if body else "none", "written": written}
 
 
+def remove_unattended_project_blocks(
+    workspace: str | Path, *, alias: str, attended_project_ids: set[str]
+) -> list[str]:
+    """Remove obsolete project imports while preserving user text and other managed blocks."""
+
+    root = Path(workspace)
+    if root.is_symlink() or workspace_refusal(root, alias):
+        return []
+
+    def keep(match: re.Match[str]) -> str:
+        marker = match.group("marker").split()
+        if marker and marker[0].startswith("project=") and marker[0][8:] not in attended_project_ids:
+            return ""
+        return match.group(0)
+
+    written = []
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            continue
+        existing = path.read_text(encoding="utf-8")
+        updated = _BLOCK_BODY.sub(keep, existing)
+        if updated == existing:
+            continue
+        if updated.strip():
+            _atomic_write(path, updated)
+        else:
+            path.unlink()
+        written.append(name)
+    return written
+
+
 def remove_legacy_rules(workspace: str | Path) -> dict[str, Any]:
     """Remove only W779's pb-rules blocks and instructions link; a project-files block stays."""
 
