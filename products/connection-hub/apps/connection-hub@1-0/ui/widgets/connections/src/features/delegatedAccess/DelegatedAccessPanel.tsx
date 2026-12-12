@@ -6946,10 +6946,12 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     return (
       <section className="card oauth-machine-join">
         <p className="oauth-machine-join__sentence">{machineJoin} wants to join the board as your machine.</p>
+        {oauthDraft.grantor.label ? <p className="oauth-machine-join__owner">Owner: {oauthDraft.grantor.label}</p> : null}
         {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
         <div className="form-actions">
           <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
-          <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Cancel</button>
+          {/* The device asked; not approving it is a refusal the device hears at once (the decision endpoint's deny). */}
+          <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Deny</button>
         </div>
         <details className="oauth-machine-join__details">
           <summary>Details</summary>
@@ -7045,13 +7047,11 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
 }
 
 
-/** Project Board's machine profile, exactly (the board's descriptor, work:profile:machine): the only operations a
- *  machine Card holds, under work:relay alone. */
+/** Project Board's machine profile scope (the board's descriptor, work:profile:machine). Its operations are the board's
+ *  to define; the Hub resolves them into the draft's own selection, so the widget never keeps a copy of them (a copy
+ *  went stale when the board's profile grew, and every real join then showed the full composer). */
 export const MACHINE_PROFILE_SCOPE = 'work:profile:machine';
-export const MACHINE_PROFILE_OPERATIONS = [
-  'machine.attach.request', 'machine.attachments.list', 'machine.register', 'project.core.serving.register',
-  'project.core.view.fail', 'project.core.view.publish', 'project.github.use',
-];
+const MACHINE_GRANTS = ['work:relay'];
 
 const sameSet = (left: readonly string[], right: readonly string[]) => {
   const a = [...new Set(left)].sort();
@@ -7060,20 +7060,28 @@ const sameSet = (left: readonly string[], right: readonly string[]) => {
 };
 
 /** "<label> (<host>)" when this draft is a machine joining as its person's own, or null for anything else. Decided from
- *  the draft the Hub built and the selection about to be saved: it requests exactly the machine profile's scope, and
- *  the one resource it grants holds exactly work:relay and the machine profile's operations. The client's metadata
- *  only names it (its label, and its host so a forwarded link shows a host the person can tell isn't theirs). */
+ *  the draft the Hub built and the selection about to be saved: it requests exactly the machine profile's scope; the
+ *  Hub's own selection for it is one resource holding exactly work:relay and the profile's operations; and the
+ *  selection about to be saved is exactly that one, unchanged (a narrowed or widened one gets the full composer). The
+ *  client's metadata only names it (its label, and its host so a forwarded link shows a host the person can tell isn't
+ *  theirs). */
 export function machineJoinName(
   draft: OAuthConsentDraft,
   grants: Record<string, string[]>,
   operations: Record<string, string[]>,
 ): string | null {
   if (!sameSet(draft.oauth.requested_scopes || [], [MACHINE_PROFILE_SCOPE])) return null;
-  const resources = Object.keys(grants).filter((resource) => (grants[resource] || []).length > 0);
-  if (resources.length !== 1) return null;
-  const [resource] = resources;
-  if (!sameSet(grants[resource] || [], ['work:relay'])) return null;
-  if (!sameSet(operations[resource] || [], MACHINE_PROFILE_OPERATIONS)) return null;
+  const proposedGrants = draft.selection?.resource_grants || {};
+  const proposed = Object.keys(proposedGrants).filter((resource) => (proposedGrants[resource] || []).length > 0);
+  if (proposed.length !== 1) return null;
+  const [resource] = proposed;
+  if (!sameSet(proposedGrants[resource] || [], MACHINE_GRANTS)) return null;
+  const proposedOperations = draft.selection?.resource_operations?.[resource] || [];
+  if (!proposedOperations.length) return null;
+  const resources = Object.keys(grants).filter((name) => (grants[name] || []).length > 0);
+  if (resources.length !== 1 || resources[0] !== resource) return null;
+  if (!sameSet(grants[resource] || [], MACHINE_GRANTS)) return null;
+  if (!sameSet(operations[resource] || [], proposedOperations)) return null;
   const metadata = (draft.client.client_metadata || {}) as Record<string, unknown>;
   const label = String(metadata.kdcube_machine_label || '').trim().slice(0, 80) || 'This machine';
   const host = String(metadata.kdcube_machine_id || '').trim().slice(0, 64);
