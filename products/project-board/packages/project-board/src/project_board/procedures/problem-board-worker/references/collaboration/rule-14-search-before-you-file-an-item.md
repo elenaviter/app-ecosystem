@@ -23,11 +23,16 @@ filed with a title only: "why we have entries with no description? and no
 keywords? this is unacceptable. what and where tells such work item ever
 can be created? it is wrong".
 
-An item names the product-tree nodes it touches, in one line of its
-description: `Product tree: project-board/ui/new-features, pm-center/knowledge`,
-by the tree's exact paths. Whoever takes the item adds a node that is missing.
-Why: every task starts from its node, and a journal entry, a record and a test
-already carry theirs; an item has only tags and keywords (the operator, 9 Dec
-2026: "is there habut in work item to record the product tree paths it relates
-to?"). *Current practice, 9 Dec 2026, until the board gives items a product-tree
-field.*
+File every item with one or more `product-path=<tree path>` tags, one per
+relevant node. Use exact paths from the project's
+`ontology/product-tree/**/node.md` files. If a node is missing, ask the tree
+keeper to add it. The board refuses an unknown path with
+`work_product_path_unknown` and a malformed path with
+`work_product_path_invalid`.
+
+Set `need-journal=true` when the work will make design decisions worth
+reconstructing. Set `need-journal=false` for other work. With
+`need-journal=true`, moving the item into Review requires `review.journal`.
+If it is missing, the board returns `work_review_journal_required`. With
+`need-journal=false` or no tag, the board does not require that field. Setting
+both tag values is refused with `work_tag_conflict`.
