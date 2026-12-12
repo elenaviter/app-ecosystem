@@ -618,6 +618,53 @@ def test_a_resize_fits_the_agents_window_in_order_and_sends_the_screen_at_once(t
     run(go())
 
 
+def test_resizes_that_follow_within_the_settle_window_apply_only_the_last_and_the_same_size_does_nothing(tmp_path):
+    world = World(tmp_path)
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a"))
+        await settle(0.03)
+        world.send(push("resize", 2, cols=120, rows=40))       # at once
+        world.send(push("resize", 3, cols=100, rows=30))       # views fighting over the size: these wait
+        world.send(push("resize", 4, cols=90, rows=25))
+        world.send(push("resize", 5, cols=110, rows=35))
+        await settle(0.03)
+        assert world.tmux.sizes == [(120, 40)]
+        await settle(mt.RESIZE_SETTLE_SECONDS + 0.05)
+        assert world.tmux.sizes == [(120, 40), (110, 35)]       # only the last one, when the window ended
+        await settle(mt.RESIZE_SETTLE_SECONDS)
+        world.send(push("resize", 6, cols=110, rows=35))       # the size already there
+        await settle()
+        assert world.tmux.sizes == [(120, 40), (110, 35)]
+        await world.host.aclose()
+
+    run(go())
+
+
+def test_a_failing_whole_screen_is_retried_at_the_front_pace_not_in_a_tight_loop(tmp_path):
+    from types import SimpleNamespace as NS
+    from project_board.client import terminal_stream as ts
+
+    world = World(tmp_path)
+
+    async def no_screen():
+        return None
+
+    async def send(payload):
+        return True
+
+    chunks = ts.ChunkQueue(send=send, full_screen=no_screen, clock=world.host.clock, wall=lambda: 1.5)
+
+    async def go():
+        chunks.resync()
+        await chunks.flush()                     # the capture fails: the screen stays due
+        assert chunks.need_screen and not chunks.capped and chunks.screen_in() is None
+        terminal = NS(chunks=chunks, waiting=False, room_joined=False, stream_retry_at=0.0)
+        assert world.host._stream_wait(terminal) >= mt.STREAM_FRONT_SECONDS
+
+    run(go())
+
+
 def test_a_resize_while_paused_does_nothing(tmp_path):
     world = World(tmp_path)
 

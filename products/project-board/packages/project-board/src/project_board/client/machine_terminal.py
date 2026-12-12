@@ -112,6 +112,10 @@ _OUTPUT_READY = object()     # put on a terminal's queue when its stream has som
 SEND_SECONDS = 10.0
 PART_SECONDS = 60.0
 GAP_SECONDS = 1.0
+# A resize goes to tmux at once; the ones that follow within this window wait, and only the last of them is applied when
+# it ends: views fighting over the size (two browsers, a panel being dragged) cost one resize and one whole screen per
+# window, never one per message. A resize to the size already applied does nothing.
+RESIZE_SETTLE_SECONDS = 0.12
 EARLY_MAX = 64
 PASTE_FOLDER = ".pb-paste"
 _TERMINAL_ID = re.compile(r"[A-Za-z0-9_-]{8,128}\Z")
@@ -637,6 +641,9 @@ class Terminal:
     last_sent: float = 0.0
     state: str = ""                 # what was last sent: frame, paused, refused
     resized: bool = False           # the page sized the window: its own size goes back when the terminal ends
+    size: tuple[int, int] = (0, 0)  # the size last applied to the window
+    size_want: tuple[int, int] | None = None   # a resize waiting for the settle window to end
+    size_settle_until: float = 0.0  # resizes before this wait (RESIZE_SETTLE_SECONDS)
     request_id: str = ""            # W1177 sign-in: the Run whose login this terminal shows, until it is done
     chunks: Any = None              # W1183 stream: the ChunkQueue, when the page asked for the stream
     stream_retry_at: float = 0.0    # W1183 stream: while the Data Bus is down, when to try again
@@ -883,6 +890,7 @@ class TerminalHost:
         try:
             while terminal.terminal_id in self.terminals:
                 tick = self._stream_wait(terminal) if terminal.chunks is not None else self.capture_seconds
+                tick = self._settle_wait(terminal, tick)
                 try:
                     item = await asyncio.wait_for(terminal.queue.get(), timeout=tick)
                 except asyncio.TimeoutError:
@@ -901,6 +909,7 @@ class TerminalHost:
                 for ready in self._gap_passed(terminal):
                     if not await self._apply(terminal, ready):
                         return
+                await self._resize_settled(terminal)
                 self._expire_parts(terminal)
                 step = self._stream_step if terminal.chunks is not None else self._screen
                 if not await step(terminal):
@@ -961,15 +970,12 @@ class TerminalHost:
             await self._history(terminal, item)
             return True
         if item.op == "resize":
-            if not await asyncio.to_thread(self.tmux.resize, terminal.session_id, item.cols, item.rows):
-                _log("failed", "work_agent_terminal_resize_failed", terminal=_short(terminal.terminal_id))
-            else:
-                _log("resized", "", terminal=_short(terminal.terminal_id), cols=item.cols, rows=item.rows)
-                terminal.resized = True
-                # The next screen goes at once, at that size (a full screen carries cols and rows).
-                terminal.last_frame = ""
-                if terminal.chunks is not None:
-                    terminal.chunks.resync()
+            want = (item.cols, item.rows)
+            if self.clock() < terminal.size_settle_until:
+                terminal.size_want = want      # applied when the window ends (_resize_settled), the last one only
+            elif want != terminal.size:
+                terminal.size_want = None
+                await self._resize(terminal, want)
             return True
         sent = True
         if item.text:
@@ -983,6 +989,33 @@ class TerminalHost:
             if item.lane == "room":
                 self._room_refuse(terminal, item.room_member, item.room_n, "work_agent_terminal_keys_failed")
         return True
+
+    async def _resize(self, terminal: Terminal, want: tuple[int, int]) -> None:
+        terminal.size_settle_until = self.clock() + RESIZE_SETTLE_SECONDS
+        if not await asyncio.to_thread(self.tmux.resize, terminal.session_id, want[0], want[1]):
+            _log("failed", "work_agent_terminal_resize_failed", terminal=_short(terminal.terminal_id))
+            return
+        _log("resized", "", terminal=_short(terminal.terminal_id), cols=want[0], rows=want[1])
+        terminal.size, terminal.resized = want, True
+        # The next screen goes at once, at that size (a full screen carries cols and rows).
+        terminal.last_frame = ""
+        if terminal.chunks is not None:
+            terminal.chunks.resync()
+
+    async def _resize_settled(self, terminal: Terminal) -> None:
+        """The resize that waited for the settle window, once it ended: applied unless it is the size already there."""
+
+        want = terminal.size_want
+        if want is None or self.clock() < terminal.size_settle_until:
+            return
+        terminal.size_want = None
+        if want != terminal.size and await self._live(terminal):
+            await self._resize(terminal, want)
+
+    def _settle_wait(self, terminal: Terminal, wait: float) -> float:
+        if terminal.size_want is None:
+            return wait
+        return min(wait, max(0.01, terminal.size_settle_until - self.clock()))
 
     async def _live(self, terminal: Terminal) -> bool:
         """Whether input may pass now: the session is still the agent's and its recorded program is in front."""
@@ -1242,6 +1275,9 @@ class TerminalHost:
             wait = min(wait, GAP_SECONDS / 4)
         if chunks.pending or chunks.need_screen or chunks.need_targeted:
             wait = min(wait, STREAM_FRONT_SECONDS)   # something not sent yet (a screen that failed): try again soon
+        screen_in = chunks.screen_in()
+        if screen_in is not None:
+            wait = min(wait, max(0.01, screen_in))   # over the bucket: the next whole screen's turn
         tail_in = chunks.tail_in() if terminal.room_joined else None
         if tail_in is not None:
             wait = min(wait, max(0.05, tail_in))     # W1183 S5: the stream's last seq, once it has been quiet
@@ -1480,6 +1516,8 @@ class TerminalHost:
         if not wanted and not terminal.room_id:
             return
         self._room_leave(terminal)
+        if terminal.chunks is not None:
+            terminal.chunks.use_room_rate(bool(wanted))   # a room stores nothing: its larger bucket
         if not wanted:
             terminal.room_lane = False
             _log("durable", "terminal_room_none", terminal=_short(terminal.terminal_id))

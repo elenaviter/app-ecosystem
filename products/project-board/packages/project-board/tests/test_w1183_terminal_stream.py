@@ -62,17 +62,72 @@ def test_output_is_cut_at_the_chunk_bound_and_a_split_utf8_character_survives():
     assert b"".join(_data(p) for p in outputs).decode("utf-8") == "é" * ts.CHUNK_MAX
 
 
-def test_over_the_rate_the_burst_is_dropped_and_a_full_screen_follows():
+def test_over_the_bucket_the_burst_is_dropped_and_a_full_screen_follows():
     q, sent = _queue()
 
     async def go():
         await q.flush()
-        q.add(b"x" * (ts.RATE_MAX + 1))
+        q.add(b"x" * (ts.BURST_MAX + 1))
         await q.flush()
 
     asyncio.run(go())
     assert [p["state"] for p in sent] == ["screen", "screen"]     # no output of the burst, a fresh screen instead
-    assert q.dropped == ts.RATE_MAX + 1
+    assert q.dropped == ts.BURST_MAX + 1
+
+
+def test_a_burst_within_the_bucket_passes_whole_and_the_bucket_refills_at_the_rate():
+    now = [1000.0]
+    q, sent = _queue(clock=lambda: now[0])
+
+    async def go():
+        await q.flush()
+        q.add(b"x" * (ts.BURST_MAX - 10))       # a screenful of output at once: not dropped
+        await q.flush()
+        q.add(b"y" * 100)                       # the bucket is empty now: over it
+        await q.flush()
+        now[0] += 1.0                            # a second later the bucket holds RATE_MAX again
+        q.add(b"z" * (ts.RATE_MAX - 10))
+        await q.flush()
+
+    asyncio.run(go())
+    states = [p["state"] for p in sent]
+    assert states[0] == "screen" and states.count("screen") == 2 and states[-1] == "output"
+    assert q.dropped == 100 and not q.capped
+
+
+def test_while_over_the_bucket_one_whole_screen_at_most_every_quarter_second():
+    now = [1000.0]
+    q, sent = _queue(clock=lambda: now[0])
+
+    async def go():
+        await q.flush()
+        q.add(b"x" * (ts.BURST_MAX + 1))
+        await q.flush()                          # the first screen goes at once
+        for _ in range(20):                      # the agent keeps printing within the same instant
+            q.add(b"x" * 4096)
+            await q.flush()
+        assert q.screen_in() == ts.CAPPED_SCREEN_SECONDS
+        now[0] += ts.CAPPED_SCREEN_SECONDS
+        assert q.screen_in() is None             # its turn has come: nothing held back any more
+        await q.flush()                          # one more screen
+
+    asyncio.run(go())
+    assert [p["state"] for p in sent] == ["screen", "screen", "screen"]   # not one capture per read
+
+
+def test_a_terminal_room_has_the_larger_bucket():
+    q, sent = _queue()
+    q.use_room_rate(True)
+
+    async def go():
+        await q.flush()
+        q.add(b"x" * (ts.BURST_MAX + 1))        # over the durable lane's bucket, within the room's
+        await q.flush()
+
+    asyncio.run(go())
+    assert [p["state"] for p in sent][-1] == "output" and q.dropped == 0
+    q.use_room_rate(False)
+    assert (q.rate, q.burst) == (ts.RATE_MAX, ts.BURST_MAX) and q.tokens <= ts.BURST_MAX
 
 
 def test_paused_output_is_dropped_and_resume_sends_a_full_screen():
