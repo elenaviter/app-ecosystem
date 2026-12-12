@@ -145,7 +145,8 @@ A value either caller writes, the other reads.
 - **macOS:** the login Keychain through `/usr/bin/security`. The value goes on
   standard input, never in a process argument. A value is limited to about
   4 KB, and must be printable ASCII: `find-generic-password -w` prints any
-  other value as hex. A Keychain item that Python created may ask the person
+  other value as hex. A control character (a line break above all, which
+  would start a second `security` command) is refused on write. A Keychain item that Python created may ask the person
   once to allow `security` to read it.
 - **Windows:** not supported yet (`unsupported_credential_store`), and
   neither are the state-file locks there.

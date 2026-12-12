@@ -93,6 +93,22 @@ func TestLiveThrowawayKeychain(t *testing.T) {
 	}
 	cancel()
 
+	// A line break would start a second security command; it is refused
+	// before anything runs, and nothing is stored under that account.
+	ctx, cancel = context.WithTimeout(context.Background(), keychainStepTimeout)
+	if err := backend.Set(ctx, service, "newline", "x\nhelp"); err == nil {
+		t.Errorf("a value with a line break was accepted")
+	}
+	cancel()
+	var stored bool
+	step(t, "get newline", func(ctx context.Context) (err error) {
+		_, stored, err = backend.Get(ctx, service, "newline")
+		return err
+	})
+	if stored {
+		t.Errorf("a refused value was stored")
+	}
+
 	for account := range values {
 		var removed bool
 		step(t, "delete "+account, func(ctx context.Context) (err error) {
@@ -234,5 +250,30 @@ func TestQuoteForSecurity(t *testing.T) {
 		if got := quoteForSecurity(value); got != want {
 			t.Errorf("quoteForSecurity(%q) = %q, want %q", value, got, want)
 		}
+	}
+}
+
+// TestSecurityLineRefusesControlCharacters: security -i reads a line at a
+// time, so a line break in any argument would start a second security
+// command. Each control character is refused before the line is built.
+func TestSecurityLineRefusesControlCharacters(t *testing.T) {
+	backend := keychainBackend{}
+	for _, bad := range []string{"x\ndelete-keychain login.keychain", "x\rhelp", "x\x00y", "x\x7fy", "x\ty"} {
+		if line, err := backend.addLine("svc", "acct", bad); err == nil {
+			t.Errorf("value %q was accepted as %d bytes", bad, len(line))
+		}
+		if _, err := backend.addLine(bad, "acct", "v"); err == nil {
+			t.Errorf("service %q was accepted", bad)
+		}
+		if _, err := backend.addLine("svc", bad, "v"); err == nil {
+			t.Errorf("account %q was accepted", bad)
+		}
+		if _, err := (keychainBackend{keychain: bad}).addLine("svc", "acct", "v"); err == nil {
+			t.Errorf("keychain %q was accepted", bad)
+		}
+	}
+	line, err := backend.addLine("svc", "acct", `it's ok`)
+	if err != nil || strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") {
+		t.Fatalf("a plain value: %q %v", line, err)
 	}
 }

@@ -67,7 +67,8 @@ func (b keychainBackend) Get(ctx context.Context, service, account string) (stri
 // quoteForSecurity quotes one argument for "security -i". Its line reader
 // is not a shell: inside single quotes a backslash escapes the next
 // character, and the shell's '"'"' idiom ends the line with a parse error
-// (exit 2), so a backslash and a single quote are each escaped with one.
+// (exit 2), so a backslash and a single quote are each escaped with one
+// (measured with security on macOS 14).
 func quoteForSecurity(value string) string {
 	return "'" + securityQuoteEscaper.Replace(value) + "'"
 }
@@ -78,14 +79,9 @@ var securityQuoteEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
 const maxSecurityCommandBytes = 4096
 
 func (b keychainBackend) Set(ctx context.Context, service, account, value string) error {
-	line := "add-generic-password -U -s " + quoteForSecurity(service) + " -a " + quoteForSecurity(account) +
-		" -w " + quoteForSecurity(value)
-	if b.keychain != "" {
-		line += " " + quoteForSecurity(b.keychain)
-	}
-	line += "\n"
-	if len(line) > maxSecurityCommandBytes {
-		return errors.New("the value is too long for the Keychain command line tool")
+	line, err := b.addLine(service, account, value)
+	if err != nil {
+		return err
 	}
 	cmd := exec.CommandContext(ctx, securityTool, "-i")
 	cmd.Stdin = strings.NewReader(line)
@@ -97,6 +93,30 @@ func (b keychainBackend) Set(ctx context.Context, service, account, value string
 	}
 	return nil
 }
+
+// addLine is the one "security -i" line that stores value. security -i reads
+// a line at a time, and quoting does not protect a line break: whatever
+// follows it would run as a further security command. So a control
+// character in any argument is refused before the line is built.
+func (b keychainBackend) addLine(service, account, value string) (string, error) {
+	for _, field := range []string{service, account, value, b.keychain} {
+		if strings.IndexFunc(field, isControl) >= 0 {
+			return "", errors.New("the Keychain did not store the item: a control character is not allowed")
+		}
+	}
+	line := "add-generic-password -U -s " + quoteForSecurity(service) + " -a " + quoteForSecurity(account) +
+		" -w " + quoteForSecurity(value)
+	if b.keychain != "" {
+		line += " " + quoteForSecurity(b.keychain)
+	}
+	line += "\n"
+	if len(line) > maxSecurityCommandBytes {
+		return "", errors.New("the value is too long for the Keychain command line tool")
+	}
+	return line, nil
+}
+
+func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 
 func (b keychainBackend) Delete(ctx context.Context, service, account string) (bool, error) {
 	args := append([]string{"delete-generic-password", "-s", service, "-a", account}, b.target()...)
