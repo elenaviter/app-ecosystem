@@ -39,8 +39,9 @@ def test_the_subcommand_is_read_only_when_certain(argv, expected):
     assert client_program.worker_subcommand(argv) == expected
 
 CAPABLE = (
-    'if [ "$1" = capabilities ]; then echo \'{"ok":true,"capabilities":1,'
-    '"worker_commands":["attachment-read","backup","busy-until","claude-profile","info","report","scratch","watch","workspace"]}\'; exit 0; fi'
+    'if [ "$1" = capabilities ]; then echo \'{"ok":true,"capabilities":2,'
+    '"worker_commands":["attachment-read","backup","busy-until","claude-profile","info","report","scratch","watch","workspace"],'
+    '"commands":["coordinate"]}\'; exit 0; fi'
 )
 BEFORE_CAPABILITIES = (   # what 2026.12.08.1135 prints for any command it doesn't have
     'echo "ERROR project_board_client_command_unknown"; exit 1'
@@ -187,3 +188,31 @@ def test_a_program_that_hangs_declares_nothing(installed, monkeypatch):
 
 def test_a_program_that_cannot_run_declares_nothing(tmp_path):
     assert client_program.declared_worker_commands(str(tmp_path / "missing")) == frozenset()
+
+
+@pytest.mark.parametrize("argv", [
+    ["coordinate", "worker.retire"],
+    ["--format", "brief", "coordinate", "plan.item.get", "--object-ref", "work:item:x"],
+    ["--brief", "coordinate", "worker.retire"],
+])
+def test_a_handed_top_level_command_goes_to_a_program_that_lists_it(installed, argv):
+    assert client_program.handed_command(argv) == "coordinate"
+    assert client_program.hand_worker_over(argv)
+
+
+def test_a_program_that_lists_no_top_level_commands_leaves_coordinate_with_python(installed):
+    """A version-1 program lists worker families only: pb keeps every coordinate line."""
+
+    program, _ = installed
+    _program(program, 'echo \'{"ok": true, "capabilities": 1, "worker_commands": ["scratch"]}\'')
+    assert client_program.hand_worker_over(["worker", "scratch"])
+    assert not client_program.hand_worker_over(["coordinate", "worker.retire"])
+    assert client_program.declared_commands(str(program)) == frozenset()
+
+
+@pytest.mark.parametrize("argv", [["plan", "list"], ["worker", "coordinate"], ["--config", "x", "coordinate"]])
+def test_only_the_command_word_itself_is_handed_over(installed, argv):
+    """A line whose command word is not coordinate (an option's value read as the word, as the program reads it, too)
+    stays with Python."""
+
+    assert not client_program.hand_worker_over(argv)

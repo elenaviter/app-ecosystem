@@ -23,6 +23,9 @@ CLIENT_COMMANDS = frozenset({"agents"})
 # comes back here through PYTHON_CLIENT_ENV, and FALLBACK_ENV, which the program sets then, stops a second handover.
 # A family is handed over only when the program lists it in `project-board-client capabilities`.
 CLIENT_WORKER_COMMANDS = frozenset({"workspace", "scratch", "backup", "claude-profile", "report", "info", "busy-until", "attachment-read"})
+# Top-level commands handed over the same way, line by line: only when the program lists them under "commands" in its
+# capabilities (version 2), and the lines it declines come back here.
+CLIENT_HANDED_COMMANDS = frozenset({"coordinate"})
 PYTHON_CLIENT_ENV = "PB_PYTHON_CLIENT"
 FALLBACK_ENV = "PB_GO_FALLBACK"
 CAPABILITIES_TIMEOUT_SECONDS = 2.0
@@ -81,6 +84,24 @@ def worker_subcommand(argv: Sequence[str]) -> str:
     return ""
 
 
+def handed_command(argv: Sequence[str]) -> str:
+    """The top-level command word of a line, as the program's commandIndex reads it: --format with its value and any
+    other dash word skipped."""
+
+    words = list(argv)
+    at = 0
+    while at < len(words):
+        token = words[at]
+        if token == "--format":
+            at += 2
+            continue
+        if token.startswith("-"):
+            at += 1
+            continue
+        return token
+    return ""
+
+
 def python_client(environ: Mapping[str, str] | None = None) -> str:
     """The pb that runs this client, for the program to send a declined line back to: the launcher a released
     snapshot was started from, else this process's own executable script; "" when neither is a runnable file."""
@@ -95,18 +116,21 @@ def python_client(environ: Mapping[str, str] | None = None) -> str:
 
 
 def hand_worker_over(argv: Sequence[str]) -> bool:
-    """Whether this line goes to the program: a carried pb worker family, the program installed, a pb for
-    it to send declined lines back to, and not a line the program has just sent back."""
+    """Whether this line goes to the program: a carried pb worker family or top-level command that the program lists,
+    the program installed, a pb for it to send declined lines back to, and not a line the program has just sent back."""
 
     if os.environ.pop(FALLBACK_ENV, None) is not None:
         return False         # the program declined this line; the marker is dropped so a child starts afresh
     family = worker_subcommand(argv)
-    if family not in CLIENT_WORKER_COMMANDS:
+    command = handed_command(argv)
+    if family not in CLIENT_WORKER_COMMANDS and command not in CLIENT_HANDED_COMMANDS:
         return False
     program = client_program()
     if not program or not python_client():
         return False
-    return family in declared_worker_commands(program)
+    if family in CLIENT_WORKER_COMMANDS:
+        return family in declared_worker_commands(program)
+    return command in declared_commands(program)
 
 
 def declared_worker_commands(program: str) -> frozenset[str]:
@@ -114,6 +138,17 @@ def declared_worker_commands(program: str) -> frozenset[str]:
     can't say: a program from before that command refuses it, and one that fails, hangs or prints something else
     declares nothing. pb then answers the line itself, so a machine that missed a newer program keeps working."""
 
+    return _declared(program, "worker_commands")
+
+
+def declared_commands(program: str) -> frozenset[str]:
+    """The top-level commands the program says it answers line by line (capabilities version 2, "commands"); empty
+    for an older program, which lists none, so pb answers those lines itself."""
+
+    return _declared(program, "commands")
+
+
+def _declared(program: str, key: str) -> frozenset[str]:
     try:
         done = subprocess.run(
             [program, "capabilities"], capture_output=True, text=True, timeout=CAPABILITIES_TIMEOUT_SECONDS,
@@ -122,7 +157,7 @@ def declared_worker_commands(program: str) -> frozenset[str]:
         answer = json.loads(done.stdout) if done.returncode == 0 else {}
     except (OSError, subprocess.SubprocessError, ValueError):
         return frozenset()
-    names = answer.get("worker_commands") if isinstance(answer, dict) and answer.get("ok") is True else None
+    names = answer.get(key) if isinstance(answer, dict) and answer.get("ok") is True else None
     if not isinstance(names, list):
         return frozenset()
     return frozenset(name for name in names if isinstance(name, str))
@@ -151,7 +186,7 @@ def run_client(argv: Sequence[str]) -> int:
 
 
 __all__ = [
-    "CLIENT_COMMANDS", "CLIENT_WORKER_COMMANDS", "FALLBACK_ENV", "PROGRAM", "PROGRAM_ENV", "PYTHON_CLIENT_ENV",
-    "client_program", "declared_worker_commands", "hand_worker_over", "python_client", "run_client",
-    "run_worker_client", "worker_subcommand",
+    "CLIENT_COMMANDS", "CLIENT_HANDED_COMMANDS", "CLIENT_WORKER_COMMANDS", "FALLBACK_ENV", "PROGRAM", "PROGRAM_ENV",
+    "PYTHON_CLIENT_ENV", "client_program", "declared_commands", "declared_worker_commands", "hand_worker_over",
+    "handed_command", "python_client", "run_client", "run_worker_client", "worker_subcommand",
 ]
