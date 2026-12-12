@@ -11,7 +11,7 @@ The check uses the ``knowledge`` program of the pushed commit's own package, bui
 on the machine and kept per package tree, so a second push of the same package costs nothing. The installed
 pm-center wheel's program is only the fallback: it lags the repository's package, and on 11 Dec 2026 it answered a
 layout check it did not know yet instead of ``stale``, so two pushes with stale indexes went through and failed on
-GitHub (W1169's week). An explicit ``PM_CENTER_KNOWLEDGE`` still wins. The pushed tree is read into a scratch folder
+GitHub. An explicit ``PM_CENTER_KNOWLEDGE`` still wins. The pushed tree is read into a scratch folder
 made a git repository, because the program resolves the utilities' records from the repository's root; in a bare
 folder it refused every project with utilities, so those pushes went on unchecked as well.
 
@@ -201,7 +201,7 @@ def stale_projects(push_args: Sequence[str], remote: str, git: Callable[..., str
                 LOGGER.warning("pb push index check outcome=unchecked code=work_push_index_unchecked step=extract "
                                "source=%s reason=%s", source, type(exc).__name__)
                 continue
-            # W1169: the pushed package's own program first, so the answer is the repository check's answer
+            # The pushed package's own program first, so the answer is the repository check's answer
             program = explicit or build(Path(scratch) / package, git("rev-parse", f"{source}:{package}")) or installed
             if not program:
                 LOGGER.warning("pb push index check outcome=unchecked code=work_push_index_unchecked step=program "
