@@ -4476,6 +4476,7 @@ fieldset.resource-edit-section__body { border: 0; margin: 0; min-width: 0; }
 
 /* Project Board's walk (6 Dec 2026): a machine joining as its person's own reads one sentence and one button. */
 .oauth-machine-join__sentence { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
+.oauth-machine-join__owner { margin: -6px 0 12px; color: var(--muted); font-size: 13px; }
 .oauth-machine-join__details { margin-top: 14px; }
 .oauth-machine-join__details > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 /* the composer under Details shows no second pair of actions: Approve and Cancel above are the page's only ones */
