@@ -11,7 +11,9 @@ The check uses the ``knowledge`` program of the pushed commit's own package, bui
 on the machine and kept per package tree, so a second push of the same package costs nothing. The installed
 pm-center wheel's program is only the fallback: it lags the repository's package, and on 11 Dec 2026 it answered a
 layout check it did not know yet instead of ``stale``, so two pushes with stale indexes went through and failed on
-GitHub (W1169's week). An explicit ``PM_CENTER_KNOWLEDGE`` still wins.
+GitHub (W1169's week). An explicit ``PM_CENTER_KNOWLEDGE`` still wins. The pushed tree is read into a scratch folder
+made a git repository, because the program resolves the utilities' records from the repository's root; in a bare
+folder it refused every project with utilities, so those pushes went on unchecked as well.
 
 Only the projects the pushed commits touch are checked (every project when the commits change the package itself);
 a repository without a PM Center package costs two ``git ls-files`` calls. A project is refused when ``knowledge
@@ -166,6 +168,9 @@ def _extract(top: Path, source: str, paths: Sequence[str], into: Path) -> None:
             tar.extractall(into, filter="data")
         except TypeError:  # a Python without extraction filters: git's own archive of the pushed tree
             tar.extractall(into)
+    # The program finds the repository's root by git, and resolves the utilities' records from it; without a root
+    # it refuses every project with utilities (utility_unrecorded), so the push went on unchecked (12 Dec 2026).
+    subprocess.run(["git", "init", "-q", str(into)], capture_output=True, timeout=CHECK_TIMEOUT_SECONDS, check=True)
 
 
 def stale_projects(push_args: Sequence[str], remote: str, git: Callable[..., str], *,

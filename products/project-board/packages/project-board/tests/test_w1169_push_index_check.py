@@ -205,3 +205,128 @@ def test_pb_worker_push_refuses_a_stale_index_with_one_sentence_and_pushes_nothi
     assert "nothing was pushed (work_push_index_stale)" in said
     assert "code=work_push_index_stale" in caplog.text
     assert _git_out(Path(remote))("rev-parse", "--verify", "-q", "refs/heads/work/change") == ""
+
+
+# The pushed package's own program (11 Dec 2026: the installed one lagged the repository's package, answered a
+# layout check it didn't know instead of "stale", and two stale pushes went through to GitHub).
+
+def test_the_pushed_packages_own_program_is_used_before_the_installed_one(tmp_path, monkeypatch):
+    clone = _repository(tmp_path)
+    program, log = _program(tmp_path)
+    (clone / "projects" / "alpha" / "data" / "STALE").write_text("changed\n")
+    _commit(clone, "alpha stale")
+    monkeypatch.delenv("PM_CENTER_KNOWLEDGE", raising=False)
+    monkeypatch.setattr("project_board.client.push_index_check.knowledge_program", lambda: "/nowhere/knowledge")
+    asked = []
+
+    def build(package_dir, tree):
+        asked.append((package_dir.name, tree))
+        return str(program)
+
+    stale = stale_projects(["origin", "work/change"], "origin", _git_out(clone), build=build)
+
+    assert [s["project"] for s in stale] == ["projects/alpha"]
+    assert asked == [("pkg@1-0", _git_out(clone)("rev-parse", f"work/change:{PKG}"))]
+    assert _calls(log)
+
+
+def test_when_the_build_fails_the_installed_program_answers(tmp_path, monkeypatch):
+    clone = _repository(tmp_path)
+    program, _ = _program(tmp_path)
+    (clone / "projects" / "alpha" / "data" / "STALE").write_text("changed\n")
+    _commit(clone, "alpha stale")
+    monkeypatch.delenv("PM_CENTER_KNOWLEDGE", raising=False)
+    monkeypatch.setattr("project_board.client.push_index_check.knowledge_program", lambda: str(program))
+
+    stale = stale_projects(["origin", "work/change"], "origin", _git_out(clone), build=lambda *_: "")
+
+    assert [s["project"] for s in stale] == ["projects/alpha"]
+
+
+def test_an_explicit_program_wins_and_nothing_is_built(tmp_path, monkeypatch):
+    clone = _repository(tmp_path)
+    program, _ = _program(tmp_path)
+    (clone / "projects" / "alpha" / "data" / "STALE").write_text("changed\n")
+    _commit(clone, "alpha stale")
+    monkeypatch.setenv("PM_CENTER_KNOWLEDGE", str(program))
+
+    def build(*_):
+        raise AssertionError("built although PM_CENTER_KNOWLEDGE names the program")
+
+    assert [s["project"] for s in stale_projects(["origin", "work/change"], "origin", _git_out(clone), build=build)] == ["projects/alpha"]
+
+
+def test_the_build_is_kept_by_the_package_tree_and_reused(tmp_path):
+    from project_board.client.push_index_check import build_pushed_program
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "go.mod").write_text("module example\n")
+    runs = []
+
+    def run(command, **kwargs):
+        runs.append(command)
+        out = Path(command[command.index("-o") + 1])
+        out.write_text("#!/bin/sh\n")
+        out.chmod(0o755)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    from project_board.client import push_index_check
+    original = push_index_check._go
+    push_index_check._go = lambda: "/usr/bin/go"
+    try:
+        first = build_pushed_program(package, "abc123", cache=tmp_path / "cache", run=run)
+        again = build_pushed_program(package, "abc123", cache=tmp_path / "cache", run=run)
+    finally:
+        push_index_check._go = original
+
+    assert first == again == str(tmp_path / "cache" / "abc123" / "knowledge")
+    assert len(runs) == 1
+
+
+def test_a_failed_build_leaves_nothing_and_says_so(tmp_path, caplog, monkeypatch):
+    from project_board.client import push_index_check
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "go.mod").write_text("module example\n")
+    monkeypatch.setattr(push_index_check, "_go", lambda: "/usr/bin/go")
+
+    with caplog.at_level(logging.WARNING, logger="project_board.client.push_index_check"):
+        found = push_index_check.build_pushed_program(
+            package, "abc123", cache=tmp_path / "cache",
+            run=lambda command, **kwargs: subprocess.CompletedProcess(command, 1, "", "compile error"))
+
+    assert found == ""
+    assert not list((tmp_path / "cache").rglob("knowledge*"))
+    assert "code=work_push_index_program_installed step=build tree=abc123 reason=exit_1" in caplog.text
+
+
+def test_without_go_the_build_is_skipped_and_says_so(tmp_path, caplog, monkeypatch):
+    from project_board.client import push_index_check
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "go.mod").write_text("module example\n")
+    monkeypatch.setattr(push_index_check, "_go", lambda: "")
+
+    with caplog.at_level(logging.WARNING, logger="project_board.client.push_index_check"):
+        assert push_index_check.build_pushed_program(package, "abc123", cache=tmp_path / "cache") == ""
+
+    assert "code=work_push_index_program_installed step=build reason=no_go" in caplog.text
+
+
+def test_the_check_runs_in_a_repository_root_as_the_program_needs(tmp_path, monkeypatch):
+    # The real program resolves utility records from the repository's root; in a bare folder it refused every
+    # project with utilities (utility_unrecorded) and the push went on unchecked.
+    clone = _repository(tmp_path)
+    (clone / "projects" / "alpha" / "data" / "STALE").write_text("changed\n")
+    _commit(clone, "alpha stale")
+    script = tmp_path / "knowledge"
+    script.write_text(
+        "#!/bin/sh\n"
+        "if [ ! -d .git ]; then echo '{\"code\":\"utility_unrecorded\"}'; exit 1; fi\n"
+        'if [ -f "$5/data/STALE" ]; then echo \'{"code":"core_index_stale","files":["data/STALE"],"reason":"stale"}\'; exit 1; fi\n'
+        "echo '{\"state\":\"current\"}'\n")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+    stale = stale_projects(["origin", "work/change"], "origin", _git_out(clone), program=str(script))
+
+    assert [s["project"] for s in stale] == ["projects/alpha"]
