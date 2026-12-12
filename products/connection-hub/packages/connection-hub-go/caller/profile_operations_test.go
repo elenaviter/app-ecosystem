@@ -133,6 +133,17 @@ func runOperationCase(t *testing.T, c operationCase) {
 		if profile, err = services.Profiles.Require(ctx, name); err == nil {
 			value, err = sessions.CredentialPresentBounded(ctx, profile)
 		}
+	case "revoke_and_retire":
+		raw, _ := json.Marshal(c.Expected)
+		decoded, _ := decodeJSON([]byte(toServer(fake, string(raw))))
+		read, parseErr := profileFromDict(decoded.(map[string]any))
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		var removed CallerProfile
+		if removed, err = sessions.revokeAndRetire(ctx, read); err == nil {
+			value, _ = removed.toDict()
+		}
 	case "remove_matching":
 		raw, _ := json.Marshal(c.Expected)
 		decoded, _ := decodeJSON([]byte(toServer(fake, string(raw))))
