@@ -26,12 +26,18 @@ from connection_hub.caller.authorization import (
     UnavailableOAuthCredentialStore,
 )
 from connection_hub.caller.authorization.profile_session import OAuthProfileSessionService
+from connection_hub.caller.authorization.session import (
+    OAUTH_PROFILE_KEYRING_SERVICE,
+    OAUTH_SESSION_KEYRING_SERVICE,
+)
 from connection_hub.caller.credentials import (
+    KEYRING_SERVICE,
     CredentialStore,
     NativeCredentialStore,
     UnavailableCredentialStore,
 )
 from connection_hub.caller.errors import CredentialError
+from connection_hub.caller.native_store import read_native_store_selection
 from connection_hub.caller.paths import StatePaths
 from connection_hub.caller.profiles import ProfileService
 from connection_hub.caller.remote_mcp import probe_remote_tools
@@ -58,7 +64,13 @@ def build_caller_services(*, paths: StatePaths | None = None) -> CallerServices:
     installations = InstallationStore(selected_paths.installations)
     oauth_sessions = OAuthSessionStore(selected_paths.oauth_sessions)
     try:
-        native_credentials = NativeCredentialStore()
+        # The state root may select its native store; absent keeps the platform default, and an unusable
+        # selection leaves the stores unavailable rather than falling back.
+        selection = read_native_store_selection(selected_paths.root)
+        native_credentials = NativeCredentialStore(
+            backend=selection.native_backend(),
+            service=selection.service(KEYRING_SERVICE),
+        )
     except CredentialError as exc:
         credentials: CredentialStore = UnavailableCredentialStore(exc)
         oauth_credentials = UnavailableOAuthCredentialStore(exc, error_prefix="oauth_session")
@@ -71,10 +83,12 @@ def build_caller_services(*, paths: StatePaths | None = None) -> CallerServices:
         oauth_credentials = NativeOAuthSessionCredentialStore(
             backend=native_credentials.native_backend,
             platform_name=native_credentials.platform_name,
+            service=selection.service(OAUTH_SESSION_KEYRING_SERVICE),
         )
         oauth_profile_credentials = NativeOAuthProfileCredentialStore(
             backend=native_credentials.native_backend,
             platform_name=native_credentials.platform_name,
+            service=selection.service(OAUTH_PROFILE_KEYRING_SERVICE),
         )
     oauth_transport = HttpxOAuthTransport()
     oauth_discovery = OAuthDiscovery(transport=oauth_transport)
