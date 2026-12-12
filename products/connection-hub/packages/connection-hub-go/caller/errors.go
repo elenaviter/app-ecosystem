@@ -72,6 +72,9 @@ func stateError(code, message string) *Error      { return newError(KindState, c
 func profileError(code, message string) *Error    { return newError(KindProfile, code, message) }
 func credentialError(code, message string) *Error { return newError(KindCredential, code, message) }
 func upstreamError(code, message string) *Error   { return newError(KindUpstream, code, message) }
+func configurationError(code, message string) *Error {
+	return newError(KindConfiguration, code, message)
+}
 
 // authorizationError is the Python AuthorizationError, an alias of the base class.
 func authorizationError(code, message string) *Error { return newError(KindClient, code, message) }

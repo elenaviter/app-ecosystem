@@ -26,10 +26,10 @@ result, err := remote.CallTool(ctx, "echo", map[string]any{"text": "hello"})
 
 The module lives in a subdirectory of the App Ecosystem repository, so a
 release is tagged `products/connection-hub/packages/connection-hub-go/vX.Y.Z`.
-Until the first tag exists, pin a commit:
+For example:
 
 ```bash
-go get github.com/elenaviter/app-ecosystem/products/connection-hub/packages/connection-hub-go@<commit>
+go get github.com/elenaviter/app-ecosystem/products/connection-hub/packages/connection-hub-go@v0.2.0
 ```
 
 It needs Go 1.22 or later. Its one dependency is `github.com/godbus/dbus/v5`,
@@ -55,6 +55,13 @@ The Go names mirror the Python ones.
 | `oauth_profile_sessions.reconnect(profile_name, callback_port=, device=, device_presenter=, timeout_seconds=, browser_opener=)` | `OAuthProfileSessions.Reconnect(ctx, name, ReconnectOptions{...})` |
 | `oauth_profile_sessions.verify_credential_store` | `OAuthProfileSessions.VerifyCredentialStore(ctx)` |
 | `probe_remote_tools`, `ProbeResult` | `ProbeRemoteTools(ctx, endpoint, bearer)`, `ProbeResult` |
+| `profile_service.probe_profile(name)` | `CallerServices.ProbeProfile(ctx, name)` |
+| `profile_service.disconnect(name, force=)`, `ProfileRemoval` | `CallerServices.Disconnect(ctx, name, DisconnectOptions{Force})`, `ProfileRemoval{Profile, DanglingInstallations}` |
+| `profile_service.retire_revoked(name, access_id=)` | `CallerServices.RetireRevoked(ctx, name, accessID)` |
+| `oauth_profile_sessions.probe`, `credential_present_bounded` | `OAuthProfileSessions.Probe`, `CredentialPresentBounded` |
+| `ProfileStore.remove_matching(name, expected)` | `ProfileStore.RemoveMatching(ctx, expected)` (the name is `expected.Name`) |
+| `InstallationStore` (`list`, `for_profile`, `get`, `add`, `remove`), `ManagedInstallation`, `HelperLaunch`, `create_bridge`, `create_oauth` | `CallerServices.Installations` (`List`, `ForProfile`, `Get`, `Add`, `Remove`), `ManagedInstallation`, `HelperLaunch`, `NewBridgeInstallation`, `NewOAuthInstallation` |
+| `read_native_store_selection`, `NativeStoreSelection` | `ReadNativeStoreSelection(root, goos)`, `NativeStoreSelection` (read by `BuildCallerServices` itself) |
 | `pkce.code_challenge`, `generate_pkce`, `PKCEParameters` | `CodeChallenge`, `GeneratePKCE`, `PKCEParameters` (the verifier stays unexported) |
 | `LoopbackCallbackServer(expected_state=, expected_issuer=, issuer_required=, port=)`, `.redirect_uri`, `.wait`, `.close`, `AuthorizationCallback` | `NewLoopbackCallbackServer(state, issuer, issuerRequired, port)`, `.RedirectURI()`, `.Wait(ctx, timeout)`, `.Close()`, `AuthorizationCallback` (the code stays unexported) |
 | `DeviceAuthorizationPrompt` (the device presenter's argument) | `DeviceAuthorizationPrompt`, `DevicePresenter` (the device code stays unexported) |
@@ -89,6 +96,36 @@ Python caller, under the same locks
 (`profiles.json.<name>.oauth.authorize.lock`, the transaction lock and the
 credential lock), and revokes a grant it can't store, exactly where Python
 does.
+
+### Disconnecting and forgetting a profile
+
+- `Disconnect` revokes the profile's Card at its server, then removes its
+  credential and record, under the profile's credential lock, so no refresh
+  or reconnect runs in between. It revokes the refresh token (the access
+  token when there is none) at the revocation endpoint recorded at sign-in,
+  which the server must still publish (`oauth_profile_server_changed`
+  otherwise). If the record can't be removed, the credential is put back
+  (`oauth_profile_store_rollback_failed` when that fails too). A profile that
+  MCP clients still name is refused with `profile_in_use`, unless
+  `DisconnectOptions.Force`; the forced removal counts them in
+  `DanglingInstallations` and leaves them in place.
+- `RetireRevoked` forgets an OAuth profile whose Card was revoked in
+  Connection Hub and whose credential is gone from this machine, given its
+  exact recorded access_id. It makes no network call and never writes or
+  removes a credential: a credential still in custody is refused
+  (`oauth_profile_credential_present`), and so is a record that changed
+  meanwhile (`profile_changed`).
+- `ProbeProfile`, `Disconnect` and `RetireRevoked` return
+  `oauth_profiles_unavailable` when the services have no OAuth sessions, as
+  Python's `ProfileService` does. `ResolveProfileBearer` returns
+  `oauth_profile_session_unavailable` there, as Python's
+  `resolve_profile_bearer` does.
+
+A credential-store read gives up after 30 seconds with
+`oauth_credential_custody_timeout`, as Python's custody reads do (a locked
+store waiting for a prompt nobody sees): `CredentialPresentBounded`,
+`RetireRevoked`'s check, and the token read behind `AccessToken`. A write is
+never abandoned.
 
 Every call that can wait takes a `context.Context`. Its cancellation stops the
 wait, with two exceptions, the same as in Python: a token refresh that has
@@ -145,25 +182,51 @@ A value either caller writes, the other reads.
 - **macOS:** the login Keychain through `/usr/bin/security`. The value goes on
   standard input, never in a process argument. A value is limited to about
   4 KB, and must be printable ASCII: `find-generic-password -w` prints any
-  other value as hex. A control character (a line break above all, which
-  would start a second `security` command) is refused on write. A Keychain item that Python created may ask the person
-  once to allow `security` to read it.
+  other value as hex, so a value that is not ASCII is refused on write. A
+  control character (a line break above all, which would start a second
+  `security` command) is refused on write too. Every `security` call has
+  20 seconds; one that doesn't answer is most likely waiting on a Keychain
+  dialog, and is stopped and reported, never retried. A Keychain item that
+  Python's `keyring` created may ask the person once to allow `security` to
+  read it; the store selection below avoids that.
 - **Windows:** not supported yet (`unsupported_credential_store`), and
   neither are the state-file locks there.
+
+**The store selection.** A state root may carry `native-store.json` beside
+`profiles.json`, read by `BuildCallerServices` with the same rules as
+Python's `read_native_store_selection`:
+
+```json
+{"format": "connection_hub.native_store.v1", "backend": "macos-security-tool"}
+```
+
+- No file, or `"backend": "default"`: the platform's default store and
+  service names.
+- `"macos-security-tool"`, on macOS only: every service name gets the
+  suffix `.macos-security-tool`. A Keychain lookup is not scoped by state
+  root, so the suffix keeps such a root off every item the default store
+  wrote, and the other way round. Python then also stores through
+  `/usr/bin/security`, so both callers reach the same items without an
+  access prompt. Go always uses `/usr/bin/security` on macOS; the selection
+  changes only its service names.
+- On another platform that selection is `native_store_selection_unsupported`.
+  Any other content (unreadable, not JSON, not exactly these two keys, another
+  format or backend) is `native_store_selection_invalid`. Either way the
+  credential stores are unavailable and nothing falls back to the default.
 
 Tests and other stores use `WithNativeBackend`. `NewMemoryBackend` is an
 in-memory store with the same addressing.
 
 ## Not ported yet
 
-Planned for a later change:
+Not needed by the callers of this package so far:
 
-- `ProfileStore.remove_matching`;
-- `oauth_profile_sessions.credential_present_bounded`, `probe`, `revoke`,
-  `retire_*`;
-- `profile_service.probe_profile`, `disconnect` (with `force`) and
-  `retire_revoked`;
-- the installations and host stores.
+- `profile_service.add`, `replace_credential`, `remove` and
+  `credential_present`, and `oauth_profile_sessions.credential_status`,
+  `remove_local` and `retire_local`;
+- the host store (`host.json`, `HostStore`);
+- the MCP client configuration writers (`ManagedInstallation.to_entry` and
+  `owns_entry`).
 
 Left out because sign-in doesn't use them:
 
@@ -183,6 +246,20 @@ given: `Get(" relay ")` finds `relay` in Go and nothing in Python.
 
 Other differences:
 
+- **An abandoned read:** when a credential-store read passes its 30 seconds,
+  Go cancels it (a running `security` command is stopped); Python leaves the
+  read running on its own thread and drops its result.
+- **An installation record's `args`:** a string, an absent value and a list
+  of strings, integers (of any size), booleans and nulls read the same in both.
+  Go refuses the rest as `invalid_installation_record`:
+  - a JSON object, which Python reads as its keys in document order;
+  - a list element that is a float, a list or an object, which Python turns
+    into its own `str` (`1.0` gives `'1.0'`, `[1, 2]` gives `'[1, 2]'`,
+    `{"a": 1}` gives `"{'a': 1}"`).
+- **Cancelling a removal that has started:** `Disconnect` and `RetireRevoked`
+  finish the removal of the credential and the record once it has begun, even
+  when the context is cancelled, so neither is left half removed. They then
+  return the removed profile. Python raises the cancellation after finishing.
 - **Protocol version:** the MCP handshake is the Streamable HTTP
   `initialize` at protocol `2025-11-25`, which Connection Hub accepts. The
   Python SDK tries the modern `2026-07-28` discovery first. Tool-list change
@@ -252,6 +329,18 @@ Python caller itself. It covers:
   strict query parsing), and whole sign-ins and reconnects against a fake
   authorization server, with the `profiles.json` bytes and the
   credential-store records they leave.
+
+- the profile operations (`profile_operations.json`, written by
+  `conformance/profile_fixtures.py`): `probe_profile`, `disconnect` (with and
+  without force, without a refresh token, refused, with a moved or
+  unrecorded revocation endpoint), `retire_revoked`,
+  `credential_present_bounded` and `remove_matching`, each from the state a
+  sign-in and a static profile left, with the requests sent and the
+  `profiles.json`, `client-installations.json` and credential records after,
+  and a `profiles.json` with trailing data, which both refuse; and the
+  installation store's reads, writes and refusals. The `args` elements Go
+  refuses (see "Other differences") are recorded with Python's reading and
+  marked `go_refuses`; the Go test requires `invalid_installation_record` there.
 
 The Go sign-in tests run the same sign-ins against an `httptest` server and
 compare the profile, the stored files, the credential records and every

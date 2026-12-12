@@ -78,11 +78,14 @@ func (p CallerProfile) AccessIDValue() string {
 }
 
 // ValidateName is validate_name.
-func ValidateName(value string) (string, error) {
+func ValidateName(value string) (string, error) { return validateNamed(value, "profile name") }
+
+// validateNamed is validate_name(value, field=field): the message names the field.
+func validateNamed(value, field string) (string, error) {
 	candidate := pyStrip(value)
 	if !nameRE.MatchString(candidate) || strings.Contains(candidate, "\n") {
 		return "", profileError("invalid_name",
-			"profile name must start with a letter or digit and contain at most 64 letters, digits, '.', '_', or '-'.")
+			field+" must start with a letter or digit and contain at most 64 letters, digits, '.', '_', or '-'.")
 	}
 	return candidate, nil
 }

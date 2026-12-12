@@ -319,3 +319,36 @@ func (s *ProfileStore) Remove(ctx context.Context, name string) (CallerProfile, 
 	})
 	return removed, err
 }
+
+// RemoveMatching is ProfileStore.remove_matching(expected.name, expected):
+// it removes the record only while it is still exactly expected, in one
+// state-lock section, so a caller that checked a record under another lock
+// never removes a replacement written meanwhile (profile_changed). The
+// stored record is compared as parsed, so an older valid record that parses
+// to the same profile is still the one read.
+func (s *ProfileStore) RemoveMatching(ctx context.Context, expected CallerProfile) (CallerProfile, error) {
+	name := expected.Name
+	if err := requireCanonicalName(name); err != nil {
+		return CallerProfile{}, err
+	}
+	var removed CallerProfile
+	err := s.document.mutate(ctx, func(document map[string]any) error {
+		profiles := document["profiles"].(map[string]any)
+		raw, ok := profiles[name].(map[string]any)
+		if !ok {
+			return profileError("profile_not_found", "Caller profile '"+name+"' does not exist.")
+		}
+		current, err := profileFromDict(raw)
+		if err != nil {
+			return err
+		}
+		if !current.equal(expected) {
+			return profileError("profile_changed",
+				"Caller profile '"+name+"' changed while it was being removed; nothing was removed.")
+		}
+		delete(profiles, name)
+		removed = current
+		return nil
+	})
+	return removed, err
+}
