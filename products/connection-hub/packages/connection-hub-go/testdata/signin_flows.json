@@ -1,0 +1,2139 @@
+{
+ "authorize": [
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-dcr-1",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "response_type": "code",
+      "scope": "mcp:tools"
+     }
+    }
+   ],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "browser_whole_card",
+   "outcome": {
+    "probe": {
+     "server_name": "connection-hub",
+     "server_version": "9.9",
+     "tool_count": 1
+    },
+    "profile": {
+     "access_id": "acc_42",
+     "auth_type": "oauth",
+     "created_at": "2026-12-12T09:30:00+00:00",
+     "credential_ref": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "endpoint": "http://hub.localhost:8000/mcp",
+     "name": "relay",
+     "oauth": {
+      "card_kind": "agent",
+      "client_id": "client-dcr-1",
+      "client_metadata_url": null,
+      "client_source": "dcr",
+      "issuer": "http://hub.localhost:8000",
+      "revocation_endpoint": "http://hub.localhost:8000/oauth/revoke",
+      "scope": "mcp:tools",
+      "token_endpoint": "http://hub.localhost:8000/oauth/token"
+     },
+     "record_version": 3,
+     "updated_at": "2026-12-12T09:30:00+00:00"
+    }
+   },
+   "presented": [],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "kdcube_credential_use": "multi_resource",
+      "redirect_uris": [
+       "http://127.0.0.1:PORT/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "code": "auth-code-1",
+      "code_verifier": "<verifier>",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:PORT/callback"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "client_metadata": {
+      "kdcube_credential_use": "multi_resource"
+     }
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "resource",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-dcr-1",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "resource": "http://hub.localhost:8000/mcp",
+      "response_type": "code",
+      "scope": "mcp:tools"
+     }
+    }
+   ],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"connector\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools mcp:admin\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "browser_connector",
+   "outcome": {
+    "probe": {
+     "server_name": "connection-hub",
+     "server_version": "9.9",
+     "tool_count": 1
+    },
+    "profile": {
+     "access_id": "acc_42",
+     "auth_type": "oauth",
+     "created_at": "2026-12-12T09:30:00+00:00",
+     "credential_ref": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "endpoint": "http://hub.localhost:8000/mcp",
+     "name": "relay",
+     "oauth": {
+      "card_kind": "connector",
+      "client_id": "client-dcr-1",
+      "client_metadata_url": null,
+      "client_source": "dcr",
+      "issuer": "http://hub.localhost:8000",
+      "protected_resource_metadata_url": "http://hub.localhost:8000/.well-known/oauth-protected-resource/mcp",
+      "resource": "http://hub.localhost:8000/mcp",
+      "revocation_endpoint": "http://hub.localhost:8000/oauth/revoke",
+      "scope": "mcp:tools mcp:admin",
+      "token_endpoint": "http://hub.localhost:8000/oauth/token"
+     },
+     "record_version": 3,
+     "updated_at": "2026-12-12T09:30:00+00:00"
+    }
+   },
+   "presented": [],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"connector\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"protected_resource_metadata_url\": \"http://hub.localhost:8000/.well-known/oauth-protected-resource/mcp\",\n        \"resource\": \"http://hub.localhost:8000/mcp\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools mcp:admin\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Relay agent",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:PORT/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "code": "auth-code-1",
+      "code_verifier": "<verifier>",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "resource": "http://hub.localhost:8000/mcp"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "client_name": "Relay agent",
+     "whole_card": false
+    },
+    "token": {
+     "access_id": "acc_42",
+     "access_token": "access-1",
+     "card_kind": "connector",
+     "expires_in": 3600,
+     "refresh_token": "refresh-1",
+     "scope": "mcp:tools mcp:admin",
+     "token_type": "Bearer"
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-p",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "response_type": "code",
+      "scope": "mcp:admin"
+     }
+    }
+   ],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:admin\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "browser_provisioned_scope",
+   "outcome": {
+    "probe": {
+     "server_name": "connection-hub",
+     "server_version": "9.9",
+     "tool_count": 1
+    },
+    "profile": {
+     "access_id": "acc_42",
+     "auth_type": "oauth",
+     "created_at": "2026-12-12T09:30:00+00:00",
+     "credential_ref": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "endpoint": "http://hub.localhost:8000/mcp",
+     "name": "relay",
+     "oauth": {
+      "card_kind": "agent",
+      "client_id": "client-p",
+      "client_metadata_url": null,
+      "client_source": "provisioned",
+      "issuer": "http://hub.localhost:8000",
+      "revocation_endpoint": "http://hub.localhost:8000/oauth/revoke",
+      "scope": "mcp:admin",
+      "token_endpoint": "http://hub.localhost:8000/oauth/token"
+     },
+     "record_version": 3,
+     "updated_at": "2026-12-12T09:30:00+00:00"
+    }
+   },
+   "presented": [],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-p\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"provisioned\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:admin\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "form": {
+      "client_id": "client-p",
+      "code": "auth-code-1",
+      "code_verifier": "<verifier>",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:PORT/callback"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "provisioned_client_id": "client-p",
+     "scope": " mcp:admin ",
+     "whole_card": true
+    },
+    "token": {
+     "access_id": "acc_42",
+     "access_token": "access-1",
+     "card_kind": "agent",
+     "expires_in": 3600,
+     "token_type": "Bearer"
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-dcr-1",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "response_type": "code",
+      "scope": "mcp:tools"
+     }
+    }
+   ],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "browser_default_scope",
+   "outcome": {
+    "probe": {
+     "server_name": "connection-hub",
+     "server_version": "9.9",
+     "tool_count": 1
+    },
+    "profile": {
+     "access_id": "acc_42",
+     "auth_type": "oauth",
+     "created_at": "2026-12-12T09:30:00+00:00",
+     "credential_ref": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "endpoint": "http://hub.localhost:8000/mcp",
+     "name": "relay",
+     "oauth": {
+      "card_kind": "agent",
+      "client_id": "client-dcr-1",
+      "client_metadata_url": null,
+      "client_source": "dcr",
+      "issuer": "http://hub.localhost:8000",
+      "revocation_endpoint": "http://hub.localhost:8000/oauth/revoke",
+      "scope": "mcp:tools",
+      "token_endpoint": "http://hub.localhost:8000/oauth/token"
+     },
+     "record_version": 3,
+     "updated_at": "2026-12-12T09:30:00+00:00"
+    }
+   },
+   "presented": [],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:PORT/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "code": "auth-code-1",
+      "code_verifier": "<verifier>",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:PORT/callback"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "default_scope": "ignored:by-challenge",
+     "whole_card": true
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "device_whole_card",
+   "outcome": {
+    "probe": {
+     "server_name": "connection-hub",
+     "server_version": "9.9",
+     "tool_count": 1
+    },
+    "profile": {
+     "access_id": "acc_42",
+     "auth_type": "oauth",
+     "created_at": "2026-12-12T09:30:00+00:00",
+     "credential_ref": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "endpoint": "http://hub.localhost:8000/mcp",
+     "name": "relay",
+     "oauth": {
+      "card_kind": "agent",
+      "client_id": "client-dcr-1",
+      "client_metadata_url": null,
+      "client_source": "dcr",
+      "issuer": "http://hub.localhost:8000",
+      "revocation_endpoint": "http://hub.localhost:8000/oauth/revoke",
+      "scope": "mcp:tools",
+      "token_endpoint": "http://hub.localhost:8000/oauth/token"
+     },
+     "record_version": 3,
+     "updated_at": "2026-12-12T09:30:00+00:00"
+    }
+   },
+   "presented": [
+    {
+     "device_code": "device-code-1",
+     "expires_in": 600,
+     "interval": 5,
+     "user_code": "ABCD-EFGH",
+     "verification_uri": "http://hub.localhost:8000/device",
+     "verification_uri_complete": "http://hub.localhost:8000/device?user_code=ABCD-EFGH"
+    }
+   ],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token",
+       "urn:ietf:params:oauth:grant-type:device_code"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "scope": "mcp:tools"
+     },
+     "method": "POST",
+     "path": "/oauth/device"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "device_code": "device-code-1",
+      "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "device_code": "device-code-1",
+      "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "device_code": "device-code-1",
+      "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "device": true,
+     "whole_card": true
+    },
+    "device_script": [
+     "authorization_pending",
+     "slow_down",
+     "ok"
+    ]
+   },
+   "sleeps": [
+    5.0,
+    5.0,
+    10.0
+   ]
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [],
+   "name": "device_access_denied",
+   "outcome": {
+    "details": {},
+    "error": "oauth_device_access_denied",
+    "message": "The device authorization request was refused."
+   },
+   "presented": [
+    {
+     "device_code": "device-code-1",
+     "expires_in": 600,
+     "interval": 5,
+     "user_code": "ABCD-EFGH",
+     "verification_uri": "http://hub.localhost:8000/device",
+     "verification_uri_complete": "http://hub.localhost:8000/device?user_code=ABCD-EFGH"
+    }
+   ],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token",
+       "urn:ietf:params:oauth:grant-type:device_code"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "scope": "mcp:tools"
+     },
+     "method": "POST",
+     "path": "/oauth/device"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "device_code": "device-code-1",
+      "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "device_code": "device-code-1",
+      "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "device": true,
+     "whole_card": true
+    },
+    "device_script": [
+     "authorization_pending",
+     "access_denied"
+    ]
+   },
+   "sleeps": [
+    5.0,
+    5.0
+   ]
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [],
+   "name": "device_without_presenter",
+   "outcome": {
+    "details": {},
+    "error": "oauth_device_authorization_unavailable",
+    "message": "Device authorization is unavailable in this process."
+   },
+   "presented": [],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "device": true,
+     "no_presenter": true,
+     "whole_card": true
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-dcr-1",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "response_type": "code",
+      "scope": "mcp:tools"
+     }
+    }
+   ],
+   "keyring": [],
+   "name": "access_id_missing",
+   "outcome": {
+    "details": {},
+    "error": "oauth_access_id_missing",
+    "message": "The OAuth credential is not bound to a delegated caller card."
+   },
+   "presented": [],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:PORT/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "code": "auth-code-1",
+      "code_verifier": "<verifier>",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:PORT/callback"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "token": "refresh-1",
+      "token_type_hint": "refresh_token"
+     },
+     "method": "POST",
+     "path": "/oauth/revoke"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "whole_card": true
+    },
+    "token": {
+     "access_token": "access-1",
+     "card_kind": "agent",
+     "expires_in": 3600,
+     "refresh_token": "refresh-1",
+     "token_type": "Bearer"
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-dcr-1",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "response_type": "code",
+      "scope": "mcp:tools"
+     }
+    }
+   ],
+   "keyring": [],
+   "name": "card_kind_missing",
+   "outcome": {
+    "details": {},
+    "error": "oauth_card_kind_missing",
+    "message": "The OAuth credential did not declare its delegated Card kind."
+   },
+   "presented": [],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:PORT/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "code": "auth-code-1",
+      "code_verifier": "<verifier>",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:PORT/callback"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "token": "refresh-1",
+      "token_type_hint": "refresh_token"
+     },
+     "method": "POST",
+     "path": "/oauth/revoke"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "whole_card": true
+    },
+    "token": {
+     "access_id": "acc_42",
+     "access_token": "access-1",
+     "expires_in": 3600,
+     "refresh_token": "refresh-1",
+     "token_type": "Bearer"
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-dcr-1",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "response_type": "code",
+      "scope": "mcp:tools"
+     }
+    }
+   ],
+   "keyring": [],
+   "name": "card_kind_missing_revoke_fails",
+   "outcome": {
+    "details": {},
+    "error": "oauth_profile_cleanup_failed",
+    "message": "The OAuth profile could not be stored or revoked; revoke its caller card in Connection Hub. Recorded access_id: acc_42."
+   },
+   "presented": [],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:PORT/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "code": "auth-code-1",
+      "code_verifier": "<verifier>",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:PORT/callback"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "token": "refresh-1",
+      "token_type_hint": "refresh_token"
+     },
+     "method": "POST",
+     "path": "/oauth/revoke"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "whole_card": true
+    },
+    "revoke_status": 500,
+    "token": {
+     "access_id": "acc_42",
+     "access_token": "access-1",
+     "expires_in": 3600,
+     "refresh_token": "refresh-1",
+     "token_type": "Bearer"
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-dcr-1",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "response_type": "code",
+      "scope": "mcp:tools"
+     }
+    }
+   ],
+   "keyring": [],
+   "name": "probe_rejected",
+   "outcome": {
+    "details": {},
+    "error": "mcp_authorization_rejected",
+    "message": "The Connection Hub MCP endpoint rejected the selected caller profile."
+   },
+   "presented": [],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:PORT/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "code": "auth-code-1",
+      "code_verifier": "<verifier>",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:PORT/callback"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "token": "refresh-1",
+      "token_type_hint": "refresh_token"
+     },
+     "method": "POST",
+     "path": "/oauth/revoke"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "whole_card": true
+    },
+    "probe": "reject"
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-dcr-1",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "response_type": "code",
+      "scope": "mcp:tools"
+     }
+    }
+   ],
+   "keyring": [],
+   "name": "callback_denied",
+   "outcome": {
+    "details": {},
+    "error": "oauth_authorization_denied",
+    "message": "The authorization server did not approve this request."
+   },
+   "presented": [],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:PORT/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "whole_card": true
+    },
+    "callback": "error"
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "profile_exists",
+   "outcome": {
+    "details": {},
+    "error": "profile_exists",
+    "message": "Caller profile 'relay' already exists."
+   },
+   "presented": [],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": false,
+   "requests": [],
+   "scenario": {
+    "authorize": {
+     "whole_card": true
+    },
+    "existing": true
+   },
+   "sleeps": []
+  }
+ ],
+ "base": "http://hub.localhost:8000",
+ "callback": {
+  "cases": [
+   {
+    "issuer_required": false,
+    "name": "accepted_then_conflict",
+    "outcome": {
+     "code": "abc",
+     "issuer": ""
+    },
+    "responses": [
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>Authorization response received. You may close this tab. Return to the terminal to confirm setup.</p></body></html>",
+      "status": 200
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>This authorization response was already received.</p></body></html>",
+      "status": 409
+     }
+    ],
+    "targets": [
+     "/callback?state=state-123&code=abc",
+     "/callback?state=state-123&code=other"
+    ]
+   },
+   {
+    "issuer_required": false,
+    "name": "wrong_state",
+    "outcome": {
+     "error": "oauth_callback_closed"
+    },
+    "responses": [
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response state is invalid.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response state is invalid.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response state is invalid.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response state is invalid.</p></body></html>",
+      "status": 400
+     }
+    ],
+    "targets": [
+     "/callback?state=wrong&code=abc",
+     "/callback?code=abc",
+     "/callback?state=state-123&state=state-123&code=abc",
+     "/callback"
+    ]
+   },
+   {
+    "issuer_required": false,
+    "name": "code_shapes",
+    "outcome": {
+     "code": "a b/c",
+     "issuer": ""
+    },
+    "responses": [
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response has no code.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response has no code.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response has no code.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>Authorization response received. You may close this tab. Return to the terminal to confirm setup.</p></body></html>",
+      "status": 200
+     }
+    ],
+    "targets": [
+     "/callback?state=state-123&code=",
+     "/callback?state=state-123&code=a&code=b",
+     "/callback?state=state-123",
+     "/callback?state=state%2D123&code=a+b%2Fc"
+    ]
+   },
+   {
+    "issuer_required": false,
+    "name": "provider_error",
+    "outcome": {
+     "error": "oauth_authorization_denied"
+    },
+    "responses": [
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response is invalid.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>Authorization was not approved.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>This authorization response was already received.</p></body></html>",
+      "status": 409
+     }
+    ],
+    "targets": [
+     "/callback?state=state-123&error=a&error=b",
+     "/callback?state=state-123&error=access_denied&code=x",
+     "/callback?state=state-123&code=abc"
+    ]
+   },
+   {
+    "issuer_required": false,
+    "name": "issuer_match",
+    "outcome": {
+     "code": "abc",
+     "issuer": "https://hub.example"
+    },
+    "responses": [
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>Authorization response received. You may close this tab. Return to the terminal to confirm setup.</p></body></html>",
+      "status": 200
+     }
+    ],
+    "targets": [
+     "/callback?state=state-123&code=abc&iss=https://hub.example/"
+    ]
+   },
+   {
+    "issuer_required": false,
+    "name": "issuer_mismatch",
+    "outcome": {
+     "code": "abc",
+     "issuer": ""
+    },
+    "responses": [
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response issuer is invalid.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response issuer is invalid.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>Authorization response received. You may close this tab. Return to the terminal to confirm setup.</p></body></html>",
+      "status": 200
+     }
+    ],
+    "targets": [
+     "/callback?state=state-123&code=abc&iss=https://evil.example",
+     "/callback?state=state-123&code=abc&iss=a&iss=b",
+     "/callback?state=state-123&code=abc&iss="
+    ]
+   },
+   {
+    "issuer_required": true,
+    "name": "issuer_required",
+    "outcome": {
+     "code": "abc",
+     "issuer": "https://hub.example"
+    },
+    "responses": [
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response has no issuer.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response has no issuer.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>Authorization response received. You may close this tab. Return to the terminal to confirm setup.</p></body></html>",
+      "status": 200
+     }
+    ],
+    "targets": [
+     "/callback?state=state-123&code=abc",
+     "/callback?state=state-123&code=abc&iss=",
+     "/callback?state=state-123&code=abc&iss=https%3A%2F%2Fhub.example"
+    ]
+   },
+   {
+    "issuer_required": false,
+    "name": "paths",
+    "outcome": {
+     "error": "oauth_callback_closed"
+    },
+    "responses": [
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>This callback address is not active.</p></body></html>",
+      "status": 404
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>This callback address is not active.</p></body></html>",
+      "status": 404
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>This callback address is not active.</p></body></html>",
+      "status": 404
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>This callback address is not active.</p></body></html>",
+      "status": 404
+     }
+    ],
+    "targets": [
+     "/other?state=state-123&code=abc",
+     "/callback/?state=state-123&code=abc",
+     "/Callback?state=state-123",
+     "//elsewhere/callback?state=state-123&code=abc"
+    ]
+   },
+   {
+    "issuer_required": false,
+    "name": "strict_query",
+    "outcome": {
+     "code": "abc;x=1",
+     "issuer": ""
+    },
+    "responses": [
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response is invalid.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response is invalid.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response is invalid.</p></body></html>",
+      "status": 400
+     },
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>Authorization response received. You may close this tab. Return to the terminal to confirm setup.</p></body></html>",
+      "status": 200
+     }
+    ],
+    "targets": [
+     "/callback?a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&state=state-123",
+     "/callback?state=state-123&code=abc&flag",
+     "/callback?state=state-123&&code=abc",
+     "/callback?state=state-123&code=abc;x=1"
+    ]
+   },
+   {
+    "issuer_required": false,
+    "name": "non_ascii",
+    "outcome": {
+     "error": "oauth_callback_closed"
+    },
+    "responses": [
+     {
+      "body": "",
+      "status": 0
+     },
+     {
+      "body": "",
+      "status": 0
+     },
+     {
+      "body": "",
+      "status": 0
+     }
+    ],
+    "targets": [
+     "/callback?state=st%C3%A9&code=abc",
+     "/callback?state=state-123&code=abc&iss=https://h%C3%A9",
+     "/callback?state=sté&code=abc"
+    ]
+   },
+   {
+    "issuer_required": false,
+    "name": "too_long",
+    "outcome": {
+     "error": "oauth_callback_closed"
+    },
+    "responses": [
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>The authorization response is too large.</p></body></html>",
+      "status": 414
+     }
+    ],
+    "targets": [
+     "/callback?state=state-123&code=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    ]
+   },
+   {
+    "issuer_required": false,
+    "name": "bad_netloc",
+    "outcome": {
+     "error": "oauth_callback_closed"
+    },
+    "responses": [
+     {
+      "body": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Connection Hub</title></head><body><p>This callback address is not active.</p></body></html>",
+      "status": 404
+     }
+    ],
+    "targets": [
+     "//[/callback?state=state-123"
+    ]
+   },
+   {
+    "issuer_required": false,
+    "name": "nothing",
+    "outcome": {
+     "error": "oauth_callback_closed"
+    },
+    "responses": [],
+    "targets": []
+   }
+  ],
+  "configuration": [
+   {
+    "error": "oauth_callback_configuration_invalid",
+    "issuer": "https://hub.example",
+    "message": "The OAuth callback configuration is invalid.",
+    "port": 0,
+    "state": ""
+   },
+   {
+    "error": "oauth_callback_configuration_invalid",
+    "issuer": "http://hub.example",
+    "message": "Authorization requires HTTPS except on this device.",
+    "port": 0,
+    "state": "s"
+   },
+   {
+    "error": "oauth_callback_configuration_invalid",
+    "issuer": "https://hub.example?x",
+    "message": "The authorization server published an invalid URL.",
+    "port": 0,
+    "state": "s"
+   },
+   {
+    "error": "oauth_callback_configuration_invalid",
+    "issuer": "https://hub.example",
+    "message": "The OAuth callback port is invalid.",
+    "port": -1,
+    "state": "s"
+   },
+   {
+    "error": "oauth_callback_configuration_invalid",
+    "issuer": "https://hub.example",
+    "message": "The OAuth callback port is invalid.",
+    "port": 65536,
+    "state": "s"
+   },
+   {
+    "error": "oauth_callback_configuration_invalid",
+    "issuer": "",
+    "message": "The authorization server published an invalid URL.",
+    "port": 0,
+    "state": "s"
+   }
+  ]
+ },
+ "credential_refs": [
+  "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+  "1a2b3c4d5e6f40718293a4b5c6d7e8f9"
+ ],
+ "now": 1800000000,
+ "reconnect": [
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-dcr-1",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "response_type": "code",
+      "scope": "mcp:tools"
+     }
+    }
+   ],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-2\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-2\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "reconnect_browser",
+   "outcome": {
+    "probe": {
+     "server_name": "connection-hub",
+     "server_version": "9.9",
+     "tool_count": 1
+    },
+    "profile": {
+     "access_id": "acc_42",
+     "auth_type": "oauth",
+     "created_at": "2026-12-12T09:30:00+00:00",
+     "credential_ref": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "endpoint": "http://hub.localhost:8000/mcp",
+     "name": "relay",
+     "oauth": {
+      "card_kind": "agent",
+      "client_id": "client-dcr-1",
+      "client_metadata_url": null,
+      "client_source": "provisioned",
+      "issuer": "http://hub.localhost:8000",
+      "revocation_endpoint": "http://hub.localhost:8000/oauth/revoke",
+      "scope": "mcp:tools",
+      "token_endpoint": "http://hub.localhost:8000/oauth/token"
+     },
+     "record_version": 3,
+     "updated_at": "2026-12-12T09:30:00+00:00"
+    }
+   },
+   "presented": [],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"provisioned\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": true,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "code": "auth-code-1",
+      "code_verifier": "<verifier>",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:PORT/callback"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    }
+   ],
+   "scenario": {
+    "first": {
+     "whole_card": true
+    },
+    "token": {
+     "access_id": "acc_42",
+     "access_token": "access-2",
+     "card_kind": "agent",
+     "expires_in": 3600,
+     "refresh_token": "refresh-2",
+     "scope": "mcp:tools",
+     "token_type": "Bearer"
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-2\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-2\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "reconnect_device",
+   "outcome": {
+    "probe": {
+     "server_name": "connection-hub",
+     "server_version": "9.9",
+     "tool_count": 1
+    },
+    "profile": {
+     "access_id": "acc_42",
+     "auth_type": "oauth",
+     "created_at": "2026-12-12T09:30:00+00:00",
+     "credential_ref": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "endpoint": "http://hub.localhost:8000/mcp",
+     "name": "relay",
+     "oauth": {
+      "card_kind": "agent",
+      "client_id": "client-dcr-1",
+      "client_metadata_url": null,
+      "client_source": "provisioned",
+      "issuer": "http://hub.localhost:8000",
+      "revocation_endpoint": "http://hub.localhost:8000/oauth/revoke",
+      "scope": "mcp:tools",
+      "token_endpoint": "http://hub.localhost:8000/oauth/token"
+     },
+     "record_version": 3,
+     "updated_at": "2026-12-12T09:30:00+00:00"
+    }
+   },
+   "presented": [
+    {
+     "device_code": "device-code-1",
+     "expires_in": 600,
+     "interval": 5,
+     "user_code": "ABCD-EFGH",
+     "verification_uri": "http://hub.localhost:8000/device",
+     "verification_uri_complete": "http://hub.localhost:8000/device?user_code=ABCD-EFGH"
+    }
+   ],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"provisioned\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": true,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "form": {
+      "access_id": "acc_42",
+      "client_id": "client-dcr-1",
+      "continuity_refresh_token": "refresh-1",
+      "scope": "mcp:tools"
+     },
+     "method": "POST",
+     "path": "/oauth/device"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "device_code": "device-code-1",
+      "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    }
+   ],
+   "scenario": {
+    "device_script": [
+     "ok"
+    ],
+    "first": {
+     "whole_card": true
+    },
+    "reconnect": {
+     "device": true
+    },
+    "token": {
+     "access_id": "acc_42",
+     "access_token": "access-2",
+     "card_kind": "agent",
+     "expires_in": 3600,
+     "refresh_token": "refresh-2",
+     "token_type": "Bearer"
+    }
+   },
+   "sleeps": [
+    5.0
+   ]
+  },
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-dcr-1",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "response_type": "code",
+      "scope": "mcp:tools"
+     }
+    }
+   ],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "reconnect_card_mismatch",
+   "outcome": {
+    "details": {
+     "expected_access_id": "acc_42",
+     "received_access_id": "acc_99"
+    },
+    "error": "oauth_reconnect_card_mismatch",
+    "message": "The new OAuth grant belongs to a different caller Card and was revoked."
+   },
+   "presented": [],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": true,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "code": "auth-code-1",
+      "code_verifier": "<verifier>",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:PORT/callback"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "token": "refresh-1",
+      "token_type_hint": "refresh_token"
+     },
+     "method": "POST",
+     "path": "/oauth/revoke"
+    }
+   ],
+   "scenario": {
+    "first": {
+     "whole_card": true
+    },
+    "token": {
+     "access_id": "acc_99",
+     "access_token": "access-2",
+     "card_kind": "agent",
+     "expires_in": 3600,
+     "refresh_token": "refresh-1",
+     "token_type": "Bearer"
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "reconnect_continuity_required",
+   "outcome": {
+    "details": {},
+    "error": "oauth_reconnect_card_continuity_required",
+    "message": "The server re-authorizes an existing Card by device login only with proof that this machine held it, and this profile's stored credential does not prove it. The Card was not re-authorized."
+   },
+   "presented": [],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": true,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "form": {
+      "access_id": "acc_42",
+      "client_id": "client-dcr-1",
+      "continuity_refresh_token": "refresh-1",
+      "scope": "mcp:tools"
+     },
+     "method": "POST",
+     "path": "/oauth/device"
+    }
+   ],
+   "scenario": {
+    "device_refusal": "card_continuity_required",
+    "first": {
+     "whole_card": true
+    },
+    "reconnect": {
+     "device": true
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "reconnect_device_client_unauthorized",
+   "outcome": {
+    "details": {},
+    "error": "oauth_reconnect_device_client_unauthorized",
+    "message": "The server refused this profile's recorded OAuth client for device login: it has not deployed the Connection Hub release that gives existing clients device login (the Card continuity check). After it is deployed, run the same device login again; the client and the Card stay the same."
+   },
+   "presented": [],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": true,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "form": {
+      "access_id": "acc_42",
+      "client_id": "client-dcr-1",
+      "continuity_refresh_token": "refresh-1",
+      "scope": "mcp:tools"
+     },
+     "method": "POST",
+     "path": "/oauth/device"
+    }
+   ],
+   "scenario": {
+    "device_refusal": "unauthorized_client",
+    "first": {
+     "whole_card": true
+    },
+    "reconnect": {
+     "device": true
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [
+    {
+     "endpoint": "http://hub.localhost:8000/authorize",
+     "names": [
+      "response_type",
+      "client_id",
+      "redirect_uri",
+      "state",
+      "code_challenge",
+      "code_challenge_method",
+      "scope"
+     ],
+     "values": {
+      "client_id": "client-dcr-1",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:PORT/callback",
+      "response_type": "code",
+      "scope": "mcp:tools"
+     }
+    }
+   ],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-2\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-2\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "reconnect_probe_fails",
+   "outcome": {
+    "details": {
+     "card_preserved": true,
+     "credential_stored": true
+    },
+    "error": "mcp_authorization_rejected",
+    "message": "The Connection Hub MCP endpoint rejected the selected caller profile. The same-Card credential was stored, but its endpoint probe failed. The caller Card remains active; retry the governed operation and do not replace the Card."
+   },
+   "presented": [],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"provisioned\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": true,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "code": "auth-code-1",
+      "code_verifier": "<verifier>",
+      "grant_type": "authorization_code",
+      "redirect_uri": "http://127.0.0.1:PORT/callback"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    }
+   ],
+   "scenario": {
+    "first": {
+     "whole_card": true
+    },
+    "probe": "reject",
+    "token": {
+     "access_id": "acc_42",
+     "access_token": "access-2",
+     "card_kind": "agent",
+     "expires_in": 3600,
+     "refresh_token": "refresh-2",
+     "token_type": "Bearer"
+    }
+   },
+   "sleeps": []
+  }
+ ],
+ "timestamp": "2026-12-12T09:30:00+00:00"
+}
