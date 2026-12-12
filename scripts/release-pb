@@ -2,4 +2,14 @@
 # Release the pb set (app-foundation, service-foundation, connection-hub,
 # project-board) at one version: prepare, publish, verify. See
 # docs/releases.md and scripts/release_pb.py.
+case "${1:-}" in
+    build-native)
+        shift
+        exec "$(dirname "$0")/release-pb-native" "$@"
+        ;;
+    manifest-native)
+        shift
+        exec go run "$(dirname "$0")/release_native.go" manifest "$@"
+        ;;
+esac
 exec python3 "$(dirname "$0")/release_pb.py" "$@"
