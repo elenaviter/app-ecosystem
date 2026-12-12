@@ -123,6 +123,53 @@ def test_receive_json_carries_the_channel_and_still_exits_3(tmp_path, monkeypatc
     capsys.readouterr()
 
 
+def _queued(host, channel) -> dict:
+    """One message waiting in this session's local inbox, sent by another worker of a project it attends."""
+
+    field = SharedFieldStore(host.field_root)
+    field.register_worker(worker_name="codex-sender", runtime_kind="codex", capabilities=[], authority_label="authority:sender")
+    field.create_project(project_id="channel-down", title="Channel down", goal="Leases are never hidden.", owner="operator")
+    field.sync_worker_attendances(channel.worker_name, ["work:project:channel-down"])
+    return field.send_mail(
+        "channel-down", sender="codex-sender", recipient=channel.worker_name, kind="request",
+        subject="Queued before the outage", body="BODY", idempotency_key="queued-1",
+    )
+
+
+def test_a_down_channel_with_queued_mail_still_hands_out_the_leases_and_exits_3(tmp_path, monkeypatch, capsys):
+    host, identity, channel = _registered(tmp_path, monkeypatch)
+    sent = _queued(host, channel)
+    _fail(host, identity)
+
+    code = cli.main(_argv(host, identity, "--format", "brief"))
+    out = capsys.readouterr().out
+
+    assert code == 3
+    assert "CHANNEL DOWN: reconnecting" in out
+    assert "subject: Queued before the outage" in out
+    assert f"message_ref: {sent['message_ref']}" in out
+    assert "lease_id: lease_" in out
+
+
+def test_a_channel_read_that_fails_never_hides_the_leased_mail(tmp_path, monkeypatch, capsys):
+    host, identity, channel = _registered(tmp_path, monkeypatch)
+    _queued(host, channel)
+
+    def broken(*_args, **_kwargs):
+        raise OSError("relay state unreadable")
+
+    monkeypatch.setattr(cli, "channel_down_view", broken)
+    monkeypatch.setattr(cli, "channel_status", broken)
+
+    code = cli.main(_argv(host, identity, "--format", "brief"))
+    out = capsys.readouterr().out
+
+    assert code == 0
+    assert "subject: Queued before the outage" in out
+    assert "lease_id: lease_" in out
+    assert "CHANNEL DOWN" not in out
+
+
 def test_the_brief_line_without_a_retry_time_names_state_reason_and_code():
     envelope = {"ok": True, "result": {
         "schema": "problem-board.worker-input.v1",

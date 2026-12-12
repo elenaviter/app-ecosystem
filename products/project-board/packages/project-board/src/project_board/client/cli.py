@@ -3382,6 +3382,16 @@ def _raise_if_channel_reconnecting(config_path: Any, worker_name: str) -> None:
 RECEIVE_EXIT_CHANNEL_DOWN = 3
 
 
+def _receive_diagnostic(step: str, read: Callable[[], Any]) -> Any:
+    """``read()``, or ``None`` when it fails: receive has already leased its mail, and only prints it if it returns."""
+
+    try:
+        return read()
+    except Exception as exc:  # noqa: BLE001 - a channel description must not cost the leased mail
+        logging.getLogger(__name__).warning("pb worker receive step=%s code=receive_diagnostic_failed error=%s", step, type(exc).__name__)
+        return None
+
+
 def channel_down_view(config_path: Any, channel: WorkerChannelConfig | None) -> dict[str, Any] | None:
     """Why this session's channel can't carry new board mail now, or ``None`` while it can (W1423).
 
@@ -8248,12 +8258,16 @@ def _worker_command(args: Any) -> dict[str, Any]:
             work_ref=args.work_ref,
             backlog=args.backlog,
         )
+        # The mail above is leased now. What follows only describes the channel: a read that fails here must never
+        # hide those leases, so each is best-effort, as the watch's channel check is (W1423 review).
         # W1116: a further project whose own Card the relay cannot connect gets no mail; receive says so.
-        unavailable = list((channel_status(path, identity.worker_name) or {}).get("project_cards_unavailable") or [])
+        unavailable = _receive_diagnostic(
+            "project_cards", lambda: list((channel_status(path, identity.worker_name) or {}).get("project_cards_unavailable") or [])
+        )
         if unavailable:
             received = {**received, "project_cards_unavailable": unavailable}
         # W1423: an empty inbox on a channel that can't carry mail is not an empty inbox. Say so, and exit 3.
-        down = channel_down_view(path, channel)
+        down = _receive_diagnostic("channel", lambda: channel_down_view(path, channel))
         if down is not None:
             received = {**received, "channel_down": down}
         return _with_project_files_signals(received, config, field, identity)
@@ -8291,7 +8305,7 @@ def _worker_command(args: Any) -> dict[str, Any]:
 
         if args.once:
             probe = probe_worker_input(field, worker_name=identity.worker_name)
-            down = channel_check()
+            down = _receive_diagnostic("channel", channel_check)
             return {**probe, "channel_down": down} if down is not None else probe
         # A watch replaced by a newer one is stopped with SIGTERM (the Claude
         # Code guard does it every cycle). That is its normal end: exit 0 and
