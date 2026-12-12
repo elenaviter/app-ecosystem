@@ -35,8 +35,13 @@ type fakeBoard struct {
 	revoked int
 	// cardRevoked: the Card's owner revoked it, so its refresh is refused (400 invalid_grant)
 	cardRevoked bool
-	mcpCalls    []string
-	bus         *dataBus
+	// expiresIn: the lifetime of each token the authorization server issues, by issue (the device login first); an
+	// issue past the list lives an hour
+	expiresIn []int
+	// rotate: every issue after the first mints a new bearer, and the board admits only the newest
+	rotate   bool
+	mcpCalls []string
+	bus      *dataBus
 	// uploads: every post the client made to an attachment slot the board
 	// minted (uploadPath + the slot's name), by slot, in order
 	uploads map[string][]boardUpload
@@ -142,20 +147,29 @@ func newFakeBoard(t *testing.T, boardRoutes http.Handler) *fakeBoard {
 				problem = "unsupported_grant_type"
 			}
 			board.mu.Lock()
+			lifetime := 3600
 			if problem != "" {
 				board.refused = append(board.refused, problem)
 			} else {
 				board.issued++
+				if board.issued <= len(board.expiresIn) {
+					lifetime = board.expiresIn[board.issued-1]
+				}
+				if board.rotate && board.issued > 1 {
+					board.bearer = fmt.Sprintf("conformance-card-bearer-%d", board.issued)
+					board.bus.admitOnly(board.bearer)
+				}
 			}
+			bearer := board.bearer
 			board.mu.Unlock()
 			if problem != "" {
 				writeJSON(t, w, http.StatusBadRequest, map[string]any{"error": problem})
 				return
 			}
 			writeJSON(t, w, http.StatusOK, map[string]any{
-				"access_token":  board.bearer,
+				"access_token":  bearer,
 				"token_type":    "Bearer",
-				"expires_in":    3600,
+				"expires_in":    lifetime,
 				"refresh_token": "conformance-refresh",
 				"access_id":     "conformance-card",
 				"card_kind":     "agent",
@@ -193,7 +207,10 @@ func newFakeBoard(t *testing.T, boardRoutes http.Handler) *fakeBoard {
 // serveMCP answers the board's MCP endpoint for the Card's bearer: enough of
 // the protocol for the client to confirm that its new Card reaches the board.
 func (b *fakeBoard) serveMCP(t *testing.T, w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Authorization") != "Bearer "+b.bearer {
+	b.mu.Lock()
+	bearer := b.bearer
+	b.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer "+bearer {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -277,10 +294,22 @@ type admittedWorker struct {
 // and its own native store. The relay's next cycle opens that channel.
 func newAdmittedRelayFixture(t *testing.T) (relayFixture, admittedWorker) {
 	t.Helper()
+	return newAdmittedRelayFixtureWith(t, nil)
+}
+
+// newAdmittedRelayFixtureWith is newAdmittedRelayFixture with the fake board configured by configure, when given,
+// before the device login.
+func newAdmittedRelayFixtureWith(t *testing.T, configure func(*fakeBoard)) (relayFixture, admittedWorker) {
+	t.Helper()
 	fixture := newRelayFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected board request: %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 	}))
+	if configure != nil {
+		fixture.board.mu.Lock()
+		configure(fixture.board)
+		fixture.board.mu.Unlock()
+	}
 	fixture.env = append(privateSecretService(t, fixture.home),
 		"XDG_CONFIG_HOME="+filepath.Join(fixture.home, "config"),
 		"XDG_STATE_HOME="+filepath.Join(fixture.home, "state"))
