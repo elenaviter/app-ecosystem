@@ -121,7 +121,13 @@ func (s *OAuthProfileSessions) revoke(ctx context.Context, profile CallerProfile
 
 // revokeAndRetire is revoke_and_retire: the Card revoked at its server, then
 // removed locally, under the profile's credential lock, so no refresh commit
-// or reconnect runs between the two.
+// or reconnect runs between the two. profile is the record as the caller read
+// it, before the lock: under the lock the record is read again, and when it is
+// gone or now names another credential (it was forgotten and signed in again
+// under the same name meanwhile) nothing is revoked and nothing is removed
+// (profile_changed). Otherwise the record read under the lock is the one
+// revoked and removed, so a refresh commit that changed it in between is no
+// reason to refuse.
 func (s *OAuthProfileSessions) revokeAndRetire(ctx context.Context, profile CallerProfile) (CallerProfile, error) {
 	if _, err := requireOAuth(profile); err != nil {
 		return CallerProfile{}, err
@@ -131,17 +137,43 @@ func (s *OAuthProfileSessions) revokeAndRetire(ctx context.Context, profile Call
 		return CallerProfile{}, err
 	}
 	defer release()
-	if err := s.revoke(ctx, profile); err != nil {
+	current, err := s.rereadUnderCredentialLock(ctx, profile)
+	if err != nil {
+		return CallerProfile{}, err
+	}
+	if err := s.revoke(ctx, current); err != nil {
 		return CallerProfile{}, err
 	}
 	// A started removal finishes even when the caller is cancelled, so the
 	// credential and the record never end half removed.
-	return s.retireUnlocked(context.WithoutCancel(ctx), profile)
+	return s.retireUnlocked(context.WithoutCancel(ctx), current)
+}
+
+// rereadUnderCredentialLock is _reread_under_credential_lock: the record
+// named like profile, read again under the store-wide lock held only for that
+// read. The caller holds profile's credential lock. A record that is gone,
+// no longer OAuth or names another credential is refused with profile_changed.
+func (s *OAuthProfileSessions) rereadUnderCredentialLock(ctx context.Context, profile CallerProfile) (CallerProfile, error) {
+	releaseTransaction, err := s.timedLock(ctx, s.transactionLock, oauthLockTimeoutReason)
+	if err != nil {
+		return CallerProfile{}, err
+	}
+	current, err := s.profiles.Get(ctx, profile.Name)
+	releaseTransaction()
+	if err != nil {
+		return CallerProfile{}, err
+	}
+	if current == nil || current.AuthType != AuthTypeOAuth || current.OAuth == nil || current.CredentialRef != profile.CredentialRef {
+		return CallerProfile{}, profileError("profile_changed",
+			"Caller profile '"+profile.Name+"' changed while it was being disconnected; nothing was revoked or removed.")
+	}
+	return *current, nil
 }
 
 // retireUnlocked is _retire_unlocked: the credential and then the record
 // removed, the credential put back when the record cannot be removed. The
-// caller holds the credential lock.
+// caller holds the credential lock; profile is the record it read under that
+// lock, and the record is removed only while it is still exactly that one.
 func (s *OAuthProfileSessions) retireUnlocked(ctx context.Context, profile CallerProfile) (CallerProfile, error) {
 	previous, held, err := s.credentials.Get(ctx, profile.CredentialRef)
 	if err != nil {
@@ -152,7 +184,7 @@ func (s *OAuthProfileSessions) retireUnlocked(ctx context.Context, profile Calle
 			return CallerProfile{}, err
 		}
 	}
-	removed, err := s.profiles.Remove(ctx, profile.Name)
+	removed, err := s.profiles.RemoveMatching(ctx, profile)
 	if err != nil {
 		if held {
 			if putErr := s.credentials.Put(ctx, profile.CredentialRef, previous); putErr != nil {
