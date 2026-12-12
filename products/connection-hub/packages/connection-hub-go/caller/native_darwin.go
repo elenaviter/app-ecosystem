@@ -19,7 +19,19 @@ const securityTool = "/usr/bin/security"
 // service and account as Python's keyring macOS backend addresses them. The
 // value is written raw (no prefix or encoding) through "security -i" on
 // standard input, so it never appears in a process's arguments.
-type keychainBackend struct{}
+//
+// keychain, when set, names one keychain file every command is limited to,
+// instead of the user's default and search list. Only the throwaway-keychain
+// test sets it, so it never reaches the login keychain.
+type keychainBackend struct{ keychain string }
+
+// target is the trailing keychain argument of a command, or none.
+func (b keychainBackend) target() []string {
+	if b.keychain == "" {
+		return nil
+	}
+	return []string{b.keychain}
+}
 
 func platformBackend() (NativeBackend, error) { return keychainBackend{}, nil }
 
@@ -38,9 +50,10 @@ func exitCode(err error) int {
 	return -1
 }
 
-func (keychainBackend) Get(ctx context.Context, service, account string) (string, bool, error) {
+func (b keychainBackend) Get(ctx context.Context, service, account string) (string, bool, error) {
 	var stdout bytes.Buffer
-	cmd := exec.CommandContext(ctx, securityTool, "find-generic-password", "-s", service, "-a", account, "-w")
+	args := append([]string{"find-generic-password", "-s", service, "-a", account, "-w"}, b.target()...)
+	cmd := exec.CommandContext(ctx, securityTool, args...)
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
 		if exitCode(err) == securityNotFound {
@@ -51,18 +64,26 @@ func (keychainBackend) Get(ctx context.Context, service, account string) (string
 	return strings.TrimSuffix(stdout.String(), "\n"), true, nil
 }
 
-// quoteForSecurity quotes one argument for "security -i", which splits its
-// input lines like a shell.
+// quoteForSecurity quotes one argument for "security -i". Its line reader
+// is not a shell: inside single quotes a backslash escapes the next
+// character, and the shell's '"'"' idiom ends the line with a parse error
+// (exit 2), so a backslash and a single quote are each escaped with one.
 func quoteForSecurity(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
+	return "'" + securityQuoteEscaper.Replace(value) + "'"
 }
+
+var securityQuoteEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
 
 // maxSecurityCommandBytes is the longest line "security -i" reads.
 const maxSecurityCommandBytes = 4096
 
-func (keychainBackend) Set(ctx context.Context, service, account, value string) error {
+func (b keychainBackend) Set(ctx context.Context, service, account, value string) error {
 	line := "add-generic-password -U -s " + quoteForSecurity(service) + " -a " + quoteForSecurity(account) +
-		" -w " + quoteForSecurity(value) + "\n"
+		" -w " + quoteForSecurity(value)
+	if b.keychain != "" {
+		line += " " + quoteForSecurity(b.keychain)
+	}
+	line += "\n"
 	if len(line) > maxSecurityCommandBytes {
 		return errors.New("the value is too long for the Keychain command line tool")
 	}
@@ -77,8 +98,9 @@ func (keychainBackend) Set(ctx context.Context, service, account, value string) 
 	return nil
 }
 
-func (keychainBackend) Delete(ctx context.Context, service, account string) (bool, error) {
-	cmd := exec.CommandContext(ctx, securityTool, "delete-generic-password", "-s", service, "-a", account)
+func (b keychainBackend) Delete(ctx context.Context, service, account string) (bool, error) {
+	args := append([]string{"delete-generic-password", "-s", service, "-a", account}, b.target()...)
+	cmd := exec.CommandContext(ctx, securityTool, args...)
 	if err := cmd.Run(); err != nil {
 		if exitCode(err) == securityNotFound {
 			return false, nil
