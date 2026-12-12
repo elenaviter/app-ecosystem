@@ -16,8 +16,9 @@ agreed with claude-test (21:16Z) hold here:
    characters, sizes, counts and a file's extension and hash prefix.
 3. The board sends only ``worker_name``; the session id, name and program come from this relay's own record and are
    checked to still hold (tmux reuses ``$N`` ids after a reboot).
-4. Keys: at most 4 KB per batch; text goes in literally (``send-keys -l``) without control characters; named keys
-   come only from ``KEYS``. Nothing from the page is ever a tmux command or option.
+4. Keys: at most 4 KB per batch; text goes in literally (``send-keys -l -- <text>``: ``--`` so a text that starts
+   with ``-`` is never read as a flag) without control characters; named keys come only from ``KEYS``. Nothing from
+   the page is ever a tmux command or option.
 5. A paste: at most 64 KB of UTF-8, every control character except newline and tab removed (ESC could end the
    bracketed paste early), loaded through stdin into a relay-named buffer and pasted bracketed, the buffer deleted.
 6. A file: any type (the operator: "its only avialble for the logged in user who connects to terminal from ui. this
@@ -56,6 +57,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import logging
 import os
 import re
@@ -142,6 +144,12 @@ def _log(outcome: str, code: str, **fields: Any) -> None:
                                                   code or "-", extra)
 
 
+def _failure(tmux: Any) -> str:
+    """Why the tmux input call failed, quoted for the log (a stand-in tmux in a test may not say)."""
+
+    return json.dumps(str(getattr(tmux, "last_failure", "") or "-"))
+
+
 def _refuse(code: str, message: str) -> DomainError:
     return DomainError(code, message, status=409)
 
@@ -217,6 +225,8 @@ class TerminalTmux(Tmux):
         self.clock: Callable[[], float] = time.monotonic
         # the modes pane() read with the pane, per session, for modes() asked right after: (read at, modes)
         self._seen_modes: dict[str, tuple[float, dict[str, Any]]] = {}
+        # Why the last input call failed (tmux's exit code and first error line, never the text), for the log.
+        self.last_failure = ""
 
     def pane(self, session_id: str) -> tuple[str, int, int, int, int] | None:
         """(foreground program, columns, rows, cursor column, cursor row) of the session's active pane, or None when it
@@ -408,20 +418,33 @@ class TerminalTmux(Tmux):
             return None
         return captured.stdout, size, start - int(before)
 
+    def _input_ok(self, result: "subprocess.CompletedProcess[str]") -> bool:
+        """True when tmux took the input; otherwise ``last_failure`` says why (its exit code and first error line)."""
+
+        if result.returncode == 0:
+            self.last_failure = ""
+            return True
+        error = (result.stderr or "").strip().splitlines()
+        self.last_failure = f"rc={result.returncode} {error[0][:120] if error else ''}".strip()
+        return False
+
     def send_text(self, session_id: str, text: str) -> bool:
-        return self._run(["tmux", "send-keys", "-t", session_id, "-l", text]).returncode == 0
+        # "--": the 12 Dec 2026 report: a one-line paste starting with "- " went as typed text, and tmux took
+        # it for a flag ("unknown flag") and refused it, nine times, with nothing shown to the person.
+        return self._input_ok(self._run(["tmux", "send-keys", "-t", session_id, "-l", "--", text]))
 
     def send_key(self, session_id: str, key: str) -> bool:
         if key not in KEYS:
+            self.last_failure = "key not allowed"
             return False
-        return self._run(["tmux", "send-keys", "-t", session_id, key]).returncode == 0
+        return self._input_ok(self._run(["tmux", "send-keys", "-t", session_id, key]))
 
     def paste(self, session_id: str, buffer: str, text: str) -> bool:
         """Load ``text`` through stdin into a relay-named buffer, then paste it bracketed and delete the buffer."""
 
-        if self._run_input(["tmux", "load-buffer", "-b", buffer, "-"], stdin=text).returncode != 0:
+        if not self._input_ok(self._run_input(["tmux", "load-buffer", "-b", buffer, "-"], stdin=text)):
             return False
-        return self._run(["tmux", "paste-buffer", "-p", "-d", "-b", buffer, "-t", session_id]).returncode == 0
+        return self._input_ok(self._run(["tmux", "paste-buffer", "-p", "-d", "-b", buffer, "-t", session_id]))
 
 
 # --- one push -------------------------------------------------------------------------------------------------------
@@ -931,7 +954,11 @@ class TerminalHost:
         if sent and item.key:
             sent = await asyncio.to_thread(self.tmux.send_key, terminal.session_id, item.key)
         if not sent:
-            _log("failed", "work_agent_terminal_keys_failed", terminal=_short(terminal.terminal_id))
+            # the reason and the size, never the text (rule 2); the page is told over the room, as a paste is
+            _log("failed", "work_agent_terminal_keys_failed", terminal=_short(terminal.terminal_id),
+                 bytes=len(item.text.encode("utf-8")), reason=_failure(self.tmux))
+            if item.lane == "room":
+                self._room_refuse(terminal, item.room_member, item.room_n, "work_agent_terminal_keys_failed")
         return True
 
     async def _live(self, terminal: Terminal) -> bool:
@@ -968,7 +995,8 @@ class TerminalHost:
             return terminal.terminal_id in self.terminals
         buffer = f"pb-paste-{secrets.token_hex(4)}"
         if not await asyncio.to_thread(self.tmux.paste, terminal.session_id, buffer, text):
-            _log("failed", "work_agent_terminal_paste_failed", terminal=_short(terminal.terminal_id))
+            _log("failed", "work_agent_terminal_paste_failed", terminal=_short(terminal.terminal_id),
+                 bytes=len(text.encode("utf-8")), reason=_failure(self.tmux))
             if item.lane == "room":
                 self._room_refuse(terminal, item.room_member, item.room_n, "work_agent_terminal_paste_failed")
         else:
@@ -1028,7 +1056,7 @@ class TerminalHost:
         _log("saved", "", terminal=short, bytes=len(content), ext=ext or "-", sha=digest[:8])
         typed = path if re.fullmatch(r"[A-Za-z0-9_./-]+", path) else shlex.quote(path)
         if not await asyncio.to_thread(self.tmux.send_text, terminal.session_id, typed):
-            _log("failed", "work_agent_terminal_keys_failed", terminal=short)
+            _log("failed", "work_agent_terminal_keys_failed", terminal=short, step="file_path", reason=_failure(self.tmux))
         return True
 
     def _write(self, terminal: Terminal, page_name: str, content: bytes) -> str:

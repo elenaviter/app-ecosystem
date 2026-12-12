@@ -8,6 +8,7 @@ import hashlib
 import logging
 import os
 import stat
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1124,3 +1125,30 @@ def test_the_pane_query_brings_the_modes_so_a_screen_takes_one_tmux_call():
     assert tmux.pane("$3") is None
     tmux._run_input = fake
     assert tmux.modes("$3")["mouse"] == "none" and len(calls) == calls_before + 2
+
+
+def test_typed_text_goes_after_double_dash_so_a_leading_dash_is_never_a_flag():
+    # The 12 Dec 2026 report: "- a bullet" pasted as one line went as typed text, and tmux read it as a flag.
+    calls = []
+
+    def run(argv, stdin=None):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    tmux = mt.TerminalTmux(run=run)
+    assert tmux.send_text("$1", "- a bullet") is True
+    assert calls == [["tmux", "send-keys", "-t", "$1", "-l", "--", "- a bullet"]]
+    assert tmux.last_failure == ""
+
+
+def test_a_refused_tmux_input_keeps_its_exit_code_and_first_error_line():
+    def run(argv, stdin=None):
+        return subprocess.CompletedProcess(argv, 1, "", "command too long\nmore\n")
+
+    tmux = mt.TerminalTmux(run=run)
+    assert tmux.send_text("$1", "x") is False
+    assert tmux.last_failure == "rc=1 command too long"
+    assert tmux.paste("$1", "pb-paste-1", "x") is False
+    assert tmux.last_failure == "rc=1 command too long"
+    assert tmux.send_key("$1", "NotAKey") is False
+    assert tmux.last_failure == "key not allowed"
