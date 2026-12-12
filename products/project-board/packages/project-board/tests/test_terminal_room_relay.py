@@ -746,3 +746,40 @@ def test_typed_text_tmux_refuses_is_answered_over_the_room_and_logged_with_its_r
         await world.host.aclose()
 
     run(go())
+
+
+def test_the_pages_key_to_screen_time_is_logged_in_ms_with_the_agent_kind_and_nothing_typed(tmp_path, caplog):
+    from test_w1183_machine_terminal import TYPED_SECRET, push, run, settle
+
+    caplog.set_level(logging.INFO, logger=mt.logger.name)
+    client = RoomClient()
+    world = _world(tmp_path, client)
+
+    def timed(n, value):
+        message = _key(n, TYPED_SECRET)
+        message["data"]["last_key_ms"] = value
+        return message
+
+    async def go():
+        world.send(push("open", 1, worker_name="agent-a", mode="stream", room=ROOM))
+        await settle(0.1)
+        client.hear("message", timed(1, 137))
+        for n, value in enumerate((True, -1, mt.KEY_TO_SCREEN_MAX_MS + 1, "90", 2.5), start=2):
+            client.hear("message", timed(n, value))       # never a number the page could have measured
+        await settle(0.1)
+        await world.host.aclose()
+
+    run(go())
+    lines = [record.getMessage() for record in caplog.records if "step=key_to_screen" in record.getMessage()]
+    assert len(lines) == 1, lines
+    assert "outcome=timed code=- step=key_to_screen ms=137 agent=other " in lines[0] and "lane=room" in lines[0]
+    assert TYPED_SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("name, kind", [
+    ("codex-01a261d9-19b5-7060-80a7-1c9d0fe56262", "codex"),
+    ("claude-code-046f3cb9-cb29-4b2d-aad2-a2670ee5627d", "claude"),
+    ("agent-a", "other"),
+])
+def test_the_agent_kind_comes_from_the_stable_name_prefix(name, kind):
+    assert mt._agent_kind(name) == kind

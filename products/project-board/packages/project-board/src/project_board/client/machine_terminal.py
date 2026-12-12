@@ -158,6 +158,29 @@ def _short(terminal_id: str) -> str:
     return terminal_id[:8]
 
 
+KEY_TO_SCREEN_MAX_MS = 600_000
+
+
+def _agent_kind(worker_name: str) -> str:
+    """The agent's program family as its stable name says it, for timings compared per kind; never the name itself."""
+
+    for prefix, kind in (("codex-", "codex"), ("claude-code-", "claude")):
+        if worker_name.startswith(prefix):
+            return kind
+    return "other"
+
+
+def _key_to_screen(terminal: "Terminal", body: Mapping[str, Any]) -> None:
+    """The page's own time from its previous key to that key's first change on screen, which it sends with the next
+    key (``last_key_ms``): logged here as milliseconds only, so real typing gives the number a person feels."""
+
+    value = body.get("last_key_ms")
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= KEY_TO_SCREEN_MAX_MS:
+        return
+    _log("timed", "", step="key_to_screen", ms=value, agent=_agent_kind(terminal.worker_name),
+         terminal=_short(terminal.terminal_id), lane="room")
+
+
 # --- what may pass --------------------------------------------------------------------------------------------------
 
 def typed_text(value: str) -> str:
@@ -1602,6 +1625,8 @@ class TerminalHost:
             _log("refused", exc.code, terminal=_short(terminal.terminal_id), step="room")
             self._room_refuse(terminal, member, n, exc.code)
             item = None      # its number is still used up, so later keys aren't held behind it
+        if body.get("paste") is not True:
+            _key_to_screen(terminal, body)
         sender = f"{member}:{generation}" if member else ""
         self._room_take(terminal, sender, n, item)
 
