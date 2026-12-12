@@ -28,7 +28,7 @@ import shutil
 import subprocess
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Awaitable, Callable, Mapping
 
@@ -273,6 +273,10 @@ class ResidentLease:
     repositories: tuple[Mapping[str, Any], ...]
     # W1174 part 1: a new project's first-pages values, only while the board's onboarding is pending
     onboarding: Mapping[str, Any] | None = None
+    github_owner_key: str = ""
+    github_link_generation: int | None = None
+    github_linked: bool | None = None
+    github_check: int = 0
 
     @classmethod
     def from_answer(cls, answer: Mapping[str, Any]) -> "ResidentLease":
@@ -292,12 +296,21 @@ class ResidentLease:
             renew_after = DEFAULT_RENEW_AFTER_SECONDS
         knowledge = body.get("knowledge") if isinstance(body.get("knowledge"), Mapping) else {}
         repositories = tuple(dict(row) for row in (body.get("repositories") or []) if isinstance(row, Mapping))
+        github = body.get("github_link")
+        github = github if isinstance(github, Mapping) else {}
+        generation = github.get("generation")
+        linked = github.get("linked")
+        check = github.get("check")
         return cls(project_ref=str(body.get("project_ref") or ""), host_id=str(body.get("host_id") or ""),
                    card_revision=revision, renew_token=token,
                    renew_after_seconds=min(max(renew_after, 5.0), 60.0),
                    lease_expires_at=str(body.get("lease_expires_at") or ""), knowledge=dict(knowledge),
                    repositories=repositories,
-                   onboarding=dict(body["onboarding"]) if isinstance(body.get("onboarding"), Mapping) else None)
+                   onboarding=dict(body["onboarding"]) if isinstance(body.get("onboarding"), Mapping) else None,
+                   github_owner_key=str(github.get("owner_key") or ""),
+                   github_link_generation=generation if type(generation) is int and generation >= 0 else None,
+                   github_linked=linked if type(linked) is bool else None,
+                   github_check=check if type(check) is int and check >= 0 else 0)
 
 
 def _operation_result(answer: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -738,15 +751,17 @@ def _cancelled_from_outside() -> bool:
 
 
 # W1165 PR 5, condition 2 (agreed on W1165): the places this machine refused, reported on its register so PM Center
-# can say so in one sentence. The board accepts these two codes only; this resident's own codes map onto them here, so
-# the board never needs this resident's internal names. Codes and a fingerprint travel, never a path.
+# can say so in one sentence. Map the resident's internal names to the Board's allowlisted codes.
+# Codes and a fingerprint travel, never a path.
 PLACE_OUTSIDE_CODE = "location_outside_allowed_roots"
 PLACE_MISSING_CODE = "location_missing"
+GITHUB_LINK_MISSING_CODE = "github_not_linked"
 _PLACE_CODES = {
     "core_view_location_outside_roots": PLACE_OUTSIDE_CODE,
     "location_outside_allowed_roots": PLACE_OUTSIDE_CODE,
     "core_view_core_unavailable": PLACE_MISSING_CODE,
     "location_missing": PLACE_MISSING_CODE,
+    GITHUB_LINK_MISSING_CODE: GITHUB_LINK_MISSING_CODE,
 }
 
 
@@ -843,12 +858,14 @@ class ResidentServer:
 
         async with self._register_lock:
             generation = self._release_generation
-            payload: dict[str, Any] = {"host_id": self.host_id, "places": [dict(row) for row in self.places]}
+            kept = (self.lease.renew_token if self.lease is not None
+                    else self.superseded or self._kept_token())
+            payload: dict[str, Any] = {"host_id": self.host_id}
+            if not kept or self.lease is not None or self.places:
+                payload["places"] = [dict(row) for row in self.places]
             report = self._onboarding_report
             if report is not None:
                 payload["onboarding"] = dict(report)
-            kept = (self.lease.renew_token if self.lease is not None
-                    else self.superseded or self._kept_token())
             if kept:
                 payload["renew_token"] = kept
             try:
@@ -883,6 +900,13 @@ class ResidentServer:
                 self._onboarding_report = None   # delivered: the board recorded it
             changed = self.lease is None or self.lease.card_revision != lease.card_revision
             moved = self.lease is None or self.lease.knowledge.get("location") != lease.knowledge.get("location")
+            previous = self.lease
+            if (previous is not None and previous.github_owner_key == lease.github_owner_key
+                    and lease.github_link_generation is None and previous.github_link_generation is not None):
+                # Healthy renewals may omit link state. Keep its generation as the baseline for a new refusal,
+                # while requiring a fresh linked answer before recovering.
+                lease = replace(lease, github_link_generation=previous.github_link_generation,
+                                github_linked=False if previous.github_linked is False else None)
             self.lease = lease
             self.last_code = ""
             self.superseded = ""
@@ -1103,9 +1127,12 @@ class ResidentServer:
             try:
                 source = await self.source(index_machine=True)
             except relay_core_view.CoreViewError as exc:
-                # W1165 PR 5: a content folder this machine refuses is said on the next register, by code only
-                self._note_place("content", refused_place("content", exc.code, str(knowledge.get("location") or ""))
-                                 if str(knowledge.get("kind") or "") == "host" else None)
+                kind = str(knowledge.get("kind") or "")
+                if key == self._location_key():
+                    # Report only the current content place. An older warm may finish after a settings save.
+                    report = kind == "host" or (kind == "git" and exc.code == GITHUB_LINK_MISSING_CODE)
+                    self._note_place("content", refused_place("content", exc.code, str(knowledge.get("location") or ""))
+                                     if report else None)
                 raise
             self._note_place("content", None)
             commit = source.source_commit
@@ -1132,7 +1159,11 @@ class ResidentServer:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a person's read still works, only slower; the next pass retries
-            self._warm_failed = getattr(exc, "code", "") or type(exc).__name__
+            code = getattr(exc, "code", "") or type(exc).__name__
+            repeated_link_refusal = code == GITHUB_LINK_MISSING_CODE and self._warm_failed == code
+            self._warm_failed = code
+            if repeated_link_refusal:
+                return
             LOGGER.warning("Problem Board resident outcome=failed code=%s step=warm project=%s relay=%s commit=%s",
                            self._warm_failed, self.project_ref, self.relay_label, commit[:12] or "-")
             return
@@ -2215,6 +2246,9 @@ class ResidentRunner:
         # that file is written again (an authorize writes it) or the board wakes them.
         self._reconnect: dict[tuple[str, str], int] = {}
         self.servers: dict[str, ResidentServer] = {}
+        self._github_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._github_missing: dict[tuple[str, str], tuple[int | None, int]] = {}
+        self._github_unlinked_generation: dict[tuple[str, str], int] = {}
 
     def wake(self, project_ref: str) -> bool:
         """Have ``project_ref``'s resident register now (a project admin approved this machine). False when this
@@ -2332,17 +2366,53 @@ class ResidentRunner:
                             return None
 
                         async def token() -> str:
-                            try:
-                                issued = await asyncio.wait_for(_issuer(resident.project_ref, repository),
-                                                                timeout=CALL_TIMEOUT_SECONDS)
-                            except Exception as exc:  # noqa: BLE001 - the refusal is named, never the token
-                                raise relay_core_view.CoreViewError(
-                                    "core_view_github_key_refused",
-                                    "Connection Hub gave this machine's resident no GitHub key for "
-                                    f"{repository}: {getattr(exc, 'code', '') or type(exc).__name__}.",
-                                    step="snapshot") from exc
-                            emails[repository] = str(getattr(issued, "commit_email", "") or "")
-                            return str(getattr(issued, "token", "") or "")
+                            lease = server.lease if server is not None else None
+                            owner_key = lease.github_owner_key if lease else ""
+                            scope = (resident.project_ref, owner_key or channel.worker_name)
+                            async with self._github_locks.setdefault(scope, asyncio.Lock()):
+                                lease = server.lease if server is not None else None
+                                if lease is None or (lease.github_owner_key or channel.worker_name) != scope[1]:
+                                    raise relay_core_view.CoreViewError(
+                                        "core_view_github_key_refused", "The serving lease changed.", step="snapshot")
+                                generation = lease.github_link_generation
+                                if (owner_key and lease.github_linked is False and generation is not None
+                                        and self._github_unlinked_generation.get(scope) != generation):
+                                    self._github_unlinked_generation[scope] = generation
+                                    self._github_missing.setdefault(scope, (generation, lease.github_check))
+                                elif lease.github_linked is True:
+                                    self._github_unlinked_generation.pop(scope, None)
+                                if scope in self._github_missing:
+                                    refused_at, check = self._github_missing[scope]
+                                    link_changed = (lease.github_linked and generation is not None
+                                                    and (refused_at is None or generation > refused_at))
+                                    if not link_changed and lease.github_check <= check:
+                                        raise relay_core_view.CoreViewError(
+                                            GITHUB_LINK_MISSING_CODE,
+                                            "The serving machine's owner hasn't connected GitHub.", step="snapshot")
+                                    if link_changed:
+                                        self._github_missing.pop(scope)
+                                    else:
+                                        # Consume the owner's check before the call. A timeout or transport failure
+                                        # leaves the known refusal in place until another check or a linked revision.
+                                        self._github_missing[scope] = (refused_at, lease.github_check)
+                                try:
+                                    issued = await asyncio.wait_for(_issuer(resident.project_ref, repository),
+                                                                    timeout=CALL_TIMEOUT_SECONDS)
+                                except Exception as exc:  # noqa: BLE001 - record the refusal without the token
+                                    if getattr(exc, "code", "") == GITHUB_LINK_MISSING_CODE:
+                                        self._github_missing[scope] = (generation, lease.github_check)
+                                    if scope in self._github_missing:
+                                        raise relay_core_view.CoreViewError(
+                                            GITHUB_LINK_MISSING_CODE,
+                                            "The serving machine's owner hasn't connected GitHub.", step="snapshot") from exc
+                                    raise relay_core_view.CoreViewError(
+                                        "core_view_github_key_refused",
+                                        "Connection Hub gave this machine's resident no GitHub key for "
+                                        f"{repository}: {getattr(exc, 'code', '') or type(exc).__name__}.",
+                                        step="snapshot") from exc
+                                self._github_missing.pop(scope, None)
+                                emails[repository] = str(getattr(issued, "commit_email", "") or "")
+                                return str(getattr(issued, "token", "") or "")
 
                         return token
 

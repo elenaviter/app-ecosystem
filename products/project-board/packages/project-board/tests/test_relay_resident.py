@@ -848,6 +848,140 @@ def test_logs_carry_codes_never_inputs_or_answers(tmp_path, remotes, package, ca
 
 # --- the supervisor's part --------------------------------------------------------------------------------------
 
+def test_runner_uses_owner_link_generation_and_explicit_checks_to_retry_issuance(tmp_path, monkeypatch):
+    attempted = []
+
+    class Client:
+        async def github_key(self, project_ref, repository):
+            attempted.append((project_ref, repository))
+            raise rr.DomainError("github_not_linked", "Missing link.")
+
+        def set_event_hook(self, key, hook):
+            pass
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        yield Client()
+
+    class ProbingServer:
+        hook_key = "test"
+
+        def __init__(self, *, token_for, **kwargs):
+            self.token_for = token_for
+            self.lease = SimpleNamespace(github_owner_key="owner-a", github_linked=None,
+                                         github_link_generation=None, github_check=0)
+
+        async def run(self):
+            async def missing(repository):
+                with pytest.raises(cv.CoreViewError) as error:
+                    await self.token_for(repository)()
+                assert error.value.code == "github_not_linked"
+
+            await asyncio.gather(missing("example/core"), missing("example/linked"))
+            self.lease.github_linked = False
+            self.lease.github_link_generation = 4
+            await missing("example/core")  # A newer unlinked revision grants no attempt.
+            self.lease.github_linked = True
+            await asyncio.gather(missing("example/core"), missing("example/linked"))
+            self.lease.github_check = 1
+            await asyncio.gather(missing("example/core"), missing("example/linked"))
+            self.lease.github_owner_key = "owner-b"
+            self.lease.github_linked = None
+            self.lease.github_link_generation = None
+            await missing("example/core")  # The other owner's refusal grants no state here.
+            raise asyncio.CancelledError
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(rr, "ResidentServer", ProbingServer)
+    runner = rr.ResidentRunner(connector=connector, direct=None)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(runner._run_one(SimpleNamespace(host_id=HOST),
+                                    rr.ResidentConfig(PROJECT_REF, "resident-test"), tmp_path))
+    assert attempted == [(PROJECT_REF, "example/core")] * 4
+
+
+@pytest.mark.parametrize("recovery", ["linked", "explicit", "explicit_timeout"])
+def test_cold_runner_keeps_persisted_github_refusal_until_authorized_recovery(tmp_path, monkeypatch, recovery):
+    missing = {"owner_key": "owner-a", "generation": 3, "linked": False, "check": 7}
+    recovered = (dict(missing, generation=4, linked=True) if recovery == "linked" else dict(missing, check=8))
+    attempted = []
+
+    def answer(token, state):
+        result = _answer(token=token)
+        result["object"]["github_link"] = state
+        return result
+
+    first = Board([answer("persisted", missing)])
+    asyncio.run(_server(tmp_path, first).register())
+    board = Board([answer("t2", missing), answer("t3", recovered)])
+
+    class Client:
+        async def github_key(self, project_ref, repository):
+            attempted.append((project_ref, repository))
+            if recovery == "explicit_timeout":
+                raise TimeoutError
+            return SimpleNamespace(token="stub-token")
+
+        def set_event_hook(self, key, hook):
+            pass
+
+    @contextlib.asynccontextmanager
+    async def connector(host, channel, *, replacement_epoch):
+        yield Client()
+
+    async def direct(host, channel, action, project_ref, payload):
+        return await board(action, payload)
+
+    class ProbingServer(rr.ResidentServer):
+        async def run(self):
+            await self.register()
+            assert board.calls[-1][1]["renew_token"] == "persisted"
+            assert "places" not in board.calls[-1][1]  # Keep the existing Board refusal.
+            token = self.token_for("example/core")
+            with pytest.raises(cv.CoreViewError) as error:
+                await token()
+            assert error.value.code == "github_not_linked"
+            assert not attempted
+            await self.register()
+            if recovery == "explicit_timeout":
+                with pytest.raises(cv.CoreViewError) as timeout:
+                    await token()
+                assert timeout.value.code == "github_not_linked"
+                assert isinstance(timeout.value.__cause__, TimeoutError)
+                for _ in range(2):
+                    with pytest.raises(cv.CoreViewError) as blocked:
+                        await token()
+                    assert blocked.value.code == "github_not_linked"
+            else:
+                assert await token() == "stub-token"
+            raise asyncio.CancelledError
+
+    # Surface assertion errors directly instead of letting the supervisor reconnect.
+    async def run_once(server):
+        try:
+            await probe(server)
+        except AssertionError as exc:
+            pytest.fail(str(exc))
+
+    probe = ProbingServer.run
+    ProbingServer.run = run_once
+    monkeypatch.setattr(rr, "ResidentServer", ProbingServer)
+    runner = rr.ResidentRunner(connector=connector, direct=direct)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(runner._run_one(SimpleNamespace(host_id=HOST),
+                                    rr.ResidentConfig(PROJECT_REF, "resident-test"), tmp_path / "state"))
+    assert attempted == [(PROJECT_REF, "example/core")]
+
+
+def test_authoritative_unlinked_lease_is_distinct_from_an_omitted_link_state():
+    answer = _answer()
+    assert rr.ResidentLease.from_answer(answer).github_linked is None
+    answer["object"]["github_link"] = {"owner_key": "owner-a", "generation": 3, "linked": False}
+    assert rr.ResidentLease.from_answer(answer).github_linked is False
+
+
 def test_runner_names_the_clones_identity_from_the_key_the_card_issues(tmp_path, remotes, package):
     config = tmp_path / "relay.json"
     config.write_text("{}", encoding="utf-8")
@@ -1960,10 +2094,33 @@ def test_the_fingerprint_is_of_the_stored_location_exactly():
     ("location_missing", "location_missing"),
     ("core_view_location_invalid", ""),
     ("core_view_warm_refused", ""),
+    ("github_not_linked", "github_not_linked"),
 ])
-def test_this_residents_codes_map_onto_the_two_the_board_accepts(code, mapped):
+def test_this_residents_codes_map_onto_the_board_allowlist(code, mapped):
     assert rr.place_code(code) == mapped
     assert (rr.refused_place("content", code, "x") is None) == (not mapped)
+
+
+def test_missing_github_link_is_reported_for_the_current_git_place(tmp_path, monkeypatch, caplog):
+    answer = _answer()
+    answer["object"]["knowledge"]["location"] = "git:core/pm"
+    board = Board([answer])
+    server = _server(tmp_path, board)
+
+    async def missing_link(*, index_machine):
+        raise cv.CoreViewError("github_not_linked", "Missing link.", step="snapshot")
+
+    monkeypatch.setattr(server, "source", missing_link)
+    asyncio.run(server.register())
+    location = server.lease.knowledge["location"]
+    assert location.startswith("git:")
+    asyncio.run(server.warm())
+    asyncio.run(server.warm())
+    assert server.places == [rr.refused_place("content", "github_not_linked", location)]
+    assert server._woken.is_set()
+    asyncio.run(server.register())
+    assert board.calls[-1][1]["places"] == server.places
+    assert sum("code=github_not_linked step=warm" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_a_content_folder_outside_the_approved_roots_is_reported_and_registers_again_at_once(tmp_path, caplog):
