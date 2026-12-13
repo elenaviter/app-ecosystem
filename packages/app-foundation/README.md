@@ -70,6 +70,14 @@ The Data Bus client API is under `app_foundation.data_bus`:
 - `FederatedDataBusClient.connect()` opens the authenticated Socket.IO lane;
 - `close()` stops either a connected socket or an in-progress reconnect loop
   and waits until the transport task has ended;
+- a session whose credential names when it lapses (`session_expires_at`) is
+  renewed before then, with a newer credential from the `credential_source`.
+  When ingress lists `data_bus.credential_renew.v1` in `session_info` and the
+  credential is a `DelegatedCardCredential`, the client sends it on the live
+  socket (`data_bus.credential.renew`): the socket, its rooms and the input in
+  flight stay. Otherwise, or when ingress refuses it, the client renews by a
+  new transport with that same credential, as before. A busy authority
+  (`renew_authority_unavailable`, `renew_in_progress`) is asked once more first;
 - `request(...)` distinguishes ingress acceptance from the handler's
   correlated terminal result;
 - `request(..., timing_observer=...)` optionally calls a synchronous local
