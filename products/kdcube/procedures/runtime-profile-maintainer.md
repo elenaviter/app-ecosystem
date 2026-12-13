@@ -130,6 +130,21 @@ down to 3.3 GB on 2026-12-06, a peak of about 10.7 GB, and the gate keeps the
 bottom of such a build above 3 GB. During the build, watch the same reading,
 and stop and roll back if it falls under 3 GB.
 
+**The host's own disk too: refuse a window below 10 GiB free.** Before any
+runtime window (refresh, reload or deploy), read the host's data volume:
+
+```bash
+python3 -c 'import shutil; print(round(shutil.disk_usage("/System/Volumes/Data").free / 2**30, 1), "GiB free")'
+```
+
+Below 10 GiB (2^30 bytes) do not start: free space first, and only your own
+rebuildable files (clean pushed worktrees, scratch builds, caches), then read
+it again. On 13 Dec 2026 dev-main's data volume filled (311 MiB free): Docker's
+VM hit I/O errors and stopped answering, Git commits and agents' commands
+failed, and relays dropped (W288). The dev-main watch raises `disk_low` in
+`ACTIVE` below 20 GiB and again at 10 and 5 GiB, but it never acts on disk;
+this gate is where a window stops.
+
 ### A deploy worktree the container can read
 
 The receipt's git evidence comes from inside the container, which sees the

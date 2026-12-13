@@ -172,13 +172,47 @@ class RunTest(unittest.TestCase):
         self.assertEqual(d.verdict, "ok")
 
     def test_a_warning_alerts_once_when_it_appears_and_never_acts(self):
-        low = replace(HEALTHY, disk_free_gb=18.9)
-        d, r = self.pass_with(low)
+        expiring = replace(HEALTHY, cert_days_left=25)
+        d, r = self.pass_with(expiring)
         self.assertEqual((d.verdict, d.action), ("warn", None))
         self.assertTrue(any(c[0] == "osascript" for c in r.calls))
-        _, r2 = self.pass_with(replace(low, observed_at=low.observed_at + 60))
+        _, r2 = self.pass_with(replace(expiring, observed_at=expiring.observed_at + 60))
         self.assertEqual(r2.calls, [])          # unchanged warning: no repeat alert
         self.assertFalse(any(c[0] in ("docker", "kdcube") for c in r.calls + r2.calls))
+
+    def test_low_disk_is_raised_in_active_at_each_lower_band_and_cleared_on_recovery(self):
+        """W288, 13 Dec 2026 00:52Z: the data volume filled (311 MiB free) while disk_low had been a warning on all
+        6641 passes. Now each band crossing raises ACTIVE again, a pass in the same band raises nothing, and recovery
+        clears it. The watch never acts on disk."""
+        gb = lambda gib: gib * 2 ** 30 / 1e9  # noqa: E731 - the check reads decimal GB
+        t, raised, texts = HEALTHY.observed_at, [], []
+        for i, gib in enumerate((19.5, 19.0, 9.5, 9.0, 4.5, 0.3, 0.3, 25.0)):
+            d, r = self.pass_with(replace(HEALTHY, observed_at=t + 60 * i, disk_free_gb=gb(gib)))
+            alerts = [c for c in r.calls if c[0] == "osascript"]
+            raised.append(bool(alerts))
+            texts.append(" ".join(" ".join(c) for c in alerts))
+            self.assertFalse(any(c[0] in ("docker", "kdcube") for c in r.calls))
+            if gib < 20:
+                self.assertEqual((d.verdict, d.problems, d.action), ("incident", ("disk_low",), None))
+                self.assertTrue((self.home / "ACTIVE").exists())
+        self.assertEqual(raised, [True, False, True, False, True, False, False, True])
+        self.assertIn("under 20 GiB", texts[0])
+        self.assertIn("under 10 GiB", texts[2])
+        self.assertIn("under 5 GiB", texts[4])
+        self.assertIn("recovered", texts[7])
+        self.assertFalse((self.home / "ACTIVE").exists())
+        self.assertEqual(d.verdict, "ok")
+
+    def test_low_disk_raises_again_inside_an_incident_opened_for_something_else(self):
+        down = replace(HEALTHY, app_containers_running=False)
+        self.pass_with(down)
+        before = (self.home / "ACTIVE").read_text()
+        _, r = self.pass_with(replace(down, observed_at=down.observed_at + 60, disk_free_gb=9.0))
+        after = (self.home / "ACTIVE").read_text()
+        self.assertNotEqual(before, after)
+        self.assertIn("disk_low", after)
+        self.assertIn("under 10 GiB", after)
+        self.assertTrue(any(c[0] == "osascript" for c in r.calls))
 
     def test_docker_disk_warning_names_the_reading_and_the_procedure(self):
         d, r = self.pass_with(replace(HEALTHY, vm_disk_free_gb=3.3))

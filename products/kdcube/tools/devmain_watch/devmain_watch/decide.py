@@ -9,7 +9,10 @@ Two safe actions (the operator's 2026-12-04 directive; agreed by both projects o
 - ``docker_restart``     the Docker engine or its VM has not answered for three consecutive passes (W129: the operator
                          answered "yes"; the conditions both projects agreed: no window lock, stale ones included,
                          three consecutive failed passes, and an alert before and after the restart).
-Memory pressure blocks the Docker restart and alerts instead (Quickstart's "Docker hung under memory pressure": on 2-3
+Free space on the host's data volume below 20 GiB is an incident (W288, 13 Dec 2026: the disk filled while the old
+warning, raised once when the watch started, said the same at 19 GB as at 0.3 GB). It is raised again each time free
+space crosses a lower band (10 GiB, then 5 GiB); it never acts on disk. Memory pressure blocks the Docker restart and
+alerts instead (Quickstart's "Docker hung under memory pressure": on 2-3
 Dec a restart did not relieve an fseventsd and swap hang; a person restarts fseventsd). Redis pool exhaustion and a
 board that does not answer alert only. Never a refresh, a rollback, a prune, a
 descriptor or a Card change: those stay runtime windows agreed with Quickstart. Nothing runs while an announced
@@ -28,7 +31,12 @@ ACTION_COOLDOWN_SECONDS = 15 * 60
 MAX_ATTEMPTS_PER_INCIDENT = 3
 CERT_WARN_DAYS = 30
 CERT_CRIT_DAYS = 7
-DISK_WARN_GB = 20.0
+# The host's data volume, in GiB (2^30 bytes): an incident below the first band, raised again at each lower band.
+DISK_BANDS_GIB = (20.0, 10.0, 5.0)
+# A band holds until free space rises this far above its threshold, so a disk hovering at a threshold does not open
+# and close the incident on every pass.
+DISK_BAND_HYSTERESIS_GIB = 1.0
+GIB = 2 ** 30
 # Docker's own disk (on Docker Desktop the VM's fixed-size disk): the free space a refresh needs before it starts, the
 # runtime profile's pre-refresh gate, in decimal GB (a package refresh peaked at about 10.7 GB on 2026-12-06, and the
 # gate keeps the bottom of such a build above the 3 GB roll-back line).
@@ -48,7 +56,7 @@ class Checks:
     window_process: bool = False            # a kdcube / docker compose / docker build process is running
     pool_exhaustion: bool = False           # "Too many connections" in chat-ingress, last 2 minutes
     cert_days_left: Optional[float] = None  # the nearer of the vault server and client certificates
-    disk_free_gb: Optional[float] = None
+    disk_free_gb: Optional[float] = None    # the host's data volume, decimal GB (10^9 bytes); bands are in GiB
     vm_disk_free_gb: Optional[float] = None # Docker's own disk, read inside chat-proc; None: not readable
     memory_pressure: Optional[bool] = False # swap >= 90 %, fseventsd >= 2 GB resident, or kernel level warning+; None: unread
     memory_readings: tuple = ()             # e.g. ("swap_used_pct=92", "fseventsd_mb=7100", "free_mb=50", "pressure_level=4")
@@ -64,6 +72,7 @@ class State:
     last_action: Optional[str] = None
     last_action_at: Optional[float] = None
     handed_off: bool = False                          # stopped acting; a person has the diagnosis
+    disk_band: Optional[float] = None                 # the lowest disk band (GiB) free space is under; None: above
 
 
 @dataclass(frozen=True)
@@ -76,7 +85,28 @@ class Decision:
     state: State = field(default_factory=State)
 
 
-def problems_of(c: Checks) -> list[str]:
+def disk_band(c: Checks, previous: Optional[float] = None) -> Optional[float]:
+    """The lowest band (GiB) the data volume's free space is under, or None above them all; None when unread.
+
+    ``previous`` is the band of the last pass: a band is left only once free space is
+    ``DISK_BAND_HYSTERESIS_GIB`` above its threshold, so a reading that wobbles across a threshold keeps its band."""
+    if c.disk_free_gb is None:
+        return previous
+    free_gib = c.disk_free_gb * 1e9 / GIB
+    band = None
+    for threshold in DISK_BANDS_GIB:
+        hold = previous is not None and threshold >= previous
+        if free_gib < threshold + (DISK_BAND_HYSTERESIS_GIB if hold else 0.0):
+            band = threshold
+    return band
+
+
+def disk_band_lowered(previous: Optional[float], current: Optional[float]) -> bool:
+    """True when free space has just crossed into a lower band: the incident is raised again."""
+    return current is not None and (previous is None or current < previous)
+
+
+def problems_of(c: Checks, band: Optional[float] = None) -> list[str]:
     """Problem codes, most severe first. Each maps to at most one safe action."""
     found = []
     if not c.engine_answers or c.vm_network_hung:
@@ -94,6 +124,8 @@ def problems_of(c: Checks) -> list[str]:
             found.append("board_down")
     if c.cert_days_left is not None and c.cert_days_left <= CERT_CRIT_DAYS:
         found.append("vault_cert_critical")
+    if band is not None:
+        found.append("disk_low")
     return found
 
 
@@ -101,8 +133,6 @@ def warnings_of(c: Checks) -> list[str]:
     found = []
     if c.cert_days_left is not None and CERT_CRIT_DAYS < c.cert_days_left <= CERT_WARN_DAYS:
         found.append("vault_cert_expiring")
-    if c.disk_free_gb is not None and c.disk_free_gb < DISK_WARN_GB:
-        found.append("disk_low")
     if c.vm_disk_free_gb is not None and c.vm_disk_free_gb < VM_DISK_WARN_GB:
         found.append("vm_disk_low")
     return found
@@ -114,13 +144,21 @@ def _action_for(problem: str, c: Checks, consecutive: dict) -> Optional[str]:
     if problem == "docker_unreachable" and consecutive.get(problem, 0) >= DOCKER_DOWN_PASSES:
         # Memory first (Quickstart's condition 1): under memory pressure, or with memory unread, alert, never restart.
         return "docker_restart" if c.memory_pressure is False else None
-    return None   # service_unhealthy, redis_pool_exhausted, board_down, vault_cert_critical: alert, a person decides
+    return None   # service_unhealthy, redis_pool_exhausted, board_down, vault_cert_critical, disk_low: alert only
+
+
+# Problems that keep an incident open but have no safe action. A pass where only these remain counts, for the action
+# limits, as recovered: a disk that stays low for days must not carry Docker restarts from one outage into the next.
+NO_ACTION_PROBLEMS = ("disk_low",)
 
 
 def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
-    problems = problems_of(c)
+    band = disk_band(c, s.disk_band)
+    problems = problems_of(c, band)
     warnings = warnings_of(c)
     consecutive = {p: s.consecutive.get(p, 0) + 1 for p in problems}
+    if s.incident_id and not [p for p in problems if p not in NO_ACTION_PROBLEMS]:
+        s = replace(s, attempts=0, last_action=None, last_action_at=None, handed_off=False)
 
     if not problems:
         # Recovered (or never broken): close any incident and forget its counters.
@@ -129,7 +167,7 @@ def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
 
     incident_id = s.incident_id or f"devmain-{int(c.observed_at)}"
     opened = s.incident_opened_at or c.observed_at
-    base = replace(s, incident_id=incident_id, incident_opened_at=opened, consecutive=consecutive)
+    base = replace(s, incident_id=incident_id, incident_opened_at=opened, consecutive=consecutive, disk_band=band)
 
     if window_open or c.window_process:
         # A pass under a window never counts toward an action: the counters start again at zero, so an action needs its
@@ -180,6 +218,10 @@ def _no_action_reason(problems: list[str], consecutive: dict, c: Checks) -> str:
     (one docker_unreachable pass between two window locks)."""
     waiting, none = [], []
     for problem in problems:
+        if problem == "disk_low" and c.disk_free_gb is not None:
+            none.append(f"disk_low ({c.disk_free_gb * 1e9 / GIB:.1f} GiB free on the host, "
+                        f"under {_band_text(c)}; free space: the watch never acts on disk)")
+            continue
         pending = _PENDING_ACTIONS.get(problem)
         if problem == "docker_unreachable" and c.memory_pressure is not False:
             # Under memory pressure (or with memory unread) the restart never comes: say so, don't count toward it.
@@ -195,3 +237,8 @@ def _no_action_reason(problems: list[str], consecutive: dict, c: Checks) -> str:
     if none:
         parts.append("no safe action for " + ", ".join(none) + "; a person decides")
     return "; ".join(parts)
+
+
+def _band_text(c: Checks) -> str:
+    band = disk_band(c)
+    return f"{band:.0f} GiB" if band is not None else f"{DISK_BANDS_GIB[0]:.0f} GiB"

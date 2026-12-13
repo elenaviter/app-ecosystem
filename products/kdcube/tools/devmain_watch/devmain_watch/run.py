@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import checks as checks_mod
-from .decide import DISK_WARN_GB, VM_DISK_WARN_GB, Checks, Decision, State, decide
+from .decide import GIB, VM_DISK_WARN_GB, Checks, Decision, State, decide, disk_band_lowered
 
 ACTION_COMMANDS = {
     "kdcube_start": lambda cfg: ["kdcube", "start", "--workdir", str(cfg.workdir)],
@@ -166,9 +166,13 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
     opened = decision.state.incident_id and not previous.incident_id
     closed = previous.incident_id and not decision.state.incident_id
     handed = decision.verdict == "handed_off" and not previous.handed_off
-    if opened or handed or receipt:
+    # Low disk is raised again at each lower band (20, 10, 5 GiB), never on a pass that stays in its band.
+    deeper = disk_band_lowered(previous.disk_band, decision.state.disk_band)
+    if opened or handed or receipt or deeper:
+        disk = (f"; free disk on the host {observed.disk_free_gb * 1e9 / GIB:.1f} GiB, under "
+                f"{decision.state.disk_band:.0f} GiB" if deeper and observed.disk_free_gb is not None else "")
         line = (f"{decision.verdict}: {', '.join(decision.problems) or 'recovered'}; {decision.reason}"
-                + (f"; action {receipt['action']} rc={receipt['rc']}" if receipt else "")
+                + (f"; action {receipt['action']} rc={receipt['rc']}" if receipt else "") + disk
                 + (" (dry run)" if dry_run else ""))
         active.write_text(f"{decision.state.incident_id} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {line}\n")
         notify("dev-main watch", line, runner=runner)
@@ -176,7 +180,7 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
         active.unlink(missing_ok=True)
         notify("dev-main watch", f"recovered: {previous.incident_id}", runner=runner)
 
-    # Warnings (vault certificate expiring, low disk) never act; they alert once when they appear or change.
+    # Warnings (vault certificate expiring, Docker's disk, the window lock) never act; they alert once when they appear or change.
     warn_path = home / "warnings.json"
     try:
         previous_warnings = json.loads(warn_path.read_text())
@@ -186,8 +190,6 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
     if current_warnings != previous_warnings:
         if current_warnings:
             details = []
-            if "disk_low" in current_warnings and observed.disk_free_gb is not None:
-                details.append(f"free disk on the host {observed.disk_free_gb:.1f} GB (< {DISK_WARN_GB:.0f} GB)")
             if "vm_disk_low" in current_warnings and observed.vm_disk_free_gb is not None:
                 details.append(f"Docker's disk {observed.vm_disk_free_gb:.1f} GB free (< {VM_DISK_WARN_GB:.0f} GB, too little "
                                "for a refresh): reclaim before the next window (runtime profile, 'After a refresh')")
