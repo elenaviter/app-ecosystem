@@ -29,6 +29,7 @@ type fakeMCP struct {
 	status    int
 	retry     string
 	callDelay time.Duration
+	metas     []map[string]any // each tools/call's _meta, nil when it sent none
 }
 
 func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -92,8 +93,12 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var params struct {
 			Name      string         `json:"name"`
 			Arguments map[string]any `json:"arguments"`
+			Meta      map[string]any `json:"_meta"`
 		}
 		_ = json.Unmarshal(message.Params, &params)
+		f.mu.Lock()
+		f.metas = append(f.metas, params.Meta)
+		f.mu.Unlock()
 		if params.Name == "unknown" {
 			writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": message.ID, "error": map[string]any{"code": -32602, "message": "Unknown tool"}})
 			return
@@ -144,6 +149,16 @@ func TestRemoteToolsHandshakeListCallClose(t *testing.T) {
 		!strings.Contains(string(result.Content[1].Raw), "image/png") || string(result.StructuredContent) != `{"echo":"hello"}` {
 		t.Fatalf("call: %v %+v", err, result)
 	}
+	withMeta, err := remote.CallToolWithMeta(ctx, "echo", map[string]any{"text": "again"},
+		map[string]any{"connection_hub/invocation_id": "inv-1"})
+	if err != nil || withMeta.Content[0].Text != "again" {
+		t.Fatalf("call with meta: %v %+v", err, withMeta)
+	}
+	fake.mu.Lock()
+	if len(fake.metas) != 2 || fake.metas[0] != nil || fake.metas[1]["connection_hub/invocation_id"] != "inv-1" {
+		t.Fatalf("_meta sent only when given: %v", fake.metas)
+	}
+	fake.mu.Unlock()
 	failed, err := remote.CallTool(ctx, "fails", map[string]any{"text": "x"})
 	if err != nil || !failed.IsError {
 		t.Fatalf("a tool's own failure must be a result: %v", err)

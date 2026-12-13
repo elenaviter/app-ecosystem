@@ -263,9 +263,20 @@ func (r *RemoteTools) ListTools(ctx context.Context, cursor string) (*ListToolsR
 // CallTool is tools/call. A tool's own failure is a result with IsError set,
 // as the server sent it; a request the server refused is an *RPCError.
 func (r *RemoteTools) CallTool(ctx context.Context, name string, arguments map[string]any) (*CallToolResult, error) {
+	return r.CallToolWithMeta(ctx, name, arguments, nil)
+}
+
+// CallToolWithMeta is tools/call with the request's _meta, as the Python
+// caller's call_tool(meta=...) sends it: Connection Hub's delegated gateway
+// reads "connection_hub/invocation_id" there, so a call retried with the same
+// id replays its first outcome. An empty meta sends none.
+func (r *RemoteTools) CallToolWithMeta(ctx context.Context, name string, arguments, meta map[string]any) (*CallToolResult, error) {
 	params := map[string]any{"name": name}
 	if arguments != nil {
 		params["arguments"] = arguments
+	}
+	if len(meta) > 0 {
+		params["_meta"] = meta
 	}
 	raw, err := r.request(ctx, "tools/call", params, false)
 	if err != nil {
