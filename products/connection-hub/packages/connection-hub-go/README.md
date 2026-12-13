@@ -29,7 +29,7 @@ release is tagged `products/connection-hub/packages/connection-hub-go/vX.Y.Z`.
 For example:
 
 ```bash
-go get github.com/elenaviter/app-ecosystem/products/connection-hub/packages/connection-hub-go@v0.2.1
+go get github.com/elenaviter/app-ecosystem/products/connection-hub/packages/connection-hub-go@v0.2.2
 ```
 
 It needs Go 1.22 or later. Its one dependency is `github.com/godbus/dbus/v5`,
@@ -49,6 +49,7 @@ The Go names mirror the Python ones.
 | `oauth_profile_sessions.access_token`, `refresh_access_token`, `access_token_expiry` | `OAuthProfileSessions.AccessToken`, `RefreshAccessToken`, `AccessTokenExpiry` |
 | `drain_pending_refreshes(timeout)` | `DrainPendingRefreshes(timeout)` |
 | `connect_profile_tools`, `connect_remote_tools(endpoint, bearer)` | `CallerServices.ConnectProfileTools`, `ConnectRemoteTools(ctx, endpoint, bearer)` |
+| `remote.list_tools(params=)`, `remote.call_tool(name=, arguments=, meta=)` | `RemoteTools.ListTools(ctx, cursor)`, `CallTool(ctx, name, arguments)`, `CallToolWithMeta(ctx, name, arguments, meta)` |
 | `ConnectionHubClientError`, `CredentialError`, `UpstreamError` (and the other kinds) | `*Error`, with `Kind`, `Code`, `Message`, `HTTPStatus`, `RetryAfterSeconds`, `Details` |
 | `normalize_bearer`, `validate_name`, `validate_endpoint`, `validate_access_id` | `NormalizeBearer`, `ValidateName`, `ValidateEndpoint`, `ValidateAccessID` |
 | `oauth_profile_sessions.authorize(name=, endpoint=, scope=, default_scope=, client_name=, client_metadata=, provisioned_client_id=, client_metadata_url=, whole_card=, callback_port=, device=, device_presenter=, timeout_seconds=, browser_opener=)` | `OAuthProfileSessions.Authorize(ctx, AuthorizeOptions{...})`, the same fields, returns `OAuthProfileAuthorizationResult{Profile, Probe}` |
