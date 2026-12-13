@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import json
 import logging
@@ -413,6 +414,12 @@ _MAX_RETIRING_TRANSPORTS = 4
 # least this far apart, so a source that cannot give a newer credential is
 # asked again a bounded number of times before the session lapses.
 _SESSION_RENEWAL_MARGIN_SECONDS = 120.0
+# The ingress capability, and its request, for renewing a delegated Card's
+# credential on the live socket (W294): no drop, the rooms and input stay.
+CREDENTIAL_RENEW_CAPABILITY = "data_bus.credential_renew.v1"
+CREDENTIAL_RENEW_EVENT = "data_bus.credential.renew"
+# Refusals after which the same in-place renewal may be asked again.
+_RENEW_IN_PLACE_RETRYABLE = frozenset({"renew_authority_unavailable", "renew_in_progress"})
 _SESSION_RENEWAL_MIN_SECONDS = 30.0
 
 
@@ -575,6 +582,8 @@ class FederatedDataBusClient:
         token = object()
         self.socket = socket
         self._active_socket_token = token
+        # What this transport's ingress said it supports, from its session_info.
+        self._server_capabilities: frozenset[str] = frozenset()
 
         async def on_connect() -> None:
             await self._on_connect(socket, token)
@@ -601,6 +610,16 @@ class FederatedDataBusClient:
 
         socket.on(ROOM_MESSAGE_EVENT, on_room_message)
         socket.on(ROOM_CLOSED_EVENT, on_room_closed)
+
+        async def on_session_info(payload: Any) -> None:
+            if self._socket_is_active(socket, token) and isinstance(payload, Mapping):
+                capabilities = payload.get("capabilities")
+                if isinstance(capabilities, (list, tuple)):
+                    self._server_capabilities = frozenset(
+                        str(item) for item in capabilities if isinstance(item, str)
+                    )
+
+        socket.on("session_info", on_session_info)
         return token
 
     def _socket_is_active(self, socket: Any, token: object) -> bool:
@@ -827,9 +846,74 @@ class FederatedDataBusClient:
             remaining,
             self._lifecycle_log_suffix(),
         )
+        if await self._renew_in_place(socket, token, fresh):
+            return
+        if self._closed or not self._socket_is_active(socket, token):
+            return
         self._renewal_credential = fresh
         self._renewing = True
         await self._drop_and_retire(socket, token, "session renewal")
+
+    async def _renew_in_place(self, socket: Any, token: object, fresh: DataBusCredential) -> bool:
+        """Renew a delegated Card's credential on the live socket, when ingress supports it (W294).
+
+        The socket, its rooms and the input in flight stay. True when ingress
+        applied it; False to renew by a new transport instead (no capability,
+        not a delegated Card, a refusal, or no answer in time). A refusal
+        leaves the old credential in force on the server, so falling back
+        loses nothing that the drop would not.
+        """
+
+        if (CREDENTIAL_RENEW_CAPABILITY not in self._server_capabilities
+                or not isinstance(fresh, DelegatedCardCredential)):
+            return False
+        payload = fresh.auth_payload()
+        request = {
+            "delegated_bearer_token": payload.get("delegated_bearer_token"),
+            "delegated_resource": payload.get("delegated_resource"),
+        }
+        for attempt in (1, 2):
+            started = time.monotonic()
+            try:
+                ack = await socket.call(
+                    CREDENTIAL_RENEW_EVENT, request, timeout=self.ingress_timeout_seconds
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - no answer: renew by a new transport
+                logger.warning(
+                    "Data Bus socket lifecycle event=session_renewal_in_place_unavailable "
+                    "connection_generation=%d error=%s seconds=%.3f%s",
+                    self._connection_generation, type(exc).__name__,
+                    time.monotonic() - started, self._lifecycle_log_suffix(),
+                )
+                return False
+            if not self._socket_is_active(socket, token) or self._closed:
+                return True  # the transport was replaced meanwhile; nothing to fall back to here
+            if isinstance(ack, Mapping) and ack.get("ok") is True:
+                expires_at = ack.get("expires_at")
+                if (type(expires_at) is int and expires_at > 0
+                        and not int(getattr(fresh, "session_expires_at", 0) or 0)):
+                    fresh = dataclasses.replace(fresh, session_expires_at=expires_at)
+                self._adopt_credential(fresh)
+                logger.info(
+                    "Data Bus socket lifecycle event=session_renewed_in_place "
+                    "connection_generation=%d socket_id=%s seconds=%.3f%s",
+                    self._connection_generation, self._socket_id or "unassigned",
+                    time.monotonic() - started, self._lifecycle_log_suffix(),
+                )
+                self._schedule_session_renewal(socket, token)
+                return True
+            code = str(ack.get("code") or "") if isinstance(ack, Mapping) else "invalid_ack"
+            logger.warning(
+                "Data Bus socket lifecycle event=session_renewal_in_place_refused "
+                "connection_generation=%d code=%s attempt=%d%s",
+                self._connection_generation, code[:64], attempt, self._lifecycle_log_suffix(),
+            )
+            if code not in _RENEW_IN_PLACE_RETRYABLE or attempt == 2:
+                return False
+            await asyncio.sleep(min(1.0, self._session_renewal_min_seconds))
+        return False
 
     async def _renewal_credential_now(self) -> DataBusCredential | None:
         """A credential newer than the current one, from the source, or None (W1140).
