@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from devmain_watch.decide import (ACTION_COOLDOWN_SECONDS, MAX_ATTEMPTS_PER_INCIDENT, Checks, State,  # noqa: E402
-                                  decide)
+                                  decide, disk_band, disk_band_lowered)
 
 T0 = 1_796_400_000.0
 HEALTHY = Checks(observed_at=T0, engine_answers=True, cert_days_left=90, disk_free_gb=30)
@@ -30,9 +30,9 @@ class HealthyTest(unittest.TestCase):
         self.assertEqual((d.verdict, d.action, d.state), ("ok", None, State()))
 
     def test_warnings_never_act(self):
-        d = decide(replace(HEALTHY, cert_days_left=25, disk_free_gb=14), State())
+        d = decide(replace(HEALTHY, cert_days_left=25, vm_disk_free_gb=3.0), State())
         self.assertEqual(d.verdict, "warn")
-        self.assertEqual(set(d.warnings), {"vault_cert_expiring", "disk_low"})
+        self.assertEqual(set(d.warnings), {"vault_cert_expiring", "vm_disk_low"})
         self.assertIsNone(d.action)
 
     def test_docker_disk_under_the_refresh_gate_warns_and_never_acts(self):
@@ -220,6 +220,68 @@ class LimitsTest(unittest.TestCase):
         source = Path(module.__file__).read_text()
         for forbidden in ("refresh", "rollback", "prune", "descriptor_apply"):
             self.assertNotIn(f'"{forbidden}"', source)
+
+
+
+def gb(gib):
+    """The check reads decimal GB; the bands are GiB."""
+    return gib * 2 ** 30 / 1e9
+
+
+class DiskBandTest(unittest.TestCase):
+    """W288: free space on the host's data volume below 20 GiB is an incident, raised again at 10 and at 5 GiB."""
+
+    def test_each_band_is_an_incident_that_never_acts(self):
+        for gib, band in ((19.9, 20.0), (9.9, 10.0), (4.9, 5.0), (0.3, 5.0)):
+            d = decide(replace(HEALTHY, disk_free_gb=gb(gib)), State())
+            self.assertEqual((d.verdict, d.problems, d.action, d.state.disk_band), ("incident", ("disk_low",), None, band))
+            self.assertNotIn("disk_low", d.warnings)
+
+    def test_each_crossing_into_a_lower_band_raises_and_a_pass_in_the_same_band_does_not(self):
+        out = run([replace(HEALTHY, disk_free_gb=gb(g)) for g in (19.0, 18.0, 9.0, 8.0, 4.0, 0.3)])
+        bands = [d.state.disk_band for d in out]
+        self.assertEqual(bands, [20.0, 20.0, 10.0, 10.0, 5.0, 5.0])
+        raised = [disk_band_lowered(prev, cur) for prev, cur in zip([None] + bands[:-1], bands)]
+        self.assertEqual(raised, [True, False, True, False, True, False])
+        self.assertEqual(len({d.state.incident_id for d in out}), 1)   # one incident, raised three times
+
+    def test_recovery_above_the_first_band_clears_the_incident(self):
+        out = run([replace(HEALTHY, disk_free_gb=gb(g)) for g in (9.0, 15.0, 21.5)])
+        self.assertEqual([d.verdict for d in out], ["incident", "incident", "ok"])
+        self.assertEqual(out[1].state.disk_band, 20.0)    # rising back into a higher band raises nothing new
+        self.assertFalse(disk_band_lowered(10.0, 20.0))
+        self.assertEqual(out[2].reason, "recovered")
+        self.assertEqual(out[2].state, State())
+
+    def test_a_reading_that_wobbles_at_a_threshold_keeps_its_band(self):
+        out = run([replace(HEALTHY, disk_free_gb=gb(g)) for g in (19.9, 20.2, 19.9, 20.9, 21.0)])
+        self.assertEqual([d.state.disk_band for d in out], [20.0, 20.0, 20.0, 20.0, None])
+        self.assertEqual(disk_band(replace(HEALTHY, disk_free_gb=gb(10.5)), previous=10.0), 10.0)
+        self.assertEqual(disk_band(replace(HEALTHY, disk_free_gb=gb(10.5)), previous=20.0), 20.0)
+
+    def test_the_reason_names_the_band_the_state_holds(self):
+        """Review of W288: at 10.5 GiB, still in band 10 by the hysteresis, the text said 'under 20 GiB'."""
+        out = run([replace(HEALTHY, disk_free_gb=gb(g)) for g in (9.0, 10.5)])
+        self.assertEqual(out[1].state.disk_band, 10.0)
+        self.assertIn("under 10 GiB", out[1].reason)
+        self.assertNotIn("under 20 GiB", out[1].reason)
+
+    def test_an_unread_disk_keeps_the_band_it_had(self):
+        self.assertIsNone(disk_band(replace(HEALTHY, disk_free_gb=None)))
+        self.assertEqual(disk_band(replace(HEALTHY, disk_free_gb=None), previous=10.0), 10.0)
+
+    def test_a_low_disk_does_not_carry_action_limits_from_one_outage_into_the_next(self):
+        low = gb(9.0)
+        down = replace(HEALTHY, app_containers_running=False, disk_free_gb=low)
+        out = run([down] * 3)
+        self.assertEqual(out[-1].action, "kdcube_start")
+        recovered = run([replace(HEALTHY, disk_free_gb=low)], state=out[-1].state)[0]
+        self.assertEqual(recovered.state.incident_id, out[-1].state.incident_id)   # still open for the disk
+        self.assertEqual((recovered.state.attempts, recovered.state.last_action), (0, None))
+
+    def test_low_disk_under_a_window_is_still_reported_and_never_acts(self):
+        d = decide(replace(HEALTHY, disk_free_gb=gb(4.0)), State(), window_open=True)
+        self.assertEqual((d.verdict, d.problems, d.action, d.state.disk_band), ("window", ("disk_low",), None, 5.0))
 
 
 if __name__ == "__main__":
