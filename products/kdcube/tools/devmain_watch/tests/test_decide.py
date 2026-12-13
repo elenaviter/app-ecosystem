@@ -259,6 +259,13 @@ class DiskBandTest(unittest.TestCase):
         self.assertEqual(disk_band(replace(HEALTHY, disk_free_gb=gb(10.5)), previous=10.0), 10.0)
         self.assertEqual(disk_band(replace(HEALTHY, disk_free_gb=gb(10.5)), previous=20.0), 20.0)
 
+    def test_the_reason_names_the_band_the_state_holds(self):
+        """Review of W288: at 10.5 GiB, still in band 10 by the hysteresis, the text said 'under 20 GiB'."""
+        out = run([replace(HEALTHY, disk_free_gb=gb(g)) for g in (9.0, 10.5)])
+        self.assertEqual(out[1].state.disk_band, 10.0)
+        self.assertIn("under 10 GiB", out[1].reason)
+        self.assertNotIn("under 20 GiB", out[1].reason)
+
     def test_an_unread_disk_keeps_the_band_it_had(self):
         self.assertIsNone(disk_band(replace(HEALTHY, disk_free_gb=None)))
         self.assertEqual(disk_band(replace(HEALTHY, disk_free_gb=None), previous=10.0), 10.0)

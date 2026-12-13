@@ -134,12 +134,13 @@ and stop and roll back if it falls under 3 GB.
 runtime window (refresh, reload or deploy), read the host's data volume:
 
 ```bash
-python3 -c 'import shutil; print(round(shutil.disk_usage("/System/Volumes/Data").free / 2**30, 1), "GiB free")'
+python3 -c 'import os, shutil; print(round(shutil.disk_usage(os.path.expanduser("~/.kdcube")).free / 2**30, 1), "GiB free")'
 ```
 
-Below 10 GiB (2^30 bytes) do not start: free space first, and only your own
-rebuildable files (clean pushed worktrees, scratch builds, caches), then read
-it again. On 13 Dec 2026 dev-main's data volume filled (311 MiB free): Docker's
+It reads the volume the runtime writes, on macOS and on Linux alike. Below
+10 GiB (2^30 bytes) do not start: free space first, and only your own
+rebuildable files (clean pushed worktrees, scratch builds, caches; step 4 of
+"After a refresh: reclaim and record"), then read it again. On 13 Dec 2026 dev-main's data volume filled (311 MiB free): Docker's
 VM hit I/O errors and stopped answering, Git commits and agents' commands
 failed, and relays dropped (W288). The dev-main watch raises `disk_low` in
 `ACTIVE` below 20 GiB and again at 10 and 5 GiB, but it never acts on disk;
@@ -436,6 +437,14 @@ refreshes. So after the checks above pass, as part of the window:
 3. **Record the VM's free space in the receipt,** with the reading from the
    pre-refresh gate, before and after this step: the next window's installer
    then knows whether it can start without reclaiming first.
+4. **Free the host's disk only from what you made and can rebuild,** and
+   **never remove a git tree a runtime names as its platform source.** Before
+   removing any git tree on the host, check that no runtime's
+   `install-meta.json` names it as `repo_root`:
+   `grep -h '"repo_root"' ~/.kdcube/kdcube-runtime/*/config/install-meta.json`.
+   On 13 Dec 2026 a disk tidy on dev-main removed a review tree that the
+   runtime named there, and it had to be restored as a standalone clone
+   (W288). The dev-main watch's `disk_low` incident points here.
 
 ## Who clears a refresh
 

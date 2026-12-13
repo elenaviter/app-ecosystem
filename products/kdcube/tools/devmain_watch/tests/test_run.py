@@ -214,6 +214,44 @@ class RunTest(unittest.TestCase):
         self.assertIn("under 10 GiB", after)
         self.assertTrue(any(c[0] == "osascript" for c in r.calls))
 
+    def test_a_docker_outage_inside_a_low_disk_incident_is_raised_and_so_is_its_recovery(self):
+        """Review of W288: with disk_low holding the incident open, a Docker outage under memory pressure (so no restart
+        receipt) raised nothing, and neither did its recovery."""
+        low = replace(HEALTHY, disk_free_gb=15.0)
+        self.pass_with(low)
+        before = (self.home / "ACTIVE").read_text()
+        out = replace(low, observed_at=low.observed_at + 60, engine_answers=False, memory_pressure=True)
+        d, r = self.pass_with(out)
+        self.assertEqual(d.problems, ("docker_unreachable", "memory_pressure", "disk_low"))
+        active = (self.home / "ACTIVE").read_text()
+        self.assertNotEqual(active, before)
+        self.assertIn("new: docker_unreachable, memory_pressure", active)
+        self.assertTrue(any(c[0] == "osascript" for c in r.calls))
+        # The same outage on the next pass raises nothing new.
+        _, r2 = self.pass_with(replace(out, observed_at=out.observed_at + 60))
+        self.assertFalse(any(c[0] == "osascript" for c in r2.calls))
+        # Docker back, the disk still low: the recovery is raised and the incident stays open for the disk.
+        d3, r3 = self.pass_with(replace(low, observed_at=out.observed_at + 120))
+        active = (self.home / "ACTIVE").read_text()
+        self.assertEqual(d3.problems, ("disk_low",))
+        self.assertIn("recovered: docker_unreachable, memory_pressure; still: disk_low", active)
+        self.assertTrue(any(c[0] == "osascript" for c in r3.calls))
+
+    def test_a_window_pass_inside_a_low_disk_incident_raises_nothing_new_afterwards(self):
+        low = replace(HEALTHY, disk_free_gb=15.0)
+        self.pass_with(low)
+        (self.home / "WINDOW").write_text("quickstart W1 2026-12-13T00:00:00Z 2099-01-01T00:00:00Z\n")
+        _, r = self.pass_with(replace(low, observed_at=low.observed_at + 60))
+        (self.home / "WINDOW").unlink()
+        _, r2 = self.pass_with(replace(low, observed_at=low.observed_at + 120))
+        self.assertFalse(any(c[0] == "osascript" for c in r.calls + r2.calls))
+
+    def test_the_low_disk_text_points_to_the_reclaim_steps(self):
+        self.pass_with(replace(HEALTHY, disk_free_gb=15.0))
+        active = (self.home / "ACTIVE").read_text()
+        self.assertIn("After a refresh: reclaim and record", active)
+        self.assertIn("install-meta.json", active)
+
     def test_docker_disk_warning_names_the_reading_and_the_procedure(self):
         d, r = self.pass_with(replace(HEALTHY, vm_disk_free_gb=3.3))
         self.assertEqual((d.verdict, d.action), ("warn", None))

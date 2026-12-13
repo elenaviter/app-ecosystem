@@ -73,6 +73,7 @@ class State:
     last_action_at: Optional[float] = None
     handed_off: bool = False                          # stopped acting; a person has the diagnosis
     disk_band: Optional[float] = None                 # the lowest disk band (GiB) free space is under; None: above
+    problems: tuple = ()                              # the open incident's problems on the last pass
 
 
 @dataclass(frozen=True)
@@ -167,7 +168,8 @@ def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
 
     incident_id = s.incident_id or f"devmain-{int(c.observed_at)}"
     opened = s.incident_opened_at or c.observed_at
-    base = replace(s, incident_id=incident_id, incident_opened_at=opened, consecutive=consecutive, disk_band=band)
+    base = replace(s, incident_id=incident_id, incident_opened_at=opened, consecutive=consecutive, disk_band=band,
+                   problems=tuple(problems))
 
     if window_open or c.window_process:
         # A pass under a window never counts toward an action: the counters start again at zero, so an action needs its
@@ -202,7 +204,8 @@ def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
         acted = replace(base, attempts=s.attempts + 1, last_action=action, last_action_at=c.observed_at)
         return Decision("incident", tuple(problems), tuple(warnings), action, f"{problem} -> {action}", acted)
 
-    return Decision("incident", tuple(problems), tuple(warnings), None, _no_action_reason(problems, consecutive, c), base)
+    return Decision("incident", tuple(problems), tuple(warnings), None,
+                    _no_action_reason(problems, consecutive, c, band), base)
 
 
 # The safe action each problem may get, and how many consecutive passes it needs first.
@@ -212,15 +215,21 @@ _PENDING_ACTIONS = {
 }
 
 
-def _no_action_reason(problems: list[str], consecutive: dict, c: Checks) -> str:
+# Where a person frees the host's disk. Before removing any git tree there, check that no runtime names it as its
+# platform source (13 Dec 2026: a tidy removed the tree a runtime's install-meta.json named as repo_root).
+DISK_STEPS = ("free space by the runtime profile's 'After a refresh: reclaim and record'; never remove a git tree a "
+              "runtime's install-meta.json names as repo_root")
+
+
+def _no_action_reason(problems: list[str], consecutive: dict, c: Checks, band: Optional[float] = None) -> str:
     """Why no action ran this pass, per problem. A problem with a safe action that has not yet had its run of
     passes is waiting, not without an action: "no safe action" there read as a dead end in the 4 Dec record
     (one docker_unreachable pass between two window locks)."""
     waiting, none = [], []
     for problem in problems:
-        if problem == "disk_low" and c.disk_free_gb is not None:
-            none.append(f"disk_low ({c.disk_free_gb * 1e9 / GIB:.1f} GiB free on the host, "
-                        f"under {_band_text(c)}; free space: the watch never acts on disk)")
+        if problem == "disk_low" and c.disk_free_gb is not None and band is not None:
+            none.append(f"disk_low ({c.disk_free_gb * 1e9 / GIB:.1f} GiB free on the host, under {band:.0f} GiB: "
+                        f"{DISK_STEPS}; the watch never acts on disk)")
             continue
         pending = _PENDING_ACTIONS.get(problem)
         if problem == "docker_unreachable" and c.memory_pressure is not False:
@@ -238,7 +247,3 @@ def _no_action_reason(problems: list[str], consecutive: dict, c: Checks) -> str:
         parts.append("no safe action for " + ", ".join(none) + "; a person decides")
     return "; ".join(parts)
 
-
-def _band_text(c: Checks) -> str:
-    band = disk_band(c)
-    return f"{band:.0f} GiB" if band is not None else f"{DISK_BANDS_GIB[0]:.0f} GiB"

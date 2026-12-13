@@ -168,11 +168,18 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
     handed = decision.verdict == "handed_off" and not previous.handed_off
     # Low disk is raised again at each lower band (20, 10, 5 GiB), never on a pass that stays in its band.
     deeper = disk_band_lowered(previous.disk_band, decision.state.disk_band)
-    if opened or handed or receipt or deeper:
+    # An incident can stay open for days on a low disk: a problem that appears in it, or one that clears while it
+    # stays open, is raised too, or a Docker outage inside a low-disk incident would be silent.
+    still_open = bool(previous.incident_id and decision.state.incident_id)
+    appeared = [p for p in decision.problems if p not in previous.problems] if still_open else []
+    cleared = [p for p in previous.problems if p not in decision.problems] if still_open else []
+    if opened or handed or receipt or deeper or appeared or cleared:
         disk = (f"; free disk on the host {observed.disk_free_gb * 1e9 / GIB:.1f} GiB, under "
                 f"{decision.state.disk_band:.0f} GiB" if deeper and observed.disk_free_gb is not None else "")
         line = (f"{decision.verdict}: {', '.join(decision.problems) or 'recovered'}; {decision.reason}"
                 + (f"; action {receipt['action']} rc={receipt['rc']}" if receipt else "") + disk
+                + (f"; new: {', '.join(appeared)}" if appeared else "")
+                + (f"; recovered: {', '.join(cleared)}; still: {', '.join(decision.problems)}" if cleared else "")
                 + (" (dry run)" if dry_run else ""))
         active.write_text(f"{decision.state.incident_id} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {line}\n")
         notify("dev-main watch", line, runner=runner)

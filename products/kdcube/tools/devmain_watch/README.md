@@ -16,7 +16,7 @@ incident and alerts. It needs no credential and no third-party package.
 | The board answers: its public endpoint, asked without credentials, returns the board's own 401 (no worker session needed) | `board_down` | none: alert |
 | Host-vault certificates: critical at 7 days or less | `vault_cert_critical` | none: renewal is a person's step |
 | Host-vault certificates: 8 to 30 days left | warning `vault_cert_expiring` | none, ever |
-| Free space on the host's data volume below 20 GiB (2^30 bytes) | `disk_low`, an incident in `ACTIVE` for both coordinators, raised again each time free space crosses a lower band (10 GiB, then 5 GiB) and never on a pass that stays in its band; cleared when free space is back above 20 GiB (a band is left only 1 GiB above its threshold, so a reading at a threshold does not flap) | none, ever: free space is a person's step. Below 10 GiB the runtime profile's pre-refresh gate refuses a window. On 13 Dec 2026 the disk filled while this was a warning raised once, on the watch's first pass (W288) |
+| Free space on the host's data volume below 20 GiB (2^30 bytes) | `disk_low`, an incident in `ACTIVE` for both coordinators, raised again each time free space crosses a lower band (10 GiB, then 5 GiB) and never on a pass that stays in its band; cleared when free space is back above 20 GiB (a band is left only 1 GiB above its threshold, so a reading at a threshold does not flap) | none, ever: free space is a person's step, by the runtime profile's "After a refresh: reclaim and record" (never a git tree a runtime's `install-meta.json` names as `repo_root`). Below 10 GiB the runtime profile's pre-refresh gate refuses a window. On 13 Dec 2026 the disk filled while this was a warning raised once, on the watch's first pass (W288) |
 | Docker's own disk (on Docker Desktop the VM's fixed-size disk), read with `df` inside chat-proc: below 14 GB (decimal), the free space a refresh needs before it starts (the runtime profile's pre-refresh gate) | warning `vm_disk_low` | none, ever: reclaiming is the runtime profile's "After a refresh: reclaim and record" |
 
 A check that could not be made (for example no `curl`) is unknown, never read as down.
@@ -55,7 +55,9 @@ Under `~/.kdcube/devmain-watch/`:
   no worker session.
 - `state.json` and `warnings.json`: what the watch remembers between passes.
 
-On an incident, an action, a recovery or a lower disk band it shows a macOS notification and rewrites `ACTIVE`. A
+On an incident, an action, a recovery or a lower disk band it shows a macOS notification and rewrites `ACTIVE`;
+so it does when a problem appears in an open incident or clears while the incident stays open (a low disk can hold one
+open for days, and a Docker outage inside it must still be heard). A
 warning alerts once when it appears or changes. In dry-run mode every alert says "(dry run)".
 
 ## Install
