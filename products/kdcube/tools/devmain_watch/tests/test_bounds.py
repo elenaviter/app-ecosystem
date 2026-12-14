@@ -172,6 +172,60 @@ class RestartTimeoutTest(unittest.TestCase):
         self.assertLessEqual(run.ACTION_TIMEOUTS["docker_restart"], 150)
 
 
+class FullDiskTest(unittest.TestCase):
+    """Nothing the watch writes before its action may stop the pass: on 14 Dec 2026 the disk was full when Docker hung."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.cfg = checks.Config()
+        # Docker down for the third pass, and the host disk low, so the Go cache is read before the pass decides.
+        self.hung = Checks(observed_at=1_797_000_000.0, engine_answers=False, board_answers=False, cert_days_left=90,
+                           disk_free_gb=0.5, memory_pressure=False)
+        (self.home / "state.json").write_text(json.dumps({"consecutive": {"docker_unreachable": 2},
+                                                          "incident_id": "devmain-1", "incident_opened_at": 1}))
+        self.real_save = run.save_json
+
+    def full_for(self, *names):
+        def save(path, value):
+            if path.name in names:
+                raise OSError(28, "No space left on device")
+            return self.real_save(path, value)
+        return mock.patch.object(run, "save_json", save)
+
+    def test_a_go_cache_file_that_cannot_be_written_still_decides_acts_and_reports_the_reading(self):
+        calls = []
+        runner = lambda argv, **kw: calls.append(list(argv)) or __import__("subprocess").CompletedProcess(argv, 0)  # noqa: E731
+        with self.full_for("go_cache.json"):
+            d = run.one_pass(self.cfg, self.home, gather=lambda cfg: self.hung, go_cache=lambda: 17.0, runner=runner)
+        self.assertEqual(d.action, "docker_restart")
+        self.assertIn(["docker", "desktop", "restart"], calls)
+        self.assertFalse((self.home / "go_cache.json").exists())
+        record = json.loads(next((self.home / "incidents").glob("*.json")).read_text())
+        self.assertEqual(record["passes"][-1]["checks"]["go_cache_gb"], 17.0)
+
+    def test_an_announcement_that_cannot_be_written_still_restarts(self):
+        calls = []
+        runner = lambda argv, **kw: calls.append(list(argv)) or __import__("subprocess").CompletedProcess(argv, 0)  # noqa: E731
+        real_write = Path.write_text
+        def write(path, *a, **kw):
+            if path.name == "ACTIVE" and not calls:
+                raise OSError(28, "No space left on device")
+            return real_write(path, *a, **kw)
+        with mock.patch.object(Path, "write_text", write):
+            d = run.one_pass(self.cfg, self.home, gather=lambda cfg: self.hung, go_cache=lambda: None, runner=runner)
+        self.assertEqual(d.action, "docker_restart")
+        self.assertIn(["docker", "desktop", "restart"], calls)
+        self.assertTrue(any(c[0] == "osascript" for c in calls))
+
+    def test_probes_need_no_disk(self):
+        """Output comes through a pipe: a probe never creates a file, so a full disk cannot fail it."""
+        with mock.patch("tempfile.TemporaryFile", side_effect=OSError(28, "No space left on device")), \
+             mock.patch("tempfile.mkstemp", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(checks.bounded_run(["sh", "-c", "echo 27.3.1"], timeout=5), (0, "27.3.1\n"))
+
+
 class GoCacheTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

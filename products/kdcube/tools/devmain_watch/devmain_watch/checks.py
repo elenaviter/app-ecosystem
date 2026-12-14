@@ -11,7 +11,6 @@ import re
 import shutil
 import signal
 import subprocess
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,28 +46,32 @@ def bounded_run(argv: Sequence[str], timeout: float) -> tuple[int, str]:
 
     ``subprocess.run(timeout=...)`` is not enough for the Docker CLI: after the timeout it kills only the direct child
     and then waits for it without a limit, and a child stuck in the kernel never comes back. Here the command runs in
-    its own process group, its output goes to a file (so a grandchild that keeps the output open, such as a CLI
-    plugin, cannot block the read), the whole group is killed at the deadline, and the reap is bounded too."""
-    with tempfile.TemporaryFile() as out:
+    its own process group, the whole group is killed at the deadline, and the reap is bounded too. Output comes
+    through a pipe, never a file: on a full disk a file could not be created or written, and the check would fail for
+    the disk's sake, not the command's. A grandchild in another session that keeps the pipe open (a CLI plugin) makes
+    the read run out of time, which counts as a timeout."""
+    try:
+        proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except OSError:
+        return NOT_RUN, ""
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, out.decode(errors="replace")
+    except subprocess.TimeoutExpired:
         try:
-            proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
-                                    start_new_session=True)
+            os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
-            return NOT_RUN, ""
+            pass
         try:
-            rc = proc.wait(timeout=timeout)
+            proc.wait(timeout=REAP_SECONDS)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=REAP_SECONDS)
-            except subprocess.TimeoutExpired:
-                pass
-            return TIMED_OUT, ""
-        out.seek(0)
-        return rc, out.read().decode(errors="replace")
+            pass
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        return TIMED_OUT, ""
 
 
 def _run(argv: Sequence[str], timeout: float) -> tuple[int, str]:

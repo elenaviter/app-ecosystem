@@ -21,9 +21,11 @@ incident and alerts. It needs no credential and no third-party package.
 
 A check that could not be made (for example no `curl`) is unknown, never read as down.
 
-**Every command is bounded.** Each runs in its own process group with its output going to a file; at its deadline the
-whole group is killed and the watch waits at most 2 more seconds for it, then goes on (a process stuck in the kernel on
-a full disk can outlive the kill). A Docker call that runs out of time makes the pass `docker_unreachable`, even after
+**Every command is bounded.** Each runs in its own process group, its output read through a pipe (a probe needs no
+disk); at its deadline the whole group is killed and the watch waits at most 2 more seconds for it, then goes on (a
+process stuck in the kernel on a full disk can outlive the kill). **Nothing written before the action can stop it:** a
+Go cache reading or a restart announcement that cannot be saved on a full disk is skipped, and the pass still decides
+and acts. A Docker call that runs out of time makes the pass `docker_unreachable`, even after
 a quick `docker info`: an engine that answers `info` and then hangs on `ps` must not read as the stack being down.
 
 **Never:** a refresh, a rollback, a prune or any removal, a descriptor change, a Card change, a relay or container

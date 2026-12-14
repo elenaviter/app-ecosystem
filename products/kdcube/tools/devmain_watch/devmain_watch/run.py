@@ -157,7 +157,12 @@ def go_cache_reading(observed: Checks, home: Path, *,
     except (OSError, ValueError, KeyError, TypeError):
         pass
     gb = measure()
-    save_json(path, {"at": observed.observed_at, "gb": None if gb is None else round(gb, 2)})
+    try:
+        save_json(path, {"at": observed.observed_at, "gb": None if gb is None else round(gb, 2)})
+    except OSError:
+        # This read runs only while the disk is low, before the pass decides: a full disk must never stop the pass
+        # before its action. The reading is still reported; it is only measured again on the next pass.
+        pass
     return gb
 
 
@@ -186,7 +191,10 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
         if decision.action in ANNOUNCED_ACTIONS:
             before = (f"{decision.verdict}: {', '.join(decision.problems)}; {ANNOUNCED_ACTIONS[decision.action]}"
                       + (" (dry run)" if dry_run else ""))
-            active.write_text(f"{decision.state.incident_id} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {before}\n")
+            try:
+                active.write_text(f"{decision.state.incident_id} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {before}\n")
+            except OSError:
+                pass   # nothing written before the action may stop it: on a full disk the notification still goes
             notify("dev-main watch", before, runner=runner)
         receipt = perform(decision.action, cfg, dry_run=dry_run, runner=runner)
         if receipt.get("timed_out") and decision.action in HAND_OFF_ON_TIMEOUT:
