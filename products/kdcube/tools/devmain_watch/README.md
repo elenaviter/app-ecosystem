@@ -8,7 +8,7 @@ incident and alerts. It needs no credential and no third-party package.
 
 | Check | Problem code | Safe action |
 | --- | --- | --- |
-| Docker engine answers; the VM's network is not hung (`virtio_net … TX timeout`, `no route to host`) | `docker_unreachable` | `docker desktop restart`, on the third consecutive pass, announced before and after (the operator answered "yes": it also stops her other local stack) |
+| Docker engine answers, and every Docker call of the pass finishes in time; the VM's network is not hung (`virtio_net … TX timeout`, `no route to host`) | `docker_unreachable` | `docker desktop restart`, on the third consecutive pass, announced before and after (the operator answered "yes": it also stops her other local stack) |
 | Memory: `vm_stat`, `sysctl vm.swapusage`, the kernel pressure level, `fseventsd`'s resident size (read by its exact PIDs) | `memory_pressure` (swap ≥ 90 %, `fseventsd` ≥ 2 GB, or the kernel at warning or above) | none: alert. It also **withholds the Docker restart**, as does memory that cannot be read: on 2–3 Dec a restart did not relieve an `fseventsd` and swap hang; a person restarts `fseventsd` (Quickstart, "Docker hung under memory pressure") |
 | The referent stack's app containers are Up, whatever their health (chat-proc, chat-ingress, metrics, web-proxy) | `stack_down` | `kdcube start --workdir <referent>` on the images already built, on the third consecutive pass |
 | chat-proc and kdcube-secrets are healthy | `service_unhealthy` | none: a person decides |
@@ -16,10 +16,17 @@ incident and alerts. It needs no credential and no third-party package.
 | The board answers: its public endpoint, asked without credentials, returns the board's own 401 (no worker session needed) | `board_down` | none: alert |
 | Host-vault certificates: critical at 7 days or less | `vault_cert_critical` | none: renewal is a person's step |
 | Host-vault certificates: 8 to 30 days left | warning `vault_cert_expiring` | none, ever |
-| Free space on the host's data volume below 20 GiB (2^30 bytes) | `disk_low`, an incident in `ACTIVE` for both coordinators, raised again each time free space crosses a lower band (10 GiB, then 5 GiB) and never on a pass that stays in its band; cleared when free space is back above 20 GiB (a band is left only 1 GiB above its threshold, so a reading at a threshold does not flap) | none, ever: free space is a person's step, by the runtime profile's "After a refresh: reclaim and record" (never a git tree a runtime's `install-meta.json` names as `repo_root`). Below 10 GiB the runtime profile's pre-refresh gate refuses a window. On 13 Dec 2026 the disk filled while this was a warning raised once, on the watch's first pass (W288) |
+| Free space on the host's data volume below 20 GiB (2^30 bytes) | `disk_low`, an incident in `ACTIVE` for both coordinators, raised again each time free space crosses a lower band (10 GiB, then 5 GiB) and never on a pass that stays in its band; cleared when free space is back above 20 GiB (a band is left only 1 GiB above its threshold, so a reading at a threshold does not flap) | none, ever: free space is a person's step, by the runtime profile's "After a refresh: reclaim and record". While free space is under 20 GiB the alert names the shared Go build cache's size (`go env GOCACHE`, read with `du` at most every 10 minutes): on 14 Dec 2026 the disk filled and cleaning that cache freed about 15 GiB (never a git tree a runtime's `install-meta.json` names as `repo_root`). Below 10 GiB the runtime profile's pre-refresh gate refuses a window. On 13 Dec 2026 the disk filled while this was a warning raised once, on the watch's first pass (W288) |
 | Docker's own disk (on Docker Desktop the VM's fixed-size disk), read with `df` inside chat-proc: below 14 GB (decimal), the free space a refresh needs before it starts (the runtime profile's pre-refresh gate) | warning `vm_disk_low` | none, ever: reclaiming is the runtime profile's "After a refresh: reclaim and record" |
 
 A check that could not be made (for example no `curl`) is unknown, never read as down.
+
+**Every command is bounded.** Each runs in its own process group, its output read through a pipe (a probe needs no
+disk); at its deadline the whole group is killed and the watch waits at most 2 more seconds for it, then goes on (a
+process stuck in the kernel on a full disk can outlive the kill). **Nothing written before the action can stop it:** a
+Go cache reading or a restart announcement that cannot be saved on a full disk is skipped, and the pass still decides
+and acts. A Docker call that runs out of time makes the pass `docker_unreachable`, even after
+a quick `docker info`: an engine that answers `info` and then hangs on `ps` must not read as the stack being down.
 
 **Never:** a refresh, a rollback, a prune or any removal, a descriptor change, a Card change, a relay or container
 restart (Docker Desktop itself is the one restart, as above). Those are runtime windows agreed with the other teams, or the operator's decision.
@@ -28,6 +35,10 @@ restart (Docker Desktop itself is the one restart, as above). Those are runtime 
 
 - At most one action per pass, and none within 15 minutes of the last one.
 - After three actions in one incident it stops and hands the incident to a person (`handed_off`).
+- A Docker Desktop restart is bounded at 150 s (a restart that works takes under a minute). When it runs out of time
+  the watch hands the incident to a person at once (`handed_off` in `ACTIVE`, with "timed out"), and never restarts
+  Docker again in that incident. On 14 Dec 2026 a restart on a full disk ran out its old 300 s bound and was recorded
+  only as `rc=124`, while a person was already restarting Docker by hand.
 - It only observes while `~/.kdcube/devmain-watch/WINDOW` exists. Any team's installer writes it at a runtime
   window's announcement and removes it at the ALL CLEAR, as one line:
   `<project> <item or correlation id> <start ISO> <expected-end ISO>`. A lock more than 30 minutes past its
@@ -53,7 +64,7 @@ Under `~/.kdcube/devmain-watch/`:
 - `ACTIVE`: one line while an incident is open. Coordinators check it in their recurring guard turn, and relay it
   session to session. The watch never writes to a session socket and sends no board mail, because a launchd job has
   no worker session.
-- `state.json` and `warnings.json`: what the watch remembers between passes.
+- `state.json`, `warnings.json` and `go_cache.json`: what the watch remembers between passes.
 
 On an incident, an action, a recovery or a lower disk band it shows a macOS notification and rewrites `ACTIVE`;
 so it does when a problem appears in an open incident or clears while the incident stays open (a low disk can hold one
@@ -77,6 +88,7 @@ python3 -m devmain_watch.run --dry-run --home /tmp/watch   # one pass by hand
 python3 -m unittest discover -s tests
 ```
 
-The tests replay two real outages: expired host-vault certificates, and a Docker VM network hang followed by
-exited app containers and a relay in backoff. They also cover the limits, the window lock, the warning alerts and
+The tests replay three real outages: expired host-vault certificates, and a Docker VM network hang followed by
+exited app containers and a relay in backoff, and a Docker that hangs (a fake Docker CLI on `PATH` that answers
+`info` and then hangs with a grandchild holding its output, and a restart that runs out of time). They also cover the limits, the window lock, the warning alerts and
 the safe-action set.

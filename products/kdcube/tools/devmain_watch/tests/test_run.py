@@ -36,12 +36,13 @@ class RunTest(unittest.TestCase):
         self.home = Path(self.tmp.name)
         self.cfg = Config()
 
-    def pass_with(self, checks, *, dry_run=False, runner=None, primed=False):
+    def pass_with(self, checks, *, dry_run=False, runner=None, primed=False, go_cache=None):
         runner = runner or Recorder()
         if primed:
             self.home.mkdir(exist_ok=True)
             (self.home / "state.json").write_text(json.dumps(STATE_TWO_PASSES))
-        return run.one_pass(self.cfg, self.home, dry_run=dry_run, gather=lambda cfg: checks, runner=runner), runner
+        return run.one_pass(self.cfg, self.home, dry_run=dry_run, gather=lambda cfg: checks, runner=runner,
+                            go_cache=go_cache or (lambda: None)), runner
 
     def test_healthy_pass_writes_state_and_no_incident(self):
         d, r = self.pass_with(HEALTHY)

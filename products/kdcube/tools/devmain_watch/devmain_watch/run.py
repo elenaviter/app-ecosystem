@@ -27,13 +27,21 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import checks as checks_mod
-from .decide import GIB, VM_DISK_WARN_GB, Checks, Decision, State, decide, disk_band_lowered
+from .decide import DISK_BANDS_GIB, GIB, VM_DISK_WARN_GB, Checks, Decision, State, decide, disk_band_lowered
 
 ACTION_COMMANDS = {
     "kdcube_start": lambda cfg: ["kdcube", "start", "--workdir", str(cfg.workdir)],
     "docker_restart": lambda cfg: ["docker", "desktop", "restart"],
 }
-ACTION_TIMEOUTS = {"kdcube_start": 600, "docker_restart": 300}
+# A Docker Desktop restart that works takes under a minute. On 14 Dec 2026 a restart on a full disk ran out its 300 s
+# and the watch waited silently all that time; a person's restart in the same outage gave up after 90 s. Past this
+# bound the restart is handed to a person (``handed_off``), never tried again by the watch.
+ACTION_TIMEOUTS = {"kdcube_start": 600, "docker_restart": 150}
+# Actions a person takes over when they run out of time: the watch records it and stops acting in this incident.
+HAND_OFF_ON_TIMEOUT = {"docker_restart": ("docker desktop restart timed out; a person takes over (Quickstart's "
+                                          "'Docker hung or answering errors'); the watch will not restart it again")}
+# The shared Go build cache is read only while the host's disk is low, and at most this often (``du`` takes ~15 s).
+GO_CACHE_EVERY_SECONDS = 10 * 60
 # Actions both coordinators hear about before they run, not only after (W129: a Docker Desktop restart also stops the
 # operator's other local stack).
 ANNOUNCED_ACTIONS = {"docker_restart": "about to restart Docker Desktop"}
@@ -96,24 +104,37 @@ def window_lock_warnings(text: str, now: float, written_at: Optional[float]) -> 
     return found
 
 
+def bounded_runner(argv, *, timeout: float, **_ignored) -> subprocess.CompletedProcess:
+    """``subprocess.run``'s shape over ``checks.bounded_run``: the whole process group is killed at the deadline and
+    the call never waits past it. Raises ``TimeoutExpired`` then, as ``subprocess.run`` does; output is not kept."""
+    rc, _ = checks_mod.bounded_run(argv, timeout)
+    if rc == checks_mod.TIMED_OUT:
+        raise subprocess.TimeoutExpired(list(argv), timeout)
+    if rc == checks_mod.NOT_RUN:
+        raise FileNotFoundError(argv[0])
+    return subprocess.CompletedProcess(list(argv), rc, stdout="", stderr="")
+
+
 def perform(action: str, cfg: checks_mod.Config, *, dry_run: bool,
-            runner: Callable = subprocess.run) -> dict:
+            runner: Callable = bounded_runner) -> dict:
     """Run one safe action; the receipt records the command name, exit code and duration, never its output."""
     argv = ACTION_COMMANDS[action](cfg)
     started = time.time()
     if dry_run:
         return {"action": action, "argv0": argv[0], "dry_run": True, "rc": None, "seconds": 0}
+    timed_out = False
     try:
         done = runner(argv, capture_output=True, text=True, timeout=ACTION_TIMEOUTS[action])
         rc = done.returncode
     except subprocess.TimeoutExpired:
-        rc = 124
+        rc, timed_out = 124, True
     except OSError:
         rc = 127
-    return {"action": action, "argv0": argv[0], "dry_run": False, "rc": rc, "seconds": round(time.time() - started, 1)}
+    return {"action": action, "argv0": argv[0], "dry_run": False, "rc": rc, "timed_out": timed_out,
+            "timeout_seconds": ACTION_TIMEOUTS[action], "seconds": round(time.time() - started, 1)}
 
 
-def notify(title: str, text: str, runner: Callable = subprocess.run) -> None:
+def notify(title: str, text: str, runner: Callable = bounded_runner) -> None:
     """A macOS notification on the host; best effort, never raises."""
     script = f'display notification {json.dumps(text[:180])} with title {json.dumps(title[:60])}'
     try:
@@ -122,12 +143,37 @@ def notify(title: str, text: str, runner: Callable = subprocess.run) -> None:
         pass
 
 
+def go_cache_reading(observed: Checks, home: Path, *,
+                     measure: Callable[[], Optional[float]] = checks_mod.go_cache_gb) -> Optional[float]:
+    """The Go build cache size to report with a low disk: measured at most every ``GO_CACHE_EVERY_SECONDS`` (the
+    last reading is kept in ``go_cache.json``), and not at all while the disk is above the first band."""
+    if observed.disk_free_gb is None or observed.disk_free_gb * 1e9 / GIB >= DISK_BANDS_GIB[0]:
+        return None
+    path = home / "go_cache.json"
+    try:
+        last = json.loads(path.read_text())
+        if observed.observed_at - float(last["at"]) < GO_CACHE_EVERY_SECONDS:
+            return last["gb"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    gb = measure()
+    try:
+        save_json(path, {"at": observed.observed_at, "gb": None if gb is None else round(gb, 2)})
+    except OSError:
+        # This read runs only while the disk is low, before the pass decides: a full disk must never stop the pass
+        # before its action. The reading is still reported; it is only measured again on the next pass.
+        pass
+    return gb
+
+
 def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
              gather: Callable[[checks_mod.Config], Checks] = checks_mod.gather,
-             runner: Callable = subprocess.run) -> Decision:
+             runner: Callable = bounded_runner,
+             go_cache: Callable[[], Optional[float]] = checks_mod.go_cache_gb) -> Decision:
     state_path, active = home / "state.json", home / "ACTIVE"
     previous = load_state(state_path)
     observed = gather(cfg)
+    observed = dataclasses.replace(observed, go_cache_gb=go_cache_reading(observed, home, measure=go_cache))
     window_path = home / "WINDOW"
     window_open = window_path.exists()
     decision = decide(observed, previous, window_open=window_open)
@@ -145,9 +191,20 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
         if decision.action in ANNOUNCED_ACTIONS:
             before = (f"{decision.verdict}: {', '.join(decision.problems)}; {ANNOUNCED_ACTIONS[decision.action]}"
                       + (" (dry run)" if dry_run else ""))
-            active.write_text(f"{decision.state.incident_id} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {before}\n")
+            try:
+                active.write_text(f"{decision.state.incident_id} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {before}\n")
+            except OSError:
+                pass   # nothing written before the action may stop it: on a full disk the notification still goes
             notify("dev-main watch", before, runner=runner)
         receipt = perform(decision.action, cfg, dry_run=dry_run, runner=runner)
+        if receipt.get("timed_out") and decision.action in HAND_OFF_ON_TIMEOUT:
+            # A restart that ran out of time is not retried: the incident goes to a person, and both coordinators
+            # hear it through ACTIVE now rather than after the next pass (14 Dec 2026: rc=124 after 300 s, recorded
+            # as a plain incident, while a person was already restarting Docker by hand).
+            decision = dataclasses.replace(
+                decision, verdict="handed_off",
+                reason=f"{decision.reason}; {HAND_OFF_ON_TIMEOUT[decision.action]}",
+                state=dataclasses.replace(decision.state, handed_off=True))
 
     incident_id = decision.state.incident_id or previous.incident_id
     if incident_id:
@@ -176,6 +233,8 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
     if opened or handed or receipt or deeper or appeared or cleared:
         disk = (f"; free disk on the host {observed.disk_free_gb * 1e9 / GIB:.1f} GiB, under "
                 f"{decision.state.disk_band:.0f} GiB" if deeper and observed.disk_free_gb is not None else "")
+        if disk and observed.go_cache_gb is not None:
+            disk += f"; Go build cache {observed.go_cache_gb:.1f} GB (go clean -cache: runtime profile, 'After a refresh')"
         line = (f"{decision.verdict}: {', '.join(decision.problems) or 'recovered'}; {decision.reason}"
                 + (f"; action {receipt['action']} rc={receipt['rc']}" if receipt else "") + disk
                 + (f"; new: {', '.join(appeared)}" if appeared else "")

@@ -139,8 +139,8 @@ python3 -c 'import os, shutil; print(round(shutil.disk_usage(os.path.expanduser(
 
 It reads the volume the runtime writes, on macOS and on Linux alike. Below
 10 GiB (2^30 bytes) do not start: free space first, and only your own
-rebuildable files (clean pushed worktrees, scratch builds, caches; step 4 of
-"After a refresh: reclaim and record"), then read it again. On 13 Dec 2026 dev-main's data volume filled (311 MiB free): Docker's
+rebuildable files (clean pushed worktrees, scratch builds, caches; steps 4
+and 5 of "After a refresh: reclaim and record"), then read it again. On 13 Dec 2026 dev-main's data volume filled (311 MiB free): Docker's
 VM hit I/O errors and stopped answering, Git commits and agents' commands
 failed, and relays dropped (W288). The dev-main watch raises `disk_low` in
 `ACTIVE` below 20 GiB and again at 10 and 5 GiB, but it never acts on disk;
@@ -445,6 +445,18 @@ refreshes. So after the checks above pass, as part of the window:
    On 13 Dec 2026 a disk tidy on dev-main removed a review tree that the
    runtime named there, and it had to be restored as a standalone clone
    (W288). The dev-main watch's `disk_low` incident points here.
+5. **Bound the shared Go build cache at 8 GB.** Go trims its build cache
+   only after five days unused and has no size cap, and the Go client's
+   checks build on the host many times a day. On 14 Dec 2026 dev-main's disk
+   filled, and `go clean -cache` freed about 15 GiB: the cache was the most
+   likely source, though its growth was not measured as it happened. Read its size:
+   `du -sh "$(go env GOCACHE)"`. Over 8 GB, and only when no Go build is
+   running (`pgrep -fl 'go (build|test|vet|run|install)'` prints nothing),
+   run `go clean -cache`. It removes only rebuildable compiler output, never
+   the module cache (`go clean -modcache` is not part of this step). The
+   cache is shared by every team on the host, so tell the other teams first,
+   as for the build-cache prune in step 2. The dev-main watch names the
+   cache's size in its `disk_low` alerts.
 
 ## Who clears a refresh
 
