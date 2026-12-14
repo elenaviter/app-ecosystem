@@ -60,6 +60,7 @@ class Checks:
     vm_disk_free_gb: Optional[float] = None # Docker's own disk, read inside chat-proc; None: not readable
     memory_pressure: Optional[bool] = False # swap >= 90 %, fseventsd >= 2 GB resident, or kernel level warning+; None: unread
     memory_readings: tuple = ()             # e.g. ("swap_used_pct=92", "fseventsd_mb=7100", "free_mb=50", "pressure_level=4")
+    go_cache_gb: Optional[float] = None     # the shared Go build cache (`go env GOCACHE`), decimal GB; read while disk is low
 
 
 @dataclass(frozen=True)
@@ -228,7 +229,8 @@ def _no_action_reason(problems: list[str], consecutive: dict, c: Checks, band: O
     waiting, none = [], []
     for problem in problems:
         if problem == "disk_low" and c.disk_free_gb is not None and band is not None:
-            none.append(f"disk_low ({c.disk_free_gb * 1e9 / GIB:.1f} GiB free on the host, under {band:.0f} GiB: "
+            go_cache = f"; Go build cache {c.go_cache_gb:.1f} GB" if c.go_cache_gb is not None else ""
+            none.append(f"disk_low ({c.disk_free_gb * 1e9 / GIB:.1f} GiB free on the host, under {band:.0f} GiB{go_cache}: "
                         f"{DISK_STEPS}; the watch never acts on disk)")
             continue
         pending = _PENDING_ACTIONS.get(problem)

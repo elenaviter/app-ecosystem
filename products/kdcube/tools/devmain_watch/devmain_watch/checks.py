@@ -6,9 +6,12 @@ Parsers never keep or return log text: they reduce output to booleans, counts an
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
 import shutil
+import signal
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,13 +35,45 @@ class Config:
     data_volume: Path = Path("/System/Volumes/Data")
 
 
+TIMED_OUT = 124       # the command did not finish in time; it and every process it started were killed
+NOT_RUN = 127         # no such binary, or the OS refused to start it
+# After a kill, how long to wait for the process to be reaped. A process stuck in the kernel (an I/O wait on a full
+# disk) can outlive SIGKILL; the watch leaves it behind rather than wait for it (14 Dec 2026: Docker hung on a full disk).
+REAP_SECONDS = 2.0
+
+
+def bounded_run(argv: Sequence[str], timeout: float) -> tuple[int, str]:
+    """Run a command with a hard bound: ``(rc, stdout)``, ``TIMED_OUT`` or ``NOT_RUN``. It never hangs and never raises.
+
+    ``subprocess.run(timeout=...)`` is not enough for the Docker CLI: after the timeout it kills only the direct child
+    and then waits for it without a limit, and a child stuck in the kernel never comes back. Here the command runs in
+    its own process group, its output goes to a file (so a grandchild that keeps the output open, such as a CLI
+    plugin, cannot block the read), the whole group is killed at the deadline, and the reap is bounded too."""
+    with tempfile.TemporaryFile() as out:
+        try:
+            proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)
+        except OSError:
+            return NOT_RUN, ""
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=REAP_SECONDS)
+            except subprocess.TimeoutExpired:
+                pass
+            return TIMED_OUT, ""
+        out.seek(0)
+        return rc, out.read().decode(errors="replace")
+
+
 def _run(argv: Sequence[str], timeout: float) -> tuple[int, str]:
-    """Run a read-only command; a timeout or a missing binary is a failed check, never an exception."""
-    try:
-        done = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout)
-        return done.returncode, done.stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-        return 124, ""
+    """Run a read-only command; a timeout or a missing binary is a failed check, never an exception or a hang."""
+    return bounded_run(argv, timeout)
 
 
 # ── parsers (pure) ───────────────────────────────────────────────────────────
@@ -161,6 +196,22 @@ def memory_state(swap: Optional[tuple[float, float]], fseventsd_mb: Optional[flo
 
 # ── collectors (read-only commands) ──────────────────────────────────────────
 
+def go_cache_gb(timeout: float = 30) -> Optional[float]:
+    """The shared Go build cache's size in decimal GB (``go env GOCACHE``, then ``du -sk``); None when unreadable.
+
+    On 14 Dec 2026 dev-main's disk filled and cleaning this cache freed about 15 GiB: Go trims it only after five
+    days unused and has no size cap. ``du`` over it takes about 15 s cold, so the runner reads it only while the disk
+    is low, and at most every ``GO_CACHE_EVERY_SECONDS``."""
+    rc, path = _run(["go", "env", "GOCACHE"], timeout=10)
+    path = path.strip()
+    if rc != 0 or not path or path == "off" or not Path(path).is_dir():
+        return None
+    rc, du = _run(["du", "-sk", path], timeout=timeout)
+    size = du.split()[0] if du.split() else ""
+    return int(size) * 1024 / 1e9 if rc == 0 and size.isdigit() else None
+
+
+
 def gather(cfg: Config, now: Optional[float] = None) -> Checks:
     now = time.time() if now is None else now
     rc, _ = _run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=8)
@@ -175,14 +226,19 @@ def gather(cfg: Config, now: Optional[float] = None) -> Checks:
     pool = False
     vm_free_gb = None
     if engine:
-        _, ps = _run(["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Status}}"], timeout=15)
+        ps_rc, ps = _run(["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Status}}"], timeout=15)
         states = parse_container_states(ps, cfg.compose_project)
-        rc, logs = _run(["docker", "logs", "--since", "2m", f"{cfg.compose_project}-chat-ingress-1"], timeout=15)
+        logs_rc, logs = _run(["docker", "logs", "--since", "2m", f"{cfg.compose_project}-chat-ingress-1"], timeout=15)
         pool = count_pool_exhaustion(logs) > 0
         # Docker's own disk, as the stack sees it: on Docker Desktop the VM's fixed-size disk, which a build fills
         # long before the host's disk does. Read-only; no container is created.
-        rc, df_text = _run(["docker", "exec", f"{cfg.compose_project}-chat-proc-1", "df", "-kP", "/"], timeout=10)
-        vm_free_gb = parse_df_free_gb(df_text) if rc == 0 else None
+        df_rc, df_text = _run(["docker", "exec", f"{cfg.compose_project}-chat-proc-1", "df", "-kP", "/"], timeout=10)
+        vm_free_gb = parse_df_free_gb(df_text) if df_rc == 0 else None
+        # Any Docker call that runs out of time means the engine is not answering for this pass, even after a quick
+        # `docker info`: an engine that answers `info` and then hangs on `ps` is hung, and an empty `ps` must not read
+        # as the stack being down (that would start the stack on a hung engine).
+        if TIMED_OUT in (ps_rc, logs_rc, df_rc):
+            engine, states, pool, vm_free_gb = False, {}, False, None
 
     # The board, asked without any credential or worker session (works under launchd).
     rc, code = _run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "8", cfg.board_url], timeout=12)
