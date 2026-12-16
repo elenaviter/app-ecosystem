@@ -254,6 +254,8 @@ import {
 import { renderOperationGroups } from './OperationGroups';
 import { MyCardGithubSection } from './MyCardGithubSection';
 import { isMyCard, myCardProjectRef } from './myCardGithub';
+import { consentDraftWaitLine } from '../../app/startupWait';
+import { useElapsedSeconds } from '../../app/useElapsedSeconds';
 
 interface EffectiveCompositionView {
   mode: ControlCompositionMode;
@@ -1303,6 +1305,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const [oauthDraft, setOAuthDraft] = useState<OAuthConsentDraft | null>(null);
   const [oauthDraftLoading, setOAuthDraftLoading] = useState(Boolean(oauthDraftId));
   const [oauthDraftError, setOAuthDraftError] = useState('');
+  // Try again reloads the request in place: a person never has to restart the join because one read failed.
+  const [oauthDraftAttempt, setOAuthDraftAttempt] = useState(0);
+  const oauthDraftSeconds = useElapsedSeconds(Boolean(oauthDraftId) && oauthDraftLoading);
   const [oauthDecisionBusy, setOAuthDecisionBusy] = useState(false);
   const [resourceGrants, setResourceGrants] = useState<Record<string, string[]>>({});
   const [resourceOperations, setResourceOperations] =
@@ -1574,7 +1579,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     return () => {
       active = false;
     };
-  }, [oauthDraftId]);
+  }, [oauthDraftId, oauthDraftAttempt]);
   const grantOptionByName = useMemo(
     () => new Map(grantOptions.map((item) => [item.grant, item])),
     [grantOptions],
@@ -1718,6 +1723,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     && createApplicationStaleOverrides.length === 0
     && !createApplicationCatalogUnavailable
     && createUnavailableApplicationOperations.length === 0;
+  // How long a disabled Approve has waited (the machine-join card says it on screen).
+  const approveSeconds = useElapsedSeconds(oauthDecisionBusy || createApplicationCatalogUnavailable);
 
   // Live delivery: a grant can land out-of-band (an OAuth consent completing
   // in another tab/app) or be revoked elsewhere — refetch when the registry
@@ -6926,13 +6933,20 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   // tab's action row and the pane exists only while it is open, so the list
   // spans the full width the rest of the time.
   if (oauthDraftId && oauthDraftLoading) {
-    return <section className="card"><p className="muted">Loading connection card…</p></section>;
+    return (
+      <section className="card">
+        <p className="muted" role="status" aria-live="polite">{consentDraftWaitLine(oauthDraftSeconds)}</p>
+      </section>
+    );
   }
   if (oauthDraftId && !oauthDraft) {
     return (
       <section className="card">
         <div className="form-title">Connection card unavailable</div>
         <p className="note note-error">{oauthDraftError || 'Restart authorization from the client.'}</p>
+        <div className="form-actions">
+          <button className="btn" type="button" onClick={() => setOAuthDraftAttempt((n) => n + 1)}>Try again</button>
+        </div>
       </section>
     );
   }
@@ -6942,12 +6956,21 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   // claude-e-main's review: decided from what the draft asks for and what is about to be saved (never the client's own
   // metadata claim); a changed selection falls back to the full composer.
   const machineJoin = oauthDraft ? machineJoinName(oauthDraft, resourceGrants, resourceOperations) : null;
+  // A disabled Approve says what it waits for: the decision in flight, or the application list it is checked against.
+  const approveWaitLine = oauthDecisionBusy
+    ? `Sending your decision… ${approveSeconds} s`
+    : createApplicationCatalogUnavailable
+      ? (applicationApiCatalog.status === 'error'
+        ? 'The application list could not be loaded, so Approve stays off. Reload this page to try again.'
+        : `Approve waits for the application list… ${approveSeconds} s`)
+      : '';
   if (oauthDraft && machineJoin !== null) {
     return (
       <section className="card oauth-machine-join">
         <p className="oauth-machine-join__sentence">{machineJoin} wants to join the board as your machine.</p>
         {oauthDraft.grantor.label ? <p className="oauth-machine-join__owner">Owner: {oauthDraft.grantor.label}</p> : null}
         {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
+        {approveWaitLine ? <p className="muted" role="status" aria-live="polite">{approveWaitLine}</p> : null}
         <div className="form-actions">
           <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
           {/* The device asked; not approving it is a refusal the device hears at once (the decision endpoint's deny). */}
