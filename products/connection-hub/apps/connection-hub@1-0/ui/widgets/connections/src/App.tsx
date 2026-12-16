@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { settings } from './api/settings';
 import { signedInAccount, switchPlatformAccount, type SignedInAccount } from './api/platformAuth';
 import { useAppDispatch, useAppSelector } from './app/hooks';
+import { pendingStartupLoads, startupWaitLine } from './app/startupWait';
+import { useElapsedSeconds } from './app/useElapsedSeconds';
 import { AppShell, type ConnectionsTab } from './components/AppShell';
 import { AuthenticatorsPanel } from './features/authenticators/AuthenticatorsPanel';
 import { ControlCardsPanel } from './features/controlCards/ControlCardsPanel';
@@ -176,6 +178,15 @@ export default function App() {
 
   const [refreshing, setRefreshing] = useState(false);
   const loading = identityLoading || authenticatorsLoading || delegatedAccessLoading || delegatedToKdcubeLoading || providerConnectionsLoading || remoteMcpLoading;
+  const pendingLoads = pendingStartupLoads({
+    identity: identityLoading,
+    authenticators: authenticatorsLoading,
+    delegatedAccess: delegatedAccessLoading,
+    delegatedToKdcube: delegatedToKdcubeLoading,
+    providerConnections: providerConnectionsLoading,
+    remoteMcp: remoteMcpLoading,
+  });
+  const loadingSeconds = useElapsedSeconds(loading);
   const errors = [identityError, authenticatorsError, delegatedAccessError, delegatedToKdcubeError, providerConnectionsError, remoteMcpError].filter(Boolean) as string[];
 
   const dismissErrors = () => {
@@ -451,11 +462,16 @@ export default function App() {
     return <TelegramClaimPage challengeId={claimChallengeId} />;
   }
 
-  if (loading) {
+  // A consent card being approved (a machine joining, an agent asking) loads its own request and decides Approve from
+  // it alone, so it never waits behind the page's unrelated startup lists: those fill in around it as they arrive.
+  // Every other wait names what it is waiting for and for how long.
+  const consentInView = activeTab === 'delegatedAccess'
+    && Boolean(oauthConsentId(delegatedAccessOpenParams ?? undefined));
+  if (loading && !consentInView) {
     return (
       <div className="page">
         <h1>Integrations</h1>
-        <p className="muted">Loading…</p>
+        <p className="muted" role="status" aria-live="polite">{startupWaitLine(pendingLoads, loadingSeconds)}</p>
       </div>
     );
   }
