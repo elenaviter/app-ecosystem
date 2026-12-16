@@ -881,9 +881,14 @@ itself.
 
 A deployment with nothing in front of it receives no forwarded header at all,
 so the origin comes from the request itself. One derivation serves every
-surface that builds an external link, and it reads provenance in this order:
-the first RFC 7239 `Forwarded` element, then `X-Forwarded-Proto` and
-`X-Forwarded-Host`, then the request's own scheme and `Host`.
+surface that builds an external link. The host is always the request's own
+`Host` header: `Forwarded` and `X-Forwarded-Host` are never read, because any
+client can send them, and a deployment's proxy sets `Host` to the host the
+viewer used, so a forwarded host could only ever be the client's choice. A
+proxy that leaves `Host` as its upstream name configures the public origin
+instead (`connections.remote_mcp.oauth.public_base_url`,
+`connections.delegated_to_kdcube.oauth.public_base_url`). The scheme is
+`X-Forwarded-Proto`, then the request's own scheme.
 Only `http` and `https` survive origin construction; any other scheme is
 normalized before a callback or recovery link is emitted. Bracketed IPv6
 loopback authorities remain local.
