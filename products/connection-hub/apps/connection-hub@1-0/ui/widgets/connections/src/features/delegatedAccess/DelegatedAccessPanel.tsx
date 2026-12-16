@@ -255,6 +255,13 @@ import { renderOperationGroups } from './OperationGroups';
 import { MyCardGithubSection } from './MyCardGithubSection';
 import { isMyCard, myCardProjectRef } from './myCardGithub';
 import { consentDraftWaitLine } from '../../app/startupWait';
+import {
+  APPROVED_OUTCOME,
+  DENIED_OUTCOME,
+  alreadyYoursLine,
+  consentFailureOutcome,
+  type ConsentOutcome,
+} from './consentOutcome';
 import { useElapsedSeconds } from '../../app/useElapsedSeconds';
 
 interface EffectiveCompositionView {
@@ -1307,6 +1314,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const [oauthDraftError, setOAuthDraftError] = useState('');
   // Try again reloads the request in place: a person never has to restart the join because one read failed.
   const [oauthDraftAttempt, setOAuthDraftAttempt] = useState(0);
+  // The card's final result in words (approved, refused, expired, already answered, another account, failed).
+  const [oauthOutcome, setOAuthOutcome] = useState<ConsentOutcome | null>(null);
+  const outcomeSeconds = useElapsedSeconds(oauthOutcome?.kind === 'approved' || oauthOutcome?.kind === 'denied');
   const oauthDraftSeconds = useElapsedSeconds(Boolean(oauthDraftId) && oauthDraftLoading);
   const [oauthDecisionBusy, setOAuthDecisionBusy] = useState(false);
   const [resourceGrants, setResourceGrants] = useState<Record<string, string[]>>({});
@@ -1531,11 +1541,13 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     let active = true;
     setOAuthDraftLoading(true);
     setOAuthDraftError('');
+    setOAuthOutcome(null);
     void loadOAuthConsentDraft(oauthDraftId)
       .then((draft) => {
         if (!active) return;
         if (!draft?.ok) {
           setOAuthDraftError(draft?.error_description || draft?.error || 'Authorization review is unavailable.');
+          setOAuthOutcome(consentFailureOutcome(draft));
           return;
         }
         setOAuthDraft(draft);
@@ -1572,6 +1584,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       .catch((error: unknown) => {
         if (!active) return;
         setOAuthDraftError(error instanceof Error ? error.message : String(error));
+        setOAuthOutcome(consentFailureOutcome(error));
       })
       .finally(() => {
         if (active) setOAuthDraftLoading(false);
@@ -1980,6 +1993,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     );
     if (oauthDraft) {
       setOAuthDraftError('');
+      setOAuthOutcome(null);
       setOAuthDecisionBusy(true);
       try {
         const result = await approveOAuthConsent({
@@ -1996,11 +2010,14 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         });
         if (!result?.ok || !result.redirect_url) {
           setOAuthDraftError(result?.error_description || result?.message || result?.error || 'Authorization was not saved.');
+          setOAuthOutcome(consentFailureOutcome(result));
           return;
         }
+        setOAuthOutcome(APPROVED_OUTCOME);
         window.location.assign(result.redirect_url);
       } catch (error: unknown) {
         setOAuthDraftError(error instanceof Error ? error.message : String(error));
+        setOAuthOutcome(consentFailureOutcome(error));
       } finally {
         setOAuthDecisionBusy(false);
       }
@@ -2037,15 +2054,19 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     if (!oauthDraft || oauthDecisionBusy) return;
     setOAuthDecisionBusy(true);
     setOAuthDraftError('');
+    setOAuthOutcome(null);
     try {
       const result = await denyOAuthConsent(oauthDraft.draft_id);
       if (!result?.ok || !result.redirect_url) {
         setOAuthDraftError(result?.error_description || result?.message || result?.error || 'Authorization was not cancelled.');
+        setOAuthOutcome(consentFailureOutcome(result));
         return;
       }
+      setOAuthOutcome(DENIED_OUTCOME);
       window.location.assign(result.redirect_url);
     } catch (error: unknown) {
       setOAuthDraftError(error instanceof Error ? error.message : String(error));
+      setOAuthOutcome(consentFailureOutcome(error));
     } finally {
       setOAuthDecisionBusy(false);
     }
@@ -6942,11 +6963,15 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   if (oauthDraftId && !oauthDraft) {
     return (
       <section className="card">
-        <div className="form-title">Connection card unavailable</div>
-        <p className="note note-error">{oauthDraftError || 'Restart authorization from the client.'}</p>
-        <div className="form-actions">
-          <button className="btn" type="button" onClick={() => setOAuthDraftAttempt((n) => n + 1)}>Try again</button>
-        </div>
+        <div className="form-title">{oauthOutcome?.title || 'Connection card unavailable'}</div>
+        <p className="note note-error" role="alert">
+          {oauthOutcome?.text || oauthDraftError || 'Restart authorization from the client.'}
+        </p>
+        {!oauthOutcome || oauthOutcome.canRetry ? (
+          <div className="form-actions">
+            <button className="btn" type="button" onClick={() => setOAuthDraftAttempt((n) => n + 1)}>Try again</button>
+          </div>
+        ) : null}
       </section>
     );
   }
@@ -6968,13 +6993,27 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     return (
       <section className="card oauth-machine-join">
         <p className="oauth-machine-join__sentence">{machineJoin} wants to join the board as your machine.</p>
-        {oauthDraft.grantor.label ? <p className="oauth-machine-join__owner">Owner: {oauthDraft.grantor.label}</p> : null}
-        {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
+        {oauthDraft.grantor.label ? <p className="oauth-machine-join__owner">Account: {oauthDraft.grantor.label}</p> : null}
+        <p className="oauth-machine-join__reach">{machineJoinReachLine(oauthDraft)}</p>
+        {alreadyYoursLine(oauthDraft.selection_source) ? (
+          <p className="note">{alreadyYoursLine(oauthDraft.selection_source)}</p>
+        ) : null}
+        {oauthOutcome ? (
+          oauthOutcome.kind === 'approved' || oauthOutcome.kind === 'denied' ? (
+            <p className="note" role="status" aria-live="polite">
+              <strong>{oauthOutcome.title}.</strong> {oauthOutcome.text}… {outcomeSeconds} s
+            </p>
+          ) : (
+            <div className="note note-error" role="alert">
+              <strong>{oauthOutcome.title}.</strong> {oauthOutcome.text}
+            </div>
+          )
+        ) : oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
         {approveWaitLine ? <p className="muted" role="status" aria-live="polite">{approveWaitLine}</p> : null}
         <div className="form-actions">
           <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
           {/* The device asked; not approving it is a refusal the device hears at once (the decision endpoint's deny). */}
-          <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Deny</button>
+          <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Refuse</button>
         </div>
         <details className="oauth-machine-join__details">
           <summary>Details</summary>
@@ -7109,4 +7148,11 @@ export function machineJoinName(
   const label = String(metadata.kdcube_machine_label || '').trim().slice(0, 80) || 'This machine';
   const host = String(metadata.kdcube_machine_id || '').trim().slice(0, 64);
   return host && host !== label ? `${label} (${host})` : label;
+}
+
+/** What a joining machine may do, in one line, from the request itself (the full card stays under Details). */
+export function machineJoinReachLine(draft: OAuthConsentDraft): string {
+  const service = draft.entry_door?.label || draft.entry_door?.resource || 'this service';
+  const count = (draft.entry_door?.operations || []).length;
+  return `It may: use ${service} as you${count ? ` (${count} ${count === 1 ? 'operation' : 'operations'}, listed under Details)` : ''}.`;
 }
