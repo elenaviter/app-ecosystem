@@ -21,9 +21,23 @@ type CallerServices struct {
 type ServicesOption func(*servicesConfig)
 
 type servicesConfig struct {
-	backend           NativeBackend
-	goos              string
-	credentialLockDir string
+	backend            NativeBackend
+	goos               string
+	credentialLockDir  string
+	credentialServices CredentialServiceNames
+}
+
+// CredentialServiceNames overrides the native service names for the stores
+// built by BuildCallerServices. Empty fields keep the corresponding defaults.
+type CredentialServiceNames struct {
+	DelegatedCaller string
+	OAuthProfile    string
+}
+
+// WithCredentialServiceNames selects the caller's native credential namespace.
+// The native store selection still applies its platform-specific suffix.
+func WithCredentialServiceNames(names CredentialServiceNames) ServicesOption {
+	return func(c *servicesConfig) { c.credentialServices = names }
 }
 
 // WithNativeBackend replaces the operating system's credential store, for
@@ -56,6 +70,13 @@ func BuildCallerServices(paths StatePaths, options ...ServicesOption) *CallerSer
 	if paths.Root == "" {
 		paths = DefaultStatePaths()
 	}
+	names := config.credentialServices
+	if names.DelegatedCaller == "" {
+		names.DelegatedCaller = KeyringServiceDelegatedCaller
+	}
+	if names.OAuthProfile == "" {
+		names.OAuthProfile = KeyringServiceOAuthProfile
+	}
 	selection, unavailable := ReadNativeStoreSelection(paths.Root, config.goos)
 	backend := config.backend
 	if unavailable == nil && backend == nil {
@@ -74,8 +95,8 @@ func BuildCallerServices(paths StatePaths, options ...ServicesOption) *CallerSer
 		credentials = &CredentialStore{failed: static}
 		oauthCredentials = &OAuthCredentialStore{prefix: "oauth_profile", failed: unavailableOAuthError(static, "oauth_profile")}
 	} else {
-		credentials = newCredentialStoreFor(selection.Service(KeyringServiceDelegatedCaller), backend, config.goos)
-		oauthCredentials = newOAuthCredentialStore(selection.Service(KeyringServiceOAuthProfile), "oauth_profile",
+		credentials = newCredentialStoreFor(selection.Service(names.DelegatedCaller), backend, config.goos)
+		oauthCredentials = newOAuthCredentialStore(selection.Service(names.OAuthProfile), "oauth_profile",
 			backend, config.goos)
 	}
 	return &CallerServices{

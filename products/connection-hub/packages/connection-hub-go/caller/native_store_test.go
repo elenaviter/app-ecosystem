@@ -148,6 +148,35 @@ func TestBuildCallerServicesUsesTheSelectionForEveryStore(t *testing.T) {
 	}
 }
 
+func TestBuildCallerServicesUsesCustomCredentialServiceNames(t *testing.T) {
+	root := t.TempDir()
+	writeSelection(t, root, selectedDocument)
+	backend := NewMemoryBackend()
+	names := CredentialServiceNames{DelegatedCaller: "example.delegated-caller", OAuthProfile: "example.oauth-profile"}
+	paths := NewStatePaths(root)
+	services := BuildCallerServices(paths, WithNativeBackend(backend), withPlatform("darwin"), WithCredentialServiceNames(names))
+	const credentialRef = "0123456789abcdef0123456789abcdef"
+	ctx := context.Background()
+	if err := services.Credentials.Put(ctx, credentialRef, NewBearer("fixture-static")); err != nil {
+		t.Fatal(err)
+	}
+	token := NewOAuthTokenSetForTest("fixture-access", "fixture-refresh", 0, "mcp:tools", strPtr("acc_1"), strPtr("agent"))
+	if err := services.OAuthProfileSessions.credentials.Put(ctx, credentialRef, token); err != nil {
+		t.Fatal(err)
+	}
+	stored := map[string]bool{}
+	for key := range backend.Entries() {
+		stored[key[0]] = true
+	}
+	if len(stored) != 2 || !stored[names.DelegatedCaller+SecurityToolServiceSuffix] || !stored[names.OAuthProfile+SecurityToolServiceSuffix] {
+		t.Fatalf("unexpected native services: %v", stored)
+	}
+	defaults := BuildCallerServices(paths, WithNativeBackend(backend), withPlatform("darwin"))
+	if _, ok, err := defaults.Credentials.Get(ctx, credentialRef); err != nil || ok {
+		t.Fatalf("default namespace unexpectedly found the custom credential: %v, %v", ok, err)
+	}
+}
+
 func TestAnInvalidSelectionLeavesTheStoresUnavailableWithoutFallingBack(t *testing.T) {
 	root := t.TempDir()
 	writeSelection(t, root, `{"format": "connection_hub.native_store.v1", "backend": "keyring"}`)
