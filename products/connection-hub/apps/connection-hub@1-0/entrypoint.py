@@ -5193,9 +5193,9 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
         payload = _payload(data, **kwargs)
         await _bind_delegated_client_request_config(self, request)
-        # The Card bearer rides its own header (surfaces/card_bearer.py): the
-        # platform's application-operation check never sees it, and the Card
-        # is authenticated here for identity only; the project host decides.
+        # Older clients use the dedicated header. Authorization clients need
+        # the exact issuer operation on their Card before reaching this route.
+        # The project host decides whether to release a key on either path.
         token = card_bearer(request)
         if token:
             denial = await authenticate_card_bearer(request, token)
