@@ -91,6 +91,10 @@ type nativeValueStore struct {
 	backend  NativeBackend
 	goos     string
 	maxBytes int
+	// legacy is the same values under the service name a caller used before
+	// (WithLegacyCredentialServiceNames); nil outside a transition.
+	legacy *nativeValueStore
+	report func(LegacyCredentialEvent)
 }
 
 func newNativeValueStore(service string, backend NativeBackend, goos string) (*nativeValueStore, error) {
@@ -170,8 +174,8 @@ func (s *nativeValueStore) delete(ctx context.Context, account string) (bool, er
 	return ok, nil
 }
 
-// Replace stores value under account.
-func (s *nativeValueStore) Replace(ctx context.Context, account, value string) error {
+// replaceOwn stores value under account, in this store's own service only.
+func (s *nativeValueStore) replaceOwn(ctx context.Context, account, value string) error {
 	key, err := validateNativeKey(account, "account")
 	if err != nil {
 		return err
@@ -322,8 +326,8 @@ func (s *nativeValueStore) deleteGeneration(ctx context.Context, account string,
 	return complete
 }
 
-// Get returns the value under account, or ok=false.
-func (s *nativeValueStore) Get(ctx context.Context, account string) (string, bool, error) {
+// getOwn returns the value under account in this store's own service, or ok=false.
+func (s *nativeValueStore) getOwn(ctx context.Context, account string) (string, bool, error) {
 	key, err := validateNativeKey(account, "account")
 	if err != nil {
 		return "", false, err
@@ -349,8 +353,8 @@ func (s *nativeValueStore) Get(ctx context.Context, account string) (string, boo
 	return value, true, nil
 }
 
-// Remove deletes the value under account; false when there was none.
-func (s *nativeValueStore) Remove(ctx context.Context, account string) (bool, error) {
+// removeOwn deletes the value under account in this store's own service; false when there was none.
+func (s *nativeValueStore) removeOwn(ctx context.Context, account string) (bool, error) {
 	key, err := validateNativeKey(account, "account")
 	if err != nil {
 		return false, err
