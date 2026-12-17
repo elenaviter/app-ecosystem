@@ -11,7 +11,7 @@ Two safe actions (the operator's 2026-12-04 directive; agreed by both projects o
                          three consecutive failed passes, and an alert before and after the restart).
 Free space on the host's data volume below 20 GiB is an incident (W288, 13 Dec 2026: the disk filled while the old
 warning, raised once when the watch started, said the same at 19 GB as at 0.3 GB). It is raised again each time free
-space crosses a lower band (10 GiB, then 5 GiB); it never acts on disk. Memory pressure blocks the Docker restart and
+space crosses a lower band (10 GiB, then 5 GiB); it never frees disk for it (only the runner trims the Go build cache over its cap, on any disk). Memory pressure blocks the Docker restart and
 alerts instead (Quickstart's "Docker hung under memory pressure": on 2-3
 Dec a restart did not relieve an fseventsd and swap hang; a person restarts fseventsd). Redis pool exhaustion and a
 board that does not answer alert only. Never a refresh, a rollback, a prune, a
@@ -60,7 +60,7 @@ class Checks:
     vm_disk_free_gb: Optional[float] = None # Docker's own disk, read inside chat-proc; None: not readable
     memory_pressure: Optional[bool] = False # swap >= 90 %, fseventsd >= 2 GB resident, or kernel level warning+; None: unread
     memory_readings: tuple = ()             # e.g. ("swap_used_pct=92", "fseventsd_mb=7100", "free_mb=50", "pressure_level=4")
-    go_cache_gb: Optional[float] = None     # the shared Go build cache (`go env GOCACHE`), decimal GB; read while disk is low
+    go_cache_gb: Optional[float] = None     # the shared Go build cache (`go env GOCACHE`), decimal GB; read every 10 min
 
 
 @dataclass(frozen=True)
@@ -231,7 +231,7 @@ def _no_action_reason(problems: list[str], consecutive: dict, c: Checks, band: O
         if problem == "disk_low" and c.disk_free_gb is not None and band is not None:
             go_cache = f"; Go build cache {c.go_cache_gb:.1f} GB" if c.go_cache_gb is not None else ""
             none.append(f"disk_low ({c.disk_free_gb * 1e9 / GIB:.1f} GiB free on the host, under {band:.0f} GiB{go_cache}: "
-                        f"{DISK_STEPS}; the watch never acts on disk)")
+                        f"{DISK_STEPS}; the watch frees no disk for this beyond its Go build cache cap)")
             continue
         pending = _PENDING_ACTIONS.get(problem)
         if problem == "docker_unreachable" and c.memory_pressure is not False:

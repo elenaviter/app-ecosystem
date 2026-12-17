@@ -3,6 +3,7 @@
 A health watch for a maintainer's local KDCube runtime that also serves the Problem Board (the `dev-main` host).
 Every minute it checks the runtime read-only, decides, runs **at most one safe recovery action** (`kdcube start` on the built images, or a Docker Desktop restart), records the
 incident and alerts. It needs no credential and no third-party package.
+It also keeps the shared Go build cache under its cap (below).
 
 ## What it checks
 
@@ -16,8 +17,9 @@ incident and alerts. It needs no credential and no third-party package.
 | The board answers: its public endpoint, asked without credentials, returns the board's own 401 (no worker session needed) | `board_down` | none: alert |
 | Host-vault certificates: critical at 7 days or less | `vault_cert_critical` | none: renewal is a person's step |
 | Host-vault certificates: 8 to 30 days left | warning `vault_cert_expiring` | none, ever |
-| Free space on the host's data volume below 20 GiB (2^30 bytes) | `disk_low`, an incident in `ACTIVE` for both coordinators, raised again each time free space crosses a lower band (10 GiB, then 5 GiB) and never on a pass that stays in its band; cleared when free space is back above 20 GiB (a band is left only 1 GiB above its threshold, so a reading at a threshold does not flap) | none, ever: free space is a person's step, by the runtime profile's "After a refresh: reclaim and record". While free space is under 20 GiB the alert names the shared Go build cache's size (`go env GOCACHE`, read with `du` at most every 10 minutes): on 14 Dec 2026 the disk filled and cleaning that cache freed about 15 GiB (never a git tree a runtime's `install-meta.json` names as `repo_root`). Below 10 GiB the runtime profile's pre-refresh gate refuses a window. On 13 Dec 2026 the disk filled while this was a warning raised once, on the watch's first pass (W288) |
+| Free space on the host's data volume below 20 GiB (2^30 bytes) | `disk_low`, an incident in `ACTIVE` for both coordinators, raised again each time free space crosses a lower band (10 GiB, then 5 GiB) and never on a pass that stays in its band; cleared when free space is back above 20 GiB (a band is left only 1 GiB above its threshold, so a reading at a threshold does not flap) | none, ever (the Go build cache cap below is separate): free space is a person's step, by the runtime profile's "After a refresh: reclaim and record". While free space is under 20 GiB the alert names the shared Go build cache's size (`go env GOCACHE`, read with `du` at most every 10 minutes): on 14 Dec 2026 the disk filled and cleaning that cache freed about 15 GiB (never a git tree a runtime's `install-meta.json` names as `repo_root`). Below 10 GiB the runtime profile's pre-refresh gate refuses a window. On 13 Dec 2026 the disk filled while this was a warning raised once, on the watch's first pass (W288) |
 | Docker's own disk (on Docker Desktop the VM's fixed-size disk), read with `df` inside chat-proc: below 14 GB (decimal), the free space a refresh needs before it starts (the runtime profile's pre-refresh gate) | warning `vm_disk_low` | none, ever: reclaiming is the runtime profile's "After a refresh: reclaim and record" |
+| The shared Go build cache (`go env GOCACHE`), read with `du` at most every 10 minutes | none: housekeeping | `go clean -cache` with the Go build cache over 2 GB (decimal), at most every 10 minutes, and only outside a window (no `WINDOW` lock, no window process), in a pass that ran no recovery action, and while no Go build runs (`pgrep -f` for `go build|test|vet|run|install`; when that cannot be told, nothing is trimmed). It removes only rebuildable compiler output. It never touches the module cache (`go clean -modcache` is never run), a worktree or checkout, or any other user's home: it trims only the cache `go env GOCACHE` names for the user the watch runs as. Each trim is one line in `go_cache_trims.jsonl` (size before and after, freed, exit code, duration). On 17 Dec 2026 the agents' Go build cache grew about 4 GiB in 20 minutes, partly from review `go test` runs, while a platform refresh needs 20 GiB free (W365) |
 
 A check that could not be made (for example no `curl`) is unknown, never read as down.
 
@@ -28,7 +30,7 @@ Go cache reading or a restart announcement that cannot be saved on a full disk i
 and acts. A Docker call that runs out of time makes the pass `docker_unreachable`, even after
 a quick `docker info`: an engine that answers `info` and then hangs on `ps` must not read as the stack being down.
 
-**Never:** a refresh, a rollback, a prune or any removal, a descriptor change, a Card change, a relay or container
+**Never:** a refresh, a rollback, a prune or any removal (the Go build cache trim above is the one removal), a descriptor change, a Card change, a relay or container
 restart (Docker Desktop itself is the one restart, as above). Those are runtime windows agreed with the other teams, or the operator's decision.
 
 ## Limits
@@ -64,7 +66,8 @@ Under `~/.kdcube/devmain-watch/`:
 - `ACTIVE`: one line while an incident is open. Coordinators check it in their recurring guard turn, and relay it
   session to session. The watch never writes to a session socket and sends no board mail, because a launchd job has
   no worker session.
-- `state.json`, `warnings.json` and `go_cache.json`: what the watch remembers between passes.
+- `state.json`, `warnings.json` and `go_cache.json` (the last Go build cache reading and trim): what the watch remembers between passes.
+- `go_cache_trims.jsonl`: one line per Go build cache trim, in dry-run mode what it would have trimmed.
 
 On an incident, an action, a recovery or a lower disk band it shows a macOS notification and rewrites `ACTIVE`;
 so it does when a problem appears in an open incident or clears while the incident stays open (a low disk can hold one
@@ -90,5 +93,5 @@ python3 -m unittest discover -s tests
 
 The tests replay three real outages: expired host-vault certificates, and a Docker VM network hang followed by
 exited app containers and a relay in backoff, and a Docker that hangs (a fake Docker CLI on `PATH` that answers
-`info` and then hangs with a grandchild holding its output, and a restart that runs out of time). They also cover the limits, the window lock, the warning alerts and
+`info` and then hangs with a grandchild holding its output, and a restart that runs out of time). They also cover the limits, the window lock, the warning alerts, the Go build cache cap (and that this README and the runtime profile name the same cap) and
 the safe-action set.
