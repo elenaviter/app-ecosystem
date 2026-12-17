@@ -245,7 +245,10 @@ an older release may still run or be rolled back to:
 - **Write:** to the new name, then to the old one, so the old item stays
   current. A write the old name refuses is reported (`mirror_failed`), and the
   caller's write still stands. The old item is then removed, because it is
-  stale: a rollback signs in again instead of using a spent token.
+  stale: a rollback signs in again instead of using a spent token. If that
+  removal fails too (`legacy_remove_failed` after `mirror_failed`), the stale
+  item stays and the next read takes it as the newer value: act on that
+  report, by fixing the store and signing the profile in again.
 - **Remove:** from both names. A removal the old name refuses is returned, so
   a removed credential does not stay behind.
 - **Report:** `report` receives each step (`moved`, `move_unverified`,
