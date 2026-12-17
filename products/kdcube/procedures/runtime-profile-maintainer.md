@@ -445,18 +445,22 @@ refreshes. So after the checks above pass, as part of the window:
    On 13 Dec 2026 a disk tidy on dev-main removed a review tree that the
    runtime named there, and it had to be restored as a standalone clone
    (W288). The dev-main watch's `disk_low` incident points here.
-5. **Bound the shared Go build cache at 8 GB.** Go trims its build cache
+5. **Bound the shared Go build cache at 2 GB.** Go trims its build cache
    only after five days unused and has no size cap, and the Go client's
    checks build on the host many times a day. On 14 Dec 2026 dev-main's disk
-   filled, and `go clean -cache` freed about 15 GiB: the cache was the most
-   likely source, though its growth was not measured as it happened. Read its size:
-   `du -sh "$(go env GOCACHE)"`. Over 8 GB, and only when no Go build is
-   running (`pgrep -fl 'go (build|test|vet|run|install)'` prints nothing),
-   run `go clean -cache`. It removes only rebuildable compiler output, never
-   the module cache (`go clean -modcache` is not part of this step). The
-   cache is shared by every team on the host, so tell the other teams first,
-   as for the build-cache prune in step 2. The dev-main watch names the
-   cache's size in its `disk_low` alerts.
+   filled, and `go clean -cache` freed about 15 GiB; on 17 Dec it grew about
+   4 GiB in 20 minutes, partly from review `go test` runs. On dev-main the
+   watch does this step: it trims the cache with `go clean -cache` when it is
+   over 2 GB, at most every 10 minutes, only outside a window and while no Go
+   build runs, and records each trim in `go_cache_trims.jsonl` (the watch's
+   README; Quickstart works asked for it to live there, W365). By hand, where
+   no watch runs: read its size with `du -sh "$(go env GOCACHE)"`; over 2 GB,
+   and only when no Go build is running (`pgrep -fl 'go (build|test|vet|run|install)'`
+   lists nothing but a long-lived `go run`, such as a viewer), run `go clean -cache`. It removes only rebuildable
+   compiler output, never the module cache (`go clean -modcache` is not part
+   of this step). After your own Go build or test on a shared host, run
+   `go clean -cache` too. The dev-main watch names the cache's size in its
+   `disk_low` alerts.
 
 ## Who clears a refresh
 

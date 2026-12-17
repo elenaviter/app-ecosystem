@@ -26,8 +26,9 @@ def plist(live: bool, python: str, home: Path) -> dict:
     args = [python, "-m", "devmain_watch.run", "--home", str(home)]
     if not live:
         args.append("--dry-run")
+    # `go` is for the Go build cache reading and its cap: without it on the agent's PATH the cap never acts.
     path_dirs = [str(Path(p).parent) for p in (shutil.which("docker"), shutil.which("kdcube"),
-                                               shutil.which("pb"), shutil.which("openssl")) if p]
+                                               shutil.which("pb"), shutil.which("openssl"), shutil.which("go")) if p]
     return {
         "Label": LABEL,
         "ProgramArguments": args,

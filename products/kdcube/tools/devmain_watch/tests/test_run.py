@@ -184,7 +184,7 @@ class RunTest(unittest.TestCase):
     def test_low_disk_is_raised_in_active_at_each_lower_band_and_cleared_on_recovery(self):
         """W288, 13 Dec 2026 00:52Z: the data volume filled (311 MiB free) while disk_low had been a warning on all
         6641 passes. Now each band crossing raises ACTIVE again, a pass in the same band raises nothing, and recovery
-        clears it. The watch never acts on disk."""
+        clears it. The watch takes no disk action for it (the Go build cache cap is separate)."""
         gb = lambda gib: gib * 2 ** 30 / 1e9  # noqa: E731 - the check reads decimal GB
         t, raised, texts = HEALTHY.observed_at, [], []
         for i, gib in enumerate((19.5, 19.0, 9.5, 9.0, 4.5, 0.3, 0.3, 25.0)):

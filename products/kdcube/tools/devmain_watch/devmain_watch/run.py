@@ -14,6 +14,8 @@ Files under ``--home`` (allow-listed fields only, never log text or values):
                          CLEAR; one line: ``<project> <item or correlation id> <start ISO> <expected-end ISO>``.
                          While it exists the watch only observes; a lock 30 minutes past its expected end is stale:
                          the watch alerts and still never acts.
+- ``go_cache.json``      the last Go build cache reading and the last trim's time;
+- ``go_cache_trims.jsonl`` one line per Go build cache trim: sizes before and after, exit code, duration.
 """
 from __future__ import annotations
 
@@ -40,8 +42,22 @@ ACTION_TIMEOUTS = {"kdcube_start": 600, "docker_restart": 150}
 # Actions a person takes over when they run out of time: the watch records it and stops acting in this incident.
 HAND_OFF_ON_TIMEOUT = {"docker_restart": ("docker desktop restart timed out; a person takes over (Quickstart's "
                                           "'Docker hung or answering errors'); the watch will not restart it again")}
-# The shared Go build cache is read only while the host's disk is low, and at most this often (``du`` takes ~15 s).
+# The shared Go build cache is read at most this often (``du`` takes ~15 s on a large cache), and trimmed at most this
+# often.
 GO_CACHE_EVERY_SECONDS = 10 * 60
+# The Go build cache's cap, decimal GB. Go has no size cap of its own and trims only entries unused for five days; on
+# 17 Dec 2026 the agents' cache on dev-main grew about 4 GiB in 20 minutes (review `go test` runs), on a disk that a
+# platform refresh needs 20 GiB of. Over the cap, outside any window and with no Go build running, the watch runs
+# `go clean -cache` (rebuildable compiler output only; never the module cache). The runtime profile's "After a
+# refresh" step 5 names the same cap.
+GO_CACHE_CAP_GB = 2.0
+GO_CLEAN_TIMEOUT = 120
+# A Go command that builds with the cache; the runtime profile's check for "no Go build is running".
+GO_BUILD_PATTERN = r"(^|/)go (build|test|vet|run|install)( |$)"
+# Only a Go command younger than this counts as a build. A `go run` stays alive as its program's parent and uses the
+# cache only while it compiles, at its start: on 17 Dec 2026 a PM Center viewer had run as `go run` for 3 hours on
+# dev-main, and counting it would have kept the cap from ever trimming.
+GO_BUILD_RECENT_SECONDS = 10 * 60
 # Actions both coordinators hear about before they run, not only after (W129: a Docker Desktop restart also stops the
 # operator's other local stack).
 ANNOUNCED_ACTIONS = {"docker_restart": "about to restart Docker Desktop"}
@@ -143,33 +159,127 @@ def notify(title: str, text: str, runner: Callable = bounded_runner) -> None:
         pass
 
 
+def _load_go_cache(home: Path) -> dict:
+    try:
+        value = json.loads((home / "go_cache.json").read_text())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_go_cache(home: Path, value: dict) -> None:
+    try:
+        save_json(home / "go_cache.json", value)
+    except OSError:
+        # Read before the pass decides: a full disk must never stop the pass before its action. The reading is still
+        # used; it is only measured again on the next pass.
+        pass
+
+
 def go_cache_reading(observed: Checks, home: Path, *,
                      measure: Callable[[], Optional[float]] = checks_mod.go_cache_gb) -> Optional[float]:
-    """The Go build cache size to report with a low disk: measured at most every ``GO_CACHE_EVERY_SECONDS`` (the
-    last reading is kept in ``go_cache.json``), and not at all while the disk is above the first band."""
-    if observed.disk_free_gb is None or observed.disk_free_gb * 1e9 / GIB >= DISK_BANDS_GIB[0]:
-        return None
-    path = home / "go_cache.json"
+    """The Go build cache's size: measured at most every ``GO_CACHE_EVERY_SECONDS`` (the last reading is kept in
+    ``go_cache.json``). The cap needs it on every disk; the low-disk alert names it too."""
+    last = _load_go_cache(home)
     try:
-        last = json.loads(path.read_text())
         if observed.observed_at - float(last["at"]) < GO_CACHE_EVERY_SECONDS:
             return last["gb"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (KeyError, TypeError, ValueError):
         pass
     gb = measure()
-    try:
-        save_json(path, {"at": observed.observed_at, "gb": None if gb is None else round(gb, 2)})
-    except OSError:
-        # This read runs only while the disk is low, before the pass decides: a full disk must never stop the pass
-        # before its action. The reading is still reported; it is only measured again on the next pass.
-        pass
+    _save_go_cache(home, {**last, "at": observed.observed_at, "gb": None if gb is None else round(gb, 2)})
     return gb
+
+
+def _etime_seconds(etime: str) -> Optional[int]:
+    """``ps -o etime`` (``[[dd-]hh:]mm:ss``) in seconds; None when it does not parse."""
+    days, _, clock = etime.rpartition("-")
+    try:
+        parts = [int(x) for x in clock.split(":")]
+        seconds = 0
+        for part in parts:
+            seconds = seconds * 60 + part
+        return seconds + (int(days) * 86400 if days else 0)
+    except ValueError:
+        return None
+
+
+def process_list() -> tuple[int, str]:
+    """``ps -axo etime=,command=``, bounded: ``(rc, stdout)``."""
+    return checks_mod.bounded_run(["ps", "-axo", "etime=,command="], 5)
+
+
+def go_build_running(processes: Callable[[], tuple[int, str]] = process_list) -> Optional[bool]:
+    """True while a Go command that uses the build cache started less than ``GO_BUILD_RECENT_SECONDS`` ago; None when
+    the process list cannot be read (then nothing is trimmed). A long-lived ``go run`` is not a build."""
+    import re
+    rc, out = processes()
+    if rc != 0:
+        return None
+    pattern = re.compile(GO_BUILD_PATTERN)
+    for line in out.splitlines():
+        etime, _, command = line.strip().partition(" ")
+        if not pattern.search(command.strip()):
+            continue
+        age = _etime_seconds(etime)
+        if age is None or age < GO_BUILD_RECENT_SECONDS:
+            return True
+    return False
+
+
+def trim_go_cache(observed: Checks, home: Path, decision: Decision, *, window_open: bool, dry_run: bool,
+                  runner: Callable = bounded_runner,
+                  measure: Callable[[], Optional[float]] = checks_mod.go_cache_gb,
+                  processes: Callable[[], tuple[int, str]] = process_list) -> Optional[dict]:
+    """``go clean -cache`` when the cache is over ``GO_CACHE_CAP_GB``; the receipt is appended to
+    ``go_cache_trims.jsonl``. Never inside a window (a lock or a window process), never in a pass that ran a
+    recovery action, never while a Go build runs or when that is unknown, and at most every
+    ``GO_CACHE_EVERY_SECONDS``. Only this user's cache, as ``go env GOCACHE`` names it; never the module cache."""
+    before = observed.go_cache_gb
+    if before is None or before <= GO_CACHE_CAP_GB:
+        return None
+    if window_open or observed.window_process or decision.action:
+        return None
+    last = _load_go_cache(home)
+    try:
+        if observed.observed_at - float(last["trim_at"]) < GO_CACHE_EVERY_SECONDS:
+            return None
+    except (KeyError, TypeError, ValueError):
+        pass
+    if go_build_running(processes) is not False:
+        return None
+    started = time.time()
+    receipt = {"at": observed.observed_at, "cap_gb": GO_CACHE_CAP_GB, "before_gb": round(before, 2),
+               "dry_run": dry_run}
+    after: Optional[float] = before
+    if not dry_run:
+        try:
+            done = runner(["go", "clean", "-cache"], capture_output=True, text=True, timeout=GO_CLEAN_TIMEOUT)
+            rc = getattr(done, "returncode", None)
+        except subprocess.TimeoutExpired:
+            rc = 124
+        except OSError:
+            rc = 127
+        after = measure()
+        receipt.update(rc=rc, seconds=round(time.time() - started, 1),
+                       after_gb=None if after is None else round(after, 2),
+                       freed_gb=None if after is None else round(max(before - after, 0.0), 2))
+    _save_go_cache(home, {"at": observed.observed_at, "gb": None if after is None else round(after, 2),
+                          "trim_at": observed.observed_at})
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        with (home / "go_cache_trims.jsonl").open("a") as out:
+            out.write(json.dumps(receipt, sort_keys=True) + "\n")
+    except OSError:
+        pass
+    return receipt
 
 
 def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
              gather: Callable[[checks_mod.Config], Checks] = checks_mod.gather,
              runner: Callable = bounded_runner,
-             go_cache: Callable[[], Optional[float]] = checks_mod.go_cache_gb) -> Decision:
+             go_cache: Callable[[], Optional[float]] = checks_mod.go_cache_gb,
+             processes: Callable[[], tuple[int, str]] = process_list) -> Decision:
     state_path, active = home / "state.json", home / "ACTIVE"
     previous = load_state(state_path)
     observed = gather(cfg)
@@ -270,6 +380,8 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
             notify("dev-main watch", line, runner=runner)
         save_json(warn_path, current_warnings)
 
+    trim_go_cache(observed, home, decision, window_open=window_open, dry_run=dry_run, runner=runner, measure=go_cache,
+                  processes=processes)
     save_json(state_path, dataclasses.asdict(decision.state))
     return decision
 

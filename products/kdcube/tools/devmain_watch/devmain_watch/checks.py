@@ -203,8 +203,8 @@ def go_cache_gb(timeout: float = 30) -> Optional[float]:
     """The shared Go build cache's size in decimal GB (``go env GOCACHE``, then ``du -sk``); None when unreadable.
 
     On 14 Dec 2026 dev-main's disk filled and cleaning this cache freed about 15 GiB: Go trims it only after five
-    days unused and has no size cap. ``du`` over it takes about 15 s cold, so the runner reads it only while the disk
-    is low, and at most every ``GO_CACHE_EVERY_SECONDS``."""
+    days unused and has no size cap. ``du`` over it takes about 15 s cold, so the runner reads it at most every
+    ``GO_CACHE_EVERY_SECONDS``, and trims it over ``GO_CACHE_CAP_GB``."""
     rc, path = _run(["go", "env", "GOCACHE"], timeout=10)
     path = path.strip()
     if rc != 0 or not path or path == "off" or not Path(path).is_dir():
