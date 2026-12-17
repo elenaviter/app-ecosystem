@@ -13,7 +13,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any, Mapping
 
@@ -132,6 +132,37 @@ def card_authority_payload_hash(value: Mapping[str, Any]) -> str:
         allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
+
+
+class _RememberedContentHash:
+    """A read-only card's content hash, valid only while the card holds exactly these field objects.
+
+    The card cache remembers a card it has made read-only, so the hash of what that card says
+    cannot change. A copy that swaps a field fails the identity check, and a deep copy or a
+    pickle forgets the hash, because either may hand back containers that can be changed.
+    """
+
+    __slots__ = ("value", "field_values")
+
+    def __init__(self, value: str, field_values: tuple[Any, ...]) -> None:
+        self.value = value
+        self.field_values = field_values
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> None:
+        return None
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (type(None), ())
+
+
+def _card_field_values(card: Any) -> tuple[Any, ...]:
+    return tuple(getattr(card, item.name) for item in fields(card))
+
+
+def remember_content_hash(card: "CardAuthority") -> None:
+    """Remember ``card.content_hash()``. Only for a card whose containers can no longer change."""
+    value = card_authority_payload_hash(card.to_dict())
+    object.__setattr__(card, "_remembered_content_hash", _RememberedContentHash(value, _card_field_values(card)))
 
 
 def _normalized_namespace(value: Any) -> str:
@@ -718,6 +749,13 @@ class CardAuthority:
         object.__setattr__(self, "composition_mode", mode)
 
     def content_hash(self) -> str:
+        remembered = self.__dict__.get("_remembered_content_hash")
+        if isinstance(remembered, _RememberedContentHash):
+            current = _card_field_values(self)
+            if len(current) == len(remembered.field_values) and all(
+                a is b for a, b in zip(current, remembered.field_values)
+            ):
+                return remembered.value
         return card_authority_payload_hash(self.to_dict())
 
 

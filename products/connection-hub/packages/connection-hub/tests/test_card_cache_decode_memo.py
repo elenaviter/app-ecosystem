@@ -192,3 +192,55 @@ def test_freezing_never_touches_a_shared_object() -> None:
     redis.values[cache.card_key(ACCESS_ID)] = _card_bytes(1)
     asyncio.run(cache.read(ACCESS_ID))
     assert type(getattr(NamedServiceSelection.unknown(), "operations", {})) is before
+
+
+def _read_authority(revision: int = 1) -> CardAuthority:
+    redis = _Redis()
+    cache = _cache(redis)
+    redis.values[cache.card_key(ACCESS_ID)] = _card_bytes(revision)
+    return asyncio.run(cache.read(ACCESS_ID)).authority
+
+
+def test_a_remembered_card_hashes_once(monkeypatch) -> None:
+    from connection_hub.delegated_credentials.cards import model as model_module
+
+    remembered = _read_authority()
+    expected = model_module.card_authority_payload_hash(_authority(1).to_dict())
+    calls = []
+    original = model_module.card_authority_payload_hash
+
+    def counting(value):
+        calls.append(1)
+        return original(value)
+
+    monkeypatch.setattr(model_module, "card_authority_payload_hash", counting)
+    assert remembered.content_hash() == expected
+    assert remembered.content_hash() == expected
+    assert calls == []
+
+
+def test_a_changed_copy_never_answers_with_the_remembered_hash() -> None:
+    remembered = _read_authority()
+    original_hash = remembered.content_hash()
+
+    replaced = dataclasses.replace(remembered, card_revision=2)
+    assert replaced.content_hash() != original_hash
+    assert replaced.content_hash() == _authority(2).content_hash()
+
+    # A shallow copy shares the read-only fields, so it may keep the hash, until a field is swapped.
+    shallow = copy.copy(remembered)
+    assert shallow.content_hash() == original_hash
+    object.__setattr__(shallow, "card_revision", 3)
+    assert shallow.content_hash() != original_hash
+
+    # A deep copy hands back plain containers that can change, so it forgets the hash.
+    deep = copy.deepcopy(remembered)
+    assert deep.__dict__.get("_remembered_content_hash") is None
+    deep.properties["labels"].append("c")
+    assert deep.content_hash() != original_hash
+
+
+def test_a_fresh_parse_is_hashed_as_before() -> None:
+    fresh = _authority(1)
+    assert "_remembered_content_hash" not in fresh.__dict__
+    assert fresh.content_hash() == _read_authority().content_hash()

@@ -42,6 +42,7 @@ from connection_hub.delegated_credentials.cache_io import (
 from connection_hub.delegated_credentials.cards.model import (
     CardAuthority,
     CardRecordError,
+    remember_content_hash,
 )
 from connection_hub.delegated_credentials.cards.store import (
     validated_access_id,
@@ -419,6 +420,10 @@ class DelegatedCardRuntimeCache:
         entry = self._parse_entry(access_id, raw)
         if key is not None and entry is not None:
             entry = _deep_freeze(entry)
+            if entry.authority is not None:
+                # A remembered card can't change, so neither can its hash; the
+                # Control Card chain hashes every parent twice per request.
+                remember_content_hash(entry.authority)
             _memo_put(key, entry)
         return entry
 
