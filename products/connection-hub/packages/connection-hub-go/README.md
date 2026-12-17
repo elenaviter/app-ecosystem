@@ -223,6 +223,36 @@ Python's `read_native_store_selection`:
 Tests and other stores use `WithNativeBackend`. `NewMemoryBackend` is an
 in-memory store with the same addressing.
 
+**Other service names.** `WithCredentialServiceNames(CredentialServiceNames{DelegatedCaller, OAuthProfile})`
+stores a caller's values under its own service names instead of the two above.
+An empty field keeps its default, and the store selection still adds its
+suffix. Python has no such option, so a caller that uses it no longer shares
+its items with the Python caller.
+
+**Moving to other service names.** The stored values change after they are
+written: a token refresh and a bearer replacement rewrite them. A one-time
+copy would leave the old item holding a spent refresh token, and a rollback to
+a release that reads the old names would fail its first sign-in. So a caller
+that moves adds `WithLegacyCredentialServiceNames(old, report)` for as long as
+an older release may still run or be rolled back to:
+
+- **Read:** the new name first. When it holds nothing, the old name is read,
+  its value is written under the new name and read back there. So each item
+  moves the first time it is used, and no list of items is needed.
+- **Write:** to the new name, then to the old one, so the old item stays
+  current. A write the old name refuses is reported (`mirror_failed`), and the
+  caller's write still stands.
+- **Remove:** from both names. A removal the old name refuses is returned, so
+  a removed credential does not stay behind.
+- **Report:** `report` receives each step (`moved`, `move_unverified`,
+  `move_failed`, `mirror_failed`, `legacy_remove_failed`) with the service
+  names, the account (the `credential_ref`) and the store's code, never a
+  value.
+
+Empty fields in `old` keep the defaults above. A name equal to its new one is
+no transition. A later release of the caller drops the option, writes only the
+new names, and can then remove the old items.
+
 ## Not ported yet
 
 Not needed by the callers of this package so far:

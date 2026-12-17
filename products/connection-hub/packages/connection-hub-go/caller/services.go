@@ -25,6 +25,8 @@ type servicesConfig struct {
 	goos               string
 	credentialLockDir  string
 	credentialServices CredentialServiceNames
+	legacyServices     *CredentialServiceNames
+	legacyReport       func(LegacyCredentialEvent)
 }
 
 // CredentialServiceNames overrides the native service names for the stores
@@ -98,6 +100,25 @@ func BuildCallerServices(paths StatePaths, options ...ServicesOption) *CallerSer
 		credentials = newCredentialStoreFor(selection.Service(names.DelegatedCaller), backend, config.goos)
 		oauthCredentials = newOAuthCredentialStore(selection.Service(names.OAuthProfile), "oauth_profile",
 			backend, config.goos)
+		if old := config.legacyServices; old != nil {
+			if old.DelegatedCaller == "" {
+				old.DelegatedCaller = KeyringServiceDelegatedCaller
+			}
+			if old.OAuthProfile == "" {
+				old.OAuthProfile = KeyringServiceOAuthProfile
+			}
+			if credentials.values != nil {
+				if err := credentials.values.withLegacy(selection.Service(old.DelegatedCaller), config.legacyReport); err != nil {
+					credentials = &CredentialStore{failed: mapStaticStoreError(err)}
+				}
+			}
+			if oauthCredentials.values != nil {
+				if err := oauthCredentials.values.withLegacy(selection.Service(old.OAuthProfile), config.legacyReport); err != nil {
+					oauthCredentials = &OAuthCredentialStore{prefix: "oauth_profile",
+						failed: unavailableOAuthError(mapStaticStoreError(err), "oauth_profile")}
+				}
+			}
+		}
 	}
 	return &CallerServices{
 		Paths:                paths,
