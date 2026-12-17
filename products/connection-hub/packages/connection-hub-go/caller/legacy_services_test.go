@@ -280,7 +280,7 @@ type refusingNewNames struct {
 	NativeBackend
 	mu             sync.Mutex
 	sets, deletes  int
-	refuseSetAfter int // the chunk writes that land before a write is refused; the chunked candidate's manifest is refused
+	refuseSetAfter int // the writes that land before one is refused: 2 refuses a 3-chunk value's last chunk
 }
 
 func (b *refusingNewNames) newName(service string) bool {
@@ -294,7 +294,7 @@ func (b *refusingNewNames) Set(ctx context.Context, service, account, value stri
 		landed := b.sets <= b.refuseSetAfter
 		b.mu.Unlock()
 		if !landed {
-			return &storeExitError{message: "the Keychain did not store the item", code: 36}
+			return &storeExitError{message: "the Keychain did not store the item", code: 36, printed: "auth_failed", lineBytes: 2950}
 		}
 	}
 	return b.NativeBackend.Set(ctx, service, account, value)
@@ -305,7 +305,7 @@ func (b *refusingNewNames) Delete(ctx context.Context, service, account string) 
 		b.mu.Lock()
 		b.deletes++
 		b.mu.Unlock()
-		return false, &storeExitError{message: "the Keychain did not remove the item", code: 36}
+		return false, &storeExitError{message: "the Keychain did not remove the item", code: 44, printed: "other"}
 	}
 	return b.NativeBackend.Delete(ctx, service, account)
 }
@@ -325,10 +325,15 @@ func TestAFailedMoveIsTriedOncePerProcess(t *testing.T) {
 	for _, tc := range []struct {
 		goos, value, code, cause string
 		backend                  *refusingNewNames
+		part, cleanupCode        string
+		cleanupExit              int
+		cleanupPrinted           string
 	}{
-		{"linux", "old-value", "native_secret_write_failed", "", &refusingNewNames{NativeBackend: NewMemoryBackend()}},
+		{"linux", "old-value", "native_secret_write_failed", "", &refusingNewNames{NativeBackend: NewMemoryBackend()},
+			"", "", 0, ""},
 		{"darwin", tokenSet(5379), "native_secret_cleanup_failed", "native_secret_write_failed",
-			&refusingNewNames{NativeBackend: newLineBackend(), refuseSetAfter: 2}},
+			&refusingNewNames{NativeBackend: newLineBackend(), refuseSetAfter: 2}, "chunk 3 of 3",
+			"native_secret_delete_failed", 44, "other"},
 	} {
 		t.Run(tc.goos, func(t *testing.T) {
 			ctx := context.Background()
@@ -353,6 +358,14 @@ func TestAFailedMoveIsTriedOncePerProcess(t *testing.T) {
 			event := events.events[0]
 			if event.Code != tc.code || event.Cause != tc.cause || event.ExitCode != 36 {
 				t.Fatalf("event = %+v; want code %s, cause %q, exit 36", event, tc.code, tc.cause)
+			}
+			// What the tool printed is named by its fixed label, with the line's length and the failing part; a
+			// cleanup's own failure has its own code, exit and label.
+			if event.Printed != "auth_failed" || event.LineBytes != 2950 || event.Part != tc.part {
+				t.Fatalf("event = %+v; want printed auth_failed, 2950 line bytes, part %q", event, tc.part)
+			}
+			if event.CleanupCode != tc.cleanupCode || event.CleanupExitCode != tc.cleanupExit || event.CleanupPrinted != tc.cleanupPrinted {
+				t.Fatalf("event = %+v; want cleanup %q exit %d printed %q", event, tc.cleanupCode, tc.cleanupExit, tc.cleanupPrinted)
 			}
 			tc.backend.mu.Lock()
 			sets, deletes := tc.backend.sets, tc.backend.deletes
@@ -411,4 +424,31 @@ func (b *unreadableOldNames) Get(ctx context.Context, service, account string) (
 		return "", false, &storeExitError{message: "the Keychain did not return the item", code: 51}
 	}
 	return b.MemoryBackend.Get(ctx, service, account)
+}
+
+// TestPrintedKindIsAFixedLabel: what the security tool printed is reported only as one of a few fixed labels, so a
+// log line never carries the text, which may echo the value.
+func TestPrintedKindIsAFixedLabel(t *testing.T) {
+	for text, want := range map[string]string{
+		"":     "",
+		"  \n": "",
+		"security: SecKeychainItemCreateFromContent (<default>): The specified item already exists in the keychain.": "duplicate_item",
+		"security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.":                "item_not_found",
+		"User interaction is not allowed.":                                               "interaction_not_allowed",
+		"security: The authorization was denied since no user interaction was possible.": "auth_failed",
+		"Unmatched quote":                   "bad_command",
+		"security: unknown command \"zzz\"": "bad_command",
+		"The keychain is locked.":           "keychain_locked",
+		"something else went wrong: error":  "other",
+	} {
+		if got := printedKind(text); got != want {
+			t.Errorf("printedKind(%q) = %q, want %q", text, got, want)
+		}
+	}
+	if printed, _, _ := toolDetail(errToolTimeout); printed != "timeout" {
+		t.Errorf("a tool call that ran out of time is labelled %q, want timeout", printed)
+	}
+	if printed, _, part := toolDetail(markPart(&storeExitError{printed: "other"}, "chunk 2 of 3")); printed != "other" || part != "chunk 2 of 3" {
+		t.Errorf("markPart: printed %q part %q", printed, part)
+	}
 }

@@ -296,7 +296,15 @@ an older release may still run or be rolled back to:
   value. `Cause` is the code under it when there is one (the reason a
   `native_secret_cleanup_failed` cleanup was needed) and `ExitCode` the
   native tool's exit code when the store gave one (the macOS `security`
-  tool).
+  tool). `Printed` is a fixed label for what the tool printed when it failed,
+  never the text, which may echo the value: `duplicate_item`, `item_not_found`,
+  `interaction_not_allowed`, `auth_failed`, `keychain_locked`,
+  `no_such_keychain`, `bad_command`, `write_permissions`, `other`, or
+  `timeout` when it did not answer in time. `LineBytes` is the length of the
+  `security -i` line, and `Part` the item of a chunked write that failed
+  (`chunk 2 of 3`, `manifest`). For a cleanup failure, `CleanupCode`,
+  `CleanupExitCode` and `CleanupPrinted` describe the cleanup's own failure
+  the same way.
 
 Empty fields in `old` keep the defaults above. A name equal to its new one is
 no transition. A later release of the caller drops the option, writes only the

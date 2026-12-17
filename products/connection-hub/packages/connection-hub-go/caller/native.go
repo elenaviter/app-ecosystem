@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -75,9 +76,60 @@ func (e *nativeSecretError) Unwrap() []error { return e.causes }
 type storeExitError struct {
 	message string
 	code    int
+	// printed is a fixed label for what the tool printed when it failed (printedKind), never the text: the text
+	// may echo the value. Empty when nothing was read.
+	printed string
+	// lineBytes is the length of the command line the tool was given, when it read one (security -i), else 0.
+	lineBytes int
+	// part says which item of a chunked write failed ("chunk 2 of 3", "manifest"), else empty.
+	part string
 }
 
 func (e *storeExitError) Error() string { return fmt.Sprintf("%s (exit %d)", e.message, e.code) }
+
+// errToolTimeout is a native tool call that ended at its time limit (macOS: securityTimeout).
+var errToolTimeout = errors.New("the Keychain did not answer in time; it may be showing a dialog")
+
+// printedKind is the fixed label of a native tool's printed failure: the phrases the macOS security tool prints
+// for the failures a store meets, matched in the order below, else "other". The caller removes the value from
+// the text first, so a value can't choose the label.
+func printedKind(text string) string {
+	lower := strings.ToLower(text)
+	for _, kind := range printedKinds {
+		for _, phrase := range kind.phrases {
+			if strings.Contains(lower, phrase) {
+				return kind.label
+			}
+		}
+	}
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	return "other"
+}
+
+var printedKinds = []struct {
+	label   string
+	phrases []string
+}{
+	{"duplicate_item", []string{"already exists"}},
+	{"item_not_found", []string{"could not be found"}},
+	{"interaction_not_allowed", []string{"interaction is not allowed", "interaction not allowed"}},
+	{"auth_failed", []string{"authorization", "not authorized", "auth failed", "authentication"}},
+	{"keychain_locked", []string{"locked"}},
+	{"no_such_keychain", []string{"no such keychain", "keychain could not be found"}},
+	{"bad_command", []string{"unknown command", "parse error", "unmatched", "too many arguments", "usage:"}},
+	{"write_permissions", []string{"write permissions", "read-only", "read only"}},
+}
+
+// markPart names the item of a chunked write that failed on its tool error, when the error is one.
+func markPart(err error, part string) error {
+	var exit *storeExitError
+	if errors.As(err, &exit) && exit.part == "" {
+		exit.part = part
+	}
+	return err
+}
 
 // withCause keeps the backend's own failure (its exit code) under a store failure.
 func withCause(failure *nativeSecretError, cause error) *nativeSecretError {
@@ -315,7 +367,7 @@ func (s *nativeValueStore) replaceChunked(ctx context.Context, account, value st
 	}
 	for index, chunk := range chunks {
 		if err := s.set(ctx, chunkKey(account, manifest.Generation, index), base64.URLEncoding.EncodeToString(chunk)); err != nil {
-			return fail(err)
+			return fail(markPart(err, fmt.Sprintf("chunk %d of %d", index+1, len(chunks))))
 		}
 		written++
 	}
@@ -324,7 +376,7 @@ func (s *nativeValueStore) replaceChunked(ctx context.Context, account, value st
 			"The native credential store did not verify a candidate value."))
 	}
 	if err := s.set(ctx, account, manifest.render()); err != nil {
-		return fail(err)
+		return fail(markPart(err, "manifest"))
 	}
 	committed = true
 	if back, err := s.readGeneration(ctx, account, manifest); err != nil || back != value {
