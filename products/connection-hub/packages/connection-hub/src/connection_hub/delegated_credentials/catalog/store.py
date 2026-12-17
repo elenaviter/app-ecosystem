@@ -109,7 +109,7 @@ class BundleStorageDelegatedCatalogStore:
         payload = await read_json_or_none(path)
         if payload is None:
             return None
-        return CatalogDocument.from_mapping(payload)
+        return CatalogDocument.from_mapping(payload, owned=True)
 
 
 __all__ = [
