@@ -241,7 +241,10 @@ an older release may still run or be rolled back to:
   after a rollback. That value is the current one: it is written under the
   new name and read back there. So each item moves the first time it is used,
   and no list of items is needed. This costs one more store read per lookup,
-  during the transition only.
+  during the transition only. A move or an old-name read that fails is
+  reported once and not tried again until the process starts again; the old
+  value is still used, so nothing is lost. (A macOS Keychain that refused the
+  move was otherwise asked again on every read, about twice a second.)
 - **Write:** to the new name, then to the old one, so the old item stays
   current. A write the old name refuses is reported (`mirror_failed`), and the
   caller's write still stands. The old item is then removed, because it is
@@ -255,7 +258,10 @@ an older release may still run or be rolled back to:
   `move_failed`, `legacy_read_failed`, `mirror_failed`,
   `legacy_remove_failed`) with the service
   names, the account (the `credential_ref`) and the store's code, never a
-  value.
+  value. `Cause` is the code under it when there is one (the reason a
+  `native_secret_cleanup_failed` cleanup was needed) and `ExitCode` the
+  native tool's exit code when the store gave one (the macOS `security`
+  tool).
 
 Empty fields in `old` keep the defaults above. A name equal to its new one is
 no transition. A later release of the caller drops the option, writes only the

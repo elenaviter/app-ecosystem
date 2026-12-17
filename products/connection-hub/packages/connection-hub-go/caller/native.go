@@ -61,9 +61,40 @@ type oneLineBackend interface {
 // nativeSecretError is NativeSecretError: a stable, secret-safe custody failure.
 type nativeSecretError struct {
 	code, message string
+	// causes are the failures under this one (a cleanup's own failure, and what made the cleanup necessary), kept
+	// so a report can name them; the message stays secret-safe and never includes them.
+	causes []error
 }
 
 func (e *nativeSecretError) Error() string { return e.message }
+
+func (e *nativeSecretError) Unwrap() []error { return e.causes }
+
+// storeExitError is a native tool's failure with its exit code (the macOS security tool), so a report can say
+// why the store refused: not found, a locked Keychain and a refused access each have their own code.
+type storeExitError struct {
+	message string
+	code    int
+}
+
+func (e *storeExitError) Error() string { return fmt.Sprintf("%s (exit %d)", e.message, e.code) }
+
+// withCause keeps the backend's own failure (its exit code) under a store failure.
+func withCause(failure *nativeSecretError, cause error) *nativeSecretError {
+	failure.causes = append(failure.causes, cause)
+	return failure
+}
+
+// cleanupFailure is native_secret_cleanup_failed with the failures that led to it.
+func cleanupFailure(message string, causes ...error) *nativeSecretError {
+	failure := nativeFailure("native_secret_cleanup_failed", message)
+	for _, cause := range causes {
+		if cause != nil {
+			failure.causes = append(failure.causes, cause)
+		}
+	}
+	return failure
+}
 
 func nativeFailure(code, message string) *nativeSecretError {
 	return &nativeSecretError{code: code, message: message}
@@ -147,7 +178,7 @@ func (s *nativeValueStore) set(ctx context.Context, account, value string) error
 		return err
 	}
 	if err := s.backend.Set(ctx, s.service, account, value); err != nil {
-		return nativeFailure("native_secret_write_failed", "The value could not be stored in "+s.storeName()+".")
+		return withCause(nativeFailure("native_secret_write_failed", "The value could not be stored in "+s.storeName()+"."), err)
 	}
 	return nil
 }
@@ -158,7 +189,7 @@ func (s *nativeValueStore) get(ctx context.Context, account string) (string, boo
 	}
 	value, ok, err := s.backend.Get(ctx, s.service, account)
 	if err != nil {
-		return "", false, nativeFailure("native_secret_read_failed", "The value could not be read from "+s.storeName()+".")
+		return "", false, withCause(nativeFailure("native_secret_read_failed", "The value could not be read from "+s.storeName()+"."), err)
 	}
 	return value, ok, nil
 }
@@ -169,7 +200,7 @@ func (s *nativeValueStore) delete(ctx context.Context, account string) (bool, er
 	}
 	ok, err := s.backend.Delete(ctx, s.service, account)
 	if err != nil {
-		return false, nativeFailure("native_secret_delete_failed", "The value could not be removed from "+s.storeName()+".")
+		return false, withCause(nativeFailure("native_secret_delete_failed", "The value could not be removed from "+s.storeName()+"."), err)
 	}
 	return ok, nil
 }
@@ -219,9 +250,11 @@ func (s *nativeValueStore) replaceWhole(ctx context.Context, account, value stri
 	if err := s.set(ctx, account, value); err != nil {
 		return err
 	}
-	if previous != nil && !s.deleteGeneration(ctx, account, previous) {
-		return nativeFailure("native_secret_cleanup_failed",
-			"The new native credential-store value is active, but the previous generation could not be fully removed.")
+	if previous != nil {
+		if err := s.deleteGeneration(ctx, account, previous); err != nil {
+			return cleanupFailure(
+				"The new native credential-store value is active, but the previous generation could not be fully removed.", err)
+		}
 	}
 	return nil
 }
@@ -268,15 +301,15 @@ func (s *nativeValueStore) replaceChunked(ctx context.Context, account, value st
 			}
 		}
 		// Every written chunk is tried, as the Python store's _cleanup_candidate does; one failure is reported after.
-		complete := true
+		var cleanup error
 		for index := 0; index < written; index++ {
-			if _, err := s.delete(ctx, chunkKey(account, manifest.Generation, index)); err != nil {
-				complete = false
+			if _, err := s.delete(ctx, chunkKey(account, manifest.Generation, index)); err != nil && cleanup == nil {
+				cleanup = err
 			}
 		}
-		if !complete {
-			return nativeFailure("native_secret_cleanup_failed",
-				"An incomplete native credential-store candidate could not be fully removed.")
+		if cleanup != nil {
+			// The cause comes first: it is why the candidate had to be removed (on macOS this code alone hid it).
+			return cleanupFailure("An incomplete native credential-store candidate could not be fully removed.", cause, cleanup)
 		}
 		return cause
 	}
@@ -298,9 +331,11 @@ func (s *nativeValueStore) replaceChunked(ctx context.Context, account, value st
 		return fail(nativeFailure("native_secret_verification_failed",
 			"The native credential store did not verify the committed value."))
 	}
-	if previous != nil && !s.deleteGeneration(ctx, account, previous) {
-		return nativeFailure("native_secret_cleanup_failed",
-			"The new native credential-store value is active, but the previous generation could not be fully removed.")
+	if previous != nil {
+		if err := s.deleteGeneration(ctx, account, previous); err != nil {
+			return cleanupFailure(
+				"The new native credential-store value is active, but the previous generation could not be fully removed.", err)
+		}
 	}
 	return nil
 }
@@ -315,15 +350,15 @@ var newGeneration = func() (string, error) {
 	return hex.EncodeToString(random[:]), nil
 }
 
-// deleteGeneration removes every chunk of one generation; false when one could not be removed.
-func (s *nativeValueStore) deleteGeneration(ctx context.Context, account string, manifest *secretManifest) bool {
-	complete := true
+// deleteGeneration removes every chunk of one generation, trying each; the first failure when one could not be removed.
+func (s *nativeValueStore) deleteGeneration(ctx context.Context, account string, manifest *secretManifest) error {
+	var first error
 	for index := 0; index < manifest.Chunks; index++ {
-		if _, err := s.delete(ctx, chunkKey(account, manifest.Generation, index)); err != nil {
-			complete = false
+		if _, err := s.delete(ctx, chunkKey(account, manifest.Generation, index)); err != nil && first == nil {
+			first = err
 		}
 	}
-	return complete
+	return first
 }
 
 // getOwn returns the value under account in this store's own service, or ok=false.
@@ -370,12 +405,14 @@ func (s *nativeValueStore) removeOwn(ctx context.Context, account string) (bool,
 	if err != nil || !found {
 		return false, err
 	}
-	partial := nativeFailure("native_secret_cleanup_failed", "The native credential-store value was only partially removed.")
-	if manifest != nil && !s.deleteGeneration(ctx, key, manifest) {
-		return false, partial
+	const partial = "The native credential-store value was only partially removed."
+	if manifest != nil {
+		if err := s.deleteGeneration(ctx, key, manifest); err != nil {
+			return false, cleanupFailure(partial, err)
+		}
 	}
 	if ok, err := s.delete(ctx, key); err != nil || !ok {
-		return false, partial
+		return false, cleanupFailure(partial, err)
 	}
 	return true, nil
 }
