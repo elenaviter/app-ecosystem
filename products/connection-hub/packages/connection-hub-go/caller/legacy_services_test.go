@@ -38,8 +38,26 @@ func (l *legacyEvents) steps() []string {
 
 func transitionServices(t *testing.T, backend NativeBackend, events *legacyEvents) *CallerServices {
 	t.Helper()
-	return BuildCallerServices(NewStatePaths(t.TempDir()), WithNativeBackend(backend), withPlatform("linux"),
+	return transitionServicesOn(t, "linux", backend, events)
+}
+
+// transitionServicesOn is a transition on one platform. Each test starts as a new process would: no failed move remembered.
+func transitionServicesOn(t *testing.T, goos string, backend NativeBackend, events *legacyEvents) *CallerServices {
+	t.Helper()
+	forgetFailedMoves(t)
+	return BuildCallerServices(NewStatePaths(t.TempDir()), WithNativeBackend(backend), withPlatform(goos),
 		WithCredentialServiceNames(transitionNames), WithLegacyCredentialServiceNames(CredentialServiceNames{}, events.report))
+}
+
+func forgetFailedMoves(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		failedMoves.Lock()
+		failedMoves.steps = map[string]string{}
+		failedMoves.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
 }
 
 func olderRelease(t *testing.T, backend NativeBackend) *CallerServices {
@@ -254,4 +272,143 @@ func TestTransitionFailedMirrorRemovesTheStaleOldItem(t *testing.T) {
 	if got := strings.Join(events.steps(), ","); got != "mirror_failed" {
 		t.Fatalf("steps = %s", got)
 	}
+}
+
+// refusingNewNames is a store that refuses every write and removal under the new names, as a macOS Keychain did,
+// and counts what it is asked to do there.
+type refusingNewNames struct {
+	NativeBackend
+	mu             sync.Mutex
+	sets, deletes  int
+	refuseSetAfter int // the chunk writes that land before a write is refused; the chunked candidate's manifest is refused
+}
+
+func (b *refusingNewNames) newName(service string) bool {
+	return service == transitionNames.DelegatedCaller || service == transitionNames.OAuthProfile
+}
+
+func (b *refusingNewNames) Set(ctx context.Context, service, account, value string) error {
+	if b.newName(service) {
+		b.mu.Lock()
+		b.sets++
+		landed := b.sets <= b.refuseSetAfter
+		b.mu.Unlock()
+		if !landed {
+			return &storeExitError{message: "the Keychain did not store the item", code: 36}
+		}
+	}
+	return b.NativeBackend.Set(ctx, service, account, value)
+}
+
+func (b *refusingNewNames) Delete(ctx context.Context, service, account string) (bool, error) {
+	if b.newName(service) {
+		b.mu.Lock()
+		b.deletes++
+		b.mu.Unlock()
+		return false, &storeExitError{message: "the Keychain did not remove the item", code: 36}
+	}
+	return b.NativeBackend.Delete(ctx, service, account)
+}
+
+func (b *refusingNewNames) fitsOneLine(service, account, value string) bool {
+	if lines, ok := b.NativeBackend.(oneLineBackend); ok {
+		return lines.fitsOneLine(service, account, value)
+	}
+	return true
+}
+
+// A move the store refuses is tried once in a process, reported once with its cause and exit code, and the
+// old value is still used on every read; the next process tries again. On Linux a refused write; on macOS a long
+// value goes as chunks, the manifest is refused and the chunks cannot be removed (native_secret_cleanup_failed),
+// the case that looped twice a second.
+func TestAFailedMoveIsTriedOncePerProcess(t *testing.T) {
+	for _, tc := range []struct {
+		goos, value, code, cause string
+		backend                  *refusingNewNames
+	}{
+		{"linux", "old-value", "native_secret_write_failed", "", &refusingNewNames{NativeBackend: NewMemoryBackend()}},
+		{"darwin", tokenSet(5379), "native_secret_cleanup_failed", "native_secret_write_failed",
+			&refusingNewNames{NativeBackend: newLineBackend(), refuseSetAfter: 2}},
+	} {
+		t.Run(tc.goos, func(t *testing.T) {
+			ctx := context.Background()
+			if err := olderRelease(t, tc.backend.NativeBackend).Credentials.Put(ctx, "cred-one", NewBearer(tc.value)); err != nil {
+				t.Fatal(err)
+			}
+			events := &legacyEvents{}
+			current := transitionServicesOn(t, tc.goos, tc.backend, events)
+			for read := 0; read < 5; read++ {
+				bearer, ok, err := current.Credentials.Get(ctx, "cred-one")
+				if err != nil || !ok || bearer.Reveal() != tc.value {
+					t.Fatalf("read %d: the old value must still be used, got ok=%v err=%v", read, ok, err)
+				}
+			}
+			// A store rebuilt in the same process (pb builds one per command) remembers it too.
+			if _, _, err := transitionServicesOnSameProcess(t, tc.goos, tc.backend, events).Credentials.Get(ctx, "cred-one"); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(events.steps(), ","); got != "move_failed" {
+				t.Fatalf("a failed move must be reported once, got %s", got)
+			}
+			event := events.events[0]
+			if event.Code != tc.code || event.Cause != tc.cause || event.ExitCode != 36 {
+				t.Fatalf("event = %+v; want code %s, cause %q, exit 36", event, tc.code, tc.cause)
+			}
+			tc.backend.mu.Lock()
+			sets, deletes := tc.backend.sets, tc.backend.deletes
+			tc.backend.mu.Unlock()
+			if want := tc.backend.refuseSetAfter + 1; sets != want {
+				t.Fatalf("%d writes under the new name; one move must write %d", sets, want)
+			}
+			if deletes != tc.backend.refuseSetAfter {
+				t.Fatalf("%d removals under the new name; one cleanup must try %d", deletes, tc.backend.refuseSetAfter)
+			}
+			// The next process tries the move again, once.
+			again := transitionServicesOn(t, tc.goos, tc.backend, events)
+			if _, _, err := again.Credentials.Get(ctx, "cred-one"); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(events.steps(), ","); got != "move_failed,move_failed" {
+				t.Fatalf("the next start must try once more, got %s", got)
+			}
+		})
+	}
+}
+
+func transitionServicesOnSameProcess(t *testing.T, goos string, backend NativeBackend, events *legacyEvents) *CallerServices {
+	t.Helper()
+	return BuildCallerServices(NewStatePaths(t.TempDir()), WithNativeBackend(backend), withPlatform(goos),
+		WithCredentialServiceNames(transitionNames), WithLegacyCredentialServiceNames(CredentialServiceNames{}, events.report))
+}
+
+// An old name that cannot be read is reported once; the new name's value is used and the old one is not read again.
+func TestAFailedOldNameReadIsReportedOnce(t *testing.T) {
+	ctx := context.Background()
+	backend := &unreadableOldNames{MemoryBackend: NewMemoryBackend()}
+	events := &legacyEvents{}
+	current := transitionServices(t, backend, events)
+	if err := backend.MemoryBackend.Set(ctx, transitionNames.DelegatedCaller, "cred-one", "new-value"); err != nil {
+		t.Fatal(err)
+	}
+	for read := 0; read < 3; read++ {
+		if bearer, ok, err := current.Credentials.Get(ctx, "cred-one"); err != nil || !ok || bearer.Reveal() != "new-value" {
+			t.Fatalf("read %d = %v %v", read, ok, err)
+		}
+	}
+	if got := strings.Join(events.steps(), ","); got != "legacy_read_failed" || backend.oldReads != 1 {
+		t.Fatalf("steps %s, %d old reads; want one of each", got, backend.oldReads)
+	}
+}
+
+type unreadableOldNames struct {
+	*MemoryBackend
+	oldReads int
+}
+
+func (b *unreadableOldNames) Get(ctx context.Context, service, account string) (string, bool, error) {
+	if service == KeyringServiceDelegatedCaller {
+		b.oldReads++
+		return "", false, &storeExitError{message: "the Keychain did not return the item", code: 51}
+	}
+	return b.MemoryBackend.Get(ctx, service, account)
 }

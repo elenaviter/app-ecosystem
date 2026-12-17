@@ -85,7 +85,7 @@ func (b keychainBackend) Get(ctx context.Context, service, account string) (stri
 		if exitCode(err) == securityNotFound {
 			return "", false, nil
 		}
-		return "", false, errors.New("the Keychain did not return the item")
+		return "", false, &storeExitError{message: "the Keychain did not return the item", code: exitCode(err)}
 	}
 	return strings.TrimSuffix(stdout.String(), "\n"), true, nil
 }
@@ -119,7 +119,8 @@ func (b keychainBackend) Set(ctx context.Context, service, account, value string
 		return err
 	}
 	if err != nil || strings.Contains(output.String(), "error") {
-		return errors.New("the Keychain did not store the item")
+		// The output is never kept: its line may echo the value. -1 is an error the tool printed with exit 0.
+		return &storeExitError{message: "the Keychain did not store the item", code: exitCode(err)}
 	}
 	return nil
 }
@@ -180,7 +181,7 @@ func (b keychainBackend) Delete(ctx context.Context, service, account string) (b
 		if exitCode(err) == securityNotFound {
 			return false, nil
 		}
-		return false, errors.New("the Keychain did not remove the item")
+		return false, &storeExitError{message: "the Keychain did not remove the item", code: exitCode(err)}
 	}
 	return true, nil
 }

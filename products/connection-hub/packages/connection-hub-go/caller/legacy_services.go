@@ -6,6 +6,7 @@ package caller
 import (
 	"context"
 	"errors"
+	"sync"
 )
 
 // Moving a caller's credentials to new native service names
@@ -23,6 +24,13 @@ import (
 //     an old item the write could not reach is removed, never left stale;
 //   - remove both.
 //
+// A move or an old-name read that fails is reported once and not tried again
+// until the process starts again: the old value is still used, so nothing is
+// lost, and a store that refuses (a Keychain item another binary wrote, a
+// locked store) is not asked again on every read. On macOS a failed move was
+// retried on every read, about twice a second for 45 credentials, and the
+// caller's other work failed until it was rolled back.
+//
 // A later release that drops WithLegacyCredentialServiceNames writes only the
 // new names; the old items can then be removed. No value is ever reported.
 
@@ -31,9 +39,10 @@ import (
 type LegacyCredentialEvent struct {
 	// Step is "moved" (the old name's value, missing or different under the
 	// new name, copied there and read back), "move_unverified" (the copy did
-	// not read back equal; the old value is used and the move is tried again
-	// on the next read), "move_failed", "legacy_read_failed" (the old name
-	// could not be read; the new name's value is used), "mirror_failed" (a
+	// not read back equal; the old value is used), "move_failed" (the old value
+	// is used), "legacy_read_failed" (the old name could not be read; the new
+	// name's value is used): these three are reported once per process and the
+	// move is not tried again until the next start; "mirror_failed" (a
 	// write reached the new name but not the old one, whose item is then
 	// removed) or
 	// "legacy_remove_failed" (the old item is still there; Remove returns the
@@ -44,6 +53,39 @@ type LegacyCredentialEvent struct {
 	Account    string
 	// Code is the store's error code when the step failed, else empty.
 	Code string
+	// Cause is the code of the store failure under Code when there is one: a
+	// cleanup's reason (native_secret_cleanup_failed alone hid why the
+	// candidate was being removed), else empty.
+	Cause string
+	// ExitCode is the native tool's exit code when the store reported one (the
+	// macOS security tool: -1 for an error it printed with exit 0), else 0.
+	ExitCode int
+}
+
+// failedMoves holds, for this process, each service, old service and account
+// whose move or old-name read failed, with the step: it is not tried again
+// until the next start.
+var failedMoves = struct {
+	sync.Mutex
+	steps map[string]string
+}{steps: map[string]string{}}
+
+func (s *nativeValueStore) moveKey(account string) string {
+	return s.service + "\x00" + s.legacy.service + "\x00" + account
+}
+
+func failedMove(key string) string {
+	failedMoves.Lock()
+	defer failedMoves.Unlock()
+	return failedMoves.steps[key]
+}
+
+// failOnce reports a failed move step and keeps it from being tried again in this process.
+func (s *nativeValueStore) failOnce(account, step string, err error) {
+	failedMoves.Lock()
+	failedMoves.steps[s.moveKey(account)] = step
+	failedMoves.Unlock()
+	s.emit(step, account, err)
 }
 
 // WithLegacyCredentialServiceNames names the service names the caller used
@@ -75,7 +117,30 @@ func (s *nativeValueStore) emit(step, account string, err error) {
 		return
 	}
 	s.report(LegacyCredentialEvent{Step: step, Service: s.service, OldService: s.legacy.service, Account: account,
-		Code: legacyErrorCode(err)})
+		Code: legacyErrorCode(err), Cause: legacyCauseCode(err), ExitCode: legacyExitCode(err)})
+}
+
+// legacyCauseCode is the code of the first coded failure under err's own, or empty.
+func legacyCauseCode(err error) string {
+	var native *nativeSecretError
+	if !errors.As(err, &native) {
+		return ""
+	}
+	for _, cause := range native.causes {
+		if code := legacyErrorCode(cause); code != "native_store_error" {
+			return code
+		}
+	}
+	return ""
+}
+
+// legacyExitCode is the first native tool exit code found under err, or 0.
+func legacyExitCode(err error) int {
+	var exit *storeExitError
+	if errors.As(err, &exit) {
+		return exit.code
+	}
+	return 0
 }
 
 func legacyErrorCode(err error) string {
@@ -124,20 +189,30 @@ func (s *nativeValueStore) Get(ctx context.Context, account string) (string, boo
 	if err != nil || s.legacy == nil {
 		return value, ok, err
 	}
+	failed := failedMove(s.moveKey(account))
+	if failed == "legacy_read_failed" {
+		return value, ok, nil
+	}
 	old, found, oldErr := s.legacy.getOwn(ctx, account)
 	if oldErr != nil {
-		s.emit("legacy_read_failed", account, oldErr)
+		if failed == "" {
+			s.failOnce(account, "legacy_read_failed", oldErr)
+		}
 		return value, ok, nil
 	}
 	if !found || ok && old == value {
 		return value, ok, nil
 	}
+	if failed != "" {
+		// Tried once in this process: the old value is current and used, the move waits for the next start.
+		return old, true, nil
+	}
 	if err := s.replaceOwn(ctx, account, old); err != nil {
-		s.emit("move_failed", account, err)
+		s.failOnce(account, "move_failed", err)
 		return old, true, nil
 	}
 	if copied, present, err := s.getOwn(ctx, account); err != nil || !present || copied != old {
-		s.emit("move_unverified", account, err)
+		s.failOnce(account, "move_unverified", err)
 		if _, removeErr := s.removeOwn(ctx, account); removeErr != nil {
 			s.emit("move_failed", account, removeErr)
 		}
