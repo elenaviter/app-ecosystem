@@ -116,6 +116,22 @@ def test_document_build_snapshots_the_mapping():
     document.verify()
 
 
+def test_document_from_mapping_snapshots_nested_values_and_preserves_aliases():
+    payload = CatalogDocument.build(CONNECTIONS).to_dict()
+    oauth = payload["connections"]["delegated_credentials"]["oauth"]
+    resource = oauth["resources"][0]
+    resource["grant_alias"] = (resource["grants"],)
+    payload["content_hash"] = connections_content_hash(payload["connections"])
+
+    document = CatalogDocument.from_mapping(payload)
+    copied = document.connections["delegated_credentials"]["oauth"]["resources"][0]
+    assert type(copied["grant_alias"]) is tuple
+    assert copied["grant_alias"][0] is copied["grants"]
+    resource["grants"].append("different:grant")
+    assert copied["grants"] == ["named_services:use", "slack:read"]
+    document.verify()
+
+
 def test_connections_from_props_reads_the_exact_mapping():
     assert connections_from_props({"connections": CONNECTIONS}) == CONNECTIONS
     assert connections_from_props({"identity": {}}) == {}

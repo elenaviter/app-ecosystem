@@ -87,6 +87,32 @@ def catalog_version_name(content_hash: str, *, created_at: datetime) -> str:
     return f"{CATALOG_VERSION_PREFIX}_{utc_stamp(created_at)}_{content_hash[:_VERSION_HASH_CHARS]}"
 
 
+_CATALOG_SCALARS = {str, int, float, bool, type(None)}
+
+
+def _copy_catalog_value(value: Any, memo: dict[int, Any]) -> Any:
+    """Snapshot decoded catalog values with the standard copy semantics for other types."""
+    kind = type(value)
+    if kind in _CATALOG_SCALARS:
+        return value
+    identity = id(value)
+    if identity in memo:
+        return memo[identity]
+    if kind is dict:
+        mapping: dict[Any, Any] = {}
+        memo[identity] = mapping
+        for key, item in value.items():
+            copied_item = _copy_catalog_value(item, memo)
+            mapping[key if type(key) is str else copy.deepcopy(key, memo)] = copied_item
+        return mapping
+    if kind is list:
+        items: list[Any] = []
+        memo[identity] = items
+        items.extend(_copy_catalog_value(item, memo) for item in value)
+        return items
+    return copy.deepcopy(value, memo)
+
+
 @dataclass(frozen=True)
 class CatalogDocument:
     version: str
@@ -133,7 +159,7 @@ class CatalogDocument:
             version=version,
             content_hash=content_hash,
             created_at=str(value.get("created_at") or "").strip(),
-            connections=copy.deepcopy(dict(connections)),
+            connections=_copy_catalog_value(dict(connections), {}),
         )
         document.verify()
         return document
