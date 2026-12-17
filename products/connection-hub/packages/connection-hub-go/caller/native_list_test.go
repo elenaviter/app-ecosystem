@@ -192,8 +192,13 @@ func TestANamespaceListsAndRemovesByNameOnly(t *testing.T) {
 	if _, err := namespace.RemoveOrphanChunk(ctx, "ref-small"); err == nil {
 		t.Fatal("RemoveOrphanChunk took a ref")
 	}
+	reads := &countingReads{lineBackend: backend}
+	namespace, _ = OpenNativeNamespace("svc-n", WithNativeBackend(reads), withPlatform("darwin"))
 	if ok, err := namespace.Remove(ctx, "ref-big"); !ok || err != nil {
 		t.Fatal(ok, err)
+	}
+	if reads.gets != 0 {
+		t.Fatalf("Remove read %d values; it must remove by name only", reads.gets)
 	}
 	if ok, err := namespace.RemoveOrphanChunk(ctx, stray); !ok || err != nil {
 		t.Fatal(ok, err)
@@ -216,4 +221,15 @@ func TestALockedStoreIsNotListed(t *testing.T) {
 	if !errors.As(err, &coded) || coded.code != "native_secret_store_locked" {
 		t.Fatalf("a locked store: %v", err)
 	}
+}
+
+// countingReads counts value reads: a removal must make none.
+type countingReads struct {
+	*lineBackend
+	gets int
+}
+
+func (c *countingReads) Get(ctx context.Context, service, account string) (string, bool, error) {
+	c.gets++
+	return c.lineBackend.Get(ctx, service, account)
 }

@@ -283,14 +283,42 @@ func (n *NativeNamespace) StoredAccounts(ctx context.Context) (StoredAccounts, e
 	return classifyAccounts(n.values.service, false, accounts), nil
 }
 
-// Remove deletes ref's value, a chunked value's chunks first, as the stores
-// remove one; false when there was none. On macOS the value is read to find
-// its chunks, so an item another program created may ask the person once.
+// Remove deletes ref's value by name only, never reading it: first every
+// chunk the listing attributes to ref (any generation), then ref itself;
+// false when nothing was there. A value is never read, so no store asks the
+// person to allow a read of an item another program created.
 func (n *NativeNamespace) Remove(ctx context.Context, ref string) (bool, error) {
-	if _, isChunk := chunkOwner(ref); isChunk {
+	key, err := validateNativeKey(ref, "account")
+	if err != nil {
+		return false, err
+	}
+	if _, isChunk := chunkOwner(key); isChunk {
 		return false, nativeFailure("native_secret_key_invalid", "A chunk is removed with RemoveOrphanChunk.")
 	}
-	return n.values.removeOwn(ctx, ref)
+	if err := n.values.requireUnlocked(ctx); err != nil {
+		return false, err
+	}
+	accounts, err := ListNativeAccounts(ctx, n.values.backend, n.values.service)
+	if err != nil {
+		return false, err
+	}
+	digest := sha256.Sum256([]byte(key))
+	owner := hex.EncodeToString(digest[:])
+	removed := false
+	for _, account := range accounts {
+		if chunkFor, isChunk := chunkOwner(account); isChunk && chunkFor == owner {
+			ok, err := n.values.delete(ctx, account)
+			if err != nil {
+				return removed, cleanupFailure("The native credential-store value was only partially removed.", err)
+			}
+			removed = removed || ok
+		}
+	}
+	ok, err := n.values.delete(ctx, key)
+	if err != nil {
+		return removed, cleanupFailure("The native credential-store value was only partially removed.", err)
+	}
+	return removed || ok, nil
 }
 
 // RemoveOrphanChunk deletes one chunk account, by its exact chunk name only;

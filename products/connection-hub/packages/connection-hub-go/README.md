@@ -217,12 +217,12 @@ through the store.
 
 A program that keeps the store clean opens one name with
 `OpenNativeNamespace(service)`: `StoredAccounts` lists it the same way,
-`Remove(ref)` deletes a value (a chunked value's chunks first), and
-`RemoveOrphanChunk(account)` deletes one chunk whose ref is gone. It takes
-the name as given, so the caller applies a root's selection itself, and it
-refuses a locked Linux store as the stores do. On macOS, `Remove` reads the
-value to find its chunks, so an item another program created may ask the
-person once.
+`Remove(ref)` deletes a value, and `RemoveOrphanChunk(account)` deletes one
+chunk whose ref is gone. Both remove by name and never read a value: `Remove`
+finds a chunked value's chunks in the listing (each chunk names its ref's
+digest), deletes them, then the ref. It takes the name as given, so the
+caller applies a root's selection itself (`NativeStoreSelection.Service`),
+and it refuses a locked Linux store as the stores do.
 
 - **Linux:** a Secret Service search by the `service` attribute alone; each
   item's `username` attribute is read, which works while the item is locked.
