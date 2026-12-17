@@ -23,7 +23,10 @@ an ordinary projection whose revision it strictly supersedes.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import threading
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -44,6 +47,43 @@ from connection_hub.delegated_credentials.cards.store import (
 )
 
 _LOGGER = logging.getLogger("connection_hub.delegated_cards.cache")
+
+# Decoded projections, keyed by the access id and the digest of the exact bytes
+# read from Redis. Every request that presents a Card reads its projection and,
+# before this memo, parsed it into a new CardAuthority each time (a share of
+# chat-proc's samples under agent load). A transition, a revocation or a
+# re-projection writes different bytes, so it is never answered from here: the
+# memo saves only the parse, and every authorization check still runs on the
+# entry for each request. Entries are frozen, and the size is bounded.
+_DECODE_MEMO_MAX = 2048
+_DECODE_MEMO: "OrderedDict[tuple[str, str], CardCacheEntry]" = OrderedDict()
+_DECODE_MEMO_LOCK = threading.Lock()
+
+
+def _raw_digest(raw: Any) -> str | None:
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        data = bytes(raw)
+    elif isinstance(raw, str):
+        data = raw.encode("utf-8")
+    else:
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
+def _memo_get(key: tuple[str, str]) -> "CardCacheEntry | None":
+    with _DECODE_MEMO_LOCK:
+        entry = _DECODE_MEMO.get(key)
+        if entry is not None:
+            _DECODE_MEMO.move_to_end(key)
+        return entry
+
+
+def _memo_put(key: tuple[str, str], entry: "CardCacheEntry") -> None:
+    with _DECODE_MEMO_LOCK:
+        _DECODE_MEMO[key] = entry
+        _DECODE_MEMO.move_to_end(key)
+        while len(_DECODE_MEMO) > _DECODE_MEMO_MAX:
+            _DECODE_MEMO.popitem(last=False)
 
 CARD_CACHE_KIND_CARD = "card"
 CARD_CACHE_KIND_UPDATING = "updating"
@@ -306,6 +346,18 @@ class DelegatedCardRuntimeCache:
     def _decode_entry(self, access_id: str, raw: Any) -> CardCacheEntry | None:
         if raw is None:
             return None
+        digest = _raw_digest(raw)
+        key = (f"{self._tenant}:{self._project}:{access_id}", digest) if digest else None
+        if key is not None:
+            remembered = _memo_get(key)
+            if remembered is not None:
+                return remembered
+        entry = self._parse_entry(access_id, raw)
+        if key is not None and entry is not None:
+            _memo_put(key, entry)
+        return entry
+
+    def _parse_entry(self, access_id: str, raw: Any) -> CardCacheEntry | None:
         payload = decode_cache_value(raw)
         if payload is None:
             raise CardCacheUnusable("cached_card_not_decodable")
