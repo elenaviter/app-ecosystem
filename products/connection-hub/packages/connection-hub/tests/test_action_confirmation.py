@@ -91,7 +91,8 @@ async def test_only_the_named_person_decides_and_the_service_reads_it_once(store
         await confirmations.decide(cid, subject="alice", decision=ac.DENIED, now=104)
     assert refused.value.code == "action_confirmation_already_decided"
 
-    assert (await confirmations.poll(cid, service_id="another-service", now=105)).status == ac.POLL_SERVICE_MISMATCH
+    # another service learns nothing, not even that it exists, and the decision stays for the service that asked
+    assert (await confirmations.poll(cid, service_id="another-service", now=105)).status == ac.POLL_EXPIRED
     first = await confirmations.poll(cid, service_id="problem-board", now=105)
     assert (first.status, first.decided_by, first.decided) == (ac.APPROVED, "alice", True)
     again = await confirmations.poll(cid, service_id="problem-board", now=106)

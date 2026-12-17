@@ -47,9 +47,9 @@ PENDING, APPROVED, DENIED, CONSUMED = "pending", "approved", "denied", "consumed
 DECISIONS = (APPROVED, DENIED)
 
 # What a poll answers. "expired" also covers an id Hub never issued, so a poll
-# never tells a service whether some other service's confirmation exists.
-POLL_PENDING, POLL_EXPIRED, POLL_REPLAYED, POLL_SERVICE_MISMATCH = (
-    "pending", "expired", "replayed", "service_mismatch")
+# never tells a service whether some other service's confirmation exists: another service's poll answers "expired"
+# too, and leaves the confirmation as it was for the service that asked.
+POLL_PENDING, POLL_EXPIRED, POLL_REPLAYED = "pending", "expired", "replayed"
 
 _ID = re.compile(r"[A-Za-z0-9_-]{32,64}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -181,7 +181,7 @@ if tonumber(record['expires_at'] or 0) <= now then
     return cjson.encode({status='expired'})
 end
 if tostring(record['service_id'] or '') ~= ARGV[2] then
-    return cjson.encode({status='service_mismatch'})
+    return cjson.encode({status='expired'})
 end
 if record['state'] == 'pending' then
     return cjson.encode({status='pending'})
