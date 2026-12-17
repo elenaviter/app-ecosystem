@@ -159,3 +159,61 @@ func TestStoredAccountsListsTheNamesTheSelectedStoreWrote(t *testing.T) {
 		t.Fatalf("legacy %+v", legacy)
 	}
 }
+
+func TestANamespaceListsAndRemovesByNameOnly(t *testing.T) {
+	ctx := context.Background()
+	backend := newLineBackend()
+	values, err := newNativeValueStore("svc-n", backend, "darwin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := values.replaceOwn(ctx, "ref-big", strings.Repeat("v", 6000)); err != nil {
+		t.Fatal(err)
+	}
+	if err := values.replaceOwn(ctx, "ref-small", "v"); err != nil {
+		t.Fatal(err)
+	}
+	stray := chunkKey("gone", strings.Repeat("1", 32), 0)
+	if err := backend.Set(ctx, "svc-n", stray, "x"); err != nil {
+		t.Fatal(err)
+	}
+	namespace, err := OpenNativeNamespace("svc-n", WithNativeBackend(backend), withPlatform("darwin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := namespace.StoredAccounts(ctx)
+	if err != nil || !slices.Equal(listed.Refs, []string{"ref-big", "ref-small"}) || listed.Chunks == 0 ||
+		!slices.Equal(listed.OrphanChunks, []string{stray}) {
+		t.Fatalf("%+v %v", listed, err)
+	}
+	if _, err := namespace.Remove(ctx, stray); err == nil {
+		t.Fatal("Remove took a chunk name")
+	}
+	if _, err := namespace.RemoveOrphanChunk(ctx, "ref-small"); err == nil {
+		t.Fatal("RemoveOrphanChunk took a ref")
+	}
+	if ok, err := namespace.Remove(ctx, "ref-big"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if ok, err := namespace.RemoveOrphanChunk(ctx, stray); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	after, _ := namespace.StoredAccounts(ctx)
+	if !slices.Equal(after.Refs, []string{"ref-small"}) || after.Chunks != 0 || len(after.OrphanChunks) != 0 {
+		t.Fatalf("after %+v", after)
+	}
+}
+
+func TestALockedStoreIsNotListed(t *testing.T) {
+	backend := NewMemoryBackend()
+	backend.State = LockLocked
+	namespace, err := OpenNativeNamespace("svc-n", WithNativeBackend(backend), withPlatform("linux"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = namespace.StoredAccounts(context.Background())
+	var coded *nativeSecretError
+	if !errors.As(err, &coded) || coded.code != "native_secret_store_locked" {
+		t.Fatalf("a locked store: %v", err)
+	}
+}

@@ -239,3 +239,65 @@ func unescapeOctal(text string) string {
 	}
 	return out.String()
 }
+
+// NativeNamespace is one service name of the native store, for a program
+// that keeps the store clean: it lists and removes by name and never returns
+// a value. The name is used as given; a state root's selection is the
+// caller's to apply (NativeStoreSelection.Service).
+type NativeNamespace struct{ values *nativeValueStore }
+
+// OpenNativeNamespace opens service on this platform's native store, or on
+// the backend WithNativeBackend names.
+func OpenNativeNamespace(service string, options ...ServicesOption) (*NativeNamespace, error) {
+	config := servicesConfig{}
+	for _, option := range options {
+		option(&config)
+	}
+	backend := config.backend
+	if backend == nil {
+		selected, err := platformBackend()
+		if err != nil {
+			return nil, err
+		}
+		backend = selected
+	}
+	values, err := newNativeValueStore(service, backend, config.goos)
+	if err != nil {
+		return nil, err
+	}
+	return &NativeNamespace{values: values}, nil
+}
+
+// Service is the namespace's name in the native store.
+func (n *NativeNamespace) Service() string { return n.values.service }
+
+// StoredAccounts lists the namespace by names only.
+func (n *NativeNamespace) StoredAccounts(ctx context.Context) (StoredAccounts, error) {
+	if err := n.values.requireUnlocked(ctx); err != nil {
+		return StoredAccounts{}, err
+	}
+	accounts, err := ListNativeAccounts(ctx, n.values.backend, n.values.service)
+	if err != nil {
+		return StoredAccounts{}, err
+	}
+	return classifyAccounts(n.values.service, false, accounts), nil
+}
+
+// Remove deletes ref's value, a chunked value's chunks first, as the stores
+// remove one; false when there was none. On macOS the value is read to find
+// its chunks, so an item another program created may ask the person once.
+func (n *NativeNamespace) Remove(ctx context.Context, ref string) (bool, error) {
+	if _, isChunk := chunkOwner(ref); isChunk {
+		return false, nativeFailure("native_secret_key_invalid", "A chunk is removed with RemoveOrphanChunk.")
+	}
+	return n.values.removeOwn(ctx, ref)
+}
+
+// RemoveOrphanChunk deletes one chunk account, by its exact chunk name only;
+// the caller has found that its ref is gone (StoredAccounts.OrphanChunks).
+func (n *NativeNamespace) RemoveOrphanChunk(ctx context.Context, account string) (bool, error) {
+	if _, isChunk := chunkOwner(account); !isChunk {
+		return false, nativeFailure("native_secret_key_invalid", "Only a chunk account is removed this way.")
+	}
+	return n.values.delete(ctx, account)
+}

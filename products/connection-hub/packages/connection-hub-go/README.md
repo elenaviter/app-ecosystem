@@ -215,6 +215,15 @@ chunks whose ref is gone (`OrphanChunks`). Listing a bare backend with a
 base service name finds nothing on a `macos-security-tool` root: list
 through the store.
 
+A program that keeps the store clean opens one name with
+`OpenNativeNamespace(service)`: `StoredAccounts` lists it the same way,
+`Remove(ref)` deletes a value (a chunked value's chunks first), and
+`RemoveOrphanChunk(account)` deletes one chunk whose ref is gone. It takes
+the name as given, so the caller applies a root's selection itself, and it
+refuses a locked Linux store as the stores do. On macOS, `Remove` reads the
+value to find its chunks, so an item another program created may ask the
+person once.
+
 - **Linux:** a Secret Service search by the `service` attribute alone; each
   item's `username` attribute is read, which works while the item is locked.
   An item without a `username` is left out; an item whose attributes can't
