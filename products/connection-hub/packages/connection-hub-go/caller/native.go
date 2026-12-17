@@ -94,7 +94,7 @@ var errToolTimeout = errors.New("the Keychain did not answer in time; it may be 
 // for the failures a store meets, matched in the order below, else "other". The caller removes the value from
 // the text first, so a value can't choose the label.
 func printedKind(text string) string {
-	lower := strings.ToLower(text)
+	lower := strings.ToLower(toolMessages(text))
 	for _, kind := range printedKinds {
 		for _, phrase := range kind.phrases {
 			if strings.Contains(lower, phrase) {
@@ -108,16 +108,40 @@ func printedKind(text string) string {
 	return "other"
 }
 
+// toolMessages is the tool's own messages in text: on each line that starts with "security:" (after any
+// "security> " prompts), the part after its last ": ". So an echoed piece of a value elsewhere on the line, or on a
+// line of its own, can't choose the label. Text with no such line is returned as it is.
+func toolMessages(text string) string {
+	var messages []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		for strings.HasPrefix(line, "security> ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "security> "))
+		}
+		if !strings.HasPrefix(line, "security:") {
+			continue
+		}
+		if cut := strings.LastIndex(line, ": "); cut >= 0 {
+			line = line[cut+2:]
+		}
+		messages = append(messages, line)
+	}
+	if len(messages) == 0 {
+		return text
+	}
+	return strings.Join(messages, "\n")
+}
+
 var printedKinds = []struct {
 	label   string
 	phrases []string
 }{
+	{"no_such_keychain", []string{"no such keychain", "keychain could not be found"}},
 	{"duplicate_item", []string{"already exists"}},
 	{"item_not_found", []string{"could not be found"}},
 	{"interaction_not_allowed", []string{"interaction is not allowed", "interaction not allowed"}},
 	{"auth_failed", []string{"authorization", "not authorized", "auth failed", "authentication"}},
 	{"keychain_locked", []string{"locked"}},
-	{"no_such_keychain", []string{"no such keychain", "keychain could not be found"}},
 	{"bad_command", []string{"unknown command", "parse error", "unmatched", "too many arguments", "usage:"}},
 	{"write_permissions", []string{"write permissions", "read-only", "read only"}},
 }
