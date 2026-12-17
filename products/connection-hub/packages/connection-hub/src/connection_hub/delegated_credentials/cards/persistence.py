@@ -25,6 +25,7 @@ import re
 import time
 from typing import Any, Mapping, Protocol
 
+from connection_hub.concurrency import bounded_gather
 from connection_hub.delegated_credentials.cache_settings import (
     DelegatedCacheSettings,
 )
@@ -373,15 +374,19 @@ class DurableCardPersistence:
         # A Card inside a Card transaction (another refresh rotating it) lists as its last committed
         # revision: its identity fields never change in a transaction, so this listing need not wait for
         # the coordinator's decision or the transaction's effects. Its own use still waits for them.
-        found: list[CardAuthority] = []
-        for access_id in durable_ids:
+        # Each Card's current revision is its own few reads; read the Cards together, a few at a
+        # time, in listing order. One unreadable Card still makes the whole listing unavailable.
+        async def read_one(access_id: str) -> tuple[CardCurrentPointer, CardAuthority] | None:
             try:
-                current = await self._store.read_current_authority(
+                return await self._store.read_current_authority(
                     subject_hash=subject_hash, access_id=access_id, consult_decision=False
                 )
             except Exception as exc:
                 _log.warning("Card listing could not read a Card (reason=%s)", _failure_reason(exc))
                 raise CardUnavailable("durable_card_unreadable") from exc
+
+        found: list[CardAuthority] = []
+        for current in await bounded_gather([read_one(access_id) for access_id in durable_ids]):
             if current is None:
                 continue
             _, authority = current
