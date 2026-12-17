@@ -62,6 +62,11 @@ type StoredAccounts struct {
 	// OrphanChunks are chunk accounts whose ref is not listed: what an
 	// interrupted chunked write or removal left.
 	OrphanChunks []string
+	// MultiGenerationRefs are the listed refs whose chunks carry more than one
+	// generation: all but one of them, at least, are what a failed or
+	// interrupted write left. Which one is live is in the ref's manifest, a
+	// value, which this listing does not read; so they are only counted.
+	MultiGenerationRefs []string
 }
 
 // StoredAccounts lists the static-bearer store by names only: its service
@@ -113,11 +118,22 @@ func classifyAccounts(service string, legacy bool, accounts []string) StoredAcco
 		digest := sha256.Sum256([]byte(account))
 		owners[hex.EncodeToString(digest[:])] = true
 	}
+	generations := map[string]map[string]bool{}
 	for _, chunk := range chunks {
 		if owner, _ := chunkOwner(chunk); owners[owner] {
 			out.Chunks++
+			if generations[owner] == nil {
+				generations[owner] = map[string]bool{}
+			}
+			generations[owner][strings.Split(chunk, ".")[2]] = true
 		} else {
 			out.OrphanChunks = append(out.OrphanChunks, chunk)
+		}
+	}
+	for _, ref := range out.Refs {
+		digest := sha256.Sum256([]byte(ref))
+		if len(generations[hex.EncodeToString(digest[:])]) > 1 {
+			out.MultiGenerationRefs = append(out.MultiGenerationRefs, ref)
 		}
 	}
 	return out

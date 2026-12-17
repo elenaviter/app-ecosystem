@@ -440,6 +440,10 @@ func TestPrintedKindIsAFixedLabel(t *testing.T) {
 		"security: unknown command \"zzz\"": "bad_command",
 		"The keychain is locked.":           "keychain_locked",
 		"something else went wrong: error":  "other",
+		"security: SecKeychainOpen: The specified keychain could not be found.": "no_such_keychain",
+		// An echoed piece of a value on the tool's line is not its message: only the part after the last ": " is.
+		"security: add-generic-password -w '{\"authorization_endpoint\"': The specified item already exists in the keychain.": "duplicate_item",
+		"security> security: SecKeychainItemCreateFromContent (<default>): User interaction is not allowed.":                  "interaction_not_allowed",
 	} {
 		if got := printedKind(text); got != want {
 			t.Errorf("printedKind(%q) = %q, want %q", text, got, want)

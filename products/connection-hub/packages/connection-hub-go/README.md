@@ -211,7 +211,10 @@ account (a `macos-security-tool` root's names end in
 `.macos-security-tool`), and during a transition list the old name too,
 marked `Legacy`. Each name's accounts are split into the credential refs,
 the count of chunks that belong to a listed ref's chunked value, and the
-chunks whose ref is gone (`OrphanChunks`). Listing a bare backend with a
+chunks whose ref is gone (`OrphanChunks`). `MultiGenerationRefs` names the
+listed refs whose chunks carry more than one generation: a failed or
+interrupted write left all but one, at least. Which is live is in the ref's
+manifest, a value, so they are named, never removed. Listing a bare backend with a
 base service name finds nothing on a `macos-security-tool` root: list
 through the store.
 
