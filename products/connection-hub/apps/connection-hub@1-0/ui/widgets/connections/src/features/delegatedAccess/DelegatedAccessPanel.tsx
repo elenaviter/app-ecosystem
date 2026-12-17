@@ -260,6 +260,7 @@ import {
   DENIED_OUTCOME,
   alreadyYoursLine,
   consentFailureOutcome,
+  consentRequestEnded,
   type ConsentOutcome,
 } from './consentOutcome';
 import { useElapsedSeconds } from '../../app/useElapsedSeconds';
@@ -1992,6 +1993,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       createInvocationModes,
     );
     if (oauthDraft) {
+      if (oauthDecisionBusy || consentRequestEnded(oauthOutcome)) return;
       setOAuthDraftError('');
       setOAuthOutcome(null);
       setOAuthDecisionBusy(true);
@@ -2051,7 +2053,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   };
 
   const cancelOAuthConsent = async () => {
-    if (!oauthDraft || oauthDecisionBusy) return;
+    if (!oauthDraft || oauthDecisionBusy || consentRequestEnded(oauthOutcome)) return;
     setOAuthDecisionBusy(true);
     setOAuthDraftError('');
     setOAuthOutcome(null);
@@ -6932,20 +6934,26 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
               : 'Select at least one resource grant.'}
           </p>
         ) : null}
-        {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
-        <div className="form-actions form-actions--sticky">
-          <button className="btn" type="submit" disabled={busy || oauthDecisionBusy || !canSubmit}>
-            {oauthDraft ? 'Save card and connect' : 'Create automation access'}
-          </button>
-          <button
-            className="btn btn-ghost"
-            type="button"
-            disabled={oauthDecisionBusy}
-            onClick={oauthDraft ? cancelOAuthConsent : () => setCreateOpen(false)}
-          >
-            Cancel
-          </button>
-        </div>
+        {oauthDraft && oauthOutcome ? (
+          <div className={oauthOutcome.kind === 'approved' || oauthOutcome.kind === 'denied' ? 'note' : 'note note-error'} role="status" aria-live="polite">
+            <strong>{oauthOutcome.title}.</strong> {oauthOutcome.text}
+          </div>
+        ) : oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
+        {oauthDraft && consentRequestEnded(oauthOutcome) ? null : (
+          <div className="form-actions form-actions--sticky">
+            <button className="btn" type="submit" disabled={busy || oauthDecisionBusy || !canSubmit}>
+              {oauthDraft ? 'Save card and connect' : 'Create automation access'}
+            </button>
+            <button
+              className="btn btn-ghost"
+              type="button"
+              disabled={oauthDecisionBusy}
+              onClick={oauthDraft ? cancelOAuthConsent : () => setCreateOpen(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
       </form>
     </section>
   );
@@ -7010,11 +7018,15 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           )
         ) : oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
         {approveWaitLine ? <p className="muted" role="status" aria-live="polite">{approveWaitLine}</p> : null}
-        <div className="form-actions">
-          <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
-          {/* The device asked; not approving it is a refusal the device hears at once (the decision endpoint's deny). */}
-          <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Refuse</button>
-        </div>
+        {/* Once the request is over (approved, refused, expired, answered, another account, or ended by the server),
+            no decision is offered: only a new join on the machine can continue. */}
+        {consentRequestEnded(oauthOutcome) ? null : (
+          <div className="form-actions">
+            <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
+            {/* The device asked; not approving it is a refusal the device hears at once (the decision endpoint's deny). */}
+            <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Refuse</button>
+          </div>
+        )}
         <details className="oauth-machine-join__details">
           <summary>Details</summary>
           {createPane}

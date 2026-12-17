@@ -3,7 +3,8 @@
 // (oauth_consent_draft_unavailable with reason missing or not_found, oauth_device_decision_unavailable with reason
 // already_decided or an expired state); a bare code is never what a person reads.
 
-export type ConsentOutcomeKind = 'approved' | 'denied' | 'expired' | 'already_answered' | 'other_account' | 'failed';
+export type ConsentOutcomeKind =
+  | 'approved' | 'denied' | 'expired' | 'already_answered' | 'other_account' | 'card_changed' | 'failed';
 
 export interface ConsentOutcome {
   kind: ConsentOutcomeKind;
@@ -48,6 +49,15 @@ const OTHER_ACCOUNT: ConsentOutcome = {
   canRetry: false,
 };
 
+// The server ends the device request on these refusals: it denies the device and consumes the draft before it
+// answers 409, so trying again here cannot work; only a new join on the machine can.
+const REQUEST_ENDED_CODES = new Set(['device_card_mismatch', 'device_card_revision_conflict', 'card_continuity_required']);
+
+/** Whether the request is over: no Approve or Refuse is offered once this outcome is shown. */
+export function consentRequestEnded(outcome: ConsentOutcome | null): boolean {
+  return Boolean(outcome && !outcome.canRetry);
+}
+
 function bodyOf(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object') return {};
   const carried = (value as { body?: unknown }).body;
@@ -79,6 +89,14 @@ export function consentFailureOutcome(value: unknown): ConsentOutcome {
   }
   if (code === 'expired_token' || status === 410) return EXPIRED;
   const said = textOf(value, body);
+  if (REQUEST_ENDED_CODES.has(code)) {
+    return {
+      kind: 'card_changed',
+      title: 'This request can no longer be approved',
+      text: `${said ? `${said.replace(/[.\s]+$/, '')}. ` : ''}Start the join again on the machine; it shows a new code.`,
+      canRetry: false,
+    };
+  }
   return {
     kind: 'failed',
     title: 'Approval did not go through',
