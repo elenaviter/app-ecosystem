@@ -22,7 +22,8 @@ const securityTool = "/usr/bin/security"
 // never retried.
 var securityTimeout = 20 * time.Second
 
-var errSecurityTimeout = errors.New("the Keychain did not answer in time; it may be showing a dialog")
+// errSecurityTimeout is errToolTimeout, so a report on any platform can name it.
+var errSecurityTimeout = errToolTimeout
 
 // securityCommand is one bounded security invocation; done reports a
 // timeout in place of the command's own failure.
@@ -119,8 +120,12 @@ func (b keychainBackend) Set(ctx context.Context, service, account, value string
 		return err
 	}
 	if err != nil || strings.Contains(output.String(), "error") {
-		// The output is never kept: its line may echo the value. -1 is an error the tool printed with exit 0.
-		return &storeExitError{message: "the Keychain did not store the item", code: exitCode(err)}
+		// The output is never kept: its line may echo the value. -1 is an error the tool printed with exit 0. Only
+		// a fixed label of it is, read with the value and its quoted form taken out, and the line's length.
+		printed := strings.ReplaceAll(output.String(), quoteForSecurity(value), "")
+		printed = strings.ReplaceAll(printed, value, "")
+		return &storeExitError{message: "the Keychain did not store the item", code: exitCode(err),
+			printed: printedKind(printed), lineBytes: len(line)}
 	}
 	return nil
 }
@@ -174,6 +179,9 @@ func (b keychainBackend) fitsOneLine(service, account, value string) bool {
 func (b keychainBackend) Delete(ctx context.Context, service, account string) (bool, error) {
 	args := append([]string{"delete-generic-password", "-s", service, "-a", account}, b.target()...)
 	cmd, done := securityCommand(ctx, args...)
+	var output bytes.Buffer // delete-generic-password prints the item's attributes, never its value
+	cmd.Stdout = &output
+	cmd.Stderr = &output
 	if err := done(cmd.Run()); err != nil {
 		if errors.Is(err, errSecurityTimeout) {
 			return false, err
@@ -181,7 +189,8 @@ func (b keychainBackend) Delete(ctx context.Context, service, account string) (b
 		if exitCode(err) == securityNotFound {
 			return false, nil
 		}
-		return false, &storeExitError{message: "the Keychain did not remove the item", code: exitCode(err)}
+		return false, &storeExitError{message: "the Keychain did not remove the item", code: exitCode(err),
+			printed: printedKind(output.String())}
 	}
 	return true, nil
 }

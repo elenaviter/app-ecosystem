@@ -60,6 +60,23 @@ type LegacyCredentialEvent struct {
 	// ExitCode is the native tool's exit code when the store reported one (the
 	// macOS security tool: -1 for an error it printed with exit 0), else 0.
 	ExitCode int
+	// Printed is a fixed label for what the native tool printed when it
+	// failed ("duplicate_item", "auth_failed", "bad_command", "other", ...),
+	// or "timeout" when it did not answer in time; never the printed text,
+	// which may echo the value. Empty when not known.
+	Printed string
+	// LineBytes is the length of the command line the tool was given (the
+	// macOS security tool's -i line), else 0.
+	LineBytes int
+	// Part is which item of a chunked write failed ("chunk 2 of 3",
+	// "manifest"), else empty.
+	Part string
+	// CleanupCode, CleanupExitCode and CleanupPrinted describe a cleanup's
+	// own failure the same way (native_secret_cleanup_failed: the candidate's
+	// chunks could not all be removed), else empty and 0.
+	CleanupCode     string
+	CleanupExitCode int
+	CleanupPrinted  string
 }
 
 // failedMoves holds, for this process, each service, old service and account
@@ -116,8 +133,41 @@ func (s *nativeValueStore) emit(step, account string, err error) {
 	if s.report == nil {
 		return
 	}
-	s.report(LegacyCredentialEvent{Step: step, Service: s.service, OldService: s.legacy.service, Account: account,
-		Code: legacyErrorCode(err), Cause: legacyCauseCode(err), ExitCode: legacyExitCode(err)})
+	event := LegacyCredentialEvent{Step: step, Service: s.service, OldService: s.legacy.service, Account: account,
+		Code: legacyErrorCode(err), Cause: legacyCauseCode(err), ExitCode: legacyExitCode(err)}
+	cause, cleanup := legacyCauses(err)
+	event.Printed, event.LineBytes, event.Part = toolDetail(cause)
+	if cleanup != nil {
+		event.CleanupCode, event.CleanupExitCode = legacyErrorCode(cleanup), legacyExitCode(cleanup)
+		event.CleanupPrinted, _, _ = toolDetail(cleanup)
+	}
+	s.report(event)
+}
+
+// legacyCauses splits a failure into what went wrong and, for a cleanup failure, the cleanup's own failure:
+// cleanupFailure keeps the cause first and the cleanup's error second. Any other failure is its own cause.
+func legacyCauses(err error) (cause, cleanup error) {
+	var native *nativeSecretError
+	if errors.As(err, &native) && native.code == "native_secret_cleanup_failed" && len(native.causes) == 2 {
+		return native.causes[0], native.causes[1]
+	}
+	return err, nil
+}
+
+// toolDetail is the native tool's printed label, line length and failing part under err, when it has them; a
+// tool call that ran out of time is labelled "timeout".
+func toolDetail(err error) (printed string, lineBytes int, part string) {
+	if err == nil {
+		return "", 0, ""
+	}
+	var exit *storeExitError
+	if errors.As(err, &exit) {
+		return exit.printed, exit.lineBytes, exit.part
+	}
+	if errors.Is(err, errToolTimeout) {
+		return "timeout", 0, ""
+	}
+	return "", 0, ""
 }
 
 // legacyCauseCode is the code of the first coded failure under err's own, or empty.
