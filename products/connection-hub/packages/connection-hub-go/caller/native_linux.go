@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -44,14 +45,51 @@ type secretValue struct {
 	ContentType string
 }
 
-func withSecrets[T any](ctx context.Context, operation func(*dbus.Conn) (T, error)) (T, error) {
+// withSecrets runs operation on its own session-bus connection. The connection is not bound to ctx: when ctx ends
+// first, the caller gets ctx's error at once, and the operation goes on until its call answers or StoreReplyTimeout
+// passes; only then is the connection closed (storecalls.go says why). The operation's calls use the context it is
+// given, bounded by StoreReplyTimeout, never ctx.
+func withSecrets[T any](ctx context.Context, name string, operation func(context.Context, *dbus.Conn) (T, error)) (T, error) {
 	var zero T
-	conn, err := dbus.ConnectSessionBus(dbus.WithContext(ctx))
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return zero, err
 	}
-	defer conn.Close()
-	return operation(conn)
+	type answer struct {
+		value T
+		err   error
+	}
+	done := make(chan answer, 1)
+	storeCallStarted()
+	go func() {
+		defer storeCallEnded()
+		defer conn.Close()
+		callCtx, cancel := context.WithTimeout(context.Background(), StoreReplyTimeout)
+		defer cancel()
+		value, err := operation(callCtx, conn)
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			StoreCallNotice("store_call_unanswered", name, storeCallsPending())
+		}
+		done <- answer{value, err}
+	}()
+	select {
+	case got := <-done:
+		return got.value, got.err
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	}
+}
+
+// property reads one property with a method call bounded by ctx; withSecrets keeps its connection open until it
+// answers.
+func property(ctx context.Context, conn *dbus.Conn, object dbus.ObjectPath, iface, name string) (dbus.Variant, error) {
+	var value dbus.Variant
+	err := conn.Object(secretsBusName, object).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0,
+		iface, name).Store(&value)
+	return value, err
 }
 
 func isUnknownObject(err error) bool {
@@ -67,8 +105,14 @@ func isUnknownObject(err error) bool {
 }
 
 func (secretServiceBackend) LockState(ctx context.Context) string {
-	state, err := withSecrets(ctx, func(conn *dbus.Conn) (string, error) {
-		variant, err := conn.Object(secretsBusName, secretsDefaultAlias).GetProperty(secretsCollectionIfc + ".Locked")
+	state, err := withSecrets(ctx, "lock_state", func(ctx context.Context, conn *dbus.Conn) (string, error) {
+		// The default collection's existence is a method answer; only its lock state is a property read.
+		var collection dbus.ObjectPath
+		if err := conn.Object(secretsBusName, secretsPath).CallWithContext(ctx, secretsServiceIface+".ReadAlias", 0,
+			"default").Store(&collection); err == nil && collection == "/" {
+			return LockMissing, nil
+		}
+		variant, err := property(ctx, conn, secretsDefaultAlias, secretsCollectionIfc, "Locked")
 		if err != nil {
 			if isUnknownObject(err) {
 				return LockMissing, nil
@@ -105,13 +149,16 @@ func searchItems(ctx context.Context, conn *dbus.Conn, service, account string) 
 	return items, err
 }
 
-func itemLocked(conn *dbus.Conn, item dbus.ObjectPath) (bool, error) {
-	variant, err := conn.Object(secretsBusName, item).GetProperty(secretsItemIface + ".Locked")
+// itemLocked says whether item is locked from the Service's own search, which answers its matches as unlocked and
+// locked lists: a method call, never a property read of the item.
+func itemLocked(ctx context.Context, conn *dbus.Conn, item dbus.ObjectPath, service, account string) (bool, error) {
+	var unlocked, locked []dbus.ObjectPath
+	err := conn.Object(secretsBusName, secretsPath).CallWithContext(ctx, secretsServiceIface+".SearchItems", 0,
+		map[string]string{"service": service, "username": account}).Store(&unlocked, &locked)
 	if err != nil {
 		return false, err
 	}
-	locked, _ := variant.Value().(bool)
-	return locked, nil
+	return slices.Contains(locked, item), nil
 }
 
 var errSecretLocked = errors.New("the Secret Service item is locked")
@@ -121,13 +168,13 @@ func (secretServiceBackend) Get(ctx context.Context, service, account string) (s
 		value string
 		ok    bool
 	}
-	found, err := withSecrets(ctx, func(conn *dbus.Conn) (result, error) {
+	found, err := withSecrets(ctx, "get", func(ctx context.Context, conn *dbus.Conn) (result, error) {
 		items, err := searchItems(ctx, conn, service, account)
 		if err != nil || len(items) == 0 {
 			return result{}, err
 		}
 		item := items[0]
-		if locked, err := itemLocked(conn, item); err != nil {
+		if locked, err := itemLocked(ctx, conn, item, service, account); err != nil {
 			return result{}, err
 		} else if locked {
 			return result{}, errSecretLocked
@@ -136,7 +183,7 @@ func (secretServiceBackend) Get(ctx context.Context, service, account string) (s
 		if err != nil {
 			return result{}, err
 		}
-		defer conn.Object(secretsBusName, session).Call("org.freedesktop.Secret.Session.Close", 0)
+		defer conn.Object(secretsBusName, session).CallWithContext(ctx, "org.freedesktop.Secret.Session.Close", 0)
 		var secret secretValue
 		if err := conn.Object(secretsBusName, item).CallWithContext(ctx, secretsItemIface+".GetSecret", 0, session).Store(&secret); err != nil {
 			return result{}, err
@@ -147,12 +194,12 @@ func (secretServiceBackend) Get(ctx context.Context, service, account string) (s
 }
 
 func (secretServiceBackend) Set(ctx context.Context, service, account, value string) error {
-	_, err := withSecrets(ctx, func(conn *dbus.Conn) (struct{}, error) {
+	_, err := withSecrets(ctx, "set", func(ctx context.Context, conn *dbus.Conn) (struct{}, error) {
 		session, err := openPlainSession(ctx, conn)
 		if err != nil {
 			return struct{}{}, err
 		}
-		defer conn.Object(secretsBusName, session).Call("org.freedesktop.Secret.Session.Close", 0)
+		defer conn.Object(secretsBusName, session).CallWithContext(ctx, "org.freedesktop.Secret.Session.Close", 0)
 		properties := map[string]dbus.Variant{
 			secretsItemIface + ".Label": dbus.MakeVariant(fmt.Sprintf("Password for '%s' on '%s'", account, service)),
 			secretsItemIface + ".Attributes": dbus.MakeVariant(map[string]string{
@@ -167,7 +214,7 @@ func (secretServiceBackend) Set(ctx context.Context, service, account, value str
 		}
 		if prompt != "/" {
 			// A prompt means the store wants a person; it is not answered here.
-			conn.Object(secretsBusName, prompt).Call("org.freedesktop.Secret.Prompt.Dismiss", 0)
+			conn.Object(secretsBusName, prompt).CallWithContext(ctx, "org.freedesktop.Secret.Prompt.Dismiss", 0)
 			return struct{}{}, errSecretLocked
 		}
 		return struct{}{}, nil
@@ -176,7 +223,7 @@ func (secretServiceBackend) Set(ctx context.Context, service, account, value str
 }
 
 func (secretServiceBackend) Delete(ctx context.Context, service, account string) (bool, error) {
-	return withSecrets(ctx, func(conn *dbus.Conn) (bool, error) {
+	return withSecrets(ctx, "delete", func(ctx context.Context, conn *dbus.Conn) (bool, error) {
 		items, err := searchItems(ctx, conn, service, account)
 		if err != nil || len(items) == 0 {
 			return false, err
@@ -186,7 +233,7 @@ func (secretServiceBackend) Delete(ctx context.Context, service, account string)
 			return false, err
 		}
 		if prompt != "/" {
-			conn.Object(secretsBusName, prompt).Call("org.freedesktop.Secret.Prompt.Dismiss", 0)
+			conn.Object(secretsBusName, prompt).CallWithContext(ctx, "org.freedesktop.Secret.Prompt.Dismiss", 0)
 			return false, errSecretLocked
 		}
 		return true, nil
@@ -197,7 +244,7 @@ func (secretServiceBackend) Delete(ctx context.Context, service, account string)
 // whose service attribute is service, and each one's username attribute. The
 // attributes are readable while the item is locked, and no secret is read.
 func (secretServiceBackend) List(ctx context.Context, service string) ([]string, error) {
-	return withSecrets(ctx, func(conn *dbus.Conn) ([]string, error) {
+	return withSecrets(ctx, "list", func(ctx context.Context, conn *dbus.Conn) ([]string, error) {
 		var items []dbus.ObjectPath
 		if err := conn.Object(secretsBusName, secretsDefaultAlias).CallWithContext(ctx,
 			secretsCollectionIfc+".SearchItems", 0, map[string]string{"service": service}).Store(&items); err != nil {
@@ -205,7 +252,7 @@ func (secretServiceBackend) List(ctx context.Context, service string) ([]string,
 		}
 		accounts := make([]string, 0, len(items))
 		for _, item := range items {
-			variant, err := conn.Object(secretsBusName, item).GetProperty(secretsItemIface + ".Attributes")
+			variant, err := property(ctx, conn, item, secretsItemIface, "Attributes")
 			if err != nil {
 				return nil, err
 			}
