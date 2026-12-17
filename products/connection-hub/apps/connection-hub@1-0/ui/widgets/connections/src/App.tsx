@@ -462,8 +462,9 @@ export default function App() {
     return <TelegramClaimPage challengeId={claimChallengeId} />;
   }
 
-  // A consent card being approved (a machine joining, an agent asking) loads its own request and decides Approve from
-  // it alone, so it never waits behind the page's unrelated startup lists: those fill in around it as they arrive.
+  // A consent card being approved (a machine joining, an agent asking) is shown as soon as its own request loads, never
+  // behind the page's startup lists: those fill in around it as they arrive. Its Approve still waits, saying so, for
+  // the access-cards list, which carries the catalog the Card is built against (DelegatedAccessPanel, approveWaitLine).
   // Every other wait names what it is waiting for and for how long.
   const consentInView = activeTab === 'delegatedAccess'
     && Boolean(oauthConsentId(delegatedAccessOpenParams ?? undefined));
