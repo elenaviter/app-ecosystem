@@ -54,6 +54,10 @@ export interface DelegatedAccessState {
   issuedHeader: string;
   issuedAccess?: DelegatedAccessRecord;
   loading: boolean;
+  /** True once the access-cards list has answered: the service catalog (`resources`, `grantOptions`) comes with it,
+   *  and a Card built before it would miss the route grants of a door, keep operations the application manages and
+   *  name services one by one. A failed load leaves it false. */
+  catalogLoaded: boolean;
   loadRequestId: string;
   busy: boolean;
   /** W587: Control reads in flight; busy clears when the last one settles. */
@@ -73,6 +77,7 @@ const initialState: DelegatedAccessState = {
   issuedToken: '',
   issuedHeader: '',
   loading: true,
+  catalogLoaded: false,
   loadRequestId: '',
   busy: false,
   controlReads: 0,
@@ -601,6 +606,7 @@ const delegatedAccessSlice = createSlice({
         if (state.loadRequestId !== action.meta.requestId) return;
         state.loadRequestId = '';
         state.loading = false;
+        state.catalogLoaded = true;
         state.platformUserId = action.payload.platform_user_id || '';
         state.items = action.payload.items || [];
         state.grantOptions = action.payload.grant_options || [];

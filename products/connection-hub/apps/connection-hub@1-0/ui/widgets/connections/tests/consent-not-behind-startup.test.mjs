@@ -7,6 +7,8 @@ import test from 'node:test'
 
 import {
   SLOW_WAIT_SECONDS,
+  accessCardsState,
+  approveWaitLine,
   consentDraftWaitLine,
   pendingStartupLoads,
   startupWaitLine,
@@ -65,9 +67,26 @@ test("the consent card shows its own wait in seconds, and a failed read can be t
 
 test('a disabled Approve on the machine-join card says what it waits for', () => {
   const join = panel.slice(panel.indexOf('if (oauthDraft && machineJoin !== null) {'))
-  assert.match(join.slice(0, 900), /\{approveWaitLine \? <p className="muted" role="status" aria-live="polite">\{approveWaitLine\}<\/p> : null\}/)
-  assert.match(panel, /\? `Sending your decision… \$\{approveSeconds\} s`/)
-  assert.match(panel, /: `Approve waits for the application list… \$\{approveSeconds\} s`\)/)
-  // Approve stays decided by the request alone: the same disabled rule as before.
+  assert.match(join.slice(0, 900), /\{approveWaitNote\}/)
+  assert.match(panel, /<p className="muted" role="status" aria-live="polite" data-testid="approve-wait">/)
+  // Approve's rule: the request's own selection, and the access-cards list that carries the catalog.
   assert.match(join, /disabled=\{busy \|\| oauthDecisionBusy \|\| !canSubmit\}>Approve<\/button>/)
+  assert.match(panel, /&& createUnavailableApplicationOperations\.length === 0\n\s+&& accessCards === 'loaded';/)
+})
+
+test('Approve waits for the access-cards list, which carries the catalog the Card is built against', () => {
+  assert.equal(accessCardsState({ catalogLoaded: false, loading: true, loadRequestId: '' }), 'loading', 'before the first read')
+  assert.equal(accessCardsState({ catalogLoaded: false, loading: false, loadRequestId: 'r1' }), 'loading', 'a read in flight')
+  assert.equal(accessCardsState({ catalogLoaded: false, loading: false, loadRequestId: '' }), 'failed')
+  assert.equal(accessCardsState({ catalogLoaded: true, loading: true, loadRequestId: 'r2' }), 'loaded', 'a reload keeps the catalog')
+  const wait = { deciding: false, decisionSeconds: 0, accessCards: 'loaded', applicationList: 'ready', waitSeconds: 0 }
+  assert.equal(approveWaitLine(wait), '')
+  assert.equal(approveWaitLine({ ...wait, accessCards: 'loading', waitSeconds: 3.6 }), 'Approve waits for access cards… 3 s')
+  assert.match(approveWaitLine({ ...wait, accessCards: 'loading', waitSeconds: SLOW_WAIT_SECONDS }), /Slower than usual; still waiting for Connection Hub\.$/)
+  assert.equal(approveWaitLine({ ...wait, accessCards: 'failed' }), 'Access cards could not be loaded, so Approve stays off. Try again.')
+  assert.equal(approveWaitLine({ ...wait, applicationList: 'loading', waitSeconds: 2 }), 'Approve waits for the application list… 2 s')
+  assert.match(approveWaitLine({ ...wait, applicationList: 'failed' }), /^The application list could not be loaded/)
+  // A decision being sent counts its own seconds, not the wait's (a Deny pressed during a wait).
+  assert.equal(approveWaitLine({ ...wait, deciding: true, decisionSeconds: 1, accessCards: 'loading', waitSeconds: 40 }), 'Sending your decision… 1 s')
+  assert.match(panel, /const decisionSeconds = useElapsedSeconds\(oauthDecisionBusy\);/)
 })

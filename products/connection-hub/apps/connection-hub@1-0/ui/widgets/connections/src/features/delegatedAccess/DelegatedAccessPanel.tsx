@@ -254,7 +254,7 @@ import {
 import { renderOperationGroups } from './OperationGroups';
 import { MyCardGithubSection } from './MyCardGithubSection';
 import { isMyCard, myCardProjectRef } from './myCardGithub';
-import { consentDraftWaitLine } from '../../app/startupWait';
+import { accessCardsState, approveWaitLine as composeApproveWaitLine, consentDraftWaitLine } from '../../app/startupWait';
 import { useElapsedSeconds } from '../../app/useElapsedSeconds';
 
 interface EffectiveCompositionView {
@@ -1285,9 +1285,19 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     issuedHeader,
     issuedAccess,
     loading: delegatedAccessLoading,
+    catalogLoaded,
+    loadRequestId: delegatedAccessLoadId,
     busy,
     error: delegatedAccessError,
   } = useAppSelector((s) => s.delegatedAccess);
+  // The service catalog Approve builds a Card against comes with the access-cards list. A consent card is shown before
+  // that list has loaded (App.tsx), so Approve waits for it: built against an empty catalog, the Card would miss the
+  // route grants of a door, keep operations the application manages and name services one by one.
+  const accessCards = accessCardsState({
+    catalogLoaded,
+    loading: delegatedAccessLoading,
+    loadRequestId: delegatedAccessLoadId,
+  });
   const {
     providers,
     accounts,
@@ -1722,9 +1732,14 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     && !createApplicationRoleUnavailable
     && createApplicationStaleOverrides.length === 0
     && !createApplicationCatalogUnavailable
-    && createUnavailableApplicationOperations.length === 0;
-  // How long a disabled Approve has waited (the machine-join card says it on screen).
-  const approveSeconds = useElapsedSeconds(oauthDecisionBusy || createApplicationCatalogUnavailable);
+    && createUnavailableApplicationOperations.length === 0
+    && accessCards === 'loaded';
+  // How long a disabled Approve has waited for a list, and, apart from it, how long a decision has been sending: a Deny
+  // pressed during a wait counts its own seconds.
+  const approveWaitSeconds = useElapsedSeconds(
+    !oauthDecisionBusy && (accessCards === 'loading' || createApplicationCatalogUnavailable),
+  );
+  const decisionSeconds = useElapsedSeconds(oauthDecisionBusy);
 
   // Live delivery: a grant can land out-of-band (an OAuth consent completing
   // in another tab/app) or be revoked elsewhere — refetch when the registry
@@ -6850,6 +6865,34 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     </section>
   ) : null;
 
+  // Project Board's walk (6 Dec 2026, "very clear, no technical skill"): a machine joining the board as the person's
+  // own (the machine profile) is one sentence and one button; the Card it saves is exactly the composer's, which stays
+  // under Details for whoever wants to see or narrow it.
+  // claude-e-main's review: decided from what the draft asks for and what is about to be saved (never the client's own
+  // metadata claim); a changed selection falls back to the full composer.
+  const machineJoin = oauthDraft ? machineJoinName(oauthDraft, resourceGrants, resourceOperations) : null;
+  // A disabled Approve says what it waits for: the decision in flight, the access-cards list, or the application list
+  // it is checked against.
+  const approveWaitLine = composeApproveWaitLine({
+    deciding: oauthDecisionBusy,
+    decisionSeconds,
+    accessCards,
+    applicationList: createApplicationCatalogUnavailable
+      ? (applicationApiCatalog.status === 'error' ? 'failed' : 'loading')
+      : 'ready',
+    waitSeconds: approveWaitSeconds,
+  });
+  const approveWaitNote = approveWaitLine ? (
+    <p className="muted" role="status" aria-live="polite" data-testid="approve-wait">
+      {approveWaitLine}
+      {accessCards === 'failed' && !oauthDecisionBusy ? (
+        <>
+          {' '}
+          <button type="button" className="btn btn-ghost" onClick={() => void dispatch(loadDelegatedAccess())}>Try again</button>
+        </>
+      ) : null}
+    </p>
+  ) : null;
   const createPane = (
     <section className={`card${oauthDraft ? ' oauth-card-editor' : ''}`}>
       <form id="oauth-card-form" className="form form-flush" onSubmit={submit}>
@@ -6891,10 +6934,11 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             </select>
           </label>
         ) : null}
-        {!resources.length ? (
+        {accessCards !== 'loaded' && machineJoin === null ? approveWaitNote : null}
+        {accessCards === 'loaded' && !resources.length ? (
           <p className="muted">No delegable resources are configured.</p>
         ) : null}
-        {resources.length && !canSubmit ? (
+        {accessCards === 'loaded' && resources.length && !canSubmit ? (
           <p className="muted">
             {createApplicationRoleMissing
               ? 'Choose the role this Card uses for selected application APIs.'
@@ -6950,27 +6994,13 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       </section>
     );
   }
-  // Project Board's walk (6 Dec 2026, "very clear, no technical skill"): a machine joining the board as the person's
-  // own (the machine profile) is one sentence and one button; the Card it saves is exactly the composer's, which stays
-  // under Details for whoever wants to see or narrow it.
-  // claude-e-main's review: decided from what the draft asks for and what is about to be saved (never the client's own
-  // metadata claim); a changed selection falls back to the full composer.
-  const machineJoin = oauthDraft ? machineJoinName(oauthDraft, resourceGrants, resourceOperations) : null;
-  // A disabled Approve says what it waits for: the decision in flight, or the application list it is checked against.
-  const approveWaitLine = oauthDecisionBusy
-    ? `Sending your decision… ${approveSeconds} s`
-    : createApplicationCatalogUnavailable
-      ? (applicationApiCatalog.status === 'error'
-        ? 'The application list could not be loaded, so Approve stays off. Reload this page to try again.'
-        : `Approve waits for the application list… ${approveSeconds} s`)
-      : '';
   if (oauthDraft && machineJoin !== null) {
     return (
       <section className="card oauth-machine-join">
         <p className="oauth-machine-join__sentence">{machineJoin} wants to join the board as your machine.</p>
         {oauthDraft.grantor.label ? <p className="oauth-machine-join__owner">Owner: {oauthDraft.grantor.label}</p> : null}
         {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
-        {approveWaitLine ? <p className="muted" role="status" aria-live="polite">{approveWaitLine}</p> : null}
+        {approveWaitNote}
         <div className="form-actions">
           <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
           {/* The device asked; not approving it is a refusal the device hears at once (the decision endpoint's deny). */}
