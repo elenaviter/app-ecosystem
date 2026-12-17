@@ -149,12 +149,7 @@ async function request<T>(
     parsed = { raw: text };
   }
   if (!response.ok) {
-    // The message stays the server's sentence; the status and body ride along, so a screen can tell an expired request
-    // from a refused or failed one (features/delegatedAccess/consentOutcome.ts).
-    throw Object.assign(
-      new Error(errorDetail(parsed, text || response.statusText) || `${operation} failed: ${response.status}`),
-      { status: response.status, body: parsed },
-    );
+    throw new Error(errorDetail(parsed, text || response.statusText) || `${operation} failed: ${response.status}`);
   }
   return unwrap<T>(operation, parsed);
 }

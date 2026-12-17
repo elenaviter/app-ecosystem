@@ -46,7 +46,7 @@ test('the page-wide wait never holds a consent card; it names what it waits for'
   const gate = app.indexOf('if (loading && !consentInView) {')
   assert.ok(gate > 0, 'the startup gate skips a consent in view')
   assert.doesNotMatch(app, /if \(loading\) \{/, 'no unconditional startup gate is left')
-  assert.ok(gate < app.indexOf("if (consentInView || (consentCardOnly && activeTab === 'delegatedAccess')) {"), 'the gate comes before the card-only branch')
+  assert.ok(gate < app.indexOf("if (consentCardOnly && activeTab === 'delegatedAccess') {"), 'the gate comes before the card-only branch')
   assert.match(app.slice(gate, gate + 400), /\{startupWaitLine\(pendingLoads, loadingSeconds\)\}/)
   assert.doesNotMatch(app.slice(gate, gate + 400), />Loading…</)
   // The six startup lists still load exactly as before: this changes only what waits for them.
@@ -65,7 +65,7 @@ test("the consent card shows its own wait in seconds, and a failed read can be t
 
 test('a disabled Approve on the machine-join card says what it waits for', () => {
   const join = panel.slice(panel.indexOf('if (oauthDraft && machineJoin !== null) {'))
-  assert.match(join.slice(0, 2000), /\{approveWaitLine \? <p className="muted" role="status" aria-live="polite">\{approveWaitLine\}<\/p> : null\}/)
+  assert.match(join.slice(0, 900), /\{approveWaitLine \? <p className="muted" role="status" aria-live="polite">\{approveWaitLine\}<\/p> : null\}/)
   assert.match(panel, /\? `Sending your decision… \$\{approveSeconds\} s`/)
   assert.match(panel, /: `Approve waits for the application list… \$\{approveSeconds\} s`\)/)
   // Approve stays decided by the request alone: the same disabled rule as before.
