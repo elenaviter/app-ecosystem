@@ -158,7 +158,7 @@ func TestTransitionReportsAFailedMirror(t *testing.T) {
 	if err := current.Credentials.Put(ctx, "cred-one", NewBearer("value")); err != nil {
 		t.Fatalf("a failed mirror must not fail the write: %v", err)
 	}
-	if got := events.steps(); len(got) != 1 || got[0] != "mirror_failed" || events.events[0].Code != "native_secret_write_failed" {
+	if got := strings.Join(events.steps(), ","); got != "mirror_failed,legacy_remove_failed" || events.events[0].Code != "native_secret_write_failed" {
 		t.Fatalf("events = %+v", events.events)
 	}
 	if _, err := current.Credentials.Remove(ctx, "cred-one"); err == nil || legacyErrorCode(err) == "native_store_error" {
@@ -184,5 +184,74 @@ func TestNoTransitionWithoutLegacyNames(t *testing.T) {
 		if key[0] != transitionNames.DelegatedCaller {
 			t.Fatalf("wrote outside the new name: %v", backend.Entries())
 		}
+	}
+}
+
+// An upgrade after a rollback: the older release wrote the old name last, so
+// the new release must read that value, not the one it wrote before the
+// rollback (claude-dev@spark1's HOLD on #1562: it read v2, not v3).
+func TestTransitionUpgradeAfterRollbackReadsTheCurrentValue(t *testing.T) {
+	ctx := context.Background()
+	backend := NewMemoryBackend()
+	older := olderRelease(t, backend)
+	if err := older.Credentials.Put(ctx, "cred-one", NewBearer("v1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := transitionServices(t, backend, &legacyEvents{}).Credentials.Put(ctx, "cred-one", NewBearer("v2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := older.Credentials.Put(ctx, "cred-one", NewBearer("v3")); err != nil {
+		t.Fatal(err)
+	}
+	events := &legacyEvents{}
+	upgraded := transitionServices(t, backend, events)
+	if bearer, ok, err := upgraded.Credentials.Get(ctx, "cred-one"); err != nil || !ok || bearer.Reveal() != "v3" {
+		t.Fatalf("after rollback and upgrade the new release must read v3, got %q %v %v", bearer.Reveal(), ok, err)
+	}
+	if value, _, _ := backend.Get(ctx, transitionNames.DelegatedCaller, "cred-one"); value != "v3" {
+		t.Fatalf("the current value must be moved to the new name, got %q", value)
+	}
+	if got := strings.Join(events.steps(), ","); got != "moved" {
+		t.Fatalf("steps = %s", got)
+	}
+	if _, _, err := upgraded.Credentials.Get(ctx, "cred-one"); err != nil || strings.Join(events.steps(), ",") != "moved" {
+		t.Fatalf("equal names must not move again: %v %s", err, strings.Join(events.steps(), ","))
+	}
+}
+
+type refusingSetBackend struct {
+	*MemoryBackend
+	service string
+}
+
+func (b refusingSetBackend) Set(ctx context.Context, service, account, value string) error {
+	if service == b.service {
+		return nativeFailure("native_store_unavailable", "set refused")
+	}
+	return b.MemoryBackend.Set(ctx, service, account, value)
+}
+
+// A write the old name refuses leaves the old item stale, so it is removed: a
+// rollback then signs in again instead of using a spent token, and the new
+// release does not take the stale value for a newer one.
+func TestTransitionFailedMirrorRemovesTheStaleOldItem(t *testing.T) {
+	ctx := context.Background()
+	backend := refusingSetBackend{MemoryBackend: NewMemoryBackend(), service: KeyringServiceDelegatedCaller}
+	if err := backend.MemoryBackend.Set(ctx, KeyringServiceDelegatedCaller, "cred-one", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	events := &legacyEvents{}
+	current := transitionServices(t, backend, events)
+	if err := current.Credentials.Put(ctx, "cred-one", NewBearer("v2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := backend.Get(ctx, KeyringServiceDelegatedCaller, "cred-one"); ok {
+		t.Fatalf("the stale old item must be removed: %v", backend.Entries())
+	}
+	if bearer, ok, err := current.Credentials.Get(ctx, "cred-one"); err != nil || !ok || bearer.Reveal() != "v2" {
+		t.Fatalf("the new release must keep its own value, got %q %v %v", bearer.Reveal(), ok, err)
+	}
+	if got := strings.Join(events.steps(), ","); got != "mirror_failed" {
+		t.Fatalf("steps = %s", got)
 	}
 }

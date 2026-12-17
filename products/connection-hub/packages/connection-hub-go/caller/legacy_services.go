@@ -15,10 +15,12 @@ import (
 // one-time copy would leave the old item holding a spent refresh token, and a
 // rollback would fail its first sign-in. So during the transition the stores:
 //
-//   - read the new name first; when it holds nothing, read the old name, copy
-//     the value to the new name and read it back there (the move, item by item,
-//     the first time each is used, so no list of items is needed);
+//   - read both names; when the old one holds a value the new one lacks or
+//     differs from, the old value is current (an older release wrote it after
+//     a rollback), so it is copied to the new name and read back there (the
+//     move, item by item on first use, so no list of items is needed);
 //   - write the new name and then the old one, so the old item stays current;
+//     an old item the write could not reach is removed, never left stale;
 //   - remove both.
 //
 // A later release that drops WithLegacyCredentialServiceNames writes only the
@@ -27,10 +29,13 @@ import (
 // LegacyCredentialEvent reports one step of the transition: the service names,
 // the account (a credential reference, never a value) and the outcome code.
 type LegacyCredentialEvent struct {
-	// Step is "moved" (copied from the old name and read back under the new
-	// one), "move_unverified" (the copy did not read back equal; the old value
-	// is used and the move is tried again on the next read), "move_failed",
-	// "mirror_failed" (a write reached the new name but not the old one) or
+	// Step is "moved" (the old name's value, missing or different under the
+	// new name, copied there and read back), "move_unverified" (the copy did
+	// not read back equal; the old value is used and the move is tried again
+	// on the next read), "move_failed", "legacy_read_failed" (the old name
+	// could not be read; the new name's value is used), "mirror_failed" (a
+	// write reached the new name but not the old one, whose item is then
+	// removed) or
 	// "legacy_remove_failed" (the old item is still there; Remove returns the
 	// error, because a credential the caller removes must not stay behind).
 	Step       string
@@ -96,37 +101,50 @@ func (s *nativeValueStore) Replace(ctx context.Context, account, value string) e
 	if s.legacy != nil {
 		if err := s.legacy.replaceOwn(ctx, account, value); err != nil {
 			// The value is stored under the new name, which this release
-			// reads; only a rollback would miss it. The caller's write stands.
+			// reads, and the caller's write stands. The old item is now
+			// stale: an older release would use it, and Get would take it as
+			// the newer value. So it is removed: a rollback then finds
+			// nothing and signs in again instead of using a spent token.
 			s.emit("mirror_failed", account, err)
+			if _, removeErr := s.legacy.removeOwn(ctx, account); removeErr != nil {
+				s.emit("legacy_remove_failed", account, removeErr)
+			}
 		}
 	}
 	return nil
 }
 
-// Get returns the value under account, or ok=false; in a transition a value
-// found only under the old name is moved to the new one.
+// Get returns the value under account, or ok=false. In a transition both
+// names are read. This release writes both, so when they differ an older
+// release wrote the old name later (after a rollback, before this upgrade):
+// the old value is the current one, and it is moved to the new name. A value
+// found only under the old name is moved the same way.
 func (s *nativeValueStore) Get(ctx context.Context, account string) (string, bool, error) {
 	value, ok, err := s.getOwn(ctx, account)
-	if err != nil || ok || s.legacy == nil {
+	if err != nil || s.legacy == nil {
 		return value, ok, err
 	}
-	value, ok, err = s.legacy.getOwn(ctx, account)
-	if err != nil || !ok {
-		return value, ok, err
+	old, found, oldErr := s.legacy.getOwn(ctx, account)
+	if oldErr != nil {
+		s.emit("legacy_read_failed", account, oldErr)
+		return value, ok, nil
 	}
-	if err := s.replaceOwn(ctx, account, value); err != nil {
+	if !found || ok && old == value {
+		return value, ok, nil
+	}
+	if err := s.replaceOwn(ctx, account, old); err != nil {
 		s.emit("move_failed", account, err)
-		return value, true, nil
+		return old, true, nil
 	}
-	if copied, found, err := s.getOwn(ctx, account); err != nil || !found || copied != value {
+	if copied, present, err := s.getOwn(ctx, account); err != nil || !present || copied != old {
 		s.emit("move_unverified", account, err)
 		if _, removeErr := s.removeOwn(ctx, account); removeErr != nil {
 			s.emit("move_failed", account, removeErr)
 		}
-		return value, true, nil
+		return old, true, nil
 	}
 	s.emit("moved", account, nil)
-	return value, true, nil
+	return old, true, nil
 }
 
 // Remove deletes the value under account; in a transition under the old name

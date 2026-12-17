@@ -236,16 +236,21 @@ a release that reads the old names would fail its first sign-in. So a caller
 that moves adds `WithLegacyCredentialServiceNames(old, report)` for as long as
 an older release may still run or be rolled back to:
 
-- **Read:** the new name first. When it holds nothing, the old name is read,
-  its value is written under the new name and read back there. So each item
-  moves the first time it is used, and no list of items is needed.
+- **Read:** both names. This release writes both, so when the old name holds
+  a value the new one lacks or differs from, an older release wrote it later,
+  after a rollback. That value is the current one: it is written under the
+  new name and read back there. So each item moves the first time it is used,
+  and no list of items is needed. This costs one more store read per lookup,
+  during the transition only.
 - **Write:** to the new name, then to the old one, so the old item stays
   current. A write the old name refuses is reported (`mirror_failed`), and the
-  caller's write still stands.
+  caller's write still stands. The old item is then removed, because it is
+  stale: a rollback signs in again instead of using a spent token.
 - **Remove:** from both names. A removal the old name refuses is returned, so
   a removed credential does not stay behind.
 - **Report:** `report` receives each step (`moved`, `move_unverified`,
-  `move_failed`, `mirror_failed`, `legacy_remove_failed`) with the service
+  `move_failed`, `legacy_read_failed`, `mirror_failed`,
+  `legacy_remove_failed`) with the service
   names, the account (the `credential_ref`) and the store's code, never a
   value.
 
