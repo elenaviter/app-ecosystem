@@ -87,6 +87,12 @@ class _Policies:
     async def list_for_card(self, **_kwargs):
         return [self.policy] if self.policy is not None else []
 
+    async def list_for_cards(self, *, access_ids, **_kwargs):
+        return {
+            access_id: [self.policy] if self.policy is not None else []
+            for access_id in access_ids
+        }
+
 
 @pytest.fixture()
 def entrypoint(monkeypatch):

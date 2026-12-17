@@ -872,3 +872,58 @@ async def test_any_marker_not_owned_by_a_card_transaction_is_superseded(tmp_path
     fresh = await service.prepare_policy_change(owner_subject="user-1", authority=authority, mode=POLICY_ONCE,
                                                 change_id="edit:card:restart:next", now=101)
     assert (fresh.change_id, fresh.state) == ("edit:card:restart:next", "prepared")
+
+
+@pytest.mark.asyncio
+async def test_policies_for_many_cards_read_only_cards_that_have_a_policy(tmp_path):
+    """The Card list reads policies per owner, not one listing per Card.
+
+    The result is what ``list_for_card`` gives for each Card; a Card without a
+    policy folder costs no read.
+    """
+    import dataclasses
+
+    service = _service(tmp_path)
+    first = _authority(account_id="account-1")
+    second = dataclasses.replace(_authority(operation="fetch"), access_id="access_other")
+    await service.set_policy(owner_subject="user-1", authority=first, mode=POLICY_ONCE, now=100)
+    await service.set_policy(owner_subject="user-1", authority=second, mode=POLICY_ALWAYS, now=100)
+    # Another owner's policy on an id this owner also lists stays out.
+    await service.set_policy(
+        owner_subject="user-2",
+        authority=dataclasses.replace(first, access_id="access_without_policy"),
+        mode=POLICY_ALWAYS,
+        now=100,
+    )
+
+    store = BundleStorageInvocationPolicyStore(tmp_path)
+    read_cards: list[str] = []
+    original = store.list_policies
+
+    async def counting_list_policies(*, owner_hash, access_id):
+        read_cards.append(access_id)
+        return await original(owner_hash=owner_hash, access_id=access_id)
+
+    store.list_policies = counting_list_policies  # type: ignore[method-assign]
+    counted = InvocationPolicyService(store=store, mutation_lock=_Locks())
+
+    wanted = ["access_demo", "access_without_policy", "access_other"]
+    listed = await counted.list_for_cards(owner_subject="user-1", access_ids=wanted)
+
+    assert list(listed) == wanted
+    for access_id in wanted:
+        assert listed[access_id] == await service.list_for_card(
+            owner_subject="user-1", access_id=access_id
+        )
+    assert [policy.authority for policy in listed["access_demo"]] == [first]
+    assert [policy.authority for policy in listed["access_other"]] == [second]
+    assert listed["access_without_policy"] == []
+    assert sorted(read_cards) == ["access_demo", "access_other"]
+
+
+@pytest.mark.asyncio
+async def test_policies_for_many_cards_of_an_owner_with_no_policies(tmp_path):
+    listed = await _service(tmp_path).list_for_cards(
+        owner_subject="user-1", access_ids=["access_demo"]
+    )
+    assert listed == {"access_demo": []}
