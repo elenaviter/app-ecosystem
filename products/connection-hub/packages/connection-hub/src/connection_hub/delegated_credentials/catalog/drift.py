@@ -397,6 +397,8 @@ def card_drift(
     baseline: CatalogDocument | None,
     baseline_confirmed_absent: bool = False,
     active_config: Any = None,
+    active_catalog_config: Any = None,
+    baseline_config: Any = None,
 ) -> dict[str, Any]:
     """The drift block for one card.
 
@@ -405,10 +407,16 @@ def card_drift(
     ``active_config`` is the delegable config the active document resolves to
     for this grantor, including owner-overlay rows; without it the document
     alone is read.
+
+    ``active_catalog_config`` and ``baseline_config`` are the two documents
+    already parsed, without the owner overlay. A caller that explains many
+    cards against the same documents parses each once and passes it here:
+    parsing a deployment's catalog costs milliseconds, and once per card it
+    made a listing of a few hundred cards take seconds.
     """
     saved_version = _clean(getattr(card, "catalog_version", ""))
     active_view = _CatalogView(active, config=active_config)
-    active_catalog_view = _CatalogView(active)
+    active_catalog_view = _CatalogView(active, config=active_catalog_config)
     removed = _removed(card=card, active=active_view)
     states = resource_states(card=card, active=active_view)
     changed_operations = _changed_operations(card=card, resource_states=states)
@@ -425,7 +433,9 @@ def card_drift(
             "resources": states,
         }
 
-    baseline_view = _CatalogView(baseline) if baseline is not None else None
+    baseline_view = (
+        _CatalogView(baseline, config=baseline_config) if baseline is not None else None
+    )
     if version_current:
         # Same catalog generation: a static row cannot have gained anything,
         # so additions come only from resources with their own authority.

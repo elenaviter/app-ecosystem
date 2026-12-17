@@ -5,7 +5,7 @@ summary: "Canonical lifecycle of Connection Hub Cards: credential-backed callers
 status: active
 tags: ["sdk", "solutions", "connections", "connection-hub", "delegated-access", "cards", "grants", "mcp", "named-services"]
 keywords: ["Delegated by KDCube", "AutomationAccessRecord", "resource_grants", "resource_operations", "application operations", "delegated role", "named_service_operations", "account_scope", "registry_access_id", "card authority", "control card", "My Card", "project identity edge", "effective authority", "descriptor drift", "grant lifecycle", "stable resident identity", "resource_acceptance", "multi-resource card", "card read model", "conversation slice", "turn token", "agent_capability.turn", "deletion epoch", "revoke unticked"]
-updated_at: 2026-11-26
+updated_at: 2026-12-17
 see_also:
   - ./delegated-authority-and-admission.md
   - ./oauth-delegated-credential-protocol.md
@@ -2763,6 +2763,16 @@ cannot be read, unavailable drift contains no invented current version.
 The same preservation applies to a refreshed precondition-conflict response.
 An unrelated Control Card resource-offer read failure returns no offers but
 does not replace a completed drift comparison or its pin.
+
+The list parses each catalog document once per call: the active catalog, and
+each distinct historical baseline its Cards were saved against. Every Card's
+drift and named-service rows read those parsed documents. Parsing a
+deployment's catalog costs milliseconds, so parsing it again for each Card
+made an owner with a few hundred Cards wait seconds for the list. A call that
+takes a second or more logs one line,
+`[connection-hub.delegated_access_list] slow phases`, with the Card counts and
+the milliseconds of each phase (Card read, drift, catalog, resource options,
+control views, rows, agent-sync reads, grant options, invocation policies).
 
 Preserving this render pin does not establish that the historical comparison
 succeeded and does not authorize a Save. The server still requires the exact
