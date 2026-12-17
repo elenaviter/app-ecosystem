@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import dataclasses
 import json
 
 import pytest
@@ -37,6 +39,7 @@ def _authority(revision: int) -> CardAuthority:
         resource_operations={},
         named_service_operations=NamedServiceSelection.unknown(),
         expires_at=2_000_000_000,
+        properties={"labels": ["a", "b"], "nested": {"k": [1, 2]}},
     )
 
 
@@ -134,3 +137,58 @@ def test_the_memo_is_bounded(monkeypatch) -> None:
         redis.values[cache.card_key(ACCESS_ID)] = _card_bytes(revision)
         asyncio.run(cache.read(ACCESS_ID))
     assert len(cache_module._DECODE_MEMO) == 3
+
+
+def _read_twice(cache: DelegatedCardRuntimeCache):
+    return asyncio.run(cache.read(ACCESS_ID)), asyncio.run(cache.read(ACCESS_ID))
+
+
+def test_one_read_cannot_change_what_another_sees() -> None:
+    redis = _Redis()
+    cache = _cache(redis)
+    redis.values[cache.card_key(ACCESS_ID)] = _card_bytes(1)
+    first, second = _read_twice(cache)
+    authority = first.authority
+    attempts = [
+        lambda: authority.resource_grants.__setitem__("https://evil.test/mcp", ("work:write",)),
+        lambda: authority.resource_grants.update({"x": ("y",)}),
+        lambda: authority.resource_grants.pop("https://hub.example.test/mcp/problem_board"),
+        lambda: authority.properties["labels"].append("c"),
+        lambda: authority.properties["nested"].__setitem__("k", []),
+        lambda: authority.properties["nested"]["k"].clear(),
+        lambda: authority.resource_operations.setdefault("x", ()),
+    ]
+    for attempt in attempts:
+        with pytest.raises(TypeError):
+            attempt()
+    assert dict(second.authority.resource_grants) == {
+        "https://hub.example.test/mcp/problem_board": ("work:read",)
+    }
+    assert second.authority.properties == {"labels": ["a", "b"], "nested": {"k": [1, 2]}}
+
+
+def test_a_remembered_card_reads_like_a_fresh_parse() -> None:
+    redis = _Redis()
+    cache = _cache(redis)
+    raw = _card_bytes(1)
+    redis.values[cache.card_key(ACCESS_ID)] = raw
+    remembered = asyncio.run(cache.read(ACCESS_ID)).authority
+    fresh = CardAuthority.from_mapping(json.loads(raw)["authority"])
+    assert remembered == fresh
+    assert remembered.to_dict() == fresh.to_dict()
+    assert json.dumps(remembered.to_dict(), sort_keys=True) == json.dumps(fresh.to_dict(), sort_keys=True)
+    assert remembered.content_hash() == fresh.content_hash()
+    copied = copy.deepcopy(remembered.properties)
+    copied["labels"].append("c")
+    assert type(copied) is dict and type(copied["labels"]) is list
+    assert dataclasses.replace(remembered, card_revision=2).card_revision == 2
+
+
+def test_freezing_never_touches_a_shared_object() -> None:
+    shared = NamedServiceSelection.unknown()
+    before = type(getattr(shared, "operations", {}))
+    redis = _Redis()
+    cache = _cache(redis)
+    redis.values[cache.card_key(ACCESS_ID)] = _card_bytes(1)
+    asyncio.run(cache.read(ACCESS_ID))
+    assert type(getattr(NamedServiceSelection.unknown(), "operations", {})) is before

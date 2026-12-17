@@ -23,6 +23,8 @@ an ordinary projection whose revision it strictly supersedes.
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import hashlib
 import logging
 import threading
@@ -54,9 +56,11 @@ _LOGGER = logging.getLogger("connection_hub.delegated_cards.cache")
 # chat-proc's samples under agent load). A transition, a revocation or a
 # re-projection writes different bytes, so it is never answered from here: the
 # memo saves only the parse, and every authorization check still runs on the
-# entry for each request. Entries are frozen, and the size is bounded.
+# entry for each request. A remembered entry is shared by every request that
+# reads the same value, so it is deeply frozen (_deep_freeze): no caller can
+# change what a later request sees. The size is bounded.
 _DECODE_MEMO_MAX = 2048
-_DECODE_MEMO: "OrderedDict[tuple[str, str], CardCacheEntry]" = OrderedDict()
+_DECODE_MEMO: "OrderedDict[tuple[str, str, str, str], CardCacheEntry]" = OrderedDict()
 _DECODE_MEMO_LOCK = threading.Lock()
 
 
@@ -70,7 +74,67 @@ def _raw_digest(raw: Any) -> str | None:
     return hashlib.sha256(data).hexdigest()
 
 
-def _memo_get(key: tuple[str, str]) -> "CardCacheEntry | None":
+def _refuse_mutation(self: Any, *args: Any, **kwargs: Any) -> None:
+    raise TypeError("a remembered Card projection is read-only")
+
+
+class _FrozenDict(dict):
+    """A dict that refuses mutation; copies of it are ordinary dicts."""
+
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = _refuse_mutation
+    __ior__ = _refuse_mutation
+
+    def __copy__(self) -> dict:
+        return dict(self)
+
+    def __deepcopy__(self, memo: dict) -> dict:
+        return {copy.deepcopy(k, memo): copy.deepcopy(v, memo) for k, v in self.items()}
+
+    def __reduce__(self) -> tuple:
+        return (dict, (dict(self),))
+
+
+class _FrozenList(list):
+    """A list that refuses mutation; copies of it are ordinary lists."""
+
+    __setitem__ = __delitem__ = append = extend = insert = pop = remove = _refuse_mutation
+    clear = sort = reverse = __iadd__ = __imul__ = _refuse_mutation
+
+    def __copy__(self) -> list:
+        return list(self)
+
+    def __deepcopy__(self, memo: dict) -> list:
+        return [copy.deepcopy(v, memo) for v in self]
+
+    def __reduce__(self) -> tuple:
+        return (list, (list(self),))
+
+
+def _deep_freeze(value: Any) -> Any:
+    """A read-only equivalent of ``value``; containers and dataclasses are copied, never changed."""
+    if isinstance(value, (_FrozenDict, _FrozenList)):
+        return value
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        frozen = copy.copy(value)
+        for item in dataclasses.fields(value):
+            current = getattr(value, item.name)
+            replaced = _deep_freeze(current)
+            if replaced is not current:
+                object.__setattr__(frozen, item.name, replaced)
+        return frozen
+    if isinstance(value, dict):
+        return _FrozenDict((key, _deep_freeze(item)) for key, item in value.items())
+    if isinstance(value, list):
+        return _FrozenList(_deep_freeze(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_deep_freeze(item) for item in value)
+    if isinstance(value, tuple) and not hasattr(value, "_fields"):
+        items = tuple(_deep_freeze(item) for item in value)
+        return value if all(a is b for a, b in zip(items, value)) else items
+    return value
+
+
+def _memo_get(key: tuple[str, str, str, str]) -> "CardCacheEntry | None":
     with _DECODE_MEMO_LOCK:
         entry = _DECODE_MEMO.get(key)
         if entry is not None:
@@ -78,7 +142,7 @@ def _memo_get(key: tuple[str, str]) -> "CardCacheEntry | None":
         return entry
 
 
-def _memo_put(key: tuple[str, str], entry: "CardCacheEntry") -> None:
+def _memo_put(key: tuple[str, str, str, str], entry: "CardCacheEntry") -> None:
     with _DECODE_MEMO_LOCK:
         _DECODE_MEMO[key] = entry
         _DECODE_MEMO.move_to_end(key)
@@ -347,13 +411,14 @@ class DelegatedCardRuntimeCache:
         if raw is None:
             return None
         digest = _raw_digest(raw)
-        key = (f"{self._tenant}:{self._project}:{access_id}", digest) if digest else None
+        key = (self._tenant, self._project, str(access_id), digest) if digest else None
         if key is not None:
             remembered = _memo_get(key)
             if remembered is not None:
                 return remembered
         entry = self._parse_entry(access_id, raw)
         if key is not None and entry is not None:
+            entry = _deep_freeze(entry)
             _memo_put(key, entry)
         return entry
 
