@@ -6,6 +6,7 @@ package caller
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"sort"
 	"strconv"
@@ -45,6 +46,98 @@ func (m *MemoryBackend) List(_ context.Context, service string) ([]string, error
 	return sortedOnce(accounts), nil
 }
 
+// StoredAccounts is what one service name of a credential store holds, read
+// by names only.
+type StoredAccounts struct {
+	// Service is the name in the native store, the state root's selection
+	// applied (a macos-security-tool root adds SecurityToolServiceSuffix).
+	Service string
+	// Legacy is true for the name a caller used before a transition
+	// (WithLegacyCredentialServiceNames).
+	Legacy bool
+	// Refs are the accounts that hold a value: credential refs.
+	Refs []string
+	// Chunks counts the chunk accounts of a listed ref's chunked value.
+	Chunks int
+	// OrphanChunks are chunk accounts whose ref is not listed: what an
+	// interrupted chunked write or removal left.
+	OrphanChunks []string
+}
+
+// StoredAccounts lists the static-bearer store by names only: its service
+// name, then the old one during a transition. It reads no value.
+func (s *CredentialStore) StoredAccounts(ctx context.Context) ([]StoredAccounts, error) {
+	if s.failed != nil {
+		return nil, s.failed
+	}
+	return s.values.storedAccounts(ctx)
+}
+
+// StoredAccounts lists the OAuth profile store as CredentialStore's does.
+func (s *OAuthCredentialStore) StoredAccounts(ctx context.Context) ([]StoredAccounts, error) {
+	if s.failed != nil {
+		return nil, s.failed
+	}
+	return s.values.storedAccounts(ctx)
+}
+
+func (s *nativeValueStore) storedAccounts(ctx context.Context) ([]StoredAccounts, error) {
+	stores := []*nativeValueStore{s}
+	if s.legacy != nil {
+		stores = append(stores, s.legacy)
+	}
+	out := make([]StoredAccounts, 0, len(stores))
+	for index, store := range stores {
+		accounts, err := ListNativeAccounts(ctx, store.backend, store.service)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, classifyAccounts(store.service, index > 0, accounts))
+	}
+	return out, nil
+}
+
+// classifyAccounts splits a service's accounts into refs and chunks
+// (chunkKey: native-v1.<sha256 of the ref>.<generation>.<index>), each chunk
+// owned by the listed ref whose digest it names.
+func classifyAccounts(service string, legacy bool, accounts []string) StoredAccounts {
+	out := StoredAccounts{Service: service, Legacy: legacy}
+	owners := map[string]bool{}
+	var chunks []string
+	for _, account := range accounts {
+		if _, ok := chunkOwner(account); ok {
+			chunks = append(chunks, account)
+			continue
+		}
+		out.Refs = append(out.Refs, account)
+		digest := sha256.Sum256([]byte(account))
+		owners[hex.EncodeToString(digest[:])] = true
+	}
+	for _, chunk := range chunks {
+		if owner, _ := chunkOwner(chunk); owners[owner] {
+			out.Chunks++
+		} else {
+			out.OrphanChunks = append(out.OrphanChunks, chunk)
+		}
+	}
+	return out
+}
+
+// chunkOwner is the ref digest a chunk account names, when account has
+// chunkKey's exact shape.
+func chunkOwner(account string) (string, bool) {
+	parts := strings.Split(account, ".")
+	if len(parts) != 4 || parts[0] != "native-v1" || len(parts[1]) != 64 || len(parts[2]) != 32 || len(parts[3]) != 4 {
+		return "", false
+	}
+	for _, part := range parts[1:] {
+		if _, err := hex.DecodeString(part); err != nil {
+			return "", false
+		}
+	}
+	return parts[1], true
+}
+
 func sortedOnce(accounts []string) []string {
 	sort.Strings(accounts)
 	out := accounts[:0]
@@ -59,8 +152,9 @@ func sortedOnce(accounts []string) []string {
 // keychainAccounts reads "security dump-keychain" output (attributes only:
 // never run with -d) and returns the accounts of the generic passwords whose
 // service is service. Every other item's attributes are read and dropped
-// here: no other service's names leave this function.
-func keychainAccounts(dump, service string) []string {
+// here: no other service's names leave this function. A dump it can't read to
+// its end is an error, never a short list.
+func keychainAccounts(dump, service string) ([]string, error) {
 	var accounts []string
 	var class, svce, acct string
 	var haveSvce, haveAcct bool
@@ -88,8 +182,11 @@ func keychainAccounts(dump, service string) []string {
 			}
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
 	flush()
-	return sortedOnce(accounts)
+	return sortedOnce(accounts), nil
 }
 
 // keychainAttribute decodes one blob attribute line: a quoted string with

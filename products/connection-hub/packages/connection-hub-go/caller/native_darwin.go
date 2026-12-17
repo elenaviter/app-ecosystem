@@ -197,5 +197,9 @@ func (b keychainBackend) List(ctx context.Context, service string) ([]string, er
 	if err := done(cmd.Run()); err != nil {
 		return nil, &storeExitError{message: "The Keychain could not be listed.", code: exitCode(err)}
 	}
-	return keychainAccounts(stdout.String(), service), nil
+	accounts, err := keychainAccounts(stdout.String(), service)
+	if err != nil {
+		return nil, &storeExitError{message: "The Keychain listing could not be read to its end.", code: -1}
+	}
+	return accounts, nil
 }

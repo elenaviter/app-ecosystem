@@ -205,11 +205,24 @@ entries nothing reads any more. A backend that can't list is refused with
 `native_list_unsupported`; a backend written elsewhere implements the
 optional `NativeLister` to list.
 
+A store lists the names it writes: `CredentialStore.StoredAccounts` and
+`OAuthCredentialStore.StoredAccounts` take the state root's selection into
+account (a `macos-security-tool` root's names end in
+`.macos-security-tool`), and during a transition list the old name too,
+marked `Legacy`. Each name's accounts are split into the credential refs,
+the count of chunks that belong to a listed ref's chunked value, and the
+chunks whose ref is gone (`OrphanChunks`). Listing a bare backend with a
+base service name finds nothing on a `macos-security-tool` root: list
+through the store.
+
 - **Linux:** a Secret Service search by the `service` attribute alone; each
   item's `username` attribute is read, which works while the item is locked.
+  An item without a `username` is left out; an item whose attributes can't
+  be read fails the whole list.
 - **macOS:** `security dump-keychain` without `-d`, which prints every item's
   attributes and no value. Only the generic passwords whose `svce` is the
-  service are kept, and no other item's names leave the call.
+  service are kept, and no other item's names leave the call. A listing that
+  can't be read to its end is an error, never a short list.
 
 **The store selection.** A state root may carry `native-store.json` beside
 `profiles.json`, read by `BuildCallerServices` with the same rules as
