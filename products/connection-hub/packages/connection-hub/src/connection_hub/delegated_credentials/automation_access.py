@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
 from connection_hub.concurrency import bounded_gather
+from connection_hub.phase_timing import current_phase_timer
 from connection_hub.delegated_credentials.controls.descriptor_control import is_application_authority_subject
 from connection_hub.delegated_credentials.managed_grants import (
     MANAGED_GRANT_NOT_EDITABLE,
@@ -4353,7 +4354,10 @@ class AutomationAccessService:
         active_config = await self._catalog_config(
             active, owner_subject=owner_subject
         )
+        # Each document is parsed once for the whole listing, not once per card.
+        active_catalog_config = oauth_delegated_config_from_connections(active.connections)
         baselines: dict[str, tuple[Any, str]] = {}
+        baseline_configs: dict[str, Any] = {}
         out: dict[str, dict[str, Any]] = {}
         from .descriptor_control_current import drift_baseline_record
         for listed in rows:
@@ -4366,10 +4370,18 @@ class AutomationAccessService:
                     active=active,
                     baseline=active,
                     active_config=active_config,
+                    active_catalog_config=active_catalog_config,
+                    baseline_config=active_catalog_config,
                 )
                 continue
             if version not in baselines:
                 baselines[version] = await self._baseline_document(version)
+                document = baselines[version][0]
+                baseline_configs[version] = (
+                    oauth_delegated_config_from_connections(document.connections)
+                    if document is not None
+                    else None
+                )
             document, reason = baselines[version]
             if reason:
                 out[record.access_id] = drift_unavailable(reason, current_version=active.version)
@@ -4380,6 +4392,8 @@ class AutomationAccessService:
                 baseline=document,
                 baseline_confirmed_absent=document is None,
                 active_config=active_config,
+                active_catalog_config=active_catalog_config,
+                baseline_config=baseline_configs[version],
             )
         return out
 
@@ -5015,6 +5029,8 @@ class AutomationAccessService:
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
 
         now = int(time.time())
+        timer = current_phase_timer()
+        timer.lap("before_list")
         try:
             records_found = await self._list_owner_records(grantor_subject)
         except CardUnavailable as exc:
@@ -5025,9 +5041,16 @@ class AutomationAccessService:
                 "retryable": True,
                 "status": 503,
             }
+        timer.lap("list_cards")
+        timer.count("cards", len(records_found))
+        timer.count(
+            "controlled",
+            sum(1 for record in records_found if record.control_card is not None),
+        )
         drift_by_card = await self._catalog_drift(
             records_found, owner_subject=grantor_subject
         )
+        timer.lap("catalog_drift")
         try:
             active = await self._active_catalog()
         except CatalogUnavailable:
@@ -5038,13 +5061,20 @@ class AutomationAccessService:
             if active is not None
             else None
         )
+        # Parsed once here; every row below reads the same active catalog.
+        active_capabilities = (
+            ActiveCatalogCapabilities(active) if active is not None else None
+        )
+        timer.lap("catalog")
         resource_option_rows = await self.resource_options(user)
+        timer.lap("resource_options")
         platform_admin = _is_platform_admin(user)
         # W419: each Card's control view is its own read; read them together,
         # a few at a time, instead of one after another.
         control_views = await bounded_gather(
             [self._effective_control_view(record, viewer=user) for record in records_found]
         )
+        timer.lap("control_views")
         records = []
         for record, effective_control in zip(records_found, control_views):
             item = record.to_public_dict()
@@ -5065,11 +5095,14 @@ class AutomationAccessService:
                 item["caller_profile"] = profile.to_dict()
                 item["stable_identity"] = record.access_id == profile.access_id
                 # A refused descriptor sync changed nothing on this Card.
+                timer.lap("rows")
                 refusal = await self._agent_sync_outcomes().read(
                     grantor_subject=record.grantor_subject,
                     application=profile.application,
                     agent_id=profile.agent_id,
                 )
+                timer.lap("agent_sync")
+                timer.count("agent_sync_reads")
                 if refusal:
                     item["agent_sync_refusal"] = refusal
             # Which owner-visible delegable resources may join this card, and
@@ -5133,7 +5166,11 @@ class AutomationAccessService:
                     )
                 ],
                 offered=(
-                    self._catalog_named_service_operations(active, record.resource_grants)
+                    self._catalog_named_service_operations(
+                        active,
+                        record.resource_grants,
+                        capabilities=active_capabilities,
+                    )
                     if active is not None
                     else None
                 ),
@@ -5152,10 +5189,13 @@ class AutomationAccessService:
             records.append(item)
 
         records.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
+        timer.lap("rows")
+        grant_options = await self.grant_options(user)
+        timer.lap("grant_options")
         return {
             "ok": True,
             "platform_user_id": grantor_subject,
-            "grant_options": await self.grant_options(user),
+            "grant_options": grant_options,
             "resources": resource_option_rows,
             "items": records,
         }
@@ -11017,9 +11057,16 @@ class AutomationAccessService:
     def _catalog_named_service_operations(
         active: Any,
         resource_grants: Mapping[str, Any],
+        *,
+        capabilities: "ActiveCatalogCapabilities | None" = None,
     ) -> dict[str, set[str]]:
-        """``namespace -> operations`` the active catalog offers for these resources."""
-        capabilities = ActiveCatalogCapabilities(active)
+        """``namespace -> operations`` the active catalog offers for these resources.
+
+        ``capabilities`` is ``active`` already parsed; a caller reading many
+        cards passes it so the catalog is parsed once, not once per card.
+        """
+        if capabilities is None:
+            capabilities = ActiveCatalogCapabilities(active)
         offered: dict[str, set[str]] = {}
         for resource in resource_grants:
             cfg = capabilities.resource_config(

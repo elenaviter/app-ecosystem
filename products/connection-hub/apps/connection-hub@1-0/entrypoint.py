@@ -31,6 +31,7 @@ from kdcube_ai_app.apps.chat.sdk.integrations.telegram import (
 )
 from kdcube_ai_app.apps.chat.sdk.config import get_secret, get_settings, set_bundle_prop
 from connection_hub.concurrency import bounded_gather
+from connection_hub.phase_timing import timing_phases
 from connection_hub import request_counters
 from connection_hub.authenticators.models import RequestEnvelope
 from connection_hub.authority_registry_config import (
@@ -4190,6 +4191,42 @@ email_settings.configure_email_settings(
 )
 
 
+# A Card listing slower than this logs where its time went, phase by phase.
+_SLOW_LISTING_MS = 1000.0
+
+
+async def _delegated_access_listing(
+    entrypoint: Any, request: Any, user: Mapping[str, Any], timer: Any
+) -> Dict[str, Any]:
+    service = await _automation_access_service(entrypoint, request)
+    timer.lap("service")
+    response = await service.list_access(user)
+    if response.get("ok") is not True:
+        return response
+    owner = str(response.get("platform_user_id") or "").strip()
+    try:
+        policy_service = _invocation_policy_service(entrypoint)
+        items = list(response.get("items") or [])
+        # W419: one policy read per Card, read together a few at a time.
+        policies = await bounded_gather(
+            [
+                policy_service.list_for_card(
+                    owner_subject=owner,
+                    access_id=str(item.get("access_id") or ""),
+                )
+                for item in items
+            ]
+        )
+        for item, card_policies in zip(items, policies):
+            item["invocation_policies"] = [
+                policy.to_public_dict() for policy in card_policies
+            ]
+    except Exception as exc:
+        return _invocation_policy_failure(exc)
+    timer.lap("policies")
+    return response
+
+
 @bundle_entrypoint(
     name=ENTRYPOINT_NAME,
     version="0.1.0",
@@ -6452,30 +6489,15 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         user = _platform_user_payload(self, user_id=user_id)
         if not user:
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
-        response = await (await _automation_access_service(self, request)).list_access(user)
-        if response.get("ok") is not True:
-            return response
-        owner = str(response.get("platform_user_id") or "").strip()
-        try:
-            policy_service = _invocation_policy_service(self)
-            items = list(response.get("items") or [])
-            # W419: one policy read per Card, read together a few at a time.
-            policies = await bounded_gather(
-                [
-                    policy_service.list_for_card(
-                        owner_subject=owner,
-                        access_id=str(item.get("access_id") or ""),
+        with timing_phases() as timer:
+            try:
+                return await _delegated_access_listing(self, request, user, timer)
+            finally:
+                if timer.total_ms >= _SLOW_LISTING_MS:
+                    LOGGER.info(
+                        "[connection-hub.delegated_access_list] slow phases %s",
+                        timer.summary(),
                     )
-                    for item in items
-                ]
-            )
-            for item, card_policies in zip(items, policies):
-                item["invocation_policies"] = [
-                    policy.to_public_dict() for policy in card_policies
-                ]
-        except Exception as exc:
-            return _invocation_policy_failure(exc)
-        return response
 
     @api(
         method="POST",
