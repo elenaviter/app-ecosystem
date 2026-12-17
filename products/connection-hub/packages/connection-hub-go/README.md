@@ -198,6 +198,41 @@ A value either caller writes, the other reads.
 - **Windows:** not supported yet (`unsupported_credential_store`), and
   neither are the state-file locks there.
 
+**Listing what a service holds.** `ListNativeAccounts(ctx, backend, service)`
+returns the accounts stored under one service, sorted, each once, and never
+a value. A program can use it to count what the store keeps and to find
+entries nothing reads any more. A backend that can't list is refused with
+`native_list_unsupported`; a backend written elsewhere implements the
+optional `NativeLister` to list.
+
+A store lists the names it writes: `CredentialStore.StoredAccounts` and
+`OAuthCredentialStore.StoredAccounts` take the state root's selection into
+account (a `macos-security-tool` root's names end in
+`.macos-security-tool`), and during a transition list the old name too,
+marked `Legacy`. Each name's accounts are split into the credential refs,
+the count of chunks that belong to a listed ref's chunked value, and the
+chunks whose ref is gone (`OrphanChunks`). Listing a bare backend with a
+base service name finds nothing on a `macos-security-tool` root: list
+through the store.
+
+A program that keeps the store clean opens one name with
+`OpenNativeNamespace(service)`: `StoredAccounts` lists it the same way,
+`Remove(ref)` deletes a value, and `RemoveOrphanChunk(account)` deletes one
+chunk whose ref is gone. Both remove by name and never read a value: `Remove`
+finds a chunked value's chunks in the listing (each chunk names its ref's
+digest), deletes them, then the ref. It takes the name as given, so the
+caller applies a root's selection itself (`NativeStoreSelection.Service`),
+and it refuses a locked Linux store as the stores do.
+
+- **Linux:** a Secret Service search by the `service` attribute alone; each
+  item's `username` attribute is read, which works while the item is locked.
+  An item without a `username` is left out; an item whose attributes can't
+  be read fails the whole list.
+- **macOS:** `security dump-keychain` without `-d`, which prints every item's
+  attributes and no value. Only the generic passwords whose `svce` is the
+  service are kept, and no other item's names leave the call. A listing that
+  can't be read to its end is an error, never a short list.
+
 **The store selection.** A state root may carry `native-store.json` beside
 `profiles.json`, read by `BuildCallerServices` with the same rules as
 Python's `read_native_store_selection`:

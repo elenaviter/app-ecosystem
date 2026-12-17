@@ -192,3 +192,28 @@ func (secretServiceBackend) Delete(ctx context.Context, service, account string)
 		return true, nil
 	})
 }
+
+// List is secretServiceBackend's NativeLister: the default collection's items
+// whose service attribute is service, and each one's username attribute. The
+// attributes are readable while the item is locked, and no secret is read.
+func (secretServiceBackend) List(ctx context.Context, service string) ([]string, error) {
+	return withSecrets(ctx, func(conn *dbus.Conn) ([]string, error) {
+		var items []dbus.ObjectPath
+		if err := conn.Object(secretsBusName, secretsDefaultAlias).CallWithContext(ctx,
+			secretsCollectionIfc+".SearchItems", 0, map[string]string{"service": service}).Store(&items); err != nil {
+			return nil, err
+		}
+		accounts := make([]string, 0, len(items))
+		for _, item := range items {
+			variant, err := conn.Object(secretsBusName, item).GetProperty(secretsItemIface + ".Attributes")
+			if err != nil {
+				return nil, err
+			}
+			attributes, _ := variant.Value().(map[string]string)
+			if attributes["service"] == service && attributes["username"] != "" {
+				accounts = append(accounts, attributes["username"])
+			}
+		}
+		return sortedOnce(accounts), nil
+	})
+}

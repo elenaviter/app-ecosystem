@@ -185,3 +185,21 @@ func (b keychainBackend) Delete(ctx context.Context, service, account string) (b
 	}
 	return true, nil
 }
+
+// List is keychainBackend's NativeLister: "security dump-keychain" without -d
+// reads every item's attributes and never a value, and keychainAccounts keeps
+// only this service's accounts. A Keychain that asks for a person ends the
+// call at the timeout, as every other command does.
+func (b keychainBackend) List(ctx context.Context, service string) ([]string, error) {
+	var stdout bytes.Buffer
+	cmd, done := securityCommand(ctx, append([]string{"dump-keychain"}, b.target()...)...)
+	cmd.Stdout = &stdout
+	if err := done(cmd.Run()); err != nil {
+		return nil, &storeExitError{message: "The Keychain could not be listed.", code: exitCode(err)}
+	}
+	accounts, err := keychainAccounts(stdout.String(), service)
+	if err != nil {
+		return nil, &storeExitError{message: "The Keychain listing could not be read to its end.", code: -1}
+	}
+	return accounts, nil
+}
