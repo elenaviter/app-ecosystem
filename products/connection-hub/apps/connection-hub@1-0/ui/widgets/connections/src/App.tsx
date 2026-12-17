@@ -167,6 +167,11 @@ export default function App() {
     void settings.setupParentListener().then(async () => {
       setRuntimeReady(true);
       if (telegramMiniAppMode || claimChallengeId) return;
+      // A consent link opens a focused screen: only the access-cards read its Details use, none of the other lists.
+      if (oauthConsentId()) {
+        void dispatch(loadDelegatedAccess());
+        return;
+      }
       void dispatch(loadConnectionEdges());
       void dispatch(loadAuthenticators());
       void dispatch(loadDelegatedAccess());
@@ -187,6 +192,7 @@ export default function App() {
     remoteMcp: remoteMcpLoading,
   });
   const loadingSeconds = useElapsedSeconds(loading);
+  const summonSeconds = useElapsedSeconds(delegatedAccessSummonState === 'loading');
   const errors = [identityError, authenticatorsError, delegatedAccessError, delegatedToKdcubeError, providerConnectionsError, remoteMcpError].filter(Boolean) as string[];
 
   const dismissErrors = () => {
@@ -476,7 +482,9 @@ export default function App() {
     );
   }
 
-  if (consentCardOnly && activeTab === 'delegatedAccess') {
+  // A consent in view is a focused screen, the card alone, whether the link came from a wizard's frame (surface=card)
+  // or from a notification: which machine or agent, which account, what it may do, Approve or Refuse, progress.
+  if (consentInView || (consentCardOnly && activeTab === 'delegatedAccess')) {
     return (
       <div className="page page-consent-card">
         {errors.map((err, i) => (
@@ -510,7 +518,9 @@ export default function App() {
       {activeTab === 'controlCards' ? <ControlCardsPanel /> : null}
       {activeTab === 'delegatedAccess' ? (
         delegatedAccessSummonState === 'loading' ? (
-          <div className="notice" role="status">Loading current access cards and service catalog...</div>
+          <div className="notice" role="status" aria-live="polite">
+            Loading current access cards and service catalog… {summonSeconds} s
+          </div>
         ) : delegatedAccessSummonState === 'failed' ? (
           <div className="error" role="alert">
             Current access cards and service catalog are unavailable. Refresh to try again.
