@@ -30,7 +30,6 @@ from kdcube_ai_app.apps.chat.sdk.integrations.telegram import (
     validate_telegram_init_data,
 )
 from kdcube_ai_app.apps.chat.sdk.config import get_secret, get_settings, set_bundle_prop
-from connection_hub.concurrency import bounded_gather
 from connection_hub.phase_timing import timing_phases
 from connection_hub import request_counters
 from connection_hub.authenticators.models import RequestEnvelope
@@ -4207,19 +4206,17 @@ async def _delegated_access_listing(
     try:
         policy_service = _invocation_policy_service(entrypoint)
         items = list(response.get("items") or [])
-        # W419: one policy read per Card, read together a few at a time.
-        policies = await bounded_gather(
-            [
-                policy_service.list_for_card(
-                    owner_subject=owner,
-                    access_id=str(item.get("access_id") or ""),
-                )
-                for item in items
-            ]
+        # One listing of the owner's policy folders, then a read only for the
+        # Cards that have one: most Cards have no policy.
+        access_ids = [str(item.get("access_id") or "") for item in items]
+        policies = (
+            await policy_service.list_for_cards(owner_subject=owner, access_ids=access_ids)
+            if access_ids
+            else {}
         )
-        for item, card_policies in zip(items, policies):
+        for item, access_id in zip(items, access_ids):
             item["invocation_policies"] = [
-                policy.to_public_dict() for policy in card_policies
+                policy.to_public_dict() for policy in policies[access_id]
             ]
     except Exception as exc:
         return _invocation_policy_failure(exc)

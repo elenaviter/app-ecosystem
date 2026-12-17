@@ -2768,7 +2768,11 @@ The list parses each catalog document once per call: the active catalog, and
 each distinct historical baseline its Cards were saved against. Every Card's
 drift and named-service rows read those parsed documents. Parsing a
 deployment's catalog costs milliseconds, so parsing it again for each Card
-made an owner with a few hundred Cards wait seconds for the list. A call that
+made an owner with a few hundred Cards wait seconds for the list. The
+invocation policies come the same way: one listing of the owner's policy
+folders, then a read only for the Cards that have one. Most Cards have no
+policy, so most cost no storage read; listing each Card's own folder took
+over a second for 84 Cards on a local runtime. A call that
 takes a second or more logs one line,
 `[connection-hub.delegated_access_list] slow phases`, with the Card counts and
 the milliseconds of each phase (Card read, drift, catalog, resource options,

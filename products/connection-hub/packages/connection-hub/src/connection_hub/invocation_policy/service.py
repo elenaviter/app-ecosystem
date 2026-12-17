@@ -38,6 +38,7 @@ from connection_hub.invocation_policy.store import (
     InvocationPolicyStore,
     owner_hash_for,
 )
+from connection_hub.concurrency import bounded_gather
 from connection_hub.delegated_credentials.resource_operations import resource_matches
 
 POLICY_LOCK_WAIT_SECONDS = 30.0
@@ -175,6 +176,30 @@ class InvocationPolicyService:
         return await self._store.list_policies(
             owner_hash=owner_hash_for(owner), access_id=access_id
         )
+
+    async def list_for_cards(
+        self, *, owner_subject: str, access_ids: list[str]
+    ) -> dict[str, list[InvocationPolicy]]:
+        """Policies for many Cards of one owner.
+
+        One listing of the owner's Card folders first: a Card without a folder
+        has no policy, so it costs no read. Only Cards that have one are read,
+        a few at a time. Each list is what ``list_for_card`` returns.
+        """
+        owner = str(owner_subject or "").strip()
+        if not owner:
+            raise InvocationPolicyRecordError("owner_subject_missing")
+        owner_digest = owner_hash_for(owner)
+        present = await self._store.list_card_ids_with_policies(owner_hash=owner_digest)
+        wanted = [access_id for access_id in dict.fromkeys(access_ids) if access_id in present]
+        read = await bounded_gather(
+            [
+                self._store.list_policies(owner_hash=owner_digest, access_id=access_id)
+                for access_id in wanted
+            ]
+        )
+        found = dict(zip(wanted, read))
+        return {access_id: list(found.get(access_id, [])) for access_id in access_ids}
 
     async def get(
         self, *, owner_subject: str, authority: InvocationAuthority
