@@ -3,7 +3,8 @@
 A health watch for a maintainer's local KDCube runtime that also serves the Problem Board (the `dev-main` host).
 Every minute it checks the runtime read-only, decides, runs **at most one safe recovery action** (`kdcube start` on the built images, or a Docker Desktop restart), records the
 incident and alerts. It needs no credential and no third-party package.
-It also keeps the shared Go build cache under its cap (below).
+It also keeps the shared Go build cache under its cap (below). Docker's build cache is capped by the
+[dev-main tidy](../devmain_tidy/README.md), which runs twice a day.
 
 ## What it checks
 
