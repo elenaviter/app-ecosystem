@@ -99,3 +99,42 @@ async def test_a_refused_identity_names_its_reason_in_the_log(caplog):
                                          refresh_token="rt-x", card_kind=CARD_KIND_AUTOMATION)
     assert "card identity refused" in caplog.text and "reason=durable_card_unreadable" in caplog.text
     assert "at-x" not in caplog.text and "rt-x" not in caplog.text
+
+
+class _SlowListingStore(_ListingStore):
+    """Each Card read waits a little and records how many reads overlap."""
+
+    def __init__(self, authorities):
+        super().__init__(authorities)
+        self.active = 0
+        self.most_at_once = 0
+
+    async def read_current_authority(self, *, subject_hash: str, access_id: str, consult_decision: bool = True):
+        import asyncio
+
+        self.active += 1
+        self.most_at_once = max(self.most_at_once, self.active)
+        try:
+            await asyncio.sleep(0.01)
+            return await super().read_current_authority(subject_hash=subject_hash, access_id=access_id,
+                                                        consult_decision=consult_decision)
+        finally:
+            self.active -= 1
+
+
+@pytest.mark.asyncio
+async def test_the_owners_cards_are_read_together_in_listing_order():
+    """The Card list read each Card's current revision in turn; it reads them a few at a time."""
+    base = _agent()
+    authorities = {
+        f"agent-card-{index:02d}": dataclasses.replace(base, access_id=f"agent-card-{index:02d}")
+        for index in range(12)
+    }
+    persistence = _persistence(authorities, _Handles({}))
+    store = _SlowListingStore(authorities)
+    persistence._store = store  # type: ignore[attr-defined]
+
+    listed = await persistence.list_all_current(subject_hash=SUBJECT_HASH)
+
+    assert [authority.access_id for authority in listed] == sorted(authorities)
+    assert 1 < store.most_at_once <= 8
