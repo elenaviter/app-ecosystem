@@ -24,6 +24,28 @@ hold before it is switched on. Everything here is **off by default**:
 | Decision routing | `RoutedDecisionPort` | A Card staged by another application's transaction reads its decision from that application's authority. |
 | Recovery | cron `card-transaction-recover` | Finishes or presumes-aborts in-doubt Hub transactions, page by page, with the cursor kept in Redis. |
 
+### Who releases a catalog fence
+
+A transaction that names a catalog version holds its fence until it is decided
+and finished; no time limit ends it, and the Hub never decides a transaction
+another application coordinates. The Hub's `card-transaction-recover` only
+materializes a decision: for a transaction Project Board coordinates it reads
+the board's decision (`RoutedDecisionPort`) and keeps the fence while that is
+undecided. The fence is released when the coordinator decides and sends
+FINISH, so a coordinator must run its own recovery: it presumes ABORT for an
+undecided transaction past its intent's expiry, and finishes a decided one.
+
+Project Board's side of this is its `card-business-recovery` cron (W1876),
+which runs `recover_current` each minute for every project whose fence names
+an active transaction. Before it existed, a board transaction left in
+`preparing` (a project deleted while its first Card transaction was in
+flight) was never aborted: its Hub receipt stayed `prepared`, its catalog
+fence stayed, and every reload that changed the delegated catalog failed with
+`catalog_reserved` (17 Dec 2026, a board reload answered 503 for five minutes).
+To see who holds the catalog: `CatalogReservations(store).holders()` lists the
+fences, each naming its transaction id (for a Card group, a member id whose
+receipt's `group.transaction_id` is the coordinator's transaction).
+
 ### Invocation policy markers after a process interruption
 
 An invocation-policy effect places a `PREPARED` marker at STAGE. A later policy
