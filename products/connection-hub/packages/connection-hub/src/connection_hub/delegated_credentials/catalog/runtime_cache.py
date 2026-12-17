@@ -146,7 +146,7 @@ class DelegatedCatalogRuntimeCache:
     @staticmethod
     def _document(payload: Any, *, label: str) -> CatalogDocument | None:
         try:
-            return CatalogDocument.from_mapping(payload)
+            return CatalogDocument.from_mapping(payload, owned=True)
         except CatalogDocumentError as exc:
             # Unusable cache data, not authority: the caller read-throughs.
             _LOGGER.warning(

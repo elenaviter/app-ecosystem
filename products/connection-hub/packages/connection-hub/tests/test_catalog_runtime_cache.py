@@ -123,3 +123,25 @@ async def test_same_run_catalog_compare_and_set_still_rejects_an_older_restore()
     assert await cache.publish_active(newer, ttl_seconds=300) is True
     assert await cache.restore_active(older, ttl_seconds=300) is False
     assert await cache.read_active() == newer
+
+
+@pytest.mark.asyncio
+async def test_reading_the_active_catalog_does_not_deep_copy_the_freshly_decoded_body(monkeypatch):
+    # The runtime reads the active catalog on every delegated call; the body it decodes from Redis is its own, so
+    # copying it again was waste (most of the read's cost in a chat-proc profile).
+    from connection_hub.delegated_credentials.catalog import models
+
+    redis = _Redis()
+    cache = DelegatedCatalogRuntimeCache(redis, tenant="tenant", project="project")
+    document = _document(20, "current")
+    assert await cache.publish_active(document, ttl_seconds=300) is True
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the active catalog read deep-copied the decoded body")
+
+    monkeypatch.setattr(models.copy, "deepcopy", refuse)
+    first = await cache.read_active()
+    second = await cache.read_active()
+    assert first == document and second == document
+    first.connections["service"]["marker"] = "changed by a caller"
+    assert second.connections["service"]["marker"] == "current"
