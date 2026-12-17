@@ -28,12 +28,12 @@ const draft = (scopes, { metadata = { kdcube_authorization_profile: 'machine', k
   grants = { [R]: ['work:relay'] }, operations = { [R]: PROFILE } } = {}) =>
   ({ oauth: { requested_scopes: scopes }, client: { client_metadata: metadata }, selection: { resource_grants: grants, resource_operations: operations } })
 
-test('exactly the machine profile: one sentence naming the machine and its host, the approving account, Approve and Refuse', () => {
+test('exactly the machine profile: one sentence naming the machine and its host, its owner, Approve and Deny', () => {
   assert.equal(machineJoinName(draft(['work:profile:machine']), { [R]: ['work:relay'] }, { [R]: PROFILE }), 'Lab Mac (lab-mac-01)')
   assert.match(panel, /\{machineJoin\} wants to join the board as your machine\./)
-  assert.match(panel, /\{oauthDraft\.grantor\.label \? <p className="oauth-machine-join__owner">Account: \{oauthDraft\.grantor\.label\}<\/p> : null\}/)
+  assert.match(panel, /\{oauthDraft\.grantor\.label \? <p className="oauth-machine-join__owner">Owner: \{oauthDraft\.grantor\.label\}<\/p> : null\}/)
   assert.match(panel, /<button className="btn" type="submit" form="oauth-card-form" disabled=\{busy \|\| oauthDecisionBusy \|\| !canSubmit\}>Approve<\/button>/)
-  assert.match(panel, /onClick=\{cancelOAuthConsent\}>Refuse<\/button>/)
+  assert.match(panel, /onClick=\{cancelOAuthConsent\}>Deny<\/button>/)
   assert.match(panel, /<details className="oauth-machine-join__details">\s*<summary>Details<\/summary>\s*\{createPane\}/)
 })
 

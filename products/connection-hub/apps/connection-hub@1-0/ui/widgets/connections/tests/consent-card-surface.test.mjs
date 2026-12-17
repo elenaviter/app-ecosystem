@@ -10,7 +10,7 @@ const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 
 test('surface=card with a consent draft renders the delegated-access panel without the shell', () => {
   assert.match(app, /const \[consentCardOnly\] = useState\(\(\) => widgetMode === 'card' && Boolean\(oauthConsentId\(\)\)\);/)
-  const branch = app.slice(app.indexOf("if (consentInView || (consentCardOnly && activeTab === 'delegatedAccess')) {"), app.indexOf('<AppShell'))
+  const branch = app.slice(app.indexOf("if (consentCardOnly && activeTab === 'delegatedAccess') {"), app.indexOf('<AppShell'))
   assert.ok(branch.length > 0, 'the card-only branch comes before the shell')
   assert.match(branch, /<div className="error" key=\{`\$\{i\}-\$\{err\}`\} role="alert" onClick=\{dismissErrors\}>\{err\}<\/div>/)
   assert.match(branch, /<DelegatedAccessPanel\s+key=\{delegatedAccessSummonNonce\}\s+openParams=\{delegatedAccessOpenParams \?\? undefined\}/)
