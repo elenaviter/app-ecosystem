@@ -198,6 +198,19 @@ A value either caller writes, the other reads.
 - **Windows:** not supported yet (`unsupported_credential_store`), and
   neither are the state-file locks there.
 
+**Listing what a service holds.** `ListNativeAccounts(ctx, backend, service)`
+returns the accounts stored under one service, sorted, each once, and never
+a value. A program can use it to count what the store keeps and to find
+entries nothing reads any more. A backend that can't list is refused with
+`native_list_unsupported`; a backend written elsewhere implements the
+optional `NativeLister` to list.
+
+- **Linux:** a Secret Service search by the `service` attribute alone; each
+  item's `username` attribute is read, which works while the item is locked.
+- **macOS:** `security dump-keychain` without `-d`, which prints every item's
+  attributes and no value. Only the generic passwords whose `svce` is the
+  service are kept, and no other item's names leave the call.
+
 **The store selection.** A state root may carry `native-store.json` beside
 `profiles.json`, read by `BuildCallerServices` with the same rules as
 Python's `read_native_store_selection`:
