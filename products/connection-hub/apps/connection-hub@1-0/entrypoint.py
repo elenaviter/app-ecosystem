@@ -119,6 +119,7 @@ from connection_hub.delegated_credentials.access_map import (
     build_delegated_access_map,
 )
 from connection_hub.delegated_credentials.admission import AdmissionConfig
+from connection_hub.delegated_credentials import action_confirmation as action_confirmations
 from connection_hub.delegated_credentials.authority_config import (
     AUTHORITY_BACKEND_POSTGRESQL,
     AUTHORITY_BACKEND_REDIS_MIGRATION_SOURCE,
@@ -3808,6 +3809,153 @@ async def _identity_provider_subject_resolve(entrypoint: Any, payload: Mapping[s
         return {"ok": False, "error": "identity_lookup_ambiguous", "provider": provider}
     _identity_subject_audit(service_id, platform_user, provider, "resolved")
     return {"ok": True, "provider": provider, "provider_subject": subjects[0]}
+
+
+# W1874: one person confirms one action on their own device, and Hub issues
+# nothing (connection_hub.delegated_credentials.action_confirmation). A
+# registered admission service whose resources name the action-confirmation
+# resource creates and polls one, with its own one-use HMAC proof; only the
+# person it names reads it and decides it, signed in to Hub as themselves.
+ACTION_CONFIRMATION_PAGE = "public/widgets/connections_settings"
+
+
+def _action_confirmation_audit(service_id: str, operation: str, outcome: str) -> None:
+    LOGGER.info("[connection-hub.action_confirmation] service=%s operation=%s outcome=%s",
+                service_id, operation, outcome)
+
+
+def _action_confirmation_store(entrypoint: Any) -> "action_confirmations.ActionConfirmationStore":
+    redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return action_confirmations.ActionConfirmationStore(redis, tenant, project)
+
+
+async def _action_confirmation_service(entrypoint: Any, raw_proof: Any, *, operation: str, digest: str,
+                                       now: int | None = None) -> tuple[str, Dict[str, Any] | None]:
+    """The proven service id, or a refusal: the same checks as the provider-subject lookup."""
+
+    proof = {key: str((raw_proof or {}).get(key) or "") for key in ("service_id", "timestamp", "nonce", "signature")} \
+        if isinstance(raw_proof, Mapping) else {"service_id": "", "timestamp": "", "nonce": "", "signature": ""}
+    service_id = proof["service_id"]
+    if not service_id or not proof["signature"] or not proof["nonce"]:
+        _action_confirmation_audit(service_id, operation, "no_service_proof")
+        return service_id, {"ok": False, "error": "action_confirmation_requires_service_proof", "status": 403}
+    config = AdmissionConfig.from_connections(_connections_config(entrypoint))
+    service = config.service(service_id) if config.enabled else None
+    if service is None or not service.allows_resource(action_confirmations.RESOURCE):
+        _action_confirmation_audit(service_id, operation, "not_permitted")
+        return service_id, {"ok": False, "error": "action_confirmation_not_permitted", "status": 403}
+    secret = await _bundle_secret_value(
+        entrypoint, secret_path=service.secret_ref,
+        trace_scope=f"action_confirmation.service.{service.service_id}", warn_missing=True)
+    reason = ""
+    try:
+        issued_at = int(proof["timestamp"])
+    except ValueError:
+        issued_at, reason = 0, "timestamp_invalid"
+    current = int(time.time()) if now is None else int(now)
+    if len(secret.encode("utf-8")) < action_confirmations.MIN_SECRET_BYTES:
+        reason = "service_secret_unavailable"
+    elif not reason and abs(current - issued_at) > max(1, config.max_clock_skew_seconds):
+        reason = "timestamp_outside_window"
+    elif not reason:
+        expected = action_confirmations.signature(
+            secret=secret, service_id=service_id, timestamp=proof["timestamp"], nonce=proof["nonce"],
+            operation=operation, digest=digest)
+        if not hmac.compare_digest(expected, proof["signature"]):
+            reason = "signature_invalid"
+    if reason:
+        _action_confirmation_audit(service_id, operation, f"proof_refused:{reason}")
+        return service_id, {"ok": False, "error": "action_confirmation_proof_invalid", "reason": reason,
+                            "status": 403}
+    redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+    if not await redis.set(f"connection_hub:action_confirmation_nonce:{service_id}:{proof['nonce']}", "1",
+                           nx=True, ex=config.nonce_ttl_seconds):
+        _action_confirmation_audit(service_id, operation, "proof_replayed")
+        return service_id, {"ok": False, "error": "action_confirmation_proof_replayed", "status": 403}
+    return service_id, None
+
+
+def _action_confirmation_refusal(exc: Exception) -> Dict[str, Any]:
+    if isinstance(exc, action_confirmations.ActionConfirmationError):
+        return {"ok": False, "error": exc.code, "status": 404 if exc.code.endswith("not_found") else 400}
+    return {"ok": False, "error": "action_confirmation_unavailable", "status": 503}
+
+
+async def _action_confirmation_create(entrypoint: Any, payload: Mapping[str, Any],
+                                      *, now: int | None = None) -> Dict[str, Any]:
+    subject = str(payload.get("subject") or "").strip()
+    raw_lines = payload.get("lines")
+    purpose = str(payload.get("purpose") or "").strip()
+    try:
+        lines = action_confirmations.validate_lines(raw_lines)
+    except action_confirmations.ActionConfirmationError as exc:
+        return _action_confirmation_refusal(exc)
+    digest = action_confirmations.request_digest(subject=subject, lines=lines, purpose=purpose)
+    service_id, refused = await _action_confirmation_service(
+        entrypoint, payload.get("service_proof"), operation=action_confirmations.OPERATION_CREATE, digest=digest,
+        now=now)
+    if refused:
+        return refused
+    try:
+        confirmation_id, expires_at = await _action_confirmation_store(entrypoint).create(
+            service_id=service_id, subject=subject, lines=lines, now=now)
+    except (action_confirmations.ActionConfirmationError, action_confirmations.ActionConfirmationUnavailable) as exc:
+        _action_confirmation_audit(service_id, "create", "refused")
+        return _action_confirmation_refusal(exc)
+    tenant, project = _runtime_tenant_project(entrypoint)
+    path = _append_query(f"/api/integrations/bundles/{tenant}/{project}/{BUNDLE_ID}/{ACTION_CONFIRMATION_PAGE}",
+                         {"confirm": confirmation_id})
+    _action_confirmation_audit(service_id, "create", "created")
+    return {"ok": True, "confirmation_id": confirmation_id, "expires_at": expires_at, "confirm_path": path}
+
+
+async def _action_confirmation_poll(entrypoint: Any, payload: Mapping[str, Any],
+                                    *, now: int | None = None) -> Dict[str, Any]:
+    confirmation_id = str(payload.get("confirmation_id") or "").strip()
+    service_id, refused = await _action_confirmation_service(
+        entrypoint, payload.get("service_proof"), operation=action_confirmations.OPERATION_POLL,
+        digest=action_confirmations.poll_digest(confirmation_id), now=now)
+    if refused:
+        return refused
+    try:
+        result = await _action_confirmation_store(entrypoint).poll(confirmation_id, service_id=service_id, now=now)
+    except action_confirmations.ActionConfirmationUnavailable as exc:
+        return _action_confirmation_refusal(exc)
+    if result.decided:
+        _action_confirmation_audit(service_id, "poll", result.status)
+    return {"ok": True, "status": result.status, "decided_by": result.decided_by}
+
+
+async def _action_confirmation_read(entrypoint: Any, payload: Mapping[str, Any], *, user_id: Optional[str] = None,
+                                    now: int | None = None) -> Dict[str, Any]:
+    user = _platform_user_payload(entrypoint, user_id=user_id)
+    if not user:
+        return {"ok": False, "error": "action_confirmation_requires_authenticated_user", "status": 401}
+    try:
+        seen = await _action_confirmation_store(entrypoint).read(
+            payload.get("confirmation_id"), subject=user["sub"], now=now)
+    except (action_confirmations.ActionConfirmationError, action_confirmations.ActionConfirmationUnavailable) as exc:
+        return _action_confirmation_refusal(exc)
+    config = AdmissionConfig.from_connections(_connections_config(entrypoint))
+    service = config.service(seen.service_id) if config.enabled else None
+    return {"ok": True, "confirmation_id": seen.confirmation_id, "service_id": seen.service_id,
+            "service_label": str(getattr(service, "label", "") or seen.service_id), "lines": list(seen.lines),
+            "state": seen.state, "expires_at": seen.expires_at}
+
+
+async def _action_confirmation_decide(entrypoint: Any, payload: Mapping[str, Any], *,
+                                      user_id: Optional[str] = None, now: int | None = None) -> Dict[str, Any]:
+    user = _platform_user_payload(entrypoint, user_id=user_id)
+    if not user:
+        return {"ok": False, "error": "action_confirmation_requires_authenticated_user", "status": 401}
+    decision = str(payload.get("decision") or "").strip()
+    try:
+        await _action_confirmation_store(entrypoint).decide(
+            payload.get("confirmation_id"), subject=user["sub"], decision=decision, now=now)
+    except (action_confirmations.ActionConfirmationError, action_confirmations.ActionConfirmationUnavailable) as exc:
+        return _action_confirmation_refusal(exc)
+    return {"ok": True, "state": decision}
 
 
 # W615: a project operation authorized for one PROVEN person, not the request's caller.
@@ -10271,6 +10419,32 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         payload = _payload(data, platform_user_id=platform_user_id, provider=provider,
                            service_proof=service_proof, **kwargs)
         return await _identity_provider_subject_resolve(self, payload)
+
+    @api(method="POST", alias="action_confirmation_create", route="operations",
+         **_api_visibility("action_confirmation_create"))
+    async def action_confirmation_create(self, data: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Dict[str, Any]:
+        """W1874: a proven service asks one named person to confirm its sentences; Hub issues nothing."""
+        return await _action_confirmation_create(self, _payload(data, **kwargs))
+
+    @api(method="POST", alias="action_confirmation_poll", route="operations",
+         **_api_visibility("action_confirmation_poll"))
+    async def action_confirmation_poll(self, data: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Dict[str, Any]:
+        """W1874: the asking service reads the person's decision, once."""
+        return await _action_confirmation_poll(self, _payload(data, **kwargs))
+
+    @api(method="POST", alias="action_confirmation_read", route="operations",
+         **_api_visibility("action_confirmation_read"))
+    async def action_confirmation_read(self, data: Optional[Dict[str, Any]] = None, user_id: Optional[str] = None,
+                                       **kwargs: Any) -> Dict[str, Any]:
+        """W1874: the named person, signed in, reads what they are asked to confirm."""
+        return await _action_confirmation_read(self, _payload(data, **kwargs), user_id=user_id)
+
+    @api(method="POST", alias="action_confirmation_decide", route="operations",
+         **_api_visibility("action_confirmation_decide"))
+    async def action_confirmation_decide(self, data: Optional[Dict[str, Any]] = None, user_id: Optional[str] = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        """W1874: the named person, signed in, approves or denies, once."""
+        return await _action_confirmation_decide(self, _payload(data, **kwargs), user_id=user_id)
 
     @api(method="POST", alias="project_operation_authorize_for_person", route="operations",
          **_api_visibility("project_operation_authorize_for_person"))

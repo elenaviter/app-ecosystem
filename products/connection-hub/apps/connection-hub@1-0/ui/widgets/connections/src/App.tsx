@@ -15,6 +15,7 @@ import { clearDelegatedAccessError, loadDelegatedAccess } from './features/deleg
 import { ConnectionEdgesPanel } from './features/identity/ConnectionEdgesPanel';
 import { clearIdentityError, loadConnectionEdges } from './features/identity/identitySlice';
 import { TelegramClaimPage } from './features/identity/TelegramClaimPage';
+import { ActionConfirmationPage, confirmationIdFromLocation } from './features/confirm/ActionConfirmationPage';
 import { TelegramMiniAppLinkPanel } from './features/identity/TelegramMiniAppLinkPanel';
 import { DelegatedToKdcubePanel } from './features/delegatedToKdcube/DelegatedToKdcubePanel';
 import { clearDelegatedToKdcubeError, loadDelegatedToKdcube } from './features/delegatedToKdcube/delegatedToKdcubeSlice';
@@ -107,6 +108,8 @@ export default function App() {
   const dispatch = useAppDispatch();
   useState(rememberProjectNamesFromLocation);
   const [claimChallengeId] = useState(claimChallengeFromLocation);
+  // W1874: ?confirm=<id> is one action a service asks the signed-in person to confirm; the page shows it alone.
+  const [confirmationId] = useState(confirmationIdFromLocation);
   const [widgetMode] = useState(widgetModeFromLocation);
   const telegramMiniAppMode = widgetMode === 'telegram-miniapp' || widgetMode === 'telegram_miniapp';
   // W1181: a page that shows the device link in its own frame (Project Board's Add a machine dialog) asks, through
@@ -458,6 +461,9 @@ export default function App() {
     return <TelegramMiniAppLinkPanel />;
   }
 
+  if (confirmationId) {
+    return <ActionConfirmationPage confirmationId={confirmationId} />;
+  }
   if (claimChallengeId) {
     return <TelegramClaimPage challengeId={claimChallengeId} />;
   }
