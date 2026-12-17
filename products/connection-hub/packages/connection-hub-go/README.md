@@ -185,6 +185,15 @@ A value either caller writes, the other reads.
   item attributes and label as Python's `keyring`. Like the Python caller, it
   refuses a locked or missing collection at once
   (`credential_store_locked`, `credential_store_missing`) and never prompts.
+  An item's lock state comes from the service's own search (its unlocked and
+  locked lists), not from a property read. A call whose context ends returns
+  at once, but its connection stays open until the store answers, at most
+  `StoreReplyTimeout` (25 seconds): gnome-keyring 46.1 aborts, and comes back
+  locked, when it answers a property read whose caller has already gone. A
+  program calls `caller.DrainStoreCalls(timeout)` before it exits, so its exit
+  doesn't close a waiting call either. A call still unanswered at either bound
+  writes one line through `StoreCallNotice` (a code and an operation, never an
+  item or a value): `store_call_unanswered`, or `store_call_pending_at_exit`.
 - **macOS:** the login Keychain through `/usr/bin/security`. The value goes on
   standard input, never in a process argument. A value is limited to about
   4 KB, and must be printable ASCII: `find-generic-password -w` prints any
