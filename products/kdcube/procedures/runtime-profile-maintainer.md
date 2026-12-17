@@ -456,7 +456,7 @@ refreshes. So after the checks above pass, as part of the window:
    README; Quickstart works asked for it to live there, W365). By hand, where
    no watch runs: read its size with `du -sh "$(go env GOCACHE)"`; over 2 GB,
    and only when no Go build is running (`pgrep -fl 'go (build|test|vet|run|install)'`
-   prints nothing), run `go clean -cache`. It removes only rebuildable
+   lists nothing but a long-lived `go run`, such as a viewer), run `go clean -cache`. It removes only rebuildable
    compiler output, never the module cache (`go clean -modcache` is not part
    of this step). After your own Go build or test on a shared host, run
    `go clean -cache` too. The dev-main watch names the cache's size in its

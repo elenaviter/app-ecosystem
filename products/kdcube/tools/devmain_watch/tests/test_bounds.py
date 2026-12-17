@@ -199,7 +199,8 @@ class FullDiskTest(unittest.TestCase):
         calls = []
         runner = lambda argv, **kw: calls.append(list(argv)) or __import__("subprocess").CompletedProcess(argv, 0)  # noqa: E731
         with self.full_for("go_cache.json"):
-            d = run.one_pass(self.cfg, self.home, gather=lambda cfg: self.hung, go_cache=lambda: 17.0, runner=runner)
+            d = run.one_pass(self.cfg, self.home, gather=lambda cfg: self.hung, go_cache=lambda: 17.0, runner=runner,
+                             processes=NO_PS)
         self.assertEqual(d.action, "docker_restart")
         self.assertIn(["docker", "desktop", "restart"], calls)
         self.assertFalse((self.home / "go_cache.json").exists())
@@ -227,6 +228,10 @@ class FullDiskTest(unittest.TestCase):
             self.assertEqual(checks.bounded_run(["sh", "-c", "echo 27.3.1"], timeout=5), (0, "27.3.1\n"))
 
 
+# The process list cannot be read: no Go build cache trim, whatever the host runs (tests stay independent of it).
+NO_PS = lambda: (1, "")  # noqa: E731
+
+
 class GoCacheTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -251,7 +256,7 @@ class GoCacheTest(unittest.TestCase):
     def test_low_disk_alert_names_the_go_cache_and_it_is_read_at_most_every_ten_minutes(self):
         reads = []
         measure = lambda: reads.append(1) or 17.2  # noqa: E731
-        d = run.one_pass(self.cfg, self.home, gather=lambda cfg: self.low, go_cache=measure,
+        d = run.one_pass(self.cfg, self.home, gather=lambda cfg: self.low, go_cache=measure, processes=NO_PS,
                          runner=lambda argv, **kw: None)
         self.assertIn("disk_low", d.problems)
         self.assertIn("Go build cache 17.2 GB", (self.home / "ACTIVE").read_text())
@@ -259,16 +264,16 @@ class GoCacheTest(unittest.TestCase):
         record = json.loads(next((self.home / "incidents").glob("*.json")).read_text())
         self.assertEqual(record["passes"][-1]["checks"]["go_cache_gb"], 17.2)
         run.one_pass(self.cfg, self.home, gather=lambda cfg: replace(self.low, observed_at=self.low.observed_at + 60),
-                     go_cache=measure, runner=lambda argv, **kw: None)
+                     go_cache=measure, runner=lambda argv, **kw: None, processes=NO_PS)
         self.assertEqual(len(reads), 1)
         run.one_pass(self.cfg, self.home, gather=lambda cfg: replace(self.low, observed_at=self.low.observed_at + 700),
-                     go_cache=measure, runner=lambda argv, **kw: None)
+                     go_cache=measure, runner=lambda argv, **kw: None, processes=NO_PS)
         self.assertEqual(len(reads), 2)
 
     def test_go_cache_is_read_on_a_roomy_disk_for_the_cap_but_no_alert_names_it(self):
         reads = []
         roomy = replace(self.low, disk_free_gb=60.0)
-        run.one_pass(self.cfg, self.home, gather=lambda cfg: roomy, go_cache=lambda: reads.append(1) or 0.5,
+        run.one_pass(self.cfg, self.home, gather=lambda cfg: roomy, go_cache=lambda: reads.append(1) or 0.5, processes=NO_PS,
                      runner=lambda argv, **kw: None)
         self.assertEqual(reads, [1])
         self.assertFalse((self.home / "ACTIVE").exists())
@@ -285,23 +290,27 @@ class GoCacheCapTest(unittest.TestCase):
         self.cfg = checks.Config()
         self.roomy = Checks(observed_at=1_797_000_000.0, engine_answers=True, cert_days_left=90, disk_free_gb=60.0)
 
-    def runner(self, *, go_busy_rc=1, clean_rc=0):
+    def runner(self, *, clean_rc=0):
         calls = []
 
         def run_(argv, **kw):
             calls.append(list(argv))
-            if argv[0] == "pgrep" and argv[1] == "-f" and "go (build" in argv[2]:
-                return subprocess.CompletedProcess(argv, go_busy_rc, stdout="", stderr="")
             return subprocess.CompletedProcess(argv, clean_rc if argv[:3] == ["go", "clean", "-cache"] else 0,
                                                stdout="", stderr="")
         return calls, run_
+
+    # `ps -axo etime=,command=` as dev-main showed it on 17 Dec: a PM Center viewer up 3 h as `go run`.
+    IDLE_PS = (0, "03:04:31 /opt/homebrew/bin/go run -C /x/applications/src/project-mgmt@1-0 ./viewer/launcher/cmd/run-live\n"
+                  "   12:01 /usr/bin/python3 -m devmain_watch.run\n")
 
     def sizes(self, *values):
         seq = list(values)
         return lambda: seq.pop(0) if len(seq) > 1 else seq[0]
 
-    def one(self, checks_, runner, go_cache, **kw):
-        return run.one_pass(self.cfg, self.home, gather=lambda cfg: checks_, runner=runner, go_cache=go_cache, **kw)
+    def one(self, checks_, runner, go_cache, processes=None, **kw):
+        ps = processes or (lambda: self.IDLE_PS)
+        return run.one_pass(self.cfg, self.home, gather=lambda cfg: checks_, runner=runner, go_cache=go_cache,
+                            processes=ps, **kw)
 
     def trims(self):
         path = self.home / "go_cache_trims.jsonl"
@@ -336,11 +345,34 @@ class GoCacheCapTest(unittest.TestCase):
         self.assertFalse(any(c[:2] == ["go", "clean"] for c in calls))
 
     def test_while_a_go_build_runs_or_that_is_unknown_it_stays_still(self):
-        for rc in (0, 3):
-            with self.subTest(pgrep_rc=rc):
-                calls, runner = self.runner(go_busy_rc=rc)
-                self.one(self.roomy, runner, self.sizes(9.0))
+        cases = {
+            "go test started 2 minutes ago": (0, "   02:00 /opt/homebrew/bin/go test ./...\n"),
+            "go build started 9 minutes ago": (0, "   09:59 go build -o pb ./cmd/pb\n"),
+            "go run still compiling": (0, "      05 /opt/homebrew/bin/go run ./cmd/x\n"),
+            "an age that does not parse": (0, "  ?? go install ./...\n"),
+            "ps failed": (1, ""),
+            "ps timed out": (124, ""),
+        }
+        for name, listing in cases.items():
+            with self.subTest(name):
+                calls, runner = self.runner()
+                self.one(self.roomy, runner, self.sizes(9.0), processes=lambda listing=listing: listing)
                 self.assertFalse(any(c[:2] == ["go", "clean"] for c in calls))
+
+    def test_a_long_lived_go_run_or_go_test_does_not_block_the_trim(self):
+        """dev-main, 17 Dec: two `go run` PM Center viewers up 3 h would have kept the cap from ever trimming."""
+        listing = (0, "03:04:31 /opt/homebrew/bin/go run -C /x ./viewer/launcher/cmd/run-live\n"
+                      "1-02:00:00 go test ./slow/...\n   10:00 go build ./...\n")
+        calls, runner = self.runner()
+        self.one(self.roomy, runner, self.sizes(9.0, 0.1), processes=lambda: listing)
+        self.assertIn(["go", "clean", "-cache"], calls)
+
+    def test_etime_parses_every_ps_form(self):
+        self.assertEqual(run._etime_seconds("05"), 5)
+        self.assertEqual(run._etime_seconds("12:01"), 721)
+        self.assertEqual(run._etime_seconds("03:04:31"), 11071)
+        self.assertEqual(run._etime_seconds("1-02:00:00"), 93600)
+        self.assertIsNone(run._etime_seconds("??"))
 
     def test_not_in_a_pass_that_runs_a_recovery_action(self):
         (self.home / "state.json").write_text(json.dumps(
@@ -369,7 +401,15 @@ class GoCacheCapTest(unittest.TestCase):
 
 
 class GoCacheCapDocsTest(unittest.TestCase):
-    """The watch README and the runtime profile name the same cap."""
+    """The watch README and the runtime profile name the same cap; the installed agent can find `go`."""
+
+    def test_the_installed_agent_has_go_on_its_path(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import install  # noqa: E402
+        fake = {"go": "/opt/somewhere/bin/go"}
+        with mock.patch.object(install.shutil, "which", lambda name: fake.get(name)):
+            env = install.plist(False, "/usr/bin/python3", Path("/tmp/h"))["EnvironmentVariables"]["PATH"]
+        self.assertIn("/opt/somewhere/bin", env.split(":"))
 
     def test_readme_and_runtime_profile_say_the_same_cap(self):
         here = Path(__file__).resolve()
