@@ -158,6 +158,23 @@ func TestStoredAccountsListsTheNamesTheSelectedStoreWrote(t *testing.T) {
 		!slices.Contains(legacy.Refs, "11111111111111111111111111111111") {
 		t.Fatalf("legacy %+v", legacy)
 	}
+	if len(current.MultiGenerationRefs) != 0 {
+		t.Fatalf("one write per ref left one generation each, got %v", current.MultiGenerationRefs)
+	}
+	// A failed write leaves its generation's chunks under a listed ref: the ref then carries two generations,
+	// which the listing names without reading the manifest that says which one is live.
+	left := chunkKey(large, strings.Repeat("f", 32), 0)
+	if err := backend.Set(ctx, KeyringServiceOAuthProfile+SecurityToolServiceSuffix, left, "x"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := services.OAuthProfileSessions.credentials.StoredAccounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(again[0].MultiGenerationRefs, []string{large}) || again[0].Chunks != current.Chunks+1 ||
+		!slices.Equal(again[0].OrphanChunks, []string{stray}) {
+		t.Fatalf("after a failed write's chunk: %+v", again[0])
+	}
 }
 
 func TestANamespaceListsAndRemovesByNameOnly(t *testing.T) {
