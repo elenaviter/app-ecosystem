@@ -1,24 +1,15 @@
 package:
   id: app-foundation
-  ref: "2026.12.11.1837"
+  ref: "2026.12.12.1500"
   description: |
-    What changed since 2026.12.10.0431. This release covers connection-hub and app-foundation only; service-foundation and project-board are unchanged.
+    The exact App Ecosystem source (`7599e30e`) KDCube's platform was tested with, released so the platform image installs the same packages. app-foundation, service-foundation and connection-hub are released together at one version; their code is unchanged from `7599e30e`.
 
-    Connection Hub
-    - Agents in a conversation. A hosted agent's consent is recorded for the conversation that asked for it, and a turn token narrows the agent's Card to that conversation. The conversation picker can send KDCube's capability selection.
-    - One shared descriptor Control per agent, published by its deployment. A migration moves per-user copies to it, and its apply is bound to its reviewed dry run. A descriptor Control stays current when the catalog changes (#1418).
-    - An owner's choices and an administrator's Control. An owner's Save keeps what was granted and what the Control no longer allows. An operation the Control blocks is refused plainly and is never turned into a consent request. The picker offers what the live Control allows (#1395).
-    - Hosted agents keep user-owned custom MCP connectors on their Card (#1411). The editor keeps the user's connectors, and an unsynced Card's Save works after a Control change.
-    - A custom MCP connector whose credential is gone can be removed or reconnected.
-    - Redis run identity is reused per Connection Hub connection (#1439).
-    - A rate-limited or busy MCP endpoint keeps its HTTP status and its Retry-After wait, so callers can pause as long as it asked (#1493).
-
-    app-foundation
-    - MCP client: a 429, or a 503 that names its wait, keeps its status and Retry-After. An HTTP date in any time zone is read as UTC (#1493).
-    - A refusal is retried when the server says, never longer than it asked (#1437).
-    - Data Bus client: rooms (join, send, messages, close), used for an agent's terminal.
+    What changed since each package's previous release (connection-hub and app-foundation on 11 Dec; service-foundation on 10 Dec):
+    - app-foundation: Data Bus clients reconnect with jitter, so many clients don't reconnect at the same moment (#1509).
+    - connection-hub: a missing GitHub link for the serving owner is reported, and recovers on a new link (#1512).
+    - service-foundation: no code change; released at the same version.
 components:
   python_package:
     id: app-foundation
     path: packages/app-foundation
-    version: "2026.12.11.1837"
+    version: "2026.12.12.1500"
