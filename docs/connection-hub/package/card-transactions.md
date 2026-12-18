@@ -775,6 +775,23 @@ in `scope_ref`:
   credentials end at once, not at token expiry: the refresh grant and the
   bearer guard both resolve the caller's live Card, and a revoked Card serves
   neither, as for W1055's Y.
+- **Removing an agent from one project (W2032).** `remove_agent`
+  (`project.agent_card.remove`) is the one step a project host sends. It names
+  the agent's Card and the project, never the Card's kind, and the planner
+  reads the Card it holds:
+  - a Card scoped to this project is planned as `revoke_scoped_agent`, one
+    `revoke` candidate;
+  - the agent's own unscoped Card is planned as `detach_agent`, one `detach`
+    candidate, and stays live for its other projects;
+  - a Card scoped to another project is refused,
+    `agent_plan_scoped_card_scope_mismatch`.
+  
+  A person's removal counts a `remove_agent` that ends a Card scoped to the
+  project like `revoke_scoped_agent`. The old steps stay for plans already in
+  flight. The operator, 18 Dec 2026 20:27Z, on a host that tried the scoped
+  revoke and then, refused, the detach: "the only what this operation must
+  require is the logged in user. what is teh second way? what is the first
+  way?"
 - **Never by the other steps.** `attach_agent`, `detach_agent` and
   `revoke_replaced_agent` refuse a scoped Card
   (`agent_plan_scoped_card_step_invalid`): it is linked and ended only by its
@@ -946,6 +963,18 @@ OAuth client's Card is prolonged through its binding's caller-writer policy (W58
 manual bearer bound under a project Control is not reissued: a reissue replaces the Card's credentials,
 which W578 refuses for a bound Card (`card_transactions_direct_write_refused`). Unlink it from the project
 first, then reissue it.
+
+**Retiring an agent: its grantor revokes its Card, bound or not (W2032).** W578
+refuses a direct revoke of a Card bound under a Control. An agent or automation
+Card's own grantor, acting as themselves, is the exception: their
+`delegated_access_revoke` ends the Card even while a project's Control binds
+it, and the project host then ends the agent's attendance in its own records.
+The operator, 18 Dec 2026 20:33Z: "its revoke the agent card".
+- Ending an agent grants nothing to anyone.
+- A transaction that has the Card prepared still fences the revoke in the store
+  (`assert_pointer_replaceable`, `card_transaction_unresolved`).
+- A person's My Card or Control, another bound Card, a hosted resident Card,
+  and a host acting for another person keep W578's refusal.
 
 **The owner's Save of their own project-linked agent Card (W727, live 14 Oct
 2026)** goes out as the owner's ordinary `delegated_access_update`. The screen

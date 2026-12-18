@@ -40,6 +40,9 @@ PROJECT_AGENT_CARD_REVOKE_REPLACED = "project.agent_card.revoke_replaced"
 # and is ended (not merely unlinked) when the agent leaves that project.
 PROJECT_AGENT_CARD_ATTACH_SCOPED = "project.agent_card.attach_scoped"
 PROJECT_AGENT_CARD_REVOKE_SCOPED = "project.agent_card.revoke_scoped"
+# W2032 (the operator, 18 Dec 2026 20:27Z): an agent leaves one project in one step; the Hub reads the Card it
+# holds and ends a Card scoped to this project or detaches the agent's own Card. The host never picks the kind.
+PROJECT_AGENT_CARD_REMOVE = "project.agent_card.remove"
 PROJECT_INVITATION_CONTROL_CREATE = "project.invitation_control.create"
 PROJECT_INVITATION_CONTROL_READ = "project.invitation_control.read"
 PROJECT_INVITATION_CONTROL_UPDATE = "project.invitation_control.update"
@@ -90,6 +93,7 @@ PROJECT_PERSON_CONTROL_OPERATIONS = frozenset(
         PROJECT_AGENT_CARD_REVOKE_REPLACED,
         PROJECT_AGENT_CARD_ATTACH_SCOPED,
         PROJECT_AGENT_CARD_REVOKE_SCOPED,
+        PROJECT_AGENT_CARD_REMOVE,
         *PROJECT_INVITATION_CONTROL_OPERATIONS,
     }
 )
