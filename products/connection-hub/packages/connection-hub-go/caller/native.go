@@ -202,6 +202,9 @@ type nativeValueStore struct {
 	// (WithLegacyCredentialServiceNames); nil outside a transition.
 	legacy *nativeValueStore
 	report func(LegacyCredentialEvent)
+	// closing ends the transition (WithRetiredLegacyCredentialServiceNames): writes reach the new name only, and
+	// each old item is removed once the new name holds its value.
+	closing bool
 }
 
 func newNativeValueStore(service string, backend NativeBackend, goos string) (*nativeValueStore, error) {

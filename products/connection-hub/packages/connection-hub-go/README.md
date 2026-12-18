@@ -303,7 +303,7 @@ an older release may still run or be rolled back to:
   a removed credential does not stay behind.
 - **Report:** `report` receives each step (`moved`, `move_unverified`,
   `move_failed`, `legacy_read_failed`, `mirror_failed`,
-  `legacy_remove_failed`) with the service
+  `legacy_remove_failed`, and, when the transition ends, `legacy_removed`) with the service
   names, the account (the `credential_ref`) and the store's code, never a
   value. `Cause` is the code under it when there is one (the reason a
   `native_secret_cleanup_failed` cleanup was needed) and `ExitCode` the
@@ -319,8 +319,27 @@ an older release may still run or be rolled back to:
   the same way.
 
 Empty fields in `old` keep the defaults above. A name equal to its new one is
-no transition. A later release of the caller drops the option, writes only the
-new names, and can then remove the old items.
+no transition.
+
+**Ending the transition.** A later release of the caller replaces the option
+with `WithRetiredLegacyCredentialServiceNames(old, report)`, for the same old
+names:
+
+- **Read:** the new name's value whenever it holds one; the old item is then
+  removed (`legacy_removed`). Once a release writes only the new name, an old
+  value that differs is stale, so it never overwrites the new one, also when
+  its removal failed. A value only the old name holds moves as above (copied
+  and read back), and then the old item is removed. Nothing is removed unless
+  the new name holds the value. Each account's old item is tried once per
+  process: a removal that fails (`legacy_remove_failed`) is reported once, and
+  the read still returns the new value.
+- **Write:** the new name only.
+- **Remove:** both names, as above.
+
+Only items a caller reads are removed: an old-name item nobody reads stays. A
+rollback to a release of the transition still finds every value, because it
+reads the new name first; a rollback to a release from before the transition
+would not.
 
 ## Not ported yet
 

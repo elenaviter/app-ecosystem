@@ -27,6 +27,7 @@ type servicesConfig struct {
 	credentialServices CredentialServiceNames
 	legacyServices     *CredentialServiceNames
 	legacyReport       func(LegacyCredentialEvent)
+	legacyClosing      bool
 }
 
 // CredentialServiceNames overrides the native service names for the stores
@@ -108,12 +109,12 @@ func BuildCallerServices(paths StatePaths, options ...ServicesOption) *CallerSer
 				old.OAuthProfile = KeyringServiceOAuthProfile
 			}
 			if credentials.values != nil {
-				if err := credentials.values.withLegacy(selection.Service(old.DelegatedCaller), config.legacyReport); err != nil {
+				if err := credentials.values.withLegacy(selection.Service(old.DelegatedCaller), config.legacyReport, config.legacyClosing); err != nil {
 					credentials = &CredentialStore{failed: mapStaticStoreError(err)}
 				}
 			}
 			if oauthCredentials.values != nil {
-				if err := oauthCredentials.values.withLegacy(selection.Service(old.OAuthProfile), config.legacyReport); err != nil {
+				if err := oauthCredentials.values.withLegacy(selection.Service(old.OAuthProfile), config.legacyReport, config.legacyClosing); err != nil {
 					oauthCredentials = &OAuthCredentialStore{prefix: "oauth_profile",
 						failed: unavailableOAuthError(mapStaticStoreError(err), "oauth_profile")}
 				}
