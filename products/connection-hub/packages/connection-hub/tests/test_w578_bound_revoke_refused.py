@@ -56,7 +56,6 @@ async def test_an_unbound_card_or_a_disabled_hub_revokes_as_before(enabled, boun
 
 
 # W729: the refusal names the project action that ends each managed kind, for the screen to show.
-# W2032: an agent Card's own grantor now ends it (retire), so its case is a host acting for another person.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,source,reason", [
     ("person_my", "", "managed_card_revoke_requires_project_removal"),
@@ -69,10 +68,7 @@ async def test_a_bound_card_revoke_refusal_names_its_project_action(monkeypatch,
     monkeypatch.setattr(module, "card_authority_from_record", lambda record: record)
     monkeypatch.setattr(managed_card_edit_forward, "managed_my_card_owner",
                         lambda authority: ("work:project:p", "platform-user-1") if kind == "person_my" else None)
-    service = _service(enabled=True, bound=True, source=source)
-    if kind == "agent":
-        service._issuer_actor_subject_bound, service._issuer_actor_subject = True, "platform-user-2"
-    result = await service.revoke_access(USER, access_id="card-1")
+    result = await _service(enabled=True, bound=True, source=source).revoke_access(USER, access_id="card-1")
     assert result["error"] == "card_transactions_direct_write_refused" and result["status"] == 409
     assert result["reason"] == reason
     assert "Nothing was changed." in result["message"]

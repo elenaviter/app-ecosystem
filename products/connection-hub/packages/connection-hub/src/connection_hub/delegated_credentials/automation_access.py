@@ -4181,30 +4181,6 @@ class AutomationAccessService:
         """W578: the hosting composition registers the caller-writer policies once."""
         self._caller_writers = registry
 
-    def _grantor_ends_own_agent_card(self, user: Mapping[str, Any], record: Any) -> bool:
-        """W2032: a bound agent Card's own grantor, acting as themselves, may end it (retire an agent).
-
-        Only an agent or automation Card bound under a project Control (W729's ``agent`` kind, the kinds agent
-        attach accepts) and not a hosted resident Card (its Control manages it); only when the actor is the
-        grantor, never a host acting for another owner. Every other bound Card keeps W578's refusal.
-        """
-        from .managed_card_edit_forward import managed_revoke_kind
-
-        grantor = str(getattr(record, "grantor_subject", "") or "")
-        hosted = bool(getattr(self, "_issuer_actor_subject_bound", False))
-        actor = getattr(self, "_issuer_actor_subject", "") if hosted else _subject_from_user(user)
-        if not grantor or actor != grantor or _subject_from_user(user) != grantor:
-            return False
-        control = getattr(record, "control_card", None)
-        if control is None or getattr(control, "issuer_kind", "") == AGENT_DESCRIPTOR_ISSUER_KIND:
-            return False
-        try:
-            kind = managed_revoke_kind(record, authority_from_record=card_authority_from_record,
-                                       agent_source=ACCESS_SOURCE_AGENT)
-        except (AttributeError, TypeError, ValueError):
-            return False
-        return kind == "agent"
-
     def _caller_actor_subject(self, user: Mapping[str, Any]) -> str:
         # The authenticated hosting actor when the host bound one (a person
         # acting on another owner's Card through a hosting route), else the
@@ -14227,12 +14203,8 @@ class AutomationAccessService:
             # project-bound agent Card) changes the authority its Control's
             # owner relies on, so while Card transactions are on only that
             # owner's transaction may end it; until it is enlisted it refuses.
-            # W2032 (the operator, 18 Dec 2026 20:27Z and 20:33Z): retiring an agent is "revoke the agent card",
-            # and "the only what this operation must require is the logged in user": its grantor ends their own
-            # bound agent Card directly. Ending an agent grants nothing to anyone; a project transaction that has
-            # the Card prepared still fences it (assert_pointer_replaceable, card_transaction_unresolved).
             refused = self._managed_direct_write_refused()
-            if refused is not None and not self._grantor_ends_own_agent_card(user, record):
+            if refused is not None:
                 return _managed_revoke_refusal(refused, record)
         if self._issuer_managed(record) and not has_expectations:
             return {"ok": False, "error": "delegated_access_revoke_precondition_required", "status": 409}

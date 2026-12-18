@@ -964,17 +964,10 @@ manual bearer bound under a project Control is not reissued: a reissue replaces 
 which W578 refuses for a bound Card (`card_transactions_direct_write_refused`). Unlink it from the project
 first, then reissue it.
 
-**Retiring an agent: its grantor revokes its Card, bound or not (W2032).** W578
-refuses a direct revoke of a Card bound under a Control. An agent or automation
-Card's own grantor, acting as themselves, is the exception: their
-`delegated_access_revoke` ends the Card even while a project's Control binds
-it, and the project host then ends the agent's attendance in its own records.
-The operator, 18 Dec 2026 20:33Z: "its revoke the agent card".
-- Ending an agent grants nothing to anyone.
-- A transaction that has the Card prepared still fences the revoke in the store
-  (`assert_pointer_replaceable`, `card_transaction_unresolved`).
-- A person's My Card or Control, another bound Card, a hosted resident Card,
-  and a host acting for another person keep W578's refusal.
+**Retiring an agent (W2032).** An agent is retired only when it is stopped and in
+exactly one project (the operator, 18 Dec 2026 20:42Z). The project host removes it from that project with
+`remove_agent`. A Card scoped to the project ends there; the agent's own Card is detached, and its owner then
+revokes it with the ordinary `delegated_access_revoke`, which W578 allows for an unbound Card.
 
 **The owner's Save of their own project-linked agent Card (W727, live 14 Oct
 2026)** goes out as the owner's ordinary `delegated_access_update`. The screen
