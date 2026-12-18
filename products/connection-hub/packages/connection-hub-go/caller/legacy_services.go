@@ -31,14 +31,19 @@ import (
 // retried on every read, about twice a second for 45 credentials, and the
 // caller's other work failed until it was rolled back.
 //
-// A later release that drops WithLegacyCredentialServiceNames writes only the
-// new names; the old items can then be removed. No value is ever reported.
+// A later release ends the transition with
+// WithRetiredLegacyCredentialServiceNames: it writes the new names only, and
+// removes each old item once the new name holds its value. Every release of the
+// transition reads the new name first, so a rollback to one of them still finds
+// the value; a release from before the transition would not. No value is ever
+// reported.
 
 // LegacyCredentialEvent reports one step of the transition: the service names,
 // the account (a credential reference, never a value) and the outcome code.
 type LegacyCredentialEvent struct {
 	// Step is "moved" (the old name's value, missing or different under the
-	// new name, copied there and read back), "move_unverified" (the copy did
+	// new name, copied there and read back), "legacy_removed" (closing: the
+	// old item was removed because the new name holds the value), "move_unverified" (the copy did
 	// not read back equal; the old value is used), "move_failed" (the old value
 	// is used), "legacy_read_failed" (the old name could not be read; the new
 	// name's value is used): these three are reported once per process and the
@@ -46,7 +51,9 @@ type LegacyCredentialEvent struct {
 	// write reached the new name but not the old one, whose item is then
 	// removed) or
 	// "legacy_remove_failed" (the old item is still there; Remove returns the
-	// error, because a credential the caller removes must not stay behind).
+	// error, because a credential the caller removes must not stay behind; in
+	// the closing mode a read that could not remove it reports this once per
+	// process and still returns the new name's value).
 	Step       string
 	Service    string
 	OldService string
@@ -117,7 +124,29 @@ func WithLegacyCredentialServiceNames(old CredentialServiceNames, report func(Le
 	}
 }
 
-func (s *nativeValueStore) withLegacy(service string, report func(LegacyCredentialEvent)) error {
+// WithRetiredLegacyCredentialServiceNames ends the transition that
+// WithLegacyCredentialServiceNames began, for the same old names:
+//
+//   - a read uses the new name's value whenever it holds one, and then removes
+//     the old item: once a release writes only the new name, a different old
+//     value is stale (an old item whose removal failed must never overwrite a
+//     refreshed token);
+//   - a value only the old name holds is moved as in the transition (copied
+//     and read back), and the old item is then removed;
+//   - writes reach the new name only; removal reaches both.
+//
+// An old item is removed only once the new name holds the value, and only when
+// a caller reads it: items under the old name that no caller reads are left
+// alone. Each old name is tried once per process.
+func WithRetiredLegacyCredentialServiceNames(old CredentialServiceNames, report func(LegacyCredentialEvent)) ServicesOption {
+	return func(c *servicesConfig) {
+		c.legacyServices = &old
+		c.legacyReport = report
+		c.legacyClosing = true
+	}
+}
+
+func (s *nativeValueStore) withLegacy(service string, report func(LegacyCredentialEvent), closing bool) error {
 	if service == "" || service == s.service {
 		return nil
 	}
@@ -125,8 +154,68 @@ func (s *nativeValueStore) withLegacy(service string, report func(LegacyCredenti
 	if err != nil {
 		return err
 	}
-	s.legacy, s.report = legacy, report
+	s.legacy, s.report, s.closing = legacy, report, closing
 	return nil
+}
+
+// stepClosed marks, for this process, an account whose old item the closing mode has removed or found gone.
+const stepClosed = "closed"
+
+// closeOld removes the old item of account once the new name holds its value (closing mode), once per process.
+func (s *nativeValueStore) closeOld(ctx context.Context, account string) {
+	removed, err := s.legacy.removeOwn(ctx, account)
+	if err != nil {
+		s.failOnce(account, "legacy_remove_failed", err)
+		return
+	}
+	failedMoves.Lock()
+	failedMoves.steps[s.moveKey(account)] = stepClosed
+	failedMoves.Unlock()
+	if removed {
+		s.emit("legacy_removed", account, nil)
+	}
+}
+
+// getClosing is Get in the closing mode: the new name wins when it holds a value.
+func (s *nativeValueStore) getClosing(ctx context.Context, account, value string, ok bool) (string, bool, error) {
+	failed := failedMove(s.moveKey(account))
+	if ok {
+		if failed == "" {
+			s.closeOld(ctx, account)
+		}
+		return value, true, nil
+	}
+	if failed == "legacy_read_failed" {
+		return "", false, nil
+	}
+	old, found, err := s.legacy.getOwn(ctx, account)
+	if err != nil {
+		if failed == "" || failed == stepClosed {
+			s.failOnce(account, "legacy_read_failed", err)
+		}
+		return "", false, nil
+	}
+	if !found {
+		return "", false, nil
+	}
+	if failed != "" && failed != stepClosed {
+		// Tried once in this process: the old value is used, the move waits for the next start.
+		return old, true, nil
+	}
+	if err := s.replaceOwn(ctx, account, old); err != nil {
+		s.failOnce(account, "move_failed", err)
+		return old, true, nil
+	}
+	if copied, present, err := s.getOwn(ctx, account); err != nil || !present || copied != old {
+		s.failOnce(account, "move_unverified", err)
+		if _, removeErr := s.removeOwn(ctx, account); removeErr != nil {
+			s.emit("move_failed", account, removeErr)
+		}
+		return old, true, nil
+	}
+	s.emit("moved", account, nil)
+	s.closeOld(ctx, account)
+	return old, true, nil
 }
 
 func (s *nativeValueStore) emit(step, account string, err error) {
@@ -208,12 +297,12 @@ func legacyErrorCode(err error) string {
 	return "native_store_error"
 }
 
-// Replace stores value under account; in a transition the old name too.
+// Replace stores value under account; in a transition the old name too, and in the closing mode the new name only.
 func (s *nativeValueStore) Replace(ctx context.Context, account, value string) error {
 	if err := s.replaceOwn(ctx, account, value); err != nil {
 		return err
 	}
-	if s.legacy != nil {
+	if s.legacy != nil && !s.closing {
 		if err := s.legacy.replaceOwn(ctx, account, value); err != nil {
 			// The value is stored under the new name, which this release
 			// reads, and the caller's write stands. The old item is now
@@ -238,6 +327,9 @@ func (s *nativeValueStore) Get(ctx context.Context, account string) (string, boo
 	value, ok, err := s.getOwn(ctx, account)
 	if err != nil || s.legacy == nil {
 		return value, ok, err
+	}
+	if s.closing {
+		return s.getClosing(ctx, account, value, ok)
 	}
 	failed := failedMove(s.moveKey(account))
 	if failed == "legacy_read_failed" {
