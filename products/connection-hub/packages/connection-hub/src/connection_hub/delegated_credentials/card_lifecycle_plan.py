@@ -1167,7 +1167,7 @@ async def plan_card_lifecycle(
             read_current = (raw.get("kind") in {"attach_agent", "detach_agent", "apply_agent_profile",
                                                 "revoke_replaced_agent", "role_selection", "remove_person",
                                                 "attach_scoped_agent", "revoke_scoped_agent",
-                                                "retire_resident_card"}
+                                                "retire_resident_card", "remove_agent"}
                             and original_revision == 0)
             if type(original_revision) is not int or (original_revision < 1 and not read_current):
                 raise CardLifecyclePlanRefused("card_plan_revision_invalid", 400)
@@ -1395,7 +1395,7 @@ async def plan_card_lifecycle(
                     or ("profile" in raw or "resource" in raw) and raw["kind"] != "apply_agent_profile"):
                 raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
             if raw["kind"] in {"attach_agent", "detach_agent", "apply_agent_profile", "revoke_replaced_agent",
-                               "attach_scoped_agent", "revoke_scoped_agent"}:
+                               "attach_scoped_agent", "revoke_scoped_agent", "remove_agent"}:
                 attaches = raw["kind"] in {"attach_agent", "attach_scoped_agent"}
                 if ("parent" in raw) != attaches:
                     raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
@@ -1415,7 +1415,8 @@ async def plan_card_lifecycle(
                     continue
                 members.append(built["member"])
                 originals[(subject_hash, access_id)] = original.to_dict()
-                if raw["kind"] == "revoke_scoped_agent":
+                if raw["kind"] == "revoke_scoped_agent" or raw["kind"] == "remove_agent" and original.scope_ref:
+                    # W2032: remove_agent on a Card scoped here ends it, as revoke_scoped_agent does.
                     scoped_revoked.add((subject_hash, access_id))
                 continue
             if raw["kind"] == "remove_person":
