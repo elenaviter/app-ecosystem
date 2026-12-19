@@ -2607,6 +2607,7 @@ durable Connection Hub bundle storage
 Redis serving projection
   delegated card:<access_id>             card + catalog_version
   delegated catalog:active               complete active.json, with TTL
+  delegated catalog:check                what one access check reads: index + one entry per row
   delegated catalog:version:<version>    one key per historical version, with TTL
 ```
 
@@ -2658,11 +2659,37 @@ cached `active.json`.
 Effective props participate only in `on_app_deploy` alignment; they are not a
 request-time authorization or drift input.
 
-Every card and governed request reads the live card and TTL-cached
-complete `active.json` from Redis. Governed execution validates
-`content_hash == hash(connections)` and computes
-`intersect(active.json.connections, card)`. It does not load another active
-body, inspect effective props, or consult catalog history.
+Every governed request reads the live card and the active catalog from Redis
+and computes `intersect(active catalog, card)`. It does not inspect effective
+props or consult catalog history. Card list, create and update read the
+TTL-cached complete `active.json` and validate
+`content_hash == hash(connections)`.
+
+A governed request does not need the complete document, which is mostly text
+for people and rows of other resources. It reads `catalog:check`, a Redis hash
+written in the same atomic step as `catalog:active` and with the same TTL:
+
+- `index` names the version, the Redis run, and every row's pattern and
+  `entry_bound` flag in catalog order, each with a digest of its entry;
+- one field per row holds what decides access: grants, tools with their
+  grants, named services, and the row's flags.
+
+The request reads the index and, in the same transaction, the end of
+`catalog:active`, which names the active version. The form answers only when
+both name the same version: a writer that does not know this form replaces only
+`catalog:active`, and what it withdrew is refused by the very next request. It
+then lets the catalog's own matching choose the rows
+that can answer for its resource, and reads those. Both reads are fresh on
+every request and nothing is kept between requests. The second read names the
+publication it belongs to, so rows of two generations are never combined.
+
+When the check form is absent, belongs to another Redis run or to a version
+that is not the active one, was replaced between the two reads, or a row does
+not fit its digest, the request reads the
+complete document as before. It logs `whole catalog read for one check` with
+the reason, so these reads can be counted, and writes the check form again.
+Asking the check form about a row that was not read raises an error; it never
+answers "not offered" for something it has not seen.
 
 If cached `active.json` expired, the request may read complete committed
 durable `active.json`, validate it, and atomically cache that complete document

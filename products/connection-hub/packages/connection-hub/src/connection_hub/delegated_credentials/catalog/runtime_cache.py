@@ -18,13 +18,25 @@ so a delayed restoration cannot replace a newer published catalog.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Iterable
 
 from connection_hub.redis_epoch import execute_epoch_transaction, redis_run_id
 
 from connection_hub.delegated_credentials.cache_io import (
     decode_cache_value,
     encode_cache_value,
+)
+from connection_hub.delegated_credentials.catalog.check_view import (
+    ACTIVE_TAIL_BYTES,
+    INDEX_FIELD,
+    PUBLICATION_FIELD,
+    CheckCatalog,
+    assert_active_version,
+    assert_same_publication,
+    check_view_fields,
+    parse_index,
+    parse_row,
+    row_field,
 )
 from connection_hub.delegated_credentials.catalog.models import (
     CatalogDocument,
@@ -42,7 +54,18 @@ _LOGGER = logging.getLogger("connection_hub.delegated_catalog.cache")
 # version is lower than the restored value.
 # ARGV[3] == "1" lets a publication reinstall an equal version with a fresh
 # residency TTL; a restoration passes "0" so it never slides a live entry.
+# KEYS[2] is the form one check reads (check_view.py), ARGV[6..] its fields. Both
+# are written in this one step, so no check sees one generation's index beside
+# another's document. A live entry whose check form is missing gets it here,
+# for the rest of the entry's own time.
 _INSTALL_ACTIVE_LUA = """
+local function install_check(seconds)
+  redis.call('DEL', KEYS[2])
+  for position = 6, #ARGV, 2 do
+    redis.call('HSET', KEYS[2], ARGV[position], ARGV[position + 1])
+  end
+  redis.call('EXPIRE', KEYS[2], seconds)
+end
 local existing = redis.call('GET', KEYS[1])
 if existing then
   local ok, decoded = pcall(cjson.decode, existing)
@@ -52,11 +75,16 @@ if existing then
       return 0
     end
     if decoded['version'] == ARGV[2] and ARGV[3] ~= '1' then
+      local seconds = redis.call('TTL', KEYS[1])
+      if seconds > 0 and redis.call('HGET', KEYS[2], ARGV[6]) ~= ARGV[7] then
+        install_check(seconds)
+      end
       return 0
     end
   end
 end
 redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[4])
+install_check(ARGV[4])
 return 1
 """
 
@@ -75,6 +103,9 @@ class DelegatedCatalogRuntimeCache:
     def active_key(self) -> str:
         return self._key("active")
 
+    def check_key(self) -> str:
+        return self._key("check")
+
     def version_key(self, version: str) -> str:
         return self._key(f"version:{validated_version_name(version)}")
 
@@ -89,6 +120,31 @@ class DelegatedCatalogRuntimeCache:
         if not current_run_id or cached_run_id != current_run_id:
             return None
         return self._document(payload, label="active")
+
+    async def read_for_check(self, resources: Iterable[str]) -> CheckCatalog:
+        """The active catalog as one check needs it, read from Redis now: the index, then its rows.
+
+        Raises ``CheckViewUnusable`` when it cannot answer; the caller then reads the document.
+        """
+        pipeline = self._redis.pipeline(transaction=True)
+        pipeline.hget(self.check_key(), INDEX_FIELD)
+        pipeline.getrange(self.active_key(), -ACTIVE_TAIL_BYTES, -1)
+        run_id, (raw, active_tail) = await execute_epoch_transaction(pipeline)
+        index = parse_index(raw, current_run_id=run_id)
+        assert_active_version(index, active_tail)
+        positions = index.positions_for(resources)
+        if not positions:
+            return CheckCatalog(index, {})
+        pipeline = self._redis.pipeline(transaction=True)
+        pipeline.hmget(self.check_key(), [PUBLICATION_FIELD, *(row_field(n) for n in positions)])
+        _, ((publication, *rows),) = await execute_epoch_transaction(pipeline)
+        assert_same_publication(index, publication)
+        return CheckCatalog(
+            index, {n: parse_row(index, n, row) for n, row in zip(positions, rows)})
+
+    async def discard_check(self) -> None:
+        """Drop a check form that does not fit; installing the active document writes it again."""
+        await self._redis.delete(self.check_key())
 
     async def read_version(self, version: str) -> CatalogDocument | None:
         return await self._read(self.version_key(version), label=f"version:{version}")
@@ -118,15 +174,18 @@ class DelegatedCatalogRuntimeCache:
         if not run_id:
             raise RuntimeError("delegated catalog Redis run id is unavailable")
         payload = {**document.to_dict(), "redis_run_id": run_id}
+        check_fields = check_view_fields(document, redis_run_id=run_id)
         result = await self._redis.eval(
             _INSTALL_ACTIVE_LUA,
-            1,
+            2,
             self.active_key(),
+            self.check_key(),
             encode_cache_value(payload),
             document.version,
             "1" if allow_equal else "0",
             str(max(1, int(ttl_seconds))),
             run_id,
+            *(part for field in check_fields.items() for part in field),
         )
         installed = bool(int(result or 0))
         if not installed:

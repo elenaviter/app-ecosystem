@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from connection_hub.delegated_credentials.cards.model import CardAuthority
+from connection_hub.delegated_credentials.catalog.check_view import CheckCatalog
 from connection_hub.delegated_credentials.catalog.models import (
     CatalogDocument,
 )
@@ -230,9 +231,12 @@ def _card_boundary_attribution(
 class ActiveCatalogCapabilities:
     """What the active catalog offers, read through the delegated-config reader."""
 
-    def __init__(self, document: CatalogDocument) -> None:
+    def __init__(self, document: CatalogDocument | CheckCatalog) -> None:
         self._document = document
-        self._config = oauth_delegated_config_from_connections(document.connections)
+        self._config = (
+            document.config if isinstance(document, CheckCatalog)
+            else oauth_delegated_config_from_connections(document.connections)
+        )
 
     @property
     def version(self) -> str:
@@ -244,10 +248,13 @@ class ActiveCatalogCapabilities:
         # URL lets the all-resource admin row answer for a door the deployment
         # withdrew, which would leave the bearer holding authority nobody can
         # take away through the catalog.
-        return self._config.card_selector_config(
+        row = self._config.card_selector_config(
             _clean(request.resource),
             request_resource=_clean(request.request_resource),
         )
+        if isinstance(self._document, CheckCatalog):
+            self._document.require_read(row)
+        return row
 
     def entry_bound(self, *, resource: str, request_resource: str = "") -> bool:
         """Whether an entry-bound row governs this Card key or request, in any row order."""

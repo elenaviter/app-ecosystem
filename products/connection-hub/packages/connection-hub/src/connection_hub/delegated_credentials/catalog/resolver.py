@@ -20,11 +20,12 @@ history and never derives a catalog from effective props.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Iterable
 
 from connection_hub.delegated_credentials.cache_settings import (
     DelegatedCacheSettings,
 )
+from connection_hub.delegated_credentials.catalog.check_view import CheckCatalog, CheckViewUnusable
 from connection_hub.delegated_credentials.catalog.models import (
     CatalogDocument,
 )
@@ -90,6 +91,34 @@ class DelegatedCatalogResolver:
                 document.version,
                 exc_info=True,
             )
+        return document
+
+    async def resolve_for_check(self, resources: Iterable[str]) -> CheckCatalog | CatalogDocument:
+        """The active catalog for one access check on these requests: its index and their rows.
+
+        When that form cannot answer, the whole document does, and the log line names the reason:
+        its count is how often the large read still happens.
+        """
+        wanted = tuple(text for text in (str(item or "").strip() for item in resources) if text)
+        try:
+            return await self._cache.read_for_check(wanted)
+        except CheckViewUnusable as exc:
+            reason = exc.reason
+        except Exception as exc:
+            raise CatalogUnavailable("cache_unavailable") from exc
+        document = await self.resolve_active()
+        _LOGGER.warning(
+            "[connection-hub.delegated-catalog] whole catalog read for one check reason=%s version=%s",
+            reason, document.version,
+        )
+        if reason != "replaced_while_read":
+            try:
+                if reason == "row_mismatch":  # its index is right, so installing alone would keep it
+                    await self._cache.discard_check()
+                await self._cache.restore_active(
+                    document, ttl_seconds=self._settings.catalog.active_cache_seconds)
+            except Exception:
+                _LOGGER.warning("[connection-hub.delegated-catalog] check form not restored", exc_info=True)
         return document
 
     async def resolve_version(self, version: str) -> CatalogDocument | None:
