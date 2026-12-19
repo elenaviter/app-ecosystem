@@ -49,6 +49,7 @@ from connection_hub.delegated_credentials.project_authorization import (
     PROJECT_PERSON_CONTROL_UPDATE,
     PROJECT_PERSON_MY_CARD_SEED,
     ProjectAuthorizationDecision,
+    ViewerAuthority,
 )
 from connection_hub.delegated_credentials.project_person_access import (
     PROJECT_PERSON_CONTROL_MIGRATION_PROVENANCE,
@@ -1783,3 +1784,28 @@ async def test_a_missing_card_returns_its_not_found_without_waiting_for_the_edit
         actor_subject=TARGET, project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read"), timeout=2)
     assert answer["ok"] is False and "viewer" not in answer
     assert port.edit_answered is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actor", [ADMIN, TARGET])
+async def test_the_viewer_is_asked_for_only_after_the_host_allowed_the_request(actor):
+    """The viewer's authority reads the whole catalog; a refused read never uses it."""
+    host, asked = _Host(), []
+    await _create(_lifecycle(host, _Port()))
+
+    async def viewer():
+        asked.append(len(port.requests))
+        return ViewerAuthority(grants=("role:viewer",))
+
+    port = _Port(deny_actor=TARGET)
+    lifecycle = _lifecycle(host, port)
+    answer = await lifecycle.get(viewer=viewer, actor_subject=actor, project_ref=PROJECT_REF, target_subject=TARGET,
+                                 request_id="request-read")
+    if actor == TARGET:
+        assert (answer["ok"], answer["status"], asked) == (False, 403, [])
+        return
+    assert answer["ok"] is True and len(asked) == 1 and asked[0] >= 1
+    _request, decision = await lifecycle._authorize(
+        viewer=viewer, actor_subject=actor, project_ref=PROJECT_REF, target_subject=TARGET,
+        operation=PROJECT_PERSON_CONTROL_READ, request_id="request-again")
+    assert decision.delegable_grants == ("role:viewer", "work:admin", "work:review")

@@ -50,8 +50,8 @@ from connection_hub.delegated_credentials.controls.snapshot import (
     materialize_control_snapshot,
 )
 from connection_hub.delegated_credentials.project_authorization import (
-    ViewerAuthority,
-    with_viewer_authority,
+    ViewerSource,
+    decision_for_viewer,
     PROJECT_BOARD_RESTARTING,
     unanswered_policy_refusal,
     PROJECT_INVITATION_CONTROL_CREATE,
@@ -113,7 +113,7 @@ class ProjectInvitationPendingCards:
     async def _authorize(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         invitation_ref: str,
@@ -176,7 +176,7 @@ class ProjectInvitationPendingCards:
             if unanswered is not None:
                 return unanswered
             return {"ok": False, "error": decision.reason, "status": 403}
-        return request, with_viewer_authority(decision, viewer)
+        return request, await decision_for_viewer(decision, viewer)
 
     async def load(
         self,
@@ -296,7 +296,7 @@ class ProjectInvitationPendingCards:
     async def get(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         invitation_ref: str,
@@ -376,7 +376,7 @@ class ProjectInvitationPendingCards:
     async def create(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         invitation_ref: str,
@@ -613,7 +613,7 @@ class ProjectInvitationPendingCards:
     async def update(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         invitation_ref: str,
@@ -749,7 +749,7 @@ class ProjectInvitationPendingCards:
     async def revoke(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         invitation_ref: str,
