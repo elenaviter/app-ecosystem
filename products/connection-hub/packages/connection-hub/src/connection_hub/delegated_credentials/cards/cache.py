@@ -228,6 +228,33 @@ return 1
 """
 
 
+# A Card and every Control above it, each once, as they are at one moment.
+# KEYS[1] the sweep marker, KEYS[2] the Card; ARGV[1] the Card's id, ARGV[2] the
+# prefix of every Card key, ARGV[3] the most Cards to return. The reply is the
+# marker, then an id and a value for each Card, from the Card upwards. The walk
+# follows the stored link only: it decides nothing. It ends where a value is no
+# plain Card, names no further Control, or names one it has returned already;
+# the caller finds the chain incomplete and refuses.
+_READ_CHAIN_LUA = """
+local reply = {redis.call('GET', KEYS[1])}
+local key, id, seen = KEYS[2], ARGV[1], {}
+for _ = 1, tonumber(ARGV[3]) do
+  local raw = redis.call('GET', key)
+  reply[#reply + 1] = id
+  reply[#reply + 1] = raw
+  seen[id] = true
+  if not raw then break end
+  local ok, value = pcall(cjson.decode, raw)
+  local card = ok and type(value) == 'table' and value['kind'] == 'card' and value['authority']
+  local link = type(card) == 'table' and card['control_card']
+  id = type(link) == 'table' and link['control_id']
+  if type(id) ~= 'string' or id == '' or seen[id] then break end
+  key = ARGV[2] .. id
+end
+return reply
+"""
+
+
 class CardCacheUnusable(RuntimeError):
     """A cached card value exists but cannot be trusted.
 
@@ -240,6 +267,10 @@ class CardCacheUnusable(RuntimeError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+def _text(value: Any) -> str:
+    return value.decode("utf-8") if isinstance(value, (bytes, bytearray)) else str(value or "")
 
 
 @dataclass(frozen=True)
@@ -302,6 +333,28 @@ class DelegatedCardRuntimeCache:
         if not run_id or recorded != run_id:
             return False, None
         return True, self._decode_entry(access_id, raw)
+
+    async def read_chain_in_current_run(
+        self, access_id: str, *, max_cards: int
+    ) -> tuple[bool, dict[str, CardCacheEntry | None]]:
+        """``read_in_current_run`` for a Card and the Controls above it, by id.
+
+        One script in Redis follows the stored links, so every Card is read once
+        and all of them are the state of one moment. Raises ``CardCacheUnusable``
+        when one of them cannot be parsed. Whether the chain is complete and
+        valid is the composer's decision (``controls/hierarchy.py``).
+        """
+        card_key = self.card_key(access_id)
+        pipe = self._redis.pipeline(transaction=True)
+        pipe.eval(_READ_CHAIN_LUA, 2, self.projection_epoch_key(), card_key,
+                  access_id, card_key[:-len(access_id)], max_cards)
+        run_id, ((epoch, *cards),) = await execute_epoch_transaction(pipe)
+        if not run_id or _text(epoch) != run_id:
+            return False, {}
+        return True, {
+            _text(card_id): self._decode_entry(_text(card_id), raw)
+            for card_id, raw in zip(cards[::2], cards[1::2], strict=True)
+        }
 
     def _decode_entry(self, access_id: str, raw: Any) -> CardCacheEntry | None:
         if raw is None:
