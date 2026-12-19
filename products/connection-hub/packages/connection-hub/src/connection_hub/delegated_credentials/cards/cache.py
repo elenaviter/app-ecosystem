@@ -23,6 +23,7 @@ an ordinary projection whose revision it strictly supersedes.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -33,6 +34,8 @@ from connection_hub.redis_epoch import execute_epoch_transaction
 from connection_hub.delegated_credentials.cache_io import (
     decode_cache_value,
     encode_cache_value,
+    pack_cache_value,
+    unpack_cache_value,
 )
 from connection_hub.delegated_credentials.change_signal import announce_authority_changed
 from connection_hub.delegated_credentials.cards.model import (
@@ -246,14 +249,45 @@ for _ = 1, tonumber(ARGV[3]) do
   seen[id] = true
   if not raw then break end
   local ok, value = pcall(cjson.decode, raw)
-  local card = ok and type(value) == 'table' and value['kind'] == 'card' and value['authority']
-  local link = type(card) == 'table' and card['control_card']
-  id = type(link) == 'table' and link['control_id']
+  local card = ok and type(value) == 'table' and value['kind'] == 'card' and value
+  id = card and card['control_id']
+  if card and type(card['authority']) == 'table' then  -- a record written before the packed form
+    local link = card['authority']['control_card']
+    id = type(link) == 'table' and link['control_id']
+  end
   if type(id) ~= 'string' or id == '' or seen[id] then break end
   key = ARGV[2] .. id
 end
 return reply
 """
+
+
+# The packed form in place of the very record it was made from (ARGV[2], its SHA-1).
+# If anything was written since, that stays.
+_REPACK_LUA = """
+local existing = redis.call('GET', KEYS[1])
+if not existing or redis.sha1hex(existing) ~= ARGV[2] then return 0 end
+redis.call('SET', KEYS[1], ARGV[1], 'KEEPTTL')
+return 1
+"""
+
+
+def _encode_card(authority: CardAuthority) -> str:
+    """The record of a live Card. Its authority is packed whole; beside it stands only what the scripts above read.
+
+    Every check reads the whole Card and its Controls, so their size in Redis is the traffic of a check. A reader
+    takes every fact from the packed authority and refuses a record whose outer fields say something else.
+    """
+    return encode_cache_value({
+        "kind": CARD_CACHE_KIND_CARD,
+        "card_revision": authority.card_revision,
+        "control_id": _control_id(authority),
+        "packed": pack_cache_value(authority.to_dict()),
+    })
+
+
+def _control_id(authority: CardAuthority) -> str:
+    return authority.control_card.control_id if authority.control_card is not None else ""
 
 
 class CardCacheUnusable(RuntimeError):
@@ -280,6 +314,7 @@ class CardCacheEntry:
     authority: CardAuthority | None = None
     card_revision: int = 0
     mutation_id: str = ""
+    packed: bool = False
 
     @property
     def is_card(self) -> bool:
@@ -352,10 +387,22 @@ class DelegatedCardRuntimeCache:
         run_id, ((epoch, *cards),) = await execute_epoch_transaction(pipe)
         if not run_id or _text(epoch) != run_id:
             return False, {}
-        return True, {
-            _text(card_id): self._decode_entry(_text(card_id), raw)
-            for card_id, raw in zip(cards[::2], cards[1::2], strict=True)
-        }
+        entries: dict[str, CardCacheEntry | None] = {}
+        for card_id, raw in zip(map(_text, cards[::2]), cards[1::2], strict=True):
+            entries[card_id] = entry = self._decode_entry(card_id, raw)
+            if entry is not None and entry.authority is not None and not entry.packed:
+                await self._repack(entry.authority, raw)
+        return True, entries
+
+    async def _repack(self, authority: CardAuthority, raw: Any) -> None:
+        """Once for each record written before the packed form. It changes no fact, so a failure is left alone."""
+        read = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
+        try:
+            await self._eval_bool(
+                _REPACK_LUA, authority.access_id, _encode_card(authority),
+                hashlib.sha1(read, usedforsecurity=False).hexdigest())
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.warning("[connection-hub.delegated-cards] record not packed error_type=%s", type(exc).__name__)
 
     def _decode_entry(self, access_id: str, raw: Any) -> CardCacheEntry | None:
         if raw is None:
@@ -376,8 +423,13 @@ class DelegatedCardRuntimeCache:
             )
         if kind != CARD_CACHE_KIND_CARD:
             raise CardCacheUnusable("cached_card_kind_unknown")
+        packed = "packed" in payload
         try:
-            authority = CardAuthority.from_mapping(payload.get("authority"))
+            authority = CardAuthority.from_mapping(
+                unpack_cache_value(payload["packed"]) if packed else payload.get("authority"))
+            if packed and (payload.get("card_revision"), payload.get("control_id")) != (
+                    authority.card_revision, _control_id(authority)):
+                raise CardRecordError("packed_card_mismatch")
         except CardRecordError as exc:
             _LOGGER.warning(
                 "[connection-hub.delegated-cards] unusable cached card %s: %s",
@@ -385,7 +437,7 @@ class DelegatedCardRuntimeCache:
             )
             raise CardCacheUnusable("cached_card_invalid") from exc
         return CardCacheEntry(
-            kind=kind, authority=authority, card_revision=authority.card_revision
+            kind=kind, authority=authority, card_revision=authority.card_revision, packed=packed
         )
 
     async def claim_transition(
@@ -423,15 +475,10 @@ class DelegatedCardRuntimeCache:
             return await self.finalize_removal(
                 authority.access_id, mutation_id=mutation_id
             )
-        payload = {
-            "kind": CARD_CACHE_KIND_CARD,
-            "card_revision": authority.card_revision,
-            "authority": authority.to_dict(),
-        }
         return await self._changed(
             _FINALIZE_LUA,
             authority.access_id,
-            encode_cache_value(payload),
+            _encode_card(authority),
             str(mutation_id),
             "" if ttl_seconds is None else str(max(1, int(ttl_seconds))),
             str(int(authority.card_revision)),
@@ -477,15 +524,10 @@ class DelegatedCardRuntimeCache:
         newer revision, so a delayed restoration cannot revive old authority."""
         if ttl_seconds is not None and ttl_seconds <= 0:
             return False
-        payload = {
-            "kind": CARD_CACHE_KIND_CARD,
-            "card_revision": authority.card_revision,
-            "authority": authority.to_dict(),
-        }
         return await self._eval_bool(
             _RESTORE_LUA,
             authority.access_id,
-            encode_cache_value(payload),
+            _encode_card(authority),
             str(int(authority.card_revision)),
             "" if ttl_seconds is None else str(max(1, int(ttl_seconds))),
         )
@@ -507,21 +549,10 @@ class DelegatedCardRuntimeCache:
         """
         if authority is not None and ttl_seconds is not None and ttl_seconds <= 0:
             authority = None
-        payload = (
-            ""
-            if authority is None
-            else encode_cache_value(
-                {
-                    "kind": CARD_CACHE_KIND_CARD,
-                    "card_revision": authority.card_revision,
-                    "authority": authority.to_dict(),
-                }
-            )
-        )
         return await self._changed(
             _RECONCILE_LUA,
             access_id,
-            payload,
+            "" if authority is None else _encode_card(authority),
             str(int(durable_revision)),
             "" if ttl_seconds is None else str(max(1, int(ttl_seconds))),
         )

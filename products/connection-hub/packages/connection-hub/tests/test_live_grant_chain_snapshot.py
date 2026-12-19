@@ -19,7 +19,6 @@ import pytest
 
 from connection_hub.delegated_credentials.cards import cache as cache_module
 from connection_hub.delegated_credentials.cards.cache import (
-    CARD_CACHE_KIND_CARD,
     CARD_CACHE_KIND_REVOKED,
     CARD_CACHE_KIND_UPDATING,
     DelegatedCardRuntimeCache,
@@ -56,8 +55,9 @@ class _Pipeline:
                 reply += [current, raw]
                 seen.add(current)
                 value = json.loads(raw) if raw else {}
-                link = (value.get("authority") or {}).get("control_card") if value.get("kind") == "card" else None
-                current = (link or {}).get("control_id")
+                value = value if value.get("kind") == "card" else {}
+                link = (value["authority"].get("control_card") or {}) if value.get("authority") else value
+                current = link.get("control_id")
                 if not current or current in seen:
                     break
             return reply
@@ -117,7 +117,7 @@ class _World:
 
     async def put(self, *cards):
         for card in cards:
-            await self.state(card.access_id, {"kind": CARD_CACHE_KIND_CARD, "authority": card.to_dict()})
+            await self.redis.set(self.cache.card_key(card.access_id), cache_module._encode_card(card).encode())
 
     async def revoke(self, access_id):
         await self.state(access_id, {"kind": CARD_CACHE_KIND_REVOKED, "card_revision": 9})
@@ -280,8 +280,7 @@ async def test_a_control_changed_during_a_step_by_step_check_is_still_refused(em
     def change(transaction):
         if transaction == 3:  # the Card and both Controls are read; the re-read follows
             changed = dataclasses.replace(emulated.parent, card_revision=emulated.parent.card_revision + 1)
-            emulated.redis.values[emulated.cache.card_key(changed.access_id)] = json.dumps(
-                {"kind": CARD_CACHE_KIND_CARD, "authority": changed.to_dict()}).encode()
+            emulated.redis.values[emulated.cache.card_key(changed.access_id)] = cache_module._encode_card(changed).encode()
 
     emulated.redis.after_transaction = change
     with pytest.raises(LiveGrantCardError, match="control_card_dependency_changed"):
