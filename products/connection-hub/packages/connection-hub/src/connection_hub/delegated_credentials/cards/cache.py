@@ -23,6 +23,7 @@ an ordinary projection whose revision it strictly supersedes.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -261,15 +262,11 @@ return reply
 """
 
 
-# The same revision in the packed form, in place of a record written before it.
-# Any other value stays: a marker, a tombstone, another revision, a packed one.
+# The packed form in place of the very record it was made from (ARGV[2], its SHA-1).
+# If anything was written since, that stays.
 _REPACK_LUA = """
 local existing = redis.call('GET', KEYS[1])
-if not existing then return 0 end
-local ok, decoded = pcall(cjson.decode, existing)
-if not ok or type(decoded) ~= 'table' or decoded['kind'] ~= 'card'
-   or type(decoded['authority']) ~= 'table'
-   or tonumber(decoded['card_revision']) ~= tonumber(ARGV[2]) then return 0 end
+if not existing or redis.sha1hex(existing) ~= ARGV[2] then return 0 end
 redis.call('SET', KEYS[1], ARGV[1], 'KEEPTTL')
 return 1
 """
@@ -394,14 +391,16 @@ class DelegatedCardRuntimeCache:
         for card_id, raw in zip(map(_text, cards[::2]), cards[1::2], strict=True):
             entries[card_id] = entry = self._decode_entry(card_id, raw)
             if entry is not None and entry.authority is not None and not entry.packed:
-                await self._repack(entry.authority)
+                await self._repack(entry.authority, raw)
         return True, entries
 
-    async def _repack(self, authority: CardAuthority) -> None:
+    async def _repack(self, authority: CardAuthority, raw: Any) -> None:
         """Once for each record written before the packed form. It changes no fact, so a failure is left alone."""
+        read = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
         try:
             await self._eval_bool(
-                _REPACK_LUA, authority.access_id, _encode_card(authority), str(authority.card_revision))
+                _REPACK_LUA, authority.access_id, _encode_card(authority),
+                hashlib.sha1(read, usedforsecurity=False).hexdigest())
         except Exception as exc:  # noqa: BLE001
             _LOGGER.warning("[connection-hub.delegated-cards] record not packed error_type=%s", type(exc).__name__)
 

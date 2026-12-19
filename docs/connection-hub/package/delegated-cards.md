@@ -458,12 +458,17 @@ scripts read: `kind`, `card_revision` and `control_id`, the Control above.
   unpacked whole, or whose outer fields say something else, is damaged: it
   allows nothing, and an owner of the durable store reads the durable Card.
 - A record written before this form is read as before. The first check that
-  reads it replaces it by the packed form of the same revision and keeps its
-  expiry. A marker, a tombstone or another revision is never replaced.
+  reads it replaces exactly what it read by the packed form and keeps its
+  expiry. Anything written since stays.
 - A version of this package from before the packed form takes a packed record
   for a damaged one. With the durable store it serves from there, with more
   reads; without it, it answers unavailable. This is the state while replicas
-  of both versions run, and after going back.
+  of both versions run.
+- **Going back** to such a version needs one step more, because it cannot
+  replace a packed record of the same revision. Start it, then run
+  [`clear_packed_card_records.lua`](../../../products/connection-hub/tools/clear_packed_card_records.lua)
+  with `redis-cli --eval`, for each tenant and project. Each Card is then read
+  from the durable store once and written in the older form.
 
 #### A change is announced
 

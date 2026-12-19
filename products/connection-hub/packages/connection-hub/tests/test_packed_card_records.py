@@ -9,6 +9,7 @@ import json
 import os
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -105,15 +106,16 @@ async def test_the_first_check_packs_an_older_record_and_keeps_its_end(world):
     assert await world.check() == before
 
 
-@pytest.mark.parametrize("now", ["marker", "tombstone", "newer", "gone"])
+@pytest.mark.parametrize("now", ["marker", "tombstone", "newer", "same-revision", "gone"])
 async def test_packing_never_undoes_a_change_that_came_first(world, now):
     key, card = world.cache.card_key(PERSON), world.person
     value = {"marker": encode_cache_value({"kind": "updating", "mutation_id": "m", "card_revision": card.card_revision}),
              "tombstone": encode_cache_value({"kind": "revoked", "card_revision": card.card_revision}),
-             "newer": _older(dataclasses.replace(card, card_revision=card.card_revision + 1)), "gone": None}[now]
+             "newer": _older(dataclasses.replace(card, card_revision=card.card_revision + 1)),
+             "same-revision": _older(dataclasses.replace(card, label="another label")), "gone": None}[now]
     if value is not None:
         await world.redis.set(key, value)
-    await world.cache._repack(card)
+    await world.cache._repack(card, _older(card))
     assert await world.redis.get(key) == (value.encode() if value is not None else None)
 
 
@@ -170,6 +172,26 @@ async def test_a_reader_from_before_the_packed_form_takes_the_record_for_damaged
 
     with pytest.raises(CardRecordError):
         CardAuthority.from_mapping(json.loads(cache_module._encode_card(world.person)).get("authority"))
+
+
+async def test_the_way_back_removes_packed_records_and_nothing_else(world):
+    script = (Path(__file__).resolve().parents[3] / "tools" / "clear_packed_card_records.lua").read_text()
+    key = world.cache.card_key
+    for card in world.chain:
+        await world.put(card)
+    kept = {key("older_0123456789abcd"): _older(world.person),
+            key("marker_0123456789abc"): encode_cache_value({"kind": "updating", "mutation_id": "m", "card_revision": 1}),
+            key("revoked_0123456789ab"): encode_cache_value({"kind": "revoked", "card_revision": 4})}
+    for name, value in kept.items():
+        await world.redis.set(name, value)
+    with pytest.raises(Exception, match="pattern of one tenant and project"):
+        await world.redis.eval(script, 1, "*")
+    assert await world.redis.eval(script, 1, world.cache.card_key_pattern()) == 3
+    left = {name.decode() async for name in world.redis.scan_iter(world.cache.card_key_pattern())}
+    assert left == set(kept)
+    assert [await world.redis.get(name) for name in kept] == [value.encode() for value in kept.values()]
+    assert await world.redis.get(world.cache.projection_epoch_key()) is not None
+    assert await world.redis.eval(script, 1, world.cache.card_key_pattern()) == 0
 
 
 def test_unpacking_is_bounded_and_whole(monkeypatch):
