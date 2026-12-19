@@ -521,7 +521,7 @@ come back:
 | not in the answer | the whole chain is there, at the revisions of the mark | nothing |
 | `changed`, with a new mark | a Card or Control of the chain was edited, or there was no mark | fetches again, on its own Card |
 | `ended` | a Card or Control of the chain was withdrawn | its next call is refused, as always |
-| `unknown` | a record is missing, being saved, damaged, or of an earlier form | makes one call of its own, at once |
+| `unknown` | a record is missing, being saved, damaged, or of an earlier form | makes one call of its own, soon |
 
 - **The answer allows nothing.** Each call is still checked on its own Card.
   Neither an answer nor a mark may stand in for that check.
@@ -530,6 +530,8 @@ come back:
   withdrawn longer ago than its tombstone lasts, and a valid Card whose record
   was lost. Only the caller's own check can tell them apart, and it restores the
   valid one.
+- **Many can be `unknown` at once,** after a Redis that lost its records. Let
+  those callers ask one after the other, not all together.
 - **`ready` is false** when Redis can't be asked, or restarted and its records
   aren't checked yet. Then nothing is known about any Card. Ask again later, and
   wake nobody for it.

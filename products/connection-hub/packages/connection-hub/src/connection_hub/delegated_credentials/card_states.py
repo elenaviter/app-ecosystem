@@ -21,7 +21,7 @@ from itertools import chain, islice
 from typing import Any
 
 from connection_hub.delegated_credentials.cards.cache import DelegatedCardRuntimeCache
-from connection_hub.delegated_credentials.cards.store import validated_access_id
+from connection_hub.delegated_credentials.cards.store import CardStorageError, validated_access_id
 from connection_hub.delegated_credentials.controls.hierarchy import MAX_CONTROL_DEPTH
 from connection_hub.redis_epoch import execute_epoch_transaction
 
@@ -47,7 +47,7 @@ local reply, seen = {redis.call('GET', KEYS[1])}, {}
 local function look(id)
   local card = seen[id]
   if card == nil then
-    local ok, value = pcall(cjson.decode, redis.call('GET', ARGV[1] .. id) or '')
+    local ok, value = pcall(cjson.decode, redis.pcall('GET', ARGV[1] .. id) or '')
     card = {}
     if ok and type(value) == 'table' then
       card.ended = value['kind'] == 'revoked'
@@ -105,10 +105,16 @@ async def card_states(redis: Any, *, tenant: str, project: str, marks: Mapping[s
 
     A mark of another Card, or one that is none, counts as no mark.
     Every Card and Control is read at this moment. The caller decides whose Cards may be asked about: pass only
-    Cards that belong to whoever gets the answer. An id that is not an access id raises, as everywhere.
+    Cards that belong to whoever gets the answer. An id that is not exactly an access id raises.
+
+    Many Cards can be unknown at once, after a Redis that lost its records. Let those callers ask one after
+    the other, not together.
     """
     cache = DelegatedCardRuntimeCache(redis, tenant=tenant, project=project)
-    asked = iter([(validated_access_id(access_id), mark if isinstance(mark, str) and _MARK.fullmatch(mark) else "")
+    if any(validated_access_id(access_id) != access_id for access_id in marks):
+        # Its news would stand under another id, and its own would look like no news.
+        raise CardStorageError("access_id_invalid")
+    asked = iter([(access_id, mark if isinstance(mark, str) and _MARK.fullmatch(mark) else "")
                   for access_id, mark in marks.items()])
     news: dict[str, CardNews] = {}
     while batch := list(islice(asked, MAX_CARDS_PER_SCRIPT)):

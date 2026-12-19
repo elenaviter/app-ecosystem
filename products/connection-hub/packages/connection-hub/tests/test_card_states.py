@@ -154,8 +154,15 @@ async def test_a_redis_that_does_not_answer_is_not_ready(known, monkeypatch):
 
 async def test_only_access_ids_are_asked_about(known):
     assert await _ask(known, {}) == {}
-    with pytest.raises(CardStorageError):
-        await card_states(known.redis, **known.scope, marks={**known.marks, "x:y": ""})
+    for access_id in ("x:y", "", f"{PERSON} ", f"\n{PERSON}"):
+        with pytest.raises(CardStorageError):
+            await card_states(known.redis, **known.scope, marks={**known.marks, access_id: ""})
+
+
+async def test_a_key_of_another_redis_type_spoils_only_its_own_answer(known):
+    odd = "aut_00000000000000cc"
+    await known.redis.rpush(known.cache.card_key(odd), "x")
+    assert await _ask(known, {odd: "", **known.marks}) == {odd: UNKNOWN}
 
 
 async def test_the_answer_holds_nothing_of_a_card(known):
