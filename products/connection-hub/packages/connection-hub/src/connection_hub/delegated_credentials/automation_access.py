@@ -10941,7 +10941,8 @@ class AutomationAccessService:
                     if not record.named_service_operations.is_unknown:
                         granted = boundary_permits_operation(
                             record.named_services, namespace=ns, operation=op
-                        )
+                        ) and record.named_service_operations.selects(
+                            resource=cfg.resource, namespace=ns, operation=op)
                         if not granted:
                             # The claims are held and the catalog offers this;
                             # only the card's own boundary excludes it. Saying

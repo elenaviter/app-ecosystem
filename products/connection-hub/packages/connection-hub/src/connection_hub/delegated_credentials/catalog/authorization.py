@@ -212,7 +212,8 @@ def card_permits_capability(
             card.named_services,
             namespace=namespace,
             operation=_clean(request.operation),
-        )
+        ) and card.named_service_operations.selects(
+            resource=request_resource, namespace=namespace, operation=_clean(request.operation))
     return False
 
 

@@ -22,6 +22,7 @@ from connection_hub.delegated_credentials.catalog.authorization import (
     card_boundary_denial,
     catalog_unavailable_denial,
 )
+from connection_hub.delegated_credentials.cards.model import NamedServiceSelection
 from connection_hub.delegated_credentials.controls.attribution import (
     ResolvedCardComposition,
 )
@@ -82,6 +83,12 @@ class ManagedNamedServiceAdmissionSnapshot:
     claims: tuple[str, ...] = ()
     conversation_targets: tuple[str, ...] = ()
     card_composition: ResolvedCardComposition | None = None
+    # For which resource each operation was chosen; absent when the caller had no Card to read it from.
+    selection: NamedServiceSelection | None = None
+
+    def selects(self, namespace: str, operation: str) -> bool:
+        return self.selection is None or self.selection.selects(
+            resource=self.request_resource or self.resource, namespace=namespace, operation=operation)
 
     def selector(self) -> dict[str, Any]:
         return {
@@ -199,6 +206,7 @@ def snapshot_from_grant(
             getattr(effective_card, "properties", None)
         ),
         card_composition=card_composition,
+        selection=getattr(effective_card, "named_service_operations", None),
     )
 
 
@@ -252,7 +260,7 @@ def evaluate_managed_named_service(
         snapshot.named_services,
         namespace=namespace,
         operation=operation,
-    ):
+    ) or not snapshot.selects(namespace, operation):
         return NamedServiceAdmissionEvaluation.deny(
             card_boundary_denial(
                 provenance=provenance,
@@ -426,11 +434,11 @@ def managed_catalog_operations(
         return {}
     offered = configured_named_service_operations(named_services)
     card = configured_named_service_operations(snapshot.named_services)
-    return {
-        namespace: set(operations) & set(card.get(namespace) or ())
+    held = {
+        namespace: {name for name in operations & card.get(namespace, set()) if snapshot.selects(namespace, name)}
         for namespace, operations in offered.items()
-        if set(operations) & set(card.get(namespace) or ())
     }
+    return {namespace: operations for namespace, operations in held.items() if operations}
 
 
 def _merge_dispatch_policy(
