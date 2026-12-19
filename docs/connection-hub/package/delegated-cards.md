@@ -491,6 +491,38 @@ no second copy: every check reads it fresh.
   you leave. Each Card is then read from the durable store once and written in
   the older form.
 
+#### A check that names its operations gets only those
+
+A Card lists every operation its owner selected, often well over a hundred,
+and a check asks about one or two. A check that knows them calls
+`resolve_live_grant_for` and names them:
+
+```python
+grant = await resolve_live_grant_for(redis, operations=["mail.receive"], tenant=..., project=...,
+                                     access_id=..., card_store=...)
+grant.operations_among(["mail.receive"], resource=RESOURCE)   # the ones it has, and "*" if it has that
+```
+
+- **Same Cards, same moment, same decision.** The script reads the same
+  records together and searches the named operations in Redis. The same code
+  combines them with the Controls. Nothing is kept.
+- **It can't be mistaken for a whole Card.** The answer has no list of
+  operations and no named services. A question about an operation that was not
+  named raises `OperationNotAsked`; it is never a "no".
+- **The record gets two more fields,** `who` (what every decision reads) and
+  `ops` (the operations of each resource as text a script can search). The
+  first check that names its operations adds them, replaces exactly what it
+  read and keeps its expiry. If nobody asks this way, no record changes. Every
+  other reader gets what it got before, and an earlier version of this package
+  reads such a record as before, so there is nothing to clean on the way back.
+- **The whole list is still read** where its length or the named services can
+  decide: under an agent's descriptor Control, for a person's own connectors
+  (both can limit the number of tools), and for a Card whose selection of named
+  services is open-ended or isn't in its own tree.
+- **One difference is meant:** named services are not combined. Two Cards whose
+  named services don't fit each other are refused by the other functions for
+  everything, and by this one not for the named operations.
+
 #### A change is announced
 
 After a Card's projection is committed, revoked, repaired or dropped, the cache

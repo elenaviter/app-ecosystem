@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,11 +43,13 @@ from connection_hub.delegated_credentials.cards.model import (
     CardFacts,
     CardRecordError,
     CheckedCard,
+    NamedServiceSelection,
 )
 from connection_hub.delegated_credentials.cards.store import (
     validated_access_id,
     validated_subject_hash,
 )
+from connection_hub.delegated_credentials.named_service_policy import configured_named_service_operations
 
 _LOGGER = logging.getLogger("connection_hub.delegated_cards.cache")
 
@@ -251,6 +253,7 @@ for _ = 1, tonumber(ARGV[3]) do
   local card = ok and type(value) == 'table' and value['kind'] == 'card' and value
   if card and type(card['rest']) == 'string' and card['rest'] ~= '' then
     card['rest'] = true
+    card['who'], card['ops'] = nil, nil
     raw = cjson.encode(card)
   end
   reply[#reply + 1] = id
@@ -269,6 +272,25 @@ return reply
 """
 
 
+# The same walk for a check that names its operations (ARGV[4] and on). Of a record that is prepared for it, `who`
+# stands for `check`, and `ops` holds for each resource only those of the named operations that the Card has.
+# Any other record is sent with its `check`; its reader prepares it for the next time.
+_READ_ASKED_LUA = _READ_CHAIN_LUA.replace("""    card['who'], card['ops'] = nil, nil
+""", """    if type(card['who']) == 'string' and type(card['ops']) == 'table' then
+      card['check'] = nil
+      for resource, all in pairs(card['ops']) do
+        if type(all) == 'string' then  -- anything else goes out as it is, and its reader refuses it
+          local found = {}
+          for i = 4, #ARGV do
+            if string.find(all, '\\n' .. ARGV[i] .. '\\n', 1, true) then found[#found + 1] = ARGV[i] end
+          end
+          card['ops'][resource] = table.concat(found, '\\n')
+        end
+      end
+    end
+""")
+
+
 # The form of today in place of the very record it was made from (ARGV[2], its SHA-1).
 # If anything was written since, that stays.
 _REPACK_LUA = """
@@ -279,23 +301,73 @@ return 1
 """
 
 
-def _encode_card(authority: CardAuthority) -> str:
+def _encode_card(authority: CardAuthority, *, for_asked: bool = False) -> str:
     """The record of a live Card: one value in two packed parts, and beside them only what the scripts above read.
 
     ``check`` is the Card without what its owner accepted. Every check reads it, for the Card and its Controls, so
     its size is the traffic of a check. ``rest`` is what the owner accepted, four fifths of a Card; only a reader
     of the whole Card gets it. A reader takes every fact from the parts and refuses a record whose outer fields
     say something else, or that lacks a part.
+
+    ``for_asked`` adds what a check needs that names its operations (``_asked_parts``). Such a check asks for it the
+    first time it meets a record without it; nothing else writes or reads it.
     """
     facts = authority.to_dict()
     rest = {"resource_acceptance": facts.pop("resource_acceptance")}
     return encode_cache_value({
+        **(_asked_parts(facts) if for_asked else {}),
         "kind": CARD_CACHE_KIND_CARD,
         "card_revision": authority.card_revision,
         "control_id": _control_id(authority),
         "check": pack_cache_value(facts),
         "rest": pack_cache_value(rest),
     })
+
+
+# What a Card says about itself and no decision reads. A check that names its operations does not get it.
+_NOT_DECIDED_ON = ("label", "provenance", "client_metadata", "last_four", "last_issued_at", "created_at")
+
+
+def _asked_parts(facts: Mapping[str, Any]) -> dict[str, Any]:
+    """``who``: what every decision reads, packed. ``ops``: each resource's operations as text a script can search.
+
+    ``who`` has no named services. So it is made only for a Card whose named services can't decide anything here:
+    an open-ended selection, or one its own tree doesn't have, makes a check refuse the Card, and then the check
+    has to read it. Such a Card, and one with an operation the text can't hold, gets no ``ops``: always read whole.
+    """
+    operations = facts["resource_operations"]
+    if (any(not name or "\n" in name for names in operations.values() for name in names)
+            or not _named_services_decide_nothing(facts)):
+        return {"ops": None}
+    left_out = (*_NOT_DECIDED_ON, "operations", "resource_operations", "named_services", "named_service_operations")
+    return {
+        "who": pack_cache_value({**{name: value for name, value in facts.items() if name not in left_out},
+                                 "asked_resources": sorted(operations)}),
+        "ops": {resource: "\n" + "\n".join(names) + "\n" for resource, names in operations.items()},
+    }
+
+
+def _named_services_decide_nothing(facts: Mapping[str, Any]) -> bool:
+    selection = NamedServiceSelection.from_stored(
+        facts.get("named_service_operations"), present="named_service_operations" in facts)
+    if selection.is_none:
+        return True
+    if not selection.is_exact:
+        return False
+    configured = configured_named_service_operations(facts.get("named_services"))
+    return all("*" not in names and set(names) <= configured.get(namespace, set())
+               for namespaces in selection.operations.values() for namespace, names in namespaces.items())
+
+
+def _asked_card(payload: Mapping[str, Any]) -> CheckedCard:
+    """The Card for a check that named its operations: of its operations only those, and no named services."""
+    who, found = unpack_cache_value(payload.get("who")), payload.get("ops")
+    if (who is None or not isinstance(found, Mapping) or sorted(found) != who.pop("asked_resources", None)
+            or not all(isinstance(names, str) for names in found.values())):
+        raise CardRecordError("card_record_part_missing")
+    return CheckedCard.from_mapping({
+        **who, "operations": [], "named_services": {}, "named_service_operations": {},
+        "resource_operations": {resource: names.split("\n") if names else [] for resource, names in found.items()}})
 
 
 def _in_two_parts(payload: Mapping[str, Any]) -> bool:
@@ -402,7 +474,7 @@ class DelegatedCardRuntimeCache:
         return True, self._decode_entry(access_id, raw)
 
     async def read_chain_in_current_run(
-        self, access_id: str, *, max_cards: int
+        self, access_id: str, *, max_cards: int, asked: Iterable[str] | None = None
     ) -> tuple[bool, dict[str, CardCacheEntry | None]]:
         """``read_in_current_run`` for a check: a Card and the Controls above it, by id, each as a ``CheckedCard``.
 
@@ -410,35 +482,44 @@ class DelegatedCardRuntimeCache:
         and all of them are the state of one moment. Raises ``CardCacheUnusable``
         when one of them cannot be parsed. Whether the chain is complete and
         valid is the composer's decision (``controls/hierarchy.py``).
+
+        With ``asked`` a Card holds of its operations only those, and no named services. A record that is not
+        prepared for that yet comes whole. Only ``live_grant.py`` asks this way: its answer refuses every question
+        about an operation that was not asked, so a shorter list can never read as "not allowed".
         """
+        names = sorted(set(asked or ()))
         card_key = self.card_key(access_id)
         pipe = self._redis.pipeline(transaction=True)
-        pipe.eval(_READ_CHAIN_LUA, 2, self.projection_epoch_key(), card_key,
-                  access_id, card_key[:-len(access_id)], max_cards)
+        pipe.eval(_READ_CHAIN_LUA if asked is None else _READ_ASKED_LUA, 2, self.projection_epoch_key(), card_key,
+                  access_id, card_key[:-len(access_id)], max_cards, *names)
         run_id, ((epoch, *cards),) = await execute_epoch_transaction(pipe)
         if not run_id or _text(epoch) != run_id:
             return False, {}
         entries: dict[str, CardCacheEntry | None] = {}
         for card_id, raw in zip(map(_text, cards[::2]), cards[1::2], strict=True):
-            entries[card_id] = await self._decode_for_check(card_id, raw)
+            entries[card_id] = await self._decode_for_check(card_id, raw, for_asked=asked is not None)
         return True, entries
 
-    async def _decode_for_check(self, access_id: str, raw: Any) -> CardCacheEntry | None:
+    async def _decode_for_check(self, access_id: str, raw: Any, *, for_asked: bool) -> CardCacheEntry | None:
         payload = None if raw is None else decode_cache_value(raw)
         if payload is None or payload.get("kind") != CARD_CACHE_KIND_CARD:
             return self._decode_entry(access_id, raw)
         if not _in_two_parts(payload):  # an older record: whole, as the script found it
             whole = self._decode_entry(access_id, raw).authority
-            await self._repack(whole, raw)
+            await self._repack(whole, raw, for_asked=for_asked)
             checked = whole.checked()
         else:
             try:
                 if payload.get("rest") is not True:
                     raise CardRecordError("card_record_part_missing")
-                checked = CheckedCard.from_mapping(unpack_cache_value(payload.get("check")))
+                asked = "check" not in payload and "who" in payload
+                checked = (_asked_card(payload) if asked
+                           else CheckedCard.from_mapping(unpack_cache_value(payload.get("check"))))
                 _require_same_outside(payload, checked)
             except CardRecordError as exc:
                 raise self._unusable(access_id, exc) from exc
+            if for_asked and "ops" not in payload:
+                await self._prepare_for_asked(access_id)
         return CardCacheEntry(kind=CARD_CACHE_KIND_CARD, checked=checked, card_revision=checked.card_revision)
 
     @staticmethod
@@ -446,12 +527,23 @@ class DelegatedCardRuntimeCache:
         _LOGGER.warning("[connection-hub.delegated-cards] unusable cached card %s: %s", access_id, exc.reason)
         return CardCacheUnusable("cached_card_invalid")
 
-    async def _repack(self, authority: CardAuthority, raw: Any) -> None:
+    async def _prepare_for_asked(self, access_id: str) -> None:
+        """Once for each record: the next check that names its operations gets the short form."""
+        try:
+            raw = await self._redis.get(self.card_key(access_id))
+            entry = self._decode_entry(access_id, raw)
+        except Exception as exc:  # noqa: BLE001 - this check has its Card already
+            _LOGGER.warning("[connection-hub.delegated-cards] record not prepared error_type=%s", type(exc).__name__)
+            return
+        if entry is not None and entry.authority is not None:
+            await self._repack(entry.authority, raw, for_asked=True)
+
+    async def _repack(self, authority: CardAuthority, raw: Any, *, for_asked: bool = False) -> None:
         """Once for each record of an older form. It changes no fact, so a failure is left alone."""
         read = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
         try:
             await self._eval_bool(
-                _REPACK_LUA, authority.access_id, _encode_card(authority),
+                _REPACK_LUA, authority.access_id, _encode_card(authority, for_asked=for_asked),
                 hashlib.sha1(read, usedforsecurity=False).hexdigest())
         except Exception as exc:  # noqa: BLE001
             _LOGGER.warning("[connection-hub.delegated-cards] record not packed error_type=%s", type(exc).__name__)
