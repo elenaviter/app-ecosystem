@@ -19,6 +19,7 @@ from connection_hub.delegated_credentials.cards.model import (
     CARD_STATE_ACTIVE,
     CardAuthority,
     authority_is_credentialless,
+    authority_is_usable,
 )
 from connection_hub.delegated_credentials.cards.resolver import (
     CardUnavailable,
@@ -27,7 +28,10 @@ from connection_hub.delegated_credentials.cards.resolver import (
 from connection_hub.delegated_credentials.controls.effective import (
     ControlCardMismatch,
 )
-from connection_hub.delegated_credentials.controls.hierarchy import compose_control_hierarchy
+from connection_hub.delegated_credentials.controls.hierarchy import (
+    MAX_CONTROL_DEPTH,
+    compose_control_hierarchy,
+)
 from connection_hub.delegated_credentials.controls.attribution import (
     ResolvedCardComposition,
 )
@@ -71,6 +75,55 @@ def _required_text(value: Any, reason: str) -> str:
     return text
 
 
+def _subject_hash(grantor: str) -> str:
+    return hashlib.sha256(grantor.encode("utf-8")).hexdigest() if grantor else ""
+
+
+class _ChainSnapshot:
+    """A Card and the Controls above it, as they were in Redis at one moment.
+
+    All of it was current together, so a chain composed only from it needs no
+    second read to prove that nothing changed in between. It lives for one check
+    and answers only for plain, usable Cards; for anything else the caller takes
+    the step-by-step path, which repairs, restores and names every refusal.
+    """
+
+    def __init__(self, cards: dict[str, CardAuthority], card_store: Any) -> None:
+        self._cards = cards
+        self._store = card_store
+        self._fenced: set[tuple[str, str]] = set()
+
+    @classmethod
+    async def read(
+        cls, cache: DelegatedCardRuntimeCache, access_id: str, *, card_store: Any,
+    ) -> "_ChainSnapshot | None":
+        try:
+            in_run, entries = await cache.read_chain_in_current_run(
+                access_id, max_cards=MAX_CONTROL_DEPTH + 1)
+        except Exception:
+            return None
+        if not in_run:
+            return None
+        now = int(time.time())
+        cards: dict[str, CardAuthority] = {}
+        for card_id, entry in entries.items():
+            if entry is None or entry.authority is None or not authority_is_usable(entry.authority, now):
+                return None
+            cards[card_id] = entry.authority
+        return cls(cards, card_store)
+
+    async def load(self, access_id: str, *, grantor_subject: str) -> CardAuthority:
+        card = self._cards[access_id]
+        fence = (grantor_subject, access_id)
+        if self._store is not None and fence not in self._fenced:
+            # The same durable fence, after the projection read, as the resolver's.
+            await self._store.assert_current_version_readable(
+                subject_hash=_subject_hash(grantor_subject), access_id=access_id,
+            )
+            self._fenced.add(fence)
+        return card
+
+
 async def resolve_live_grant_composition(
     redis: Any,
     *,
@@ -89,14 +142,30 @@ async def resolve_live_grant_composition(
     records, and binding mismatches are authorization failures. A card whose
     Redis projection is missing is restored from its durable revision when a
     card store and the binding's grantor are both available.
+
+    The Card and the Controls above it are read once, together, in Redis
+    (``_ChainSnapshot``). Nothing is kept after the call: a Card or Control
+    changed or revoked before this call is refused by this call.
     """
 
     pointer = _required_text(access_id, "access_id_missing")
     cache = DelegatedCardRuntimeCache(redis, tenant=tenant, project=project)
     grantor = str(expected_grantor_subject or "").strip()
-    subject_hash = hashlib.sha256(grantor.encode("utf-8")).hexdigest() if grantor else ""
+    subject_hash = _subject_hash(grantor)
+    record = None
+    # A store without the grantor fences the Controls but not the Card; that
+    # mixed case keeps the step-by-step path.
+    snapshot = (await _ChainSnapshot.read(cache, pointer, card_store=card_store)
+                if card_store is None or subject_hash else None)
+    if snapshot is not None:
+        try:
+            record = await snapshot.load(pointer, grantor_subject=grantor)
+        except Exception:
+            snapshot = None
 
-    if card_store is not None and subject_hash:
+    if snapshot is not None:
+        pass
+    elif card_store is not None and subject_hash:
         # The resolver serves nothing until the current Redis run is swept.
         resolver = DelegatedCardResolver(cache=cache, store=card_store)
         try:
@@ -164,8 +233,7 @@ async def resolve_live_grant_composition(
         async def load_control(control_id: str, *, grantor_subject: str) -> CardAuthority | None:
             if card_store is not None:
                 return await DelegatedCardResolver(cache=cache, store=card_store).resolve(
-                    subject_hash=hashlib.sha256(grantor_subject.encode("utf-8")).hexdigest(),
-                    access_id=control_id,
+                    subject_hash=_subject_hash(grantor_subject), access_id=control_id,
                 )
             in_run, entry = await cache.read_in_current_run(control_id)
             if not in_run:
@@ -174,14 +242,23 @@ async def resolve_live_grant_composition(
                 raise LiveGrantCardError("control_card_updating")
             return entry.authority if entry is not None and not entry.is_revoked else None
 
-        try:
-            # W918: the caller's own External MCP family policy; None closes the gate.
-            result = await compose_control_hierarchy(caller, load_control=load_control,
-                                                     project_families=project_families)
-            effective = result.effective_card
-            control = result.control_card
-        except ControlCardMismatch as exc:
-            raise LiveGrantCardError(exc.reason) from exc
+        result = None
+        if snapshot is not None:
+            try:
+                result = await compose_control_hierarchy(caller, load_control=snapshot.load,
+                                                         project_families=project_families)
+            except ControlCardMismatch:
+                # An incomplete chain or a refusal: the path below decides and names it.
+                result = None
+        if result is None:
+            try:
+                # W918: the caller's own External MCP family policy; None closes the gate.
+                result = await compose_control_hierarchy(caller, load_control=load_control,
+                                                         project_families=project_families)
+            except ControlCardMismatch as exc:
+                raise LiveGrantCardError(exc.reason) from exc
+        effective = result.effective_card
+        control = result.control_card
     return ResolvedCardComposition(
         caller_card=caller,
         control_card=control,

@@ -22,6 +22,9 @@ from connection_hub.delegated_credentials.controls.project_mcp_family import (
     split_family_resources, strip_connectors,
 )
 
+# The most Controls above one Card.
+MAX_CONTROL_DEPTH = 32
+
 
 @dataclass(frozen=True)
 class ControlHierarchy:
@@ -124,7 +127,7 @@ def compose_resolved_control_hierarchy(
 async def compose_control_hierarchy(
     card: CardAuthority, *,
     load_control: Callable[..., Awaitable[CardAuthority | None]],
-    max_depth: int = 32,
+    max_depth: int = MAX_CONTROL_DEPTH,
     preloaded: Mapping[tuple[str, str], CardAuthority] | None = None,
     project_families: ProjectFamilyPolicy | None = None,
 ) -> ControlHierarchy:

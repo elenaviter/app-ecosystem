@@ -2065,6 +2065,15 @@ normalize its selections or increment its stored revision. An explicit
 single-service reset is a separate writer and uses the effective current
 Control, not its raw pre-parent selection.
 
+A live-grant check reads the Card and every Control above it once, in one Redis
+script that follows the stored links (`read_chain_in_current_run`). All of them
+are the state of one moment, so this check needs no second read, and nothing is
+kept for the next one: a Card or Control changed, revoked or expired is refused
+by the very next check. The script decides nothing. The composer validates every
+link, and the durable serving fence still runs for each Card. When a value is
+missing, damaged, expired or being changed, the step-by-step path with its final
+re-read takes over; it restores what can be restored and names the refusal.
+
 Dependency re-reading is a read-side stale-result check, not an atomic
 multi-realm transaction. Business participation, publication barriers and
 all-writer fencing remain the hosting application's separate integration.
