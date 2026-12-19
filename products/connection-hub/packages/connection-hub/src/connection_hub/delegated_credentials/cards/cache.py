@@ -34,6 +34,7 @@ from connection_hub.delegated_credentials.cache_io import (
     decode_cache_value,
     encode_cache_value,
 )
+from connection_hub.delegated_credentials.change_signal import announce_authority_changed
 from connection_hub.delegated_credentials.cards.model import (
     CardAuthority,
     CardRecordError,
@@ -427,7 +428,7 @@ class DelegatedCardRuntimeCache:
             "card_revision": authority.card_revision,
             "authority": authority.to_dict(),
         }
-        return await self._eval_bool(
+        return await self._changed(
             _FINALIZE_LUA,
             authority.access_id,
             encode_cache_value(payload),
@@ -450,7 +451,7 @@ class DelegatedCardRuntimeCache:
             "kind": CARD_CACHE_KIND_REVOKED,
             "card_revision": int(card_revision),
         }
-        return await self._eval_bool(
+        return await self._changed(
             _FINALIZE_LUA,
             access_id,
             encode_cache_value(payload),
@@ -465,7 +466,7 @@ class DelegatedCardRuntimeCache:
         Passes no revision: the caller's durable commit failed, so a projection
         refilled meanwhile carries the revision that still stands.
         """
-        return await self._eval_bool(
+        return await self._changed(
             _FINALIZE_LUA, access_id, "", str(mutation_id), "1", "0"
         )
 
@@ -517,7 +518,7 @@ class DelegatedCardRuntimeCache:
                 }
             )
         )
-        return await self._eval_bool(
+        return await self._changed(
             _RECONCILE_LUA,
             access_id,
             payload,
@@ -586,6 +587,18 @@ class DelegatedCardRuntimeCache:
             members.append(value)
         return members
 
+    async def _changed(self, script: str, access_id: str, *args: str) -> bool:
+        """Run a transition that changes what this Card allows, and announce it once it is readable."""
+        installed = await self._eval_bool(script, access_id, *args)
+        if installed:
+            await self._announce(access_id)
+        return installed
+
+    async def _announce(self, access_id: str) -> None:
+        await announce_authority_changed(
+            self._redis, tenant=self._tenant, project=self._project, access_id=access_id
+        )
+
     async def _eval_bool(self, script: str, access_id: str, *args: str) -> bool:
         result = await self._redis.eval(script, 1, self.card_key(access_id), *args)
         return bool(int(result or 0))
@@ -636,8 +649,12 @@ class DelegatedCardRuntimeCache:
         for authority in authorities:
             args.extend([encode_cache_value({"kind": CARD_CACHE_KIND_REVOKED,
                 "card_revision": authority.card_revision + 1}), str(authority.card_revision + 1)])
-        return await self._lifecycle_eval(_FINISH_LIFECYCLE_LUA,
+        finished = await self._lifecycle_eval(_FINISH_LIFECYCLE_LUA,
             tuple(card.access_id for card in authorities), *args, mutation_id)
+        if finished:
+            for card in authorities:
+                await self._announce(card.access_id)
+        return finished
 
     async def release_lifecycle(self, access_ids: tuple[str, str], *, mutation_id: str) -> None:
         try:
