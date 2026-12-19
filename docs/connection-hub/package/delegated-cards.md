@@ -447,6 +447,24 @@ that bounded state separately and returns its normal reconnect/reissue denial
 when it is gone. `current.json` points to the latest committed revision and
 carries its filename, integer `card_revision`, and full content hash.
 
+#### The live record is packed
+
+Every check reads the whole live Card and the Controls above it. So the record
+holds the authority whole but compressed: `packed` is the canonical JSON,
+compressed and written as text. Beside it stand only the fields that the Redis
+scripts read: `kind`, `card_revision` and `control_id`, the Control above.
+
+- A reader takes every fact from the packed authority. A record that cannot be
+  unpacked whole, or whose outer fields say something else, is damaged: it
+  allows nothing, and an owner of the durable store reads the durable Card.
+- A record written before this form is read as before. The first check that
+  reads it replaces it by the packed form of the same revision and keeps its
+  expiry. A marker, a tombstone or another revision is never replaced.
+- A version of this package from before the packed form takes a packed record
+  for a damaged one. With the durable store it serves from there, with more
+  reads; without it, it answers unavailable. This is the state while replicas
+  of both versions run, and after going back.
+
 #### A change is announced
 
 After a Card's projection is committed, revoked, repaired or dropped, the cache
