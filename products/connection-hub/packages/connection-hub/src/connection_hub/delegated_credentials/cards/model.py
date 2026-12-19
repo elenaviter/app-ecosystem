@@ -46,6 +46,7 @@ from connection_hub.delegated_credentials.resource_operations import (
     normalize_resource_operations,
     operation_union,
     project_legacy_operations,
+    resource_matches,
 )
 
 CARD_AUTHORITY_SCHEMA_V1 = "connection_hub.delegated_card_authority.v1"
@@ -238,6 +239,15 @@ class NamedServiceSelection:
                 for resource, namespaces in self.operations.items()
             }
         return None
+
+    def selects(self, *, resource: str, namespace: str, operation: str) -> bool:
+        """Whether this operation was chosen for this resource. Only an exact selection says that; any other one
+        leaves the decision to the Card's materialized tree."""
+        if not self.is_exact:
+            return True
+        name = _normalized_namespace(namespace)
+        return any(clean_text(operation) in namespaces.get(name, ()) for key, namespaces in self.operations.items()
+                   if resource_matches(key, resource))
 
     def union(self, other: "NamedServiceSelection") -> "NamedServiceSelection":
         """Widest of the two selections.

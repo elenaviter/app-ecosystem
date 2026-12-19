@@ -1072,9 +1072,14 @@ the live provider's `metadata.connected_accounts` requirements, including
 operation-specific provider claims such as `claims_by_operation`, so the UI
 can explain which connected account is needed for a selected operation.
 
-Declare each named-service namespace on exactly one protected resource. The
-catalog does not merge a namespace across resources: when the same namespace
-is declared more than once, the composed boundary keeps the later declaration.
+Declare each named-service namespace on one protected resource where you can; it
+is easier to read. When two resources declare the same namespace, the composed
+boundary keeps the operations of both, and the Card's selection says for which
+resource each one was chosen. An operation chosen for one resource is refused on
+the other. Where both declare the same operation, its policy is the later one.
+"Everything" and records without a selection don't distinguish the resources.
+A Card saved before this rule can lack an action of the first resource until it
+is saved again.
 
 Those provider-account requirements are not impossible to express in configuration. They are
 currently provider-owned runtime metadata because they describe what the
