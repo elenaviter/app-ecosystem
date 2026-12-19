@@ -11,7 +11,7 @@ from typing import Callable
 from connection_hub.delegated_credentials.cards.model import (
     CONTROL_COMPOSITION_AND,
     CONTROL_COMPOSITION_OR,
-    CardAuthority,
+    CardFacts,
 )
 
 CARD_ROLE_CALLER = "caller"
@@ -27,9 +27,9 @@ class ResolvedCardComposition:
     projected into the delegated credential used by downstream services.
     """
 
-    caller_card: CardAuthority
-    effective_card: CardAuthority
-    control_card: CardAuthority | None = None
+    caller_card: CardFacts
+    effective_card: CardFacts
+    control_card: CardFacts | None = None
 
     @property
     def mode(self) -> str:
@@ -107,7 +107,7 @@ class CardBoundaryAttribution:
 
 def _reference(
     role: str,
-    authority: CardAuthority,
+    authority: CardFacts,
     *,
     composition: ResolvedCardComposition,
 ) -> CardReference:
@@ -136,7 +136,7 @@ def _reference(
 def attribute_card_boundary(
     composition: ResolvedCardComposition,
     *,
-    permits: Callable[[CardAuthority], bool],
+    permits: Callable[[CardFacts], bool],
 ) -> CardBoundaryAttribution:
     """Attribute one effective denial without guessing across composition modes."""
 

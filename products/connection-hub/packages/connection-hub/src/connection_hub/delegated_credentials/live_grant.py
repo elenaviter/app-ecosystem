@@ -18,6 +18,8 @@ from connection_hub.delegated_credentials.cards.model import (
     CARD_KIND_AUTOMATION,
     CARD_STATE_ACTIVE,
     CardAuthority,
+    CardFacts,
+    CheckedCard,
     authority_is_credentialless,
     authority_is_usable,
 )
@@ -79,6 +81,10 @@ def _subject_hash(grantor: str) -> str:
     return hashlib.sha256(grantor.encode("utf-8")).hexdigest() if grantor else ""
 
 
+def _checked(card: CardFacts | None) -> CheckedCard | None:
+    return card.checked() if isinstance(card, CardAuthority) else card
+
+
 class _ChainSnapshot:
     """A Card and the Controls above it, as they were in Redis at one moment.
 
@@ -88,7 +94,7 @@ class _ChainSnapshot:
     the step-by-step path, which repairs, restores and names every refusal.
     """
 
-    def __init__(self, cards: dict[str, CardAuthority], card_store: Any) -> None:
+    def __init__(self, cards: dict[str, CheckedCard], card_store: Any) -> None:
         self._cards = cards
         self._store = card_store
         self._fenced: set[tuple[str, str]] = set()
@@ -105,14 +111,14 @@ class _ChainSnapshot:
         if not in_run:
             return None
         now = int(time.time())
-        cards: dict[str, CardAuthority] = {}
+        cards: dict[str, CheckedCard] = {}
         for card_id, entry in entries.items():
-            if entry is None or entry.authority is None or not authority_is_usable(entry.authority, now):
+            if entry is None or entry.checked is None or not authority_is_usable(entry.checked, now):
                 return None
-            cards[card_id] = entry.authority
+            cards[card_id] = entry.checked
         return cls(cards, card_store)
 
-    async def load(self, access_id: str, *, grantor_subject: str) -> CardAuthority:
+    async def load(self, access_id: str, *, grantor_subject: str) -> CheckedCard:
         card = self._cards[access_id]
         fence = (grantor_subject, access_id)
         if self._store is not None and fence not in self._fenced:
@@ -146,6 +152,9 @@ async def resolve_live_grant_composition(
     The Card and the Controls above it are read once, together, in Redis
     (``_ChainSnapshot``). Nothing is kept after the call: a Card or Control
     changed or revoked before this call is refused by this call.
+
+    The three Cards of the answer are ``CheckedCard``: they say everything the check
+    decides on, and not what an owner accepted. They are never written back.
     """
 
     pointer = _required_text(access_id, "access_id_missing")
@@ -199,6 +208,8 @@ async def resolve_live_grant_composition(
 
     if record is None:
         return None
+    # The same kind of Card on every path, so that the parts of one check are composed and compared alike.
+    record = _checked(record)
 
     if authority_is_credentialless(record):
         raise LiveGrantCardError("caller_card_has_no_credential")
@@ -230,17 +241,17 @@ async def resolve_live_grant_composition(
     control = None
     effective = caller
     if caller.control_card is not None:
-        async def load_control(control_id: str, *, grantor_subject: str) -> CardAuthority | None:
+        async def load_control(control_id: str, *, grantor_subject: str) -> CheckedCard | None:
             if card_store is not None:
-                return await DelegatedCardResolver(cache=cache, store=card_store).resolve(
+                return _checked(await DelegatedCardResolver(cache=cache, store=card_store).resolve(
                     subject_hash=_subject_hash(grantor_subject), access_id=control_id,
-                )
+                ))
             in_run, entry = await cache.read_in_current_run(control_id)
             if not in_run:
                 raise LiveGrantCardError("card_projection_reconciling")
             if entry is not None and entry.is_updating:
                 raise LiveGrantCardError("control_card_updating")
-            return entry.authority if entry is not None and not entry.is_revoked else None
+            return _checked(entry.authority) if entry is not None and not entry.is_revoked else None
 
         result = None
         if snapshot is not None:
@@ -277,7 +288,7 @@ async def resolve_live_grant_card(
     expected_delegate_subject: str = "",
     card_store: Any = None,
     project_families: Any = None,
-) -> CardAuthority | None:
+) -> CheckedCard | None:
     """Compatibility view returning only the current Effective Card."""
 
     composition = await resolve_live_grant_composition(
@@ -295,7 +306,7 @@ async def resolve_live_grant_card(
 
 
 def live_grants_for_resource(
-    record: CardAuthority,
+    record: CardFacts,
     resource: str,
 ) -> tuple[str, ...] | None:
     """Return live grants for one concrete surface."""
@@ -316,7 +327,7 @@ def live_grants_for_resource(
     return tuple(grants) if matched else None
 
 
-def whole_card_grants(record: CardAuthority) -> tuple[str, ...] | None:
+def whole_card_grants(record: CardFacts) -> tuple[str, ...] | None:
     """Return the union used only when refreshing a whole-Card credential."""
 
     if record.card_kind not in {CARD_KIND_AGENT, CARD_KIND_AUTOMATION}:

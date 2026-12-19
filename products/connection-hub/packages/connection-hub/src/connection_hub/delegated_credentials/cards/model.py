@@ -13,7 +13,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any, Mapping
 
@@ -350,8 +350,12 @@ class ControlCardBinding:
 
 
 @dataclass(frozen=True)
-class CardAuthority:
-    """One card's complete non-secret authorization decision."""
+class CardFacts:
+    """What a Card says about a caller and what it allows, without what its owner accepted.
+
+    Two kinds of Card share it. ``CardAuthority`` is the whole Card: what is stored, edited and shown.
+    ``CheckedCard`` is what an access check gets.
+    """
 
     access_id: str
     client_id: str
@@ -376,11 +380,6 @@ class CardAuthority:
     expires_at: int = 0
     last_issued_at: int = 0
     last_four: str = ""
-    # Per resource: the descriptor authority (catalog row or connector), the
-    # revision and digest accepted at the last save, and one digest per
-    # offered operation. Drift is judged against this, resource by resource.
-    # Absent for revisions written before v3.
-    resource_acceptance: Mapping[str, ResourceAcceptance] = field(default_factory=dict)
     # Non-secret lineage: which records were merged into this card and when.
     # Written by the resident-profile migration; empty otherwise.
     provenance: Mapping[str, Any] = field(default_factory=dict)
@@ -427,16 +426,12 @@ class CardAuthority:
             raise CardRecordError("scoped_card_binding_scope_mismatch")
 
     @classmethod
-    def from_mapping(cls, value: Any) -> "CardAuthority":
+    def _from_facts(cls, value: Any, **own: Any) -> Any:
         if not isinstance(value, Mapping):
             raise CardRecordError("record_not_object")
         schema = str(value.get("schema") or "").strip()
         if schema not in CARD_AUTHORITY_SCHEMAS:
             raise CardRecordError("schema_mismatch")
-        try:
-            resource_acceptance = parse_resource_acceptance(value.get("resource_acceptance"))
-        except ResourceAcceptanceError as exc:
-            raise CardRecordError("resource_acceptance_invalid") from exc
         provenance = value.get("provenance", {})
         if provenance is None:
             provenance = {}
@@ -536,7 +531,6 @@ class CardAuthority:
             expires_at=int(value.get("expires_at") or 0),
             last_issued_at=int(value.get("last_issued_at") or 0),
             last_four=clean_text(value.get("last_four")),
-            resource_acceptance=resource_acceptance,
             provenance=copy.deepcopy(dict(provenance)),
             entry_resource=clean_text(value.get("entry_resource")),
             client_metadata=client_metadata,
@@ -559,9 +553,10 @@ class CardAuthority:
             ),
             properties=copy.deepcopy(dict(properties)),
             scope_ref=value.get("scope_ref", ""),
+            **own,
         )
 
-    def to_dict(self) -> dict[str, Any]:
+    def facts_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "schema": CARD_AUTHORITY_SCHEMA,
             "access_id": self.access_id,
@@ -592,10 +587,6 @@ class CardAuthority:
             "expires_at": self.expires_at,
             "last_issued_at": self.last_issued_at,
             "last_four": self.last_four,
-            "resource_acceptance": {
-                resource: acceptance.to_dict()
-                for resource, acceptance in sorted(self.resource_acceptance.items())
-            },
             "provenance": copy.deepcopy(dict(self.provenance or {})),
             "entry_resource": self.entry_resource,
             "client_metadata": copy.deepcopy(dict(self.client_metadata or {})),
@@ -630,12 +621,6 @@ class CardAuthority:
             )
         object.__setattr__(self, "resource_operations", normalized)
         object.__setattr__(self, "operations", operation_union(normalized))
-        acceptance = {
-            clean_text(resource): entry
-            for resource, entry in dict(self.resource_acceptance or {}).items()
-            if clean_text(resource) and isinstance(entry, ResourceAcceptance)
-        }
-        object.__setattr__(self, "resource_acceptance", acceptance)
         if not isinstance(self.provenance, Mapping):
             raise CardRecordError("provenance_invalid")
         try:
@@ -717,8 +702,90 @@ class CardAuthority:
                 raise CardRecordError("project_person_card_control_binding_missing")
         object.__setattr__(self, "composition_mode", mode)
 
+    def comparison_hash(self) -> str:
+        """Equal for two reads of one unchanged Card of the same kind. Never compare it between the two kinds."""
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class CardAuthority(CardFacts):
+    """One card's complete non-secret authorization decision."""
+
+    # Per resource: the descriptor authority (catalog row or connector), the
+    # revision and digest accepted at the last save, and one digest per
+    # offered operation. Drift is judged against this, resource by resource.
+    # Absent for revisions written before v3.
+    resource_acceptance: Mapping[str, ResourceAcceptance] = field(default_factory=dict)
+
+    @classmethod
+    def from_mapping(cls, value: Any) -> "CardAuthority":
+        accepted = value.get("resource_acceptance") if isinstance(value, Mapping) else None
+        try:
+            acceptance = parse_resource_acceptance(accepted)
+        except ResourceAcceptanceError as exc:
+            raise CardRecordError("resource_acceptance_invalid") from exc
+        return cls._from_facts(value, resource_acceptance=acceptance)
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        acceptance = {
+            clean_text(resource): entry
+            for resource, entry in dict(self.resource_acceptance or {}).items()
+            if clean_text(resource) and isinstance(entry, ResourceAcceptance)
+        }
+        object.__setattr__(self, "resource_acceptance", acceptance)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**self.facts_dict(), "resource_acceptance": {
+            resource: acceptance.to_dict()
+            for resource, acceptance in sorted(self.resource_acceptance.items())
+        }}
+
     def content_hash(self) -> str:
         return card_authority_payload_hash(self.to_dict())
+
+    def comparison_hash(self) -> str:
+        return self.content_hash()
+
+    def checked(self) -> "CheckedCard":
+        """This Card as an access check gets it."""
+        return CheckedCard(**{item.name: getattr(self, item.name) for item in fields(CheckedCard)})
+
+
+class CheckedCardIncomplete(RuntimeError):
+    """A Card from an access check was used as a whole one.
+
+    Not an ``AttributeError``: ``getattr(card, name, None)`` must not turn it into "nothing accepted".
+    """
+
+
+@dataclass(frozen=True)
+class CheckedCard(CardFacts):
+    """A Card as an access check gets it: everything it decides on, and not what the owner accepted.
+
+    What was accepted per tool is four fifths of a Card and gives no right in such a check. This is therefore
+    not a Card with an empty acceptance: it cannot be stored, hashed or shown as the whole one, so that nothing
+    can save it back and lose what the owner accepted.
+    """
+
+    @classmethod
+    def from_mapping(cls, value: Any) -> "CheckedCard":
+        if isinstance(value, Mapping) and "resource_acceptance" in value:
+            raise CardRecordError("checked_card_has_acceptance")
+        return cls._from_facts(value)
+
+    @property
+    def resource_acceptance(self) -> Any:
+        raise CheckedCardIncomplete("checked_card_has_no_acceptance")
+
+    def to_dict(self) -> dict[str, Any]:
+        raise CheckedCardIncomplete("checked_card_is_not_whole")
+
+    def content_hash(self) -> str:
+        raise CheckedCardIncomplete("checked_card_is_not_whole")
+
+    def comparison_hash(self) -> str:
+        return card_authority_payload_hash(self.facts_dict())
 
 
 @dataclass(frozen=True)
@@ -752,7 +819,7 @@ class CardCredentialHandles:
         return not (self.access_token or self.refresh_token or self.session_id)
 
 
-def authority_is_usable(authority: "CardAuthority", moment: int) -> bool:
+def authority_is_usable(authority: CardFacts, moment: int) -> bool:
     """Whether this authority may still be served at ``moment``."""
     if authority.state != CARD_STATE_ACTIVE:
         return False

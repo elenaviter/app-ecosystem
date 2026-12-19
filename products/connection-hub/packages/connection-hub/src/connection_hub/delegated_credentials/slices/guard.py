@@ -19,7 +19,7 @@ from fnmatch import fnmatchcase
 from typing import Any, Mapping
 
 from connection_hub.delegated_credentials.agent_capability_policy import AGENT_CAPABILITY_METADATA_PROPERTY
-from connection_hub.delegated_credentials.cards.model import CardAuthority, NamedServiceSelection
+from connection_hub.delegated_credentials.cards.model import CardFacts, NamedServiceSelection
 from connection_hub.delegated_credentials.controls.effective import intersect_card_authority_selection
 from connection_hub.delegated_credentials.slices.store import ConversationSlice
 
@@ -30,7 +30,7 @@ class SliceGuardRefused(RuntimeError):
         self.reason, self.retryable = reason, retryable
 
 
-def _family_patterns(control: CardAuthority) -> dict[str, tuple[str, ...]]:
+def _family_patterns(control: CardFacts) -> dict[str, tuple[str, ...]]:
     metadata = dict(control.properties or {}).get(AGENT_CAPABILITY_METADATA_PROPERTY)
     entries = metadata.get("entries") if isinstance(metadata, Mapping) else None
     families = entries.get("resource_families") if isinstance(entries, Mapping) else None
@@ -44,7 +44,7 @@ def _family_patterns(control: CardAuthority) -> dict[str, tuple[str, ...]]:
     return out
 
 
-def narrow_by_slice(effective: CardAuthority, control: CardAuthority, conversation: ConversationSlice) -> CardAuthority:
+def narrow_by_slice(effective: CardFacts, control: CardFacts, conversation: ConversationSlice) -> CardFacts:
     """``effective`` (Agent Card AND Control) narrowed by this conversation's slice."""
 
     if conversation.card_access_id != effective.access_id or conversation.grantor_subject != effective.grantor_subject:
@@ -52,7 +52,7 @@ def narrow_by_slice(effective: CardAuthority, control: CardAuthority, conversati
     return narrow_by_selection(effective, control, conversation.selection)
 
 
-def card_default_selection(card: CardAuthority) -> Mapping[str, Any] | None:
+def card_default_selection(card: CardFacts) -> Mapping[str, Any] | None:
     """The Card's defaults as a selection, or None for a legacy Card."""
     from connection_hub.delegated_credentials.agent_capability_policy import (
         AGENT_CAPABILITY_DEFAULT_STANDARD_PROPERTY, AGENT_CAPABILITY_SELECTION_PROPERTY,
@@ -71,7 +71,7 @@ def card_default_selection(card: CardAuthority) -> Mapping[str, Any] | None:
     return selection
 
 
-def narrow_by_selection(effective: CardAuthority, control: CardAuthority, selection: Mapping[str, Any]) -> CardAuthority:
+def narrow_by_selection(effective: CardFacts, control: CardFacts, selection: Mapping[str, Any]) -> CardFacts:
     """``effective`` narrowed by a guarded selection (a slice's, or the Card's defaults)."""
     families = _family_patterns(control)
     allowed_families = set(selection.get("resource_families", families.keys()))
@@ -117,9 +117,9 @@ async def _verify(tokens: Any, token: str, **expected: Any) -> Any:
     return await verified if inspect.isawaitable(verified) else verified
 
 
-async def effective_for_turn(*, effective: CardAuthority, control: CardAuthority, slices: Any, tokens: Any,
+async def effective_for_turn(*, effective: CardFacts, control: CardFacts, slices: Any, tokens: Any,
                              turn_token: str, now: int, registry: Any = None,
-                             conversation_id: str = "", turn_id: str = "") -> CardAuthority:
+                             conversation_id: str = "", turn_id: str = "") -> CardFacts:
     """The guard's entry: no token keeps the Card's authority (a call outside any conversation).
 
     ``conversation_id`` and ``turn_id``, when given, must be the ones the
@@ -162,9 +162,9 @@ async def effective_for_turn(*, effective: CardAuthority, control: CardAuthority
     return await _narrow_by_conversation(effective, control, slices, scope, conversation)
 
 
-async def effective_for_named_turn(*, card: CardAuthority, effective: CardAuthority, control: CardAuthority,
+async def effective_for_named_turn(*, card: CardFacts, effective: CardFacts, control: CardFacts,
                                    slices: Any, registry: Any, application: str, conversation_id: str,
-                                   turn_id: str) -> CardAuthority:
+                                   turn_id: str) -> CardFacts:
     """The Effective Card narrowed to the conversation a trusted platform caller names, without a turn token.
 
     For the named-service relay and the in-process grant check, where there is
@@ -200,8 +200,8 @@ async def effective_for_named_turn(*, card: CardAuthority, effective: CardAuthor
     return await _narrow_by_conversation(effective, control, slices, scope, conversation)
 
 
-async def _narrow_by_conversation(effective: CardAuthority, control: CardAuthority, slices: Any,
-                                  scope: Mapping[str, Any], conversation: Any) -> CardAuthority:
+async def _narrow_by_conversation(effective: CardFacts, control: CardFacts, slices: Any,
+                                  scope: Mapping[str, Any], conversation: Any) -> CardFacts:
     narrowed = narrow_by_slice(effective, control, conversation)
     # While a Card transaction is undecided, the
     # call is never refused for it; it gets the committed slice AND every

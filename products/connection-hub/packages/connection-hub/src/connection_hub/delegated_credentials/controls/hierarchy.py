@@ -108,13 +108,17 @@ def compose_resolved_control_hierarchy(
             admitted_grants, admitted_operations = admitted_family_resources(
                 family, connector_grants, connector_operations)
             # The caller's own acceptance evidence for an admitted connector stays the caller's.
-            acceptance = {resource: card.resource_acceptance[resource] for resource in admitted_grants
-                          if resource in (card.resource_acceptance or {})}
+            # A Card of an access check carries none.
+            acceptance = {"resource_acceptance": {
+                **effective.resource_acceptance,
+                **{resource: card.resource_acceptance[resource] for resource in admitted_grants
+                   if resource in card.resource_acceptance},
+            }} if isinstance(card, CardAuthority) else {}
             effective = replace(
                 effective,
                 resource_grants={**effective.resource_grants, **admitted_grants},
                 resource_operations={**effective.resource_operations, **admitted_operations},
-                resource_acceptance={**dict(effective.resource_acceptance or {}), **acceptance},
+                **acceptance,
             )
     folded = dependencies if gate is None else tuple(strip_connectors(control) for control in dependencies)
     effective_control = compose_subtree(folded[0], folded[1:]) if folded else None
@@ -175,7 +179,7 @@ async def compose_control_hierarchy(
         else:
             effective_card_authority(child, parent)
         chain.append(parent)
-        observed_hashes.append(parent.content_hash())
+        observed_hashes.append(parent.comparison_hash())
         coordinates.append(coordinate)
         seen.add(coordinate)
 
@@ -191,6 +195,6 @@ async def compose_control_hierarchy(
             if not isinstance(current, Exception):
                 raise current
             raise ControlCardMismatch("control_card_lookup_unavailable") from current
-        if current is None or current.content_hash() != observed_hash:
+        if current is None or current.comparison_hash() != observed_hash:
             raise ControlCardMismatch("control_card_dependency_changed")
     return result
