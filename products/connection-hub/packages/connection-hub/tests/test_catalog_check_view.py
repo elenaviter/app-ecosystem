@@ -9,10 +9,12 @@ import os
 import random
 import uuid
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
-from connection_hub.delegated_credentials.cache_io import encode_cache_value
+from connection_hub.delegated_credentials.cache_io import decode_cache_value, encode_cache_value, unpack_cache_value
+from connection_hub.delegated_credentials.catalog import check_view
 from connection_hub.delegated_credentials.catalog.authorization import (
     CAPABILITY_KINDS,
     ActiveCatalogCapabilities,
@@ -22,6 +24,8 @@ from connection_hub.delegated_credentials.catalog.check_view import CatalogRowNo
 from connection_hub.delegated_credentials.catalog.models import CatalogDocument
 from connection_hub.delegated_credentials.catalog.resolver import CatalogUnavailable, DelegatedCatalogResolver
 from connection_hub.delegated_credentials.catalog.runtime_cache import DelegatedCatalogRuntimeCache
+from connection_hub.delegated_credentials.project_identity_authorization import ProjectOperationRequest
+from connection_hub.delegated_credentials.project_identity_lifecycle import _catalog_for
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("CONNECTION_HUB_TEST_DISPOSABLE_REDIS") != "1" or not os.environ.get("REDIS_URL"),
@@ -124,6 +128,45 @@ async def test_the_check_decides_exactly_as_the_whole_catalog(world, caplog):
     assert _whole_reads(caplog) == [], "no check fell back to the whole catalog"
 
 
+async def test_a_decision_about_a_person_reads_only_its_rows_and_decides_the_same(world, caplog):
+    """``project.people.list`` asks such decisions for every person, one by one and in batches."""
+    pick = random.Random(20261220)
+    host = SimpleNamespace(_catalog_for_check=world.resolver.resolve_for_check)
+    allowed = refused = 0
+    for day in range(1, 13):
+        whole = await world.publish([
+            _row(pattern, tools=pick.sample(["read", "write", "send"], pick.randint(0, 3)), entry_bound=pick.random() < 0.3)
+            for pattern in pick.sample(PATTERNS, pick.randint(1, len(PATTERNS)))], day=day)
+        for size in (1, 2, 6):
+            requests = [ProjectOperationRequest(
+                person_subject="person", project_ref="work:project:p", resource=pick.choice(PATTERNS),
+                request_resource=pick.choice(REQUESTS), operation=pick.choice(["read", "gone"]),
+                required_grants=("x:read",)) for _ in range(size)]
+            rows = await _catalog_for(host, requests)
+            assert rows.version == whole.version
+            for ask in (ask for request in requests for ask in request.capability_requests()):
+                assert rows.permits(ask) is whole.permits(ask)
+                allowed, refused = allowed + whole.permits(ask), refused + (not whole.permits(ask))
+    assert allowed > 50 and refused > 50
+    assert _whole_reads(caplog) == []
+
+
+async def test_a_row_from_before_the_packed_form_is_still_read(world, caplog):
+    resource = f"{HOST}/api/a/mcp"
+    whole = await world.publish([_row(resource, tools=[f"work.item.operation_{n}" for n in range(200)])])
+    key = world.cache.check_key()
+    packed = await world.redis.hget(key, row_field(0))
+    plain = encode_cache_value(unpack_cache_value(packed if isinstance(packed, str) else packed.decode()))
+    assert len(packed) * 5 < len(plain)
+    index = decode_cache_value(await world.redis.hget(key, "index"))
+    index["rows"][0]["digest"] = check_view._digest(plain)
+    index = encode_cache_value(index)
+    await world.redis.hset(key, mapping={row_field(0): plain, "index": index, "publication": check_view._digest(index)})
+    check = await world.check([resource])
+    assert _answers(check, resource, resource) == _answers(whole, resource, resource)
+    assert _whole_reads(caplog) == []
+
+
 async def test_only_the_row_of_the_request_is_read_and_it_is_small(world):
     await world.publish([_row(f"{HOST}/api/{n}/mcp") for n in range(30)])
     check = await world.check([f"{HOST}/api/7/mcp"])
@@ -178,7 +221,7 @@ async def test_a_catalog_written_by_older_code_is_enforced_by_the_very_next_chec
     assert len(_whole_reads(caplog)) == 1, "the form was written again for the new version"
 
 
-@pytest.mark.parametrize("damage", ["absent", "unreadable", "other_redis_run", "row_mismatch"])
+@pytest.mark.parametrize("damage", ["absent", "unreadable", "other_redis_run", "row_mismatch", "not_packed"])
 async def test_what_does_not_fit_is_read_whole_and_counted_then_repaired(world, caplog, damage):
     resource = f"{HOST}/api/a/mcp"
     whole = await world.publish([_row(resource)])
@@ -192,12 +235,17 @@ async def test_what_does_not_fit_is_read_whole_and_counted_then_repaired(world, 
         raw = raw.decode() if isinstance(raw, bytes) else raw
         run = (await world.redis.info("server"))["run_id"]
         await world.redis.hset(key, "index", raw.replace(run, "0" * 40))
-    else:
+    elif damage == "row_mismatch":
         await world.redis.hset(key, row_field(0), "{}")
+    else:  # it cannot be unpacked, and its index agrees with it
+        index = decode_cache_value(await world.redis.hget(key, "index"))
+        index["rows"][0]["digest"] = check_view._digest("cut")
+        index = encode_cache_value(index)
+        await world.redis.hset(key, mapping={row_field(0): "cut", "index": index, "publication": check_view._digest(index)})
     caplog.set_level(logging.WARNING)
     check = await world.check([resource])
     assert _answers(check, resource, resource) == _answers(whole, resource, resource)
-    assert len(_whole_reads(caplog)) == 1 and f"reason={damage} " in _whole_reads(caplog)[0]
+    assert len(_whole_reads(caplog)) == 1 and f"reason={damage.replace('not_packed', 'row_mismatch')} " in _whole_reads(caplog)[0]
     await world.check([resource])
     assert len(_whole_reads(caplog)) == 1, "the next check reads the small form again"
     assert 0 < await world.redis.ttl(key) <= 300

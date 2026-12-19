@@ -20,7 +20,12 @@ import hashlib
 from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping
 
-from connection_hub.delegated_credentials.cache_io import decode_cache_value, encode_cache_value
+from connection_hub.delegated_credentials.cache_io import (
+    decode_cache_value,
+    encode_cache_value,
+    pack_cache_value,
+    unpack_cache_value,
+)
 from connection_hub.delegated_credentials.catalog.models import CatalogDocument
 from connection_hub.delegated_credentials.oauth.config import (
     OAuthDelegatedClientConfig,
@@ -92,9 +97,12 @@ def _row_mapping(row: OAuthDelegatedResourceConfig) -> dict[str, Any]:
 
 
 def check_view_fields(document: CatalogDocument, *, redis_run_id: str) -> dict[str, str]:
-    """The Redis hash of one published document: its index and one field per row."""
+    """The Redis hash of one published document: its index and one packed field per row.
+
+    A row is mostly the names of its operations, and every check of that resource reads it.
+    """
     rows = oauth_delegated_config_from_connections(document.connections).resources
-    encoded = [encode_cache_value(_row_mapping(row)) for row in rows]
+    encoded = [pack_cache_value(_row_mapping(row)) for row in rows]
     index = {
         "schema": CHECK_VIEW_SCHEMA,
         "version": document.version,
@@ -166,8 +174,10 @@ def parse_row(index: CheckIndex, position: int, raw: Any) -> OAuthDelegatedResou
     text = _text(raw)
     if not text or _digest(text) != index.digests[position]:
         raise CheckViewUnusable("row_mismatch")
+    # A row written before the packed form is plain JSON; the next publication replaces it.
+    row = decode_cache_value(text) if text.startswith("{") else unpack_cache_value(text)
     parsed = oauth_delegated_config_from_connections(
-        {"delegated_credentials": {"oauth": {"resources": [decode_cache_value(text) or {}]}}}
+        {"delegated_credentials": {"oauth": {"resources": [row or {}]}}}
     ).resources
     if len(parsed) != 1:
         raise CheckViewUnusable("row_mismatch")

@@ -2732,7 +2732,8 @@ written in the same atomic step as `catalog:active` and with the same TTL:
 - `index` names the version, the Redis run, and every row's pattern and
   `entry_bound` flag in catalog order, each with a digest of its entry;
 - one field per row holds what decides access: grants, tools with their
-  grants, named services, and the row's flags.
+  grants, named services, and the row's flags. It is packed, because a row with
+  many operations is mostly their names and every check of it reads them.
 
 The request reads the index and, in the same transaction, the end of
 `catalog:active`, which names the active version. The form answers only when
@@ -2750,6 +2751,11 @@ complete document as before. It logs `whole catalog read for one check` with
 the reason, so these reads can be counted, and writes the check form again.
 Asking the check form about a row that was not read raises an error; it never
 answers "not offered" for something it has not seen.
+
+The decisions about a person in a project (`project_operation_authorize`, its
+batch, and through them "may read" and "may edit" a person's Control) read the
+catalog the same way. The view of a Control Card shows labels, drift and offers,
+so it needs the complete document: it reads it once and uses it for all three.
 
 If cached `active.json` expired, the request may read complete committed
 durable `active.json`, validate it, and atomically cache that complete document

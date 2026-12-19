@@ -4334,6 +4334,7 @@ class AutomationAccessService:
         records: Iterable[AutomationAccessRecord],
         *,
         owner_subject: str = "",
+        active: Any = None,
     ) -> dict[str, dict[str, Any]]:
         """Drift per card: one active read, and one read per distinct baseline.
 
@@ -4342,7 +4343,7 @@ class AutomationAccessService:
         """
         rows = list(records)
         try:
-            active = await self._active_catalog()
+            active = active or await self._active_catalog()
         except CatalogUnavailable as exc:
             return {record.access_id: drift_unavailable(exc.reason) for record in rows}
         except Exception:
@@ -4417,6 +4418,12 @@ class AutomationAccessService:
             raise CatalogUnavailable("catalog_resolver_not_configured")
         return await self._catalog_resolver.resolve_active()
 
+    async def _catalog_for_check(self, resources: Iterable[str]) -> Any:
+        """The active catalog for one decision about these resources: their rows, read now."""
+        if self._catalog_resolver is None:
+            raise CatalogUnavailable("catalog_resolver_not_configured")
+        return await self._catalog_resolver.resolve_for_check(resources)
+
     async def _catalog_config(
         self, active: Any, *, owner_subject: str = ""
     ) -> Any:
@@ -4482,13 +4489,13 @@ class AutomationAccessService:
             requested_grants=requested_grants,
         )
 
-    async def _offer_config(self, *, owner_subject: str = "") -> Any | None:
+    async def _offer_config(self, *, owner_subject: str = "", active: Any = None) -> Any | None:
         """The catalog a form may offer from, or ``None`` when it cannot be
         established. Offering from effective props would promise what a save,
         which reads the catalog, then refuses."""
         try:
             return await self._catalog_config(
-                await self._active_catalog(), owner_subject=owner_subject
+                active or await self._active_catalog(), owner_subject=owner_subject
             )
         except CatalogUnavailable:
             return None
@@ -4609,6 +4616,7 @@ class AutomationAccessService:
         *,
         _delegable_grants: Iterable[str] | None = None,
         _platform_admin: bool | None = None,
+        _active: Any = None,
     ) -> list[dict[str, Any]]:
         """The catalog projected through what THIS grantor may delegate.
 
@@ -4618,7 +4626,7 @@ class AutomationAccessService:
         registered catalog, which is what a save decides against; an
         unestablished catalog offers nothing rather than offering props.
         """
-        offer = await self._offer_config(owner_subject=_subject_from_user(user))
+        offer = await self._offer_config(owner_subject=_subject_from_user(user), active=_active)
         if offer is None:
             return []
         platform_admin = (
@@ -8630,10 +8638,15 @@ class AutomationAccessService:
         _delegable_grants: Iterable[str] | None = None,
         _platform_admin: bool | None = None,
     ) -> dict[str, Any]:
-        view = (await self._card_view(record, state=state)).to_dict()
+        # One view, one read: its states, drift and offers describe the same catalog.
+        try:
+            active = await self._active_catalog()
+        except CatalogUnavailable:
+            active = None
+        view = (await self._card_view(record, state=state, active=active)).to_dict()
         try:
             drift = await self._catalog_drift(
-                [record], owner_subject=record.grantor_subject
+                [record], owner_subject=record.grantor_subject, active=active
             )
             view["catalog_drift"] = drift.get(record.access_id, {})
         except (CardUnavailable, CatalogUnavailable):
@@ -8645,6 +8658,7 @@ class AutomationAccessService:
                 user,
                 _delegable_grants=_delegable_grants,
                 _platform_admin=_platform_admin,
+                _active=active,
             )
             options = _descriptor_control_resource_options(
                 record.properties,
