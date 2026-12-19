@@ -557,13 +557,6 @@ outage blocks cache-miss recovery and every mutation; a governed request whose
 validated card and active catalog are already hot in Redis does not perform a
 durable read.
 
-A process keeps the last Card projections and the last active catalog it read,
-but only to avoid receiving them again. Each authority read still asks Redis: it
-sends a salted digest of the kept copy, and Redis, in the read's transaction,
-answers "the same" or sends the value it holds now. A changed, updating, revoked
-or removed projection is therefore seen by the next read, and an unavailable
-Redis still means structured unavailability, never an answer from the kept copy.
-
 ### Redis rollback
 
 A Redis that restarts from an older snapshot does not lose Card projections, it
