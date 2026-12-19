@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from connection_hub.delegated_credentials.cache_io import encode_cache_value
 from connection_hub.delegated_credentials.catalog.authorization import (
     CAPABILITY_KINDS,
     ActiveCatalogCapabilities,
@@ -149,6 +150,32 @@ async def test_a_delayed_older_catalog_changes_neither_form(world):
     assert not await world.cache.restore_active(old, ttl_seconds=300)
     world.store.document = new
     assert (await world.check(["*"])).version == new.version
+
+
+_OLDER_INSTALL = "redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]); return 1"
+
+
+@pytest.mark.parametrize("older_writer", ["publishes", "loses_the_active_key"])
+async def test_a_catalog_written_by_older_code_is_enforced_by_the_very_next_check(world, caplog, older_writer):
+    """Older code replaces only the active document; the check form of the version before must not answer."""
+    resource = f"{HOST}/api/a/mcp"
+    ask = CapabilityRequest(kind="outer_operation", resource=resource, request_resource=resource,
+                            surface="mcp", outer_operation="write")
+    await world.publish([_row(resource, tools=("read", "write"))], day=1)
+    assert (await world.check([resource])).permits(ask)
+
+    world.store.document = _document([_row(resource, tools=("read",))], day=2)
+    if older_writer == "publishes":
+        run = (await world.redis.info("server"))["run_id"]
+        await world.redis.eval(_OLDER_INSTALL, 1, world.cache.active_key(), encode_cache_value(
+            {**world.store.document.to_dict(), "redis_run_id": run}), "300")
+    else:
+        await world.redis.delete(world.cache.active_key())
+    caplog.set_level(logging.WARNING)
+    assert not (await world.check([resource])).permits(ask)
+    assert len(_whole_reads(caplog)) == 1 and "reason=not_the_active_version " in _whole_reads(caplog)[0]
+    assert not (await world.check([resource])).permits(ask)
+    assert len(_whole_reads(caplog)) == 1, "the form was written again for the new version"
 
 
 @pytest.mark.parametrize("damage", ["absent", "unreadable", "other_redis_run", "row_mismatch"])

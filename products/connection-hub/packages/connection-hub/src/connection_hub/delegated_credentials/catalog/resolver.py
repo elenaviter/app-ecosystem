@@ -113,7 +113,8 @@ class DelegatedCatalogResolver:
         )
         if reason != "replaced_while_read":
             try:
-                await self._cache.discard_check()
+                if reason == "row_mismatch":  # its index is right, so installing alone would keep it
+                    await self._cache.discard_check()
                 await self._cache.restore_active(
                     document, ttl_seconds=self._settings.catalog.active_cache_seconds)
             except Exception:

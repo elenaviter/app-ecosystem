@@ -27,9 +27,11 @@ from connection_hub.delegated_credentials.cache_io import (
     encode_cache_value,
 )
 from connection_hub.delegated_credentials.catalog.check_view import (
+    ACTIVE_TAIL_BYTES,
     INDEX_FIELD,
     PUBLICATION_FIELD,
     CheckCatalog,
+    assert_active_version,
     assert_same_publication,
     check_view_fields,
     parse_index,
@@ -126,8 +128,10 @@ class DelegatedCatalogRuntimeCache:
         """
         pipeline = self._redis.pipeline(transaction=True)
         pipeline.hget(self.check_key(), INDEX_FIELD)
-        run_id, (raw,) = await execute_epoch_transaction(pipeline)
+        pipeline.getrange(self.active_key(), -ACTIVE_TAIL_BYTES, -1)
+        run_id, (raw, active_tail) = await execute_epoch_transaction(pipeline)
         index = parse_index(raw, current_run_id=run_id)
+        assert_active_version(index, active_tail)
         positions = index.positions_for(resources)
         if not positions:
             return CheckCatalog(index, {})

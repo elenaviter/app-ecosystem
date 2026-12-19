@@ -2665,13 +2665,18 @@ written in the same atomic step as `catalog:active` and with the same TTL:
 - one field per row holds what decides access: grants, tools with their
   grants, named services, and the row's flags.
 
-The request reads the index, lets the catalog's own matching choose the rows
+The request reads the index and, in the same transaction, the end of
+`catalog:active`, which names the active version. The form answers only when
+both name the same version: a writer that does not know this form replaces only
+`catalog:active`, and what it withdrew is refused by the very next request. It
+then lets the catalog's own matching choose the rows
 that can answer for its resource, and reads those. Both reads are fresh on
 every request and nothing is kept between requests. The second read names the
 publication it belongs to, so rows of two generations are never combined.
 
-When the check form is absent, belongs to another Redis run, was replaced
-between the two reads, or a row does not fit its digest, the request reads the
+When the check form is absent, belongs to another Redis run or to a version
+that is not the active one, was replaced between the two reads, or a row does
+not fit its digest, the request reads the
 complete document as before. It logs `whole catalog read for one check` with
 the reason, so these reads can be counted, and writes the check form again.
 Asking the check form about a row that was not read raises an error; it never

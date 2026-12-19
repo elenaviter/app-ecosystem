@@ -32,6 +32,8 @@ CHECK_VIEW_SCHEMA = "connection_hub.delegated_catalog_check.v1"
 INDEX_FIELD = "index"
 # Names one publication: the second read asks for it, so rows of another are never taken.
 PUBLICATION_FIELD = "publication"
+# The end of the active document that holds its version; a version name is far shorter.
+ACTIVE_TAIL_BYTES = 256
 
 
 class CheckViewUnusable(RuntimeError):
@@ -44,6 +46,16 @@ class CheckViewUnusable(RuntimeError):
 
 class CatalogRowNotRead(RuntimeError):
     """A check asked about a row it had not named before reading."""
+
+
+def assert_active_version(index: CheckIndex, active_tail: Any) -> None:
+    """The form must describe the catalog that is active now, read in the same transaction.
+
+    A writer that does not know this form replaces only the active document. That document is encoded
+    with sorted keys and ``version`` is its last one, so its end names it.
+    """
+    if not _text(active_tail).endswith(encode_cache_value({"version": index.version})[1:]):
+        raise CheckViewUnusable("not_the_active_version")
 
 
 def row_field(position: int) -> str:
@@ -179,6 +191,7 @@ class CheckCatalog:
 
 
 __all__ = [
+    "ACTIVE_TAIL_BYTES",
     "CHECK_VIEW_SCHEMA",
     "INDEX_FIELD",
     "PUBLICATION_FIELD",
@@ -186,6 +199,7 @@ __all__ = [
     "CheckCatalog",
     "CheckIndex",
     "CheckViewUnusable",
+    "assert_active_version",
     "assert_same_publication",
     "check_view_fields",
     "parse_index",
