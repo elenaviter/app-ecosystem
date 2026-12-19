@@ -57,15 +57,17 @@ class _Redis:
     async def eval(
         self,
         _script: str,
-        _numkeys: int,
+        numkeys: int,
         key: str,
+        _check_key: str,
         encoded: str,
         version: str,
         allow_equal: str,
         ttl: str,
         run_id: str,
+        *_check_fields: str,
     ) -> int:
-        assert int(ttl) > 0
+        assert numkeys == 2 and int(ttl) > 0
         existing = json.loads(self.values[key]) if key in self.values else None
         if isinstance(existing, dict) and existing.get("redis_run_id") == run_id:
             existing_version = str(existing.get("version") or "")
