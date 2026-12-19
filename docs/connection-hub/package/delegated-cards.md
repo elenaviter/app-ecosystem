@@ -507,6 +507,38 @@ listen, and Redis may lose it, so no decision may depend on hearing it: a guard
 still reads the live Card for every request. A failure to publish is logged and
 does not fail the change. A read that only refills the cache announces nothing.
 
+#### One question for many Cards
+
+A host that reports for many resting callers at once has to know which of them
+must ask for themselves. `card_states(redis, tenant=…, project=…, marks=…)` in
+`connection_hub.delegated_credentials.card_states` answers it. `marks` holds an
+access id for each Card, with the mark of the last answer or an empty one. Every
+Card and the Controls above it are read at that moment, and only those with news
+come back:
+
+| Answer | When | What the caller does |
+| --- | --- | --- |
+| not in the answer | the whole chain is there, at the revisions of the mark | nothing |
+| `changed`, with a new mark | a Card or Control of the chain was edited, or there was no mark | fetches again, on its own Card |
+| `ended` | a Card or Control of the chain was withdrawn | its next call is refused, as always |
+| `unknown` | a record is missing, being saved, damaged, or of an earlier form | makes one call of its own, at once |
+
+- **The answer allows nothing.** Each call is still checked on its own Card.
+  Neither an answer nor a mark may stand in for that check.
+- **A missing record is `unknown`, never `ended` and never left out.** An expired
+  Card is missing, because its record goes away at its expiry. So is a Card
+  withdrawn longer ago than its tombstone lasts, and a valid Card whose record
+  was lost. Only the caller's own check can tell them apart, and it restores the
+  valid one.
+- **`ready` is false** when Redis can't be asked, or restarted and its records
+  aren't checked yet. Then nothing is known about any Card. Ask again later, and
+  wake nobody for it.
+- **A mark is 40 hexadecimal digits** and is kept by whoever asks, never here. A
+  mark of another Card, or anything that isn't a mark, counts as none.
+- **What it doesn't see:** a caller's credential that ended while the Card stands.
+- Redis serves nobody else while the script runs, so one script takes at most
+  100 Cards; a longer list is asked in several.
+
 ### Resident bearer custody contract
 
 The portable destination contract for a resident Card's reusable bearer keeps
@@ -3116,6 +3148,7 @@ join a Card and why the others may not. Every field is non-secret.
 | Descriptor namespace/operation projection | `...solutions.named_services_providers.boundary_policy.NamedServiceBoundaryCatalog` |
 | Live provider requirement enrichment | `automation_access.AutomationAccessService._named_service_options` plus provider discovery `spec.metadata.connected_accounts` |
 | Pointer-backed live card resolution | `...delegated_credentials.live_grant` |
+| Which of many Cards have news | `...delegated_credentials.card_states` |
 | Once-or-always policy and invocation idempotency | `connection_hub.invocation_policy` |
 | Owner-scoped external MCP resource overlay | `connection_hub.remote_mcp.catalog` |
 | Managed request projection | `...delegated_credentials.oauth.surface_guard._live_grant_record` |
