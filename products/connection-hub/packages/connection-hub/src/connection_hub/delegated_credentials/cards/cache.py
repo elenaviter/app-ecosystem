@@ -40,7 +40,9 @@ from connection_hub.delegated_credentials.cache_io import (
 from connection_hub.delegated_credentials.change_signal import announce_authority_changed
 from connection_hub.delegated_credentials.cards.model import (
     CardAuthority,
+    CardFacts,
     CardRecordError,
+    CheckedCard,
 )
 from connection_hub.delegated_credentials.cards.store import (
     validated_access_id,
@@ -239,17 +241,22 @@ return 1
 # follows the stored link only: it decides nothing. It ends where a value is no
 # plain Card, names no further Control, or names one it has returned already;
 # the caller finds the chain incomplete and refuses.
+# Of a record in two parts, `rest` stays here: in its place stands that it is there.
 _READ_CHAIN_LUA = """
 local reply = {redis.call('GET', KEYS[1])}
 local key, id, seen = KEYS[2], ARGV[1], {}
 for _ = 1, tonumber(ARGV[3]) do
   local raw = redis.call('GET', key)
+  local ok, value = pcall(cjson.decode, raw or '')
+  local card = ok and type(value) == 'table' and value['kind'] == 'card' and value
+  if card and type(card['rest']) == 'string' and card['rest'] ~= '' then
+    card['rest'] = true
+    raw = cjson.encode(card)
+  end
   reply[#reply + 1] = id
   reply[#reply + 1] = raw
   seen[id] = true
   if not raw then break end
-  local ok, value = pcall(cjson.decode, raw)
-  local card = ok and type(value) == 'table' and value['kind'] == 'card' and value
   id = card and card['control_id']
   if card and type(card['authority']) == 'table' then  -- a record written before the packed form
     local link = card['authority']['control_card']
@@ -262,7 +269,7 @@ return reply
 """
 
 
-# The packed form in place of the very record it was made from (ARGV[2], its SHA-1).
+# The form of today in place of the very record it was made from (ARGV[2], its SHA-1).
 # If anything was written since, that stays.
 _REPACK_LUA = """
 local existing = redis.call('GET', KEYS[1])
@@ -273,21 +280,43 @@ return 1
 
 
 def _encode_card(authority: CardAuthority) -> str:
-    """The record of a live Card. Its authority is packed whole; beside it stands only what the scripts above read.
+    """The record of a live Card: one value in two packed parts, and beside them only what the scripts above read.
 
-    Every check reads the whole Card and its Controls, so their size in Redis is the traffic of a check. A reader
-    takes every fact from the packed authority and refuses a record whose outer fields say something else.
+    ``check`` is the Card without what its owner accepted. Every check reads it, for the Card and its Controls, so
+    its size is the traffic of a check. ``rest`` is what the owner accepted, four fifths of a Card; only a reader
+    of the whole Card gets it. A reader takes every fact from the parts and refuses a record whose outer fields
+    say something else, or that lacks a part.
     """
+    facts = authority.to_dict()
+    rest = {"resource_acceptance": facts.pop("resource_acceptance")}
     return encode_cache_value({
         "kind": CARD_CACHE_KIND_CARD,
         "card_revision": authority.card_revision,
         "control_id": _control_id(authority),
-        "packed": pack_cache_value(authority.to_dict()),
+        "check": pack_cache_value(facts),
+        "rest": pack_cache_value(rest),
     })
 
 
-def _control_id(authority: CardAuthority) -> str:
+def _in_two_parts(payload: Mapping[str, Any]) -> bool:
+    return "check" in payload or "rest" in payload
+
+
+def _control_id(authority: CardFacts) -> str:
     return authority.control_card.control_id if authority.control_card is not None else ""
+
+
+def _require_same_outside(payload: Mapping[str, Any], card: CardFacts) -> None:
+    if (payload.get("card_revision"), payload.get("control_id")) != (card.card_revision, _control_id(card)):
+        raise CardRecordError("packed_card_mismatch")
+
+
+def _whole_card(payload: Mapping[str, Any]) -> CardAuthority:
+    facts, rest = unpack_cache_value(payload.get("check")), unpack_cache_value(payload.get("rest"))
+    # Both parts, and each with its own content: an acceptance that is not there must never read as an empty one.
+    if facts is None or "resource_acceptance" in facts or rest is None or set(rest) != {"resource_acceptance"}:
+        raise CardRecordError("card_record_part_missing")
+    return CardAuthority.from_mapping({**facts, **rest})
 
 
 class CardCacheUnusable(RuntimeError):
@@ -310,11 +339,13 @@ def _text(value: Any) -> str:
 
 @dataclass(frozen=True)
 class CardCacheEntry:
+    """What a key holds. A plain read of a Card gives ``authority``, a read for a check gives ``checked``."""
+
     kind: str
     authority: CardAuthority | None = None
+    checked: CheckedCard | None = None
     card_revision: int = 0
     mutation_id: str = ""
-    packed: bool = False
 
     @property
     def is_card(self) -> bool:
@@ -373,7 +404,7 @@ class DelegatedCardRuntimeCache:
     async def read_chain_in_current_run(
         self, access_id: str, *, max_cards: int
     ) -> tuple[bool, dict[str, CardCacheEntry | None]]:
-        """``read_in_current_run`` for a Card and the Controls above it, by id.
+        """``read_in_current_run`` for a check: a Card and the Controls above it, by id, each as a ``CheckedCard``.
 
         One script in Redis follows the stored links, so every Card is read once
         and all of them are the state of one moment. Raises ``CardCacheUnusable``
@@ -389,13 +420,34 @@ class DelegatedCardRuntimeCache:
             return False, {}
         entries: dict[str, CardCacheEntry | None] = {}
         for card_id, raw in zip(map(_text, cards[::2]), cards[1::2], strict=True):
-            entries[card_id] = entry = self._decode_entry(card_id, raw)
-            if entry is not None and entry.authority is not None and not entry.packed:
-                await self._repack(entry.authority, raw)
+            entries[card_id] = await self._decode_for_check(card_id, raw)
         return True, entries
 
+    async def _decode_for_check(self, access_id: str, raw: Any) -> CardCacheEntry | None:
+        payload = None if raw is None else decode_cache_value(raw)
+        if payload is None or payload.get("kind") != CARD_CACHE_KIND_CARD:
+            return self._decode_entry(access_id, raw)
+        if not _in_two_parts(payload):  # an older record: whole, as the script found it
+            whole = self._decode_entry(access_id, raw).authority
+            await self._repack(whole, raw)
+            checked = whole.checked()
+        else:
+            try:
+                if payload.get("rest") is not True:
+                    raise CardRecordError("card_record_part_missing")
+                checked = CheckedCard.from_mapping(unpack_cache_value(payload.get("check")))
+                _require_same_outside(payload, checked)
+            except CardRecordError as exc:
+                raise self._unusable(access_id, exc) from exc
+        return CardCacheEntry(kind=CARD_CACHE_KIND_CARD, checked=checked, card_revision=checked.card_revision)
+
+    @staticmethod
+    def _unusable(access_id: str, exc: CardRecordError) -> CardCacheUnusable:
+        _LOGGER.warning("[connection-hub.delegated-cards] unusable cached card %s: %s", access_id, exc.reason)
+        return CardCacheUnusable("cached_card_invalid")
+
     async def _repack(self, authority: CardAuthority, raw: Any) -> None:
-        """Once for each record written before the packed form. It changes no fact, so a failure is left alone."""
+        """Once for each record of an older form. It changes no fact, so a failure is left alone."""
         read = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
         try:
             await self._eval_bool(
@@ -423,22 +475,16 @@ class DelegatedCardRuntimeCache:
             )
         if kind != CARD_CACHE_KIND_CARD:
             raise CardCacheUnusable("cached_card_kind_unknown")
-        packed = "packed" in payload
         try:
-            authority = CardAuthority.from_mapping(
-                unpack_cache_value(payload["packed"]) if packed else payload.get("authority"))
-            if packed and (payload.get("card_revision"), payload.get("control_id")) != (
-                    authority.card_revision, _control_id(authority)):
-                raise CardRecordError("packed_card_mismatch")
+            if not _in_two_parts(payload) and "packed" not in payload:  # from before the packed form
+                authority = CardAuthority.from_mapping(payload.get("authority"))
+            else:
+                authority = (_whole_card(payload) if _in_two_parts(payload)
+                             else CardAuthority.from_mapping(unpack_cache_value(payload["packed"])))
+                _require_same_outside(payload, authority)
         except CardRecordError as exc:
-            _LOGGER.warning(
-                "[connection-hub.delegated-cards] unusable cached card %s: %s",
-                access_id, exc.reason,
-            )
-            raise CardCacheUnusable("cached_card_invalid") from exc
-        return CardCacheEntry(
-            kind=kind, authority=authority, card_revision=authority.card_revision, packed=packed
-        )
+            raise self._unusable(access_id, exc) from exc
+        return CardCacheEntry(kind=kind, authority=authority, card_revision=authority.card_revision)
 
     async def claim_transition(
         self,

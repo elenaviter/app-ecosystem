@@ -56,6 +56,8 @@ class _Pipeline:
                 seen.add(current)
                 value = json.loads(raw) if raw else {}
                 value = value if value.get("kind") == "card" else {}
+                if value.get("rest"):
+                    reply[-1] = json.dumps({**value, "rest": True})
                 link = (value["authority"].get("control_card") or {}) if value.get("authority") else value
                 current = link.get("control_id")
                 if not current or current in seen:
@@ -183,14 +185,16 @@ async def test_each_card_is_read_once_in_one_round_trip_every_time(emulated, sto
             assert store.fenced == {PERSON: 1, emulated.child.access_id: 1, emulated.parent.access_id: 1}
 
 
-async def test_the_result_is_the_step_by_step_result(world, monkeypatch):
-    together = await world.check()
+@pytest.mark.parametrize("stored", [False, True])
+async def test_the_result_is_the_step_by_step_result(world, monkeypatch, stored):
+    store = _Store() if stored else None
+    together = await world.check(store)
 
     async def unavailable(*_args, **_kwargs):
         raise RuntimeError("no script")
 
     monkeypatch.setattr(DelegatedCardRuntimeCache, "read_chain_in_current_run", unavailable)
-    assert await world.check() == together
+    assert await world.check(store) == together  # the same kind of Card too: every one a CheckedCard
     assert together.effective_card.resource_grants
 
 

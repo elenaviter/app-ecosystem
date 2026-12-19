@@ -18,6 +18,7 @@ from connection_hub.delegated_credentials.cards.model import (
     CONTROL_COMPOSITION_AND,
     CONTROL_COMPOSITION_OR,
     CardAuthority,
+    CardFacts,
     ControlCardBinding,
     NamedServiceSelection,
     authority_is_credentialless,
@@ -264,7 +265,7 @@ def _selection_map(value: Any) -> dict[str, dict[str, set[str]]]:
             }
             for resource, namespaces in selection.operations.items()
         }
-    if isinstance(value, CardAuthority):
+    if isinstance(value, CardFacts):
         return selected_named_service_operations(value)
     raise ControlCardMismatch("control_card_named_service_selection_invalid")
 
@@ -778,13 +779,11 @@ def compose_card_authority_selection(
         named_service_operations=named_selection,
         named_services=copy.deepcopy(named_services),
         account_scope=account_scope,
-        resource_acceptance=(
-            {**dict(card.resource_acceptance), **dict(control.resource_acceptance)}
-            if mode == CONTROL_COMPOSITION_OR
-            else card.resource_acceptance
-        ),
         control_card=effective_binding,
         properties=properties,
+        # Only a whole Card carries what was accepted; the Cards of an access check have none to compose.
+        **({"resource_acceptance": {**card.resource_acceptance, **control.resource_acceptance}}
+           if mode == CONTROL_COMPOSITION_OR and isinstance(card, CardAuthority) else {}),
     )
 
 

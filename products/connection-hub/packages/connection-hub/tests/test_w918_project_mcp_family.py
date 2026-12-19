@@ -492,3 +492,15 @@ async def test_the_owner_view_carries_the_switch_verdict_to_the_editor(reported)
         assert view["external_mcp_family"] == reported
     else:
         assert "external_mcp_family" not in view
+
+
+def test_a_stripped_card_keeps_no_connectors_acceptance_and_every_other_one():
+    from connection_hub.delegated_credentials.catalog.descriptors import ResourceAcceptance
+    from connection_hub.delegated_credentials.controls.project_mcp_family import strip_connectors
+
+    accepted = ResourceAcceptance(kind="remote_mcp", revision="r7", digest="sha256:" + "a" * 64, operations={})
+    card = dataclasses.replace(
+        agent(project_control("on")), resource_acceptance={CONNECTOR_A: accepted, PB: accepted})
+    assert strip_connectors(card).resource_acceptance == {PB: accepted}
+    # A Card of an access check has none to strip and loses the connector all the same.
+    assert strip_connectors(card.checked()) == strip_connectors(card).checked()

@@ -447,28 +447,49 @@ that bounded state separately and returns its normal reconnect/reissue denial
 when it is gone. `current.json` points to the latest committed revision and
 carries its filename, integer `card_revision`, and full content hash.
 
-#### The live record is packed
+#### The live record has two packed parts
 
-Every check reads the whole live Card and the Controls above it. So the record
-holds the authority whole but compressed: `packed` is the canonical JSON,
-compressed and written as text. Beside it stand only the fields that the Redis
-scripts read: `kind`, `card_revision` and `control_id`, the Control above.
+Every check reads the live Card and the Controls above it. Most of a Card is
+what its owner accepted per tool (`resource_acceptance`), and a check does not
+decide on that. So the one record of a Card holds two parts, each canonical
+JSON, compressed and written as text:
 
-- A reader takes every fact from the packed authority. A record that cannot be
-  unpacked whole, or whose outer fields say something else, is damaged: it
-  allows nothing, and an owner of the durable store reads the durable Card.
-- A record written before this form is read as before. The first check that
-  reads it replaces exactly what it read by the packed form and keeps its
-  expiry. Anything written since stays.
-- A version of this package from before the packed form takes a packed record
-  for a damaged one. With the durable store it serves from there, with more
-  reads; without it, it answers unavailable. This is the state while replicas
-  of both versions run.
+| Field | Holds | Who gets it |
+| --- | --- | --- |
+| `check` | the Card without `resource_acceptance` | every check |
+| `rest` | `resource_acceptance` | only a reader of the whole Card |
+
+Beside them stand only the fields that the Redis scripts read: `kind`,
+`card_revision` and `control_id`, the Control above. Both parts are written,
+replaced and removed together, because they are one value under one key. It is
+no second copy: every check reads it fresh.
+
+- **A check gets a `CheckedCard`,** for the Card and for each Control. Redis
+  sends `check` and only says that `rest` is there. A `CheckedCard` is not a
+  Card with an empty acceptance: reading `resource_acceptance`, storing it,
+  hashing it or turning it into a record raises `CheckedCardIncomplete`. So a
+  Card from a check can never be saved back without what its owner accepted.
+- **Everyone else reads the whole `CardAuthority`:** saves, the settings and
+  consent pages, the drift display, and the gateway for a person's connected
+  tools, which stops a tool that changed since its owner accepted it.
+- **A damaged record allows nothing:** a part that is missing, a `check` that
+  cannot be unpacked whole, or outer fields that say something else. An owner
+  of the durable store reads the durable Card. If only the content of `rest`
+  is damaged, a check does not see it and goes on, because `rest` gives no
+  right; every reader of the whole Card refuses the record.
+- **An earlier record,** packed in one part or not packed, is read as before.
+  The first check that reads it replaces exactly what it read by the form of
+  today and keeps its expiry. Anything written since stays.
+- A version of this package from before the two parts takes such a record for a
+  damaged one. With the durable store it serves from there, with more reads;
+  without it, it answers unavailable. This is the state while replicas of both
+  versions run.
 - **Going back** to such a version needs one step more, because it cannot
-  replace a packed record of the same revision. Start it, then run
+  replace a record of the same revision. Start it, then run
   [`clear_packed_card_records.lua`](../../../products/connection-hub/tools/clear_packed_card_records.lua)
-  with `redis-cli --eval`, for each tenant and project. Each Card is then read
-  from the durable store once and written in the older form.
+  with `redis-cli --eval`, for each tenant and project, taken from the version
+  you leave. Each Card is then read from the durable store once and written in
+  the older form.
 
 #### A change is announced
 

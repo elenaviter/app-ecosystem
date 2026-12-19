@@ -256,14 +256,15 @@ def strip_connectors(card: CardAuthority) -> CardAuthority:
     On a project chain no Control's connector ever folds, and no Control's
     acceptance evidence can stand in for the caller's own.
     """
-    acceptance = dict(card.resource_acceptance or {})
+    # A Card of an access check carries no acceptance at all.
+    acceptance = dict(card.resource_acceptance) if isinstance(card, CardAuthority) else {}
     if not any(_is_connector(r) for r in (*card.resource_grants, *card.resource_operations, *acceptance)):
         return card
     return replace(
         card,
         resource_grants={r: g for r, g in card.resource_grants.items() if not _is_connector(r)},
         resource_operations={r: o for r, o in card.resource_operations.items() if not _is_connector(r)},
-        resource_acceptance={r: a for r, a in acceptance.items() if not _is_connector(r)},
+        **({"resource_acceptance": {r: a for r, a in acceptance.items() if not _is_connector(r)}} if acceptance else {}),
     )
 
 
