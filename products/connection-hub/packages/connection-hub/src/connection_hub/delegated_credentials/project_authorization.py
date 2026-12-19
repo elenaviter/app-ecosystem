@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -844,6 +844,8 @@ class ViewerAuthority:
 
     grants: tuple[str, ...] = ()
     platform_admin: bool = False
+    # The catalog these grants were read from, for the view of the same request. Nothing keeps it afterwards.
+    catalog: Any = field(default=None, compare=False, repr=False)
 
 
 def with_viewer_authority(
@@ -864,6 +866,24 @@ def with_viewer_authority(
         platform_admin=bool(decision.platform_admin or viewer.platform_admin),
     )
 
+
+ViewerSource = Callable[[], Awaitable[ViewerAuthority]]
+
+
+async def decision_for_viewer(
+    decision: "ProjectAuthorizationDecision",
+    viewer: ViewerSource | None,
+) -> "ProjectAuthorizationDecision":
+    """``with_viewer_authority``, asking for the viewer only when the host allowed the request.
+
+    The viewer's authority costs a read of the whole catalog. A refused request never uses it.
+    """
+
+    if viewer is None or not decision.allowed:
+        return decision
+    return with_viewer_authority(decision, await viewer())
+
+
 __all__ = [
     "LIFECYCLE_PLAN_AUTHORIZATION_SCHEMA",
     "LifecyclePlanAuthorization",
@@ -879,6 +899,8 @@ __all__ = [
     "PROJECT_MEMBERSHIP_PROVIDER_UNAVAILABLE",
     "unanswered_policy_refusal",
     "ViewerAuthority",
+    "ViewerSource",
+    "decision_for_viewer",
     "with_viewer_authority",
     "PROJECT_INVITATION_CONTROL_CREATE",
     "PROJECT_INVITATION_CONTROL_OPERATIONS",

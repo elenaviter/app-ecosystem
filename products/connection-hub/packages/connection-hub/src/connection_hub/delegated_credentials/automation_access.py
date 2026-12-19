@@ -4600,15 +4600,17 @@ class AutomationAccessService:
         """
 
         grants: tuple[str, ...] = ()
+        active = None
         try:
-            offer = await self._offer_config(owner_subject=_subject_from_user(user))
+            active = await self._active_catalog()
+            offer = await self._offer_config(owner_subject=_subject_from_user(user), active=active)
             if offer is not None:
                 grants = tuple(
                     sorted((await self._available_inventory(user, config=offer)).grant_names())
                 )
         except Exception:  # noqa: BLE001 - no catalog adds nothing: the host's answer alone bounds the route
             grants = ()
-        return ViewerAuthority(grants=grants, platform_admin=_is_platform_admin(user))
+        return ViewerAuthority(grants=grants, platform_admin=_is_platform_admin(user), catalog=active)
 
     async def resource_options(
         self,
@@ -8637,10 +8639,11 @@ class AutomationAccessService:
         state: str = CARD_STATE_ACTIVE,
         _delegable_grants: Iterable[str] | None = None,
         _platform_admin: bool | None = None,
+        _active: Any = None,
     ) -> dict[str, Any]:
         # One view, one read: its states, drift and offers describe the same catalog.
         try:
-            active = await self._active_catalog()
+            active = _active or await self._active_catalog()
         except CatalogUnavailable:
             active = None
         view = (await self._card_view(record, state=state, active=active)).to_dict()
@@ -9612,7 +9615,7 @@ class AutomationAccessService:
             }
         if _clean(invitation_ref):
             return await self._project_invitation_controls.get(
-                viewer=await self._viewer_authority(user),
+                viewer=lambda: self._viewer_authority(user),
                 actor_subject=actor_subject,
                 project_ref=project_ref,
                 invitation_ref=invitation_ref,
@@ -9620,7 +9623,7 @@ class AutomationAccessService:
                 request_id=request_id,
             )
         return await self._project_person_controls.get(
-            viewer=await self._viewer_authority(user),
+            viewer=lambda: self._viewer_authority(user),
             actor_subject=actor_subject,
             project_ref=project_ref,
             target_subject=target_subject,
@@ -9666,7 +9669,7 @@ class AutomationAccessService:
                     "status": 400,
                 }
             return await self._project_invitation_controls.create(
-                viewer=await self._viewer_authority(user),
+                viewer=lambda: self._viewer_authority(user),
                 actor_subject=actor_subject,
                 project_ref=project_ref,
                 invitation_ref=invitation_ref,
@@ -9682,7 +9685,7 @@ class AutomationAccessService:
                 manage_url=manage_url,
             )
         return await self._project_person_controls.create(
-            viewer=await self._viewer_authority(user),
+            viewer=lambda: self._viewer_authority(user),
             actor_subject=actor_subject,
             project_ref=project_ref,
             target_subject=target_subject,
@@ -9764,7 +9767,7 @@ class AutomationAccessService:
             }
         if _clean(invitation_ref):
             return await self._project_invitation_controls.update(
-                viewer=await self._viewer_authority(user),
+                viewer=lambda: self._viewer_authority(user),
                 actor_subject=actor_subject,
                 project_ref=project_ref,
                 invitation_ref=invitation_ref,
@@ -9782,7 +9785,7 @@ class AutomationAccessService:
                 accepted_operations=accepted_operations,
             )
         return await self._project_person_controls.update(
-            viewer=await self._viewer_authority(user),
+            viewer=lambda: self._viewer_authority(user),
             actor_subject=actor_subject,
             project_ref=project_ref,
             target_subject=target_subject,
@@ -9829,7 +9832,7 @@ class AutomationAccessService:
             }
         if _clean(invitation_ref):
             return await self._project_invitation_controls.revoke(
-                viewer=await self._viewer_authority(user),
+                viewer=lambda: self._viewer_authority(user),
                 actor_subject=actor_subject,
                 project_ref=project_ref,
                 invitation_ref=invitation_ref,
@@ -9837,7 +9840,7 @@ class AutomationAccessService:
                 request_id=request_id,
             )
         return await self._project_person_controls.revoke(
-            viewer=await self._viewer_authority(user),
+            viewer=lambda: self._viewer_authority(user),
             actor_subject=actor_subject,
             project_ref=project_ref,
             target_subject=target_subject,
@@ -9868,7 +9871,7 @@ class AutomationAccessService:
                 "error": "delegated_access_requires_authenticated_user",
             }
         return await self._project_person_controls.bind_project_control(
-            viewer=await self._viewer_authority(user),
+            viewer=lambda: self._viewer_authority(user),
             actor_subject=actor_subject,
             project_ref=project_ref,
             target_subject=target_subject,

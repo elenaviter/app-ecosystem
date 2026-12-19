@@ -59,7 +59,8 @@ from connection_hub.delegated_credentials.controls.snapshot import (
 )
 from connection_hub.delegated_credentials.project_authorization import (
     ViewerAuthority,
-    with_viewer_authority,
+    ViewerSource,
+    decision_for_viewer,
     PROJECT_BOARD_RESTARTING,
     unanswered_policy_refusal,
     PROJECT_PERSON_CONTROL_CREATE,
@@ -263,7 +264,7 @@ class ProjectPersonControlLifecycle:
     async def _authorize(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
@@ -331,7 +332,7 @@ class ProjectPersonControlLifecycle:
                 "error": decision.reason,
                 "status": 403,
             }
-        return request, with_viewer_authority(decision, viewer)
+        return request, await decision_for_viewer(decision, viewer)
 
     @staticmethod
     def _project_user(identity: ProjectPersonControlIdentity) -> dict[str, Any]:
@@ -385,6 +386,7 @@ class ProjectPersonControlLifecycle:
         *,
         identity: ProjectPersonControlIdentity,
         decision: ProjectAuthorizationDecision,
+        catalog: Any = None,
     ) -> dict[str, Any]:
         loaded = await self._load(identity)
         if isinstance(loaded, dict):
@@ -411,6 +413,7 @@ class ProjectPersonControlLifecycle:
             state=state,
             _delegable_grants=decision.delegable_grants,
             _platform_admin=decision.platform_admin,
+            **({} if catalog is None else {"_active": catalog}),
         )
         access = record.to_public_dict()
         access["state"] = state
@@ -434,7 +437,7 @@ class ProjectPersonControlLifecycle:
     async def get(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
@@ -452,7 +455,7 @@ class ProjectPersonControlLifecycle:
     async def _get(
         self,
         *,
-        viewer: ViewerAuthority | None,
+        viewer: ViewerSource | None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
@@ -479,10 +482,19 @@ class ProjectPersonControlLifecycle:
                 request_id=request_id,
             ))
 
+        catalog: Any = None
+
+        async def ask_viewer() -> ViewerAuthority:
+            # The view below describes the catalog the viewer's grants were read from: one request, one read.
+            nonlocal catalog
+            authority = await viewer()
+            catalog = authority.catalog
+            return authority
+
         edit_question = asyncio.ensure_future(ask_edit())
         try:
             authorized = await timed("read_authorize", self._authorize(
-                viewer=viewer,
+                viewer=None if viewer is None else ask_viewer,
                 actor_subject=actor_subject,
                 project_ref=project_ref,
                 target_subject=target_subject,
@@ -500,7 +512,7 @@ class ProjectPersonControlLifecycle:
             )
             # The edit question keeps running while the view is read; it is awaited only for a view that
             # needs viewer metadata. An unsuccessful view (e.g. not found) returns at once (CodeApp return).
-            view = await timed("view", self._view(identity=identity, decision=decision))
+            view = await timed("view", self._view(identity=identity, decision=decision, catalog=catalog))
             if view.get("ok") is not True:
                 await _retire(edit_question)
                 return view
@@ -561,7 +573,7 @@ class ProjectPersonControlLifecycle:
     async def create(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
@@ -802,7 +814,7 @@ class ProjectPersonControlLifecycle:
     async def bind_project_control(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
@@ -835,7 +847,7 @@ class ProjectPersonControlLifecycle:
     async def update(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
@@ -961,7 +973,7 @@ class ProjectPersonControlLifecycle:
     async def revoke(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
