@@ -12,7 +12,7 @@ import hashlib
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from connection_hub.delegated_credentials.cards.identity import (
     CARD_KIND_AUTOMATION,
@@ -733,7 +733,7 @@ class ProjectIdentityLifecycle:
         )
         catalog: ActiveCatalogCapabilities | None
         try:
-            catalog = ActiveCatalogCapabilities(await self._host._active_catalog())
+            catalog = await _catalog_for(self._host, (request,))
         except CatalogUnavailable:
             catalog = None
         return authorize_project_operation(
@@ -748,6 +748,14 @@ class ProjectIdentityLifecycle:
     async def authorize_many(self, requests: list) -> list:
         """``authorize`` for several operations of one person and project, resolving the chain once."""
         return await _authorize_many(self, list(requests))
+
+
+async def _catalog_for(host: Any, requests: Iterable[ProjectOperationRequest]) -> ActiveCatalogCapabilities:
+    """The active catalog these decisions ask, read now: only the rows that can answer for them."""
+    resources = dict.fromkeys(
+        resource for request in requests for capability in request.capability_requests()
+        for resource in (capability.resource, capability.request_resource))
+    return ActiveCatalogCapabilities(await host._catalog_for_check(tuple(resources)))
 
 
 MAX_BATCH_OPERATIONS = 2000
@@ -777,7 +785,7 @@ async def _authorize_many(lifecycle: "ProjectIdentityLifecycle",
     catalog: ActiveCatalogCapabilities | None = None
     if valid:
         try:
-            catalog = ActiveCatalogCapabilities(await lifecycle._host._active_catalog())
+            catalog = await _catalog_for(lifecycle._host, valid)
         except CatalogUnavailable:
             catalog = None
     _TIMING.info("[connection-hub.project-authorize.decide] operations=%d resolve_ms=%.1f catalog_ms=%.1f",

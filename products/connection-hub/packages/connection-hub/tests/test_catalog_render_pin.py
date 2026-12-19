@@ -159,3 +159,24 @@ async def test_conflict_projection_keeps_the_known_active_pin(tmp_path, monkeypa
     assert result["access"]["catalog_drift"]["status"] == "unavailable"
     assert result["access"]["catalog_drift"]["current_version"] == active.version
     assert h.persistence.persist_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_the_view_of_a_control_reads_the_catalog_once_and_shows_the_same(tmp_path, monkeypatch):
+    h = _Harness(tmp_path)
+    card, active = _old_card(h, control=True)
+    record = record_from_card(card)
+    read, reads = h.catalog.resolve_active, []
+
+    async def counted():
+        reads.append(1)
+        return await read()
+
+    monkeypatch.setattr(h.catalog, "resolve_active", counted)
+    view = await h.service._control_card_public_view(USER, record)
+    assert len(reads) == 1
+    assert view["catalog_drift"] == (await h.service._catalog_drift([record]))[card.access_id]
+    assert view["catalog_drift"]["current_version"] == active.version
+    states = (await h.service._card_view(record)).to_dict()
+    assert {key: view[key] for key in states} == states
+    assert view["resource_offers"], "the offers come from the same catalog"
