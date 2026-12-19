@@ -153,6 +153,9 @@ async def test_the_answer_is_always_the_one_of_the_whole_list(world):
                 assert answer.operations_among(asked, resource=resource) == expected
                 allowed += len(expected)
                 seen_star += "*" in expected
+            assert answer.resource_operations_among(asked) == {
+                resource: tuple(name for name in names if name in asked or name == "*")
+                for resource, names in whole.resource_operations.items()}
             policy = whole.properties.get(APPLICATION_OPERATIONS_PROPERTY)
             for name in asked:
                 mine = answer.application_policy_for(name)
@@ -174,6 +177,7 @@ async def test_what_was_not_asked_is_an_error_and_never_a_no(world):
     assert answer.operations_among(["inspect"], resource=RESOURCE) == ("inspect",)
     for question in (lambda: answer.operations_among([OPERATIONS[0]], resource=RESOURCE),
                      lambda: answer.operations_among(["inspect", "other"], resource=RESOURCE),
+                     lambda: answer.resource_operations_among(["inspect", "other"]),
                      lambda: answer.application_policy_for(OPERATIONS[0])):
         with pytest.raises(OperationNotAsked):
             question()

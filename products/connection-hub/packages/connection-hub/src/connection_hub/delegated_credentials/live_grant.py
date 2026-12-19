@@ -387,6 +387,13 @@ class LiveGrantAnswer:
         held = operations_for_resource(self._operations, resource)
         return tuple(name for name in held if name in wanted or name == EVERY_OPERATION)
 
+    def resource_operations_among(self, names: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        """The same for every resource the Card has operations on, by its name on the Card; empty where it has none."""
+        wanted = {str(name) for name in names}
+        self._require_asked(wanted)
+        return {resource: tuple(name for name in held if name in wanted or name == EVERY_OPERATION)
+                for resource, held in self._operations.items()}
+
     def application_policy_for(self, operation: str) -> Any:
         """The Card's application policy for this one operation, or ``None``; other operations' roles may lack in it."""
         self._require_asked({str(operation)})
@@ -432,7 +439,9 @@ async def resolve_live_grant_for(
     return LiveGrantAnswer(
         asked=asked, resource_grants=card.resource_grants,
         properties={name: value for name, value in card.properties.items() if name != APPLICATION_OPERATIONS_PROPERTY},
-        _application_policy=card.properties.get(APPLICATION_OPERATIONS_PROPERTY),
+        # A policy that is there but empty stays there: it selects nothing, which is not the same as no policy.
+        _application_policy=(card.properties[APPLICATION_OPERATIONS_PROPERTY] or {}
+                             if APPLICATION_OPERATIONS_PROPERTY in card.properties else None),
         _operations={resource: tuple(name for name in names if name in asked)
                      for resource, names in card.resource_operations.items()},
         **{name: getattr(card, name) for name in (
