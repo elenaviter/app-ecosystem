@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from connection_hub.delegated_credentials.change_signal import announce_authority_changed
 from connection_hub.delegated_credentials.cache_io import (
     decode_cache_value,
     encode_cache_value,
@@ -193,13 +194,17 @@ class ControlCardRuntimeCache:
             "revision": authority.revision,
             "authority": authority.to_dict(),
         }
-        return await self._eval_bool(
+        installed = await self._eval_bool(
             _FINALIZE_LUA,
             authority.control_id,
             encode_cache_value(payload),
             str(mutation_id),
             str(authority.revision),
         )
+        if installed:
+            # A Control stands over many Cards: whoever holds a connection of this project asks again.
+            await announce_authority_changed(self._redis, tenant=self._tenant, project=self._project)
+        return installed
 
     async def restore_projection(
         self,

@@ -447,6 +447,22 @@ that bounded state separately and returns its normal reconnect/reissue denial
 when it is gone. `current.json` points to the latest committed revision and
 carries its filename, integer `card_revision`, and full content hash.
 
+#### A change is announced
+
+After a Card's projection is committed, revoked, repaired or dropped, the cache
+publishes one message on the Redis channel
+`<tenant>:<project>:kdcube:delegated-access:changed`:
+
+- `{"access_id": "<id>"}` when one Card changed;
+- `{}` when a Control changed, because a Control can stand over many Cards.
+
+The message says that it is worth asking again, never what changed. A host that
+holds an open connection for a Card reads the live Card then, and ends the
+connection on a refusal. It is sent after the change is readable. Nobody has to
+listen, and Redis may lose it, so no decision may depend on hearing it: a guard
+still reads the live Card for every request. A failure to publish is logged and
+does not fail the change. A read that only refills the cache announces nothing.
+
 ### Resident bearer custody contract
 
 The portable destination contract for a resident Card's reusable bearer keeps
