@@ -308,6 +308,7 @@ AGENT_GRANT_DEFAULT_TTL_SECONDS = 7 * 24 * 3600
 # single-use CSRF token when browser cookies carry authentication. Read-only
 # POST adapters are explicit exemptions; bearer/internal callers are unaffected.
 CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
+    "action_confirmation_decide",
     "authenticators_remove",
     "authenticators_upsert",
     "authority_provider_set",
@@ -384,6 +385,13 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "remote_a2a_connector_update_credential",
 })
 CSRF_EXEMPT_POST_OPERATION_ALIASES = frozenset({
+    # Server-to-server, proven by the service's own proof; the browser session decides nothing.
+    "action_confirmation_create",
+    "action_confirmation_poll",
+    # Read-only: the named person reads what they are asked to confirm.
+    "action_confirmation_read",
+    # Read-only, for the peer app named in its declaration.
+    "project_owner_github_link_state",
     # W319: read-only, asked by the project host under the person's session.
     "agent_card_shared_with_me",
     "agent_capabilities",
@@ -10458,7 +10466,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         """W1874: the named person, signed in, reads what they are asked to confirm."""
         return await _action_confirmation_read(self, _payload(data, **kwargs), user_id=user_id)
 
-    @api(method="POST", alias="action_confirmation_decide", route="operations",
+    @api(method="POST", alias="action_confirmation_decide", route="operations", csrf=True,
          **_api_visibility("action_confirmation_decide"))
     async def action_confirmation_decide(self, data: Optional[Dict[str, Any]] = None, user_id: Optional[str] = None,
                                          **kwargs: Any) -> Dict[str, Any]:

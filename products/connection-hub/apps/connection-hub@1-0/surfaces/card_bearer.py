@@ -43,7 +43,7 @@ async def authenticate_card_bearer(request: Any, token: str) -> Any:
     client id).
     """
 
-    denial, _user, _envelope, _grant_record = await surface_guard._authorize_delegated_managed_request(  # noqa: SLF001
+    answer = await surface_guard._authorize_delegated_managed_request(  # noqa: SLF001
         request=request,
         auth=None,
         authority_id="delegated_client",
@@ -55,7 +55,7 @@ async def authenticate_card_bearer(request: Any, token: str) -> Any:
         request_resource="*",
         match_request_resource=False,
     )
-    return denial
+    return answer[0]  # the denial; the platform may add facts after it
 
 
 def forget_card_bearer(request: Any) -> None:
