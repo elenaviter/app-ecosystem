@@ -21,7 +21,6 @@ import logging
 from typing import Any
 
 from connection_hub.redis_epoch import execute_epoch_transaction, redis_run_id
-from connection_hub.redis_known_value import KnownValueRead
 
 from connection_hub.delegated_credentials.cache_io import (
     decode_cache_value,
@@ -81,10 +80,9 @@ class DelegatedCatalogRuntimeCache:
 
     async def read_active(self) -> CatalogDocument | None:
         pipeline = self._redis.pipeline(transaction=True)
-        # Sent whole only when it differs from the copy this process holds.
-        active = KnownValueRead(pipeline, self.active_key())
-        current_run_id, (reply,) = await execute_epoch_transaction(pipeline)
-        payload = decode_cache_value(active.value(reply))
+        pipeline.get(self.active_key())
+        current_run_id, (raw,) = await execute_epoch_transaction(pipeline)
+        payload = decode_cache_value(raw)
         if payload is None:
             return None
         cached_run_id = str(payload.get("redis_run_id") or "").strip()

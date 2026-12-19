@@ -34,7 +34,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from connection_hub.redis_epoch import execute_epoch_transaction
-from connection_hub.redis_known_value import KnownValueRead
 
 from connection_hub.delegated_credentials.cache_io import (
     decode_cache_value,
@@ -399,15 +398,11 @@ class DelegatedCardRuntimeCache:
         Returns ``(False, None)`` when the run is not proven swept: the
         connection run ID is missing or differs from the recorded epoch.
         The epoch and projection are read in one transaction on that connection.
-        A projection this process already holds is not sent again: Redis compares
-        it with the current one and sends the current one only when it differs
-        (``redis_known_value``).
         """
         pipe = self._redis.pipeline(transaction=True)
         pipe.get(self.projection_epoch_key())
-        projection = KnownValueRead(pipe, self.card_key(access_id))
-        run_id, (epoch, reply) = await execute_epoch_transaction(pipe)
-        raw = projection.value(reply)
+        pipe.get(self.card_key(access_id))
+        run_id, (epoch, raw) = await execute_epoch_transaction(pipe)
         recorded = epoch.decode("utf-8") if isinstance(epoch, (bytes, bytearray)) else str(epoch or "")
         if not run_id or recorded != run_id:
             return False, None
