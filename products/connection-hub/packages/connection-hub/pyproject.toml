@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "connection-hub"
-version = "2026.12.20.1340"
+version = "2026.12.20.1400"
 description = "Connection Hub delegated-access authority and client SDK."
 readme = "README.md"
 license = { text = "MIT" }
@@ -58,6 +58,8 @@ test = [
     "keyring>=25,<26",
     "mcp==2.0.0",
     "platformdirs>=4,<5",
+    # Tests that read Redis directly import it; the platform pins redis 6.2.
+    "redis>=6.2,<7",
 ]
 
 [project.urls]

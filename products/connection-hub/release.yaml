@@ -1,7 +1,9 @@
 product:
   id: connection-hub
-  ref: "2026.12.20.1340"
+  ref: "2026.12.20.1400"
   description: |
+    connection-hub 2026.12.20.1400 is 2026.12.20.1340 with redis in its test dependencies; 2026.12.20.1340 of connection-hub was never published, its tests needed redis. app-foundation and service-foundation stay at 2026.12.20.1340.
+
     The exact App Ecosystem source (`488adae6`) KDCube's platform was tested with, released so the platform image installs the same packages. app-foundation, service-foundation and connection-hub are released together at one version; their code is unchanged from `488adae6`.
 
     What changed since 2026.12.12.1500 (source `7599e30e`):
@@ -29,7 +31,7 @@ components:
     distribution: connection-hub
     import_name: connection_hub
     path: products/connection-hub/packages/connection-hub
-    version: "2026.12.20.1340"
+    version: "2026.12.20.1400"
     version_source: products/connection-hub/packages/connection-hub/pyproject.toml
     workflow: .github/workflows/publish-python-package.yml
   cli_package:
@@ -41,4 +43,4 @@ components:
     workflow: .github/workflows/publish-python-package.yml
 
 config:
-  version: "2026.12.20.1340"
+  version: "2026.12.20.1400"
