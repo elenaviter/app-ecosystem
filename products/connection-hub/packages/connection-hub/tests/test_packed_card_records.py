@@ -121,7 +121,7 @@ async def test_every_writer_writes_both_parts_and_the_whole_card_is_in_them(worl
     assert card.resource_acceptance == ACCEPTED
     assert await world.cache.commit_projection(card, mutation_id="m1", ttl_seconds=3600)
     record = await world.raw(card)
-    assert set(record) == {"kind", "card_revision", "control_id", "check", "rest"}
+    assert set(record) == {"kind", "card_revision", "control_id", "check", "rest", "who", "ops"}
     assert len(record["check"]) * 2 < len(record["rest"])
     newer = dataclasses.replace(card, card_revision=card.card_revision + 1)
     assert await world.cache.restore_projection(newer, ttl_seconds=3600)

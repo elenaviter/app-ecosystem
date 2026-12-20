@@ -510,11 +510,13 @@ grant.operations_among(["mail.receive"], resource=RESOURCE)   # the ones it has,
   operations and no named services. A question about an operation that was not
   named raises `OperationNotAsked`; it is never a "no".
 - **The record gets two more fields,** `who` (what every decision reads) and
-  `ops` (the operations of each resource as text a script can search). The
-  first check that names its operations adds them, replaces exactly what it
-  read and keeps its expiry. If nobody asks this way, no record changes. Every
-  other reader gets what it got before, and an earlier version of this package
-  reads such a record as before, so there is nothing to clean on the way back.
+  `ops` (the operations of each resource as text a script can search). Every
+  write of a Card stores them in the same Redis step as the rest, so the first
+  check after a change already gets only the named operations. A record
+  written before gets them from the first check that names its operations,
+  which replaces exactly what it read and keeps its expiry. Every other reader
+  gets what it got before, and an earlier version of this package reads such a
+  record as before, so there is nothing to clean on the way back.
 - **The whole list is still read** where its length or the named services can
   decide: under an agent's descriptor Control, for a person's own connectors
   (both can limit the number of tools), and for a Card whose selection of named

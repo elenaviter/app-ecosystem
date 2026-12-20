@@ -200,6 +200,39 @@ async def test_the_next_check_after_a_change_is_decided_by_it(world):
         await _ask(world, "inspect")
 
 
+
+WRITERS = {
+    "commit": lambda cache, card: cache.commit_projection(card, mutation_id="m1", ttl_seconds=3600),
+    "restore": lambda cache, card: cache.restore_projection(card, ttl_seconds=3600),
+    "reconcile": lambda cache, card: cache.reconcile_projection(
+        card.access_id, durable_revision=card.card_revision, authority=card, ttl_seconds=3600),
+}
+
+
+@pytest.mark.parametrize("writer", sorted(WRITERS))
+async def test_every_writer_writes_the_short_form_so_the_first_check_after_a_change_gets_it(world, writer):
+    for card in world.chain:
+        await world.put(card, for_asked_card(card))
+    before = (await _ask(world, "inspect")).operations_among(["inspect"], resource=RESOURCE)
+    narrowed = dataclasses.replace(world.parent, card_revision=world.parent.card_revision + 1,
+                                   resource_operations={RESOURCE: ()})
+    assert await WRITERS[writer](world.cache, narrowed)
+    sent, _ = await _sent(world, asked=["inspect"])
+    assert not any("check" in record for record in sent)
+    assert before == ("inspect",)
+    assert (await _ask(world, "inspect")).operations_among(["inspect"], resource=RESOURCE) == ()
+
+
+async def test_a_short_form_of_another_revision_is_decided_from_the_whole_card_never_from_it(world):
+    for card in world.chain:
+        await world.put(card, for_asked_card(card))
+    wider = dataclasses.replace(world.parent, resource_operations={RESOURCE: ("inspect", "write")})
+    current = dataclasses.replace(world.parent, card_revision=world.parent.card_revision + 1)
+    stale = json.loads(for_asked_card(wider))
+    await world.put(current, json.dumps({**json.loads(for_asked_card(current)), "who": stale["who"], "ops": stale["ops"]}))
+    answer = await _ask(world, "inspect", "write")
+    assert answer.operations_among(["inspect", "write"], resource=RESOURCE) == ("inspect",)
+
 @pytest.mark.parametrize("damage", [
     {"ops": {}}, {"ops": []}, {"ops": {RESOURCE: 7}}, {"ops": {RESOURCE: None}}, {"who": "x"}, {"who": ""}, {"who": 7},
 ], ids=repr)
