@@ -1319,7 +1319,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const [oauthDraftError, setOAuthDraftError] = useState('');
   // Try again reloads the request in place: a person never has to restart the join because one read failed.
   const [oauthDraftAttempt, setOAuthDraftAttempt] = useState(0);
-  // W413: Approve was refused because what can be allowed changed while the page was open. The request is read again
+  // Approve was refused because what can be allowed changed while the page was open. The request is read again
   // with the access-cards list, so the page shows the current choices, and this says so until the next Approve.
   const [oauthCatalogChanged, setOAuthCatalogChanged] = useState(false);
   const oauthDraftSeconds = useElapsedSeconds(Boolean(oauthDraftId) && oauthDraftLoading);

@@ -234,7 +234,7 @@ h2 {
   margin: 0 0 16px;
 }
 
-/* Something changed under the person's choices and asks them to look again (W413). */
+/* Something changed under the person's choices and asks them to look again. */
 .note.note-warning {
   background: rgba(var(--warn-rgb), 0.08);
   color: var(--warn-text);

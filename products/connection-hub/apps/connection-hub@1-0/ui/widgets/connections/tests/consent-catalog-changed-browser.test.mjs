@@ -1,4 +1,4 @@
-// W413: when the service catalog moves while a consent page is open, Approve is refused with consent_catalog_changed
+// When the service catalog moves while a consent page is open, Approve is refused with consent_catalog_changed
 // and the request stays open. The page then reads the request and the access-cards list again by itself, shows the
 // current choices, and says in one sentence that they changed and have to be looked at again; the next Approve names
 // the current version. Mounted: the real DelegatedAccessPanel and store in Chromium

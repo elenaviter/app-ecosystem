@@ -1,4 +1,4 @@
-// Mounted check (W413): the real DelegatedAccessPanel and store, opened on a consent card, with a server that refuses
+// Mounted check: the real DelegatedAccessPanel and store, opened on a consent card, with a server that refuses
 // Approve as the platform does when the service catalog moved after the page was shown: 409 consent_catalog_changed,
 // and the request stays open. The test moves the catalog with window.__moveCatalog(); the consent request and the
 // access-cards list then answer with the new version and a renamed resource, so the page can show the current choices.
